@@ -480,18 +480,18 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
             expect((await verifyPrepareHttp(fx.stranger.id)).statusCode).toBe(403);
             expect(await callPrepareSocket(fx.stranger.id, fx.strangerToken)).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
 
-            // 2. Non-null ManagedMachine enrollment MUST still execute canonical hasCurrentMachineWorkspaceSyncStorageInTx
-            const staleManaged = await db.managedMachine.create({
+            const managed = await db.managedMachine.create({
                 data: {
-                    homeId: 'stale-other-home', custodianAccountId: fx.owner.id, enrolledMachineId: fx.target.id,
+                    homeId: fx.root.binding.serverIdentityId, custodianAccountId: fx.owner.id, enrolledMachineId: fx.target.id,
                     admittedActionRequestId: randomUUID(), admittedInput: {}, launch: {},
-                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                    allocation: 'bound', creationState: 'active', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                    resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
                 },
             });
             const managedCheck = await countQueries(() => verifyPrepareHttp());
-            expect(managedCheck.value.statusCode).toBe(403);
-            expect(managedCheck.managedMachineQueries.length).toBeGreaterThan(0);
-            expect(await callPrepareSocket()).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(managedCheck.value.statusCode, managedCheck.value.body).toBe(200);
+            expect(managedCheck.machineQueries).toEqual([{ action: 'findMany' }]);
+            expect(managedCheck.managedMachineQueries).toEqual([]);
 
             const seedProof = signMachineInstallationProof({
                 payload: {
@@ -501,15 +501,23 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
                 },
                 privateKey: fx.targetKey.secretKey,
             });
-            const managedSeedCheck = await countQueries(() => app.inject({
+            const verifySeedHttp = () => app.inject({
                 method: 'POST', url: `/v1/machines/${fx.target.id}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': fx.owner.id },
                 payload: { v: 1, context: fx.sourceContext, method: seedMethod,
                     workspaceSyncSeedRouting: fx.seedRouting, callerInputAuthorization: fx.root, proof: seedProof },
-            }));
-            expect(managedSeedCheck.value.statusCode).toBe(403);
-            expect(managedSeedCheck.managedMachineQueries.length).toBeGreaterThan(0);
-            await db.managedMachine.delete({ where: { id: staleManaged.id } });
+            });
+            const managedSeedCheck = await countQueries(verifySeedHttp);
+            expect(managedSeedCheck.value.statusCode, managedSeedCheck.value.body).toBe(200);
+            expect(managedSeedCheck.machineQueries).toEqual([{ action: 'findMany' }]);
+            expect(managedSeedCheck.managedMachineQueries).toEqual([]);
+
+            // A present but stale enrollment cannot fall back to ordinary storage.
+            await db.managedMachine.update({ where: { id: managed.id }, data: { homeId: 'stale-other-home' } });
+            expect((await verifyPrepareHttp()).statusCode).toBe(403);
+            expect((await verifySeedHttp()).statusCode).toBe(403);
+            expect(await callPrepareSocket()).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            await db.managedMachine.delete({ where: { id: managed.id } });
 
             // 3. Installation rotation immediately refuses both HTTP and Socket
             await db.machine.update({ where: { id: fx.target.id }, data: { installationId: randomUUID() } });

@@ -214,7 +214,7 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
         }
         return { carrier, custodianAccountId: row.custodianAccountId, row };
     };
-    return publicationTx ? verify(publicationTx) : inTx(verify);
+    return publicationTx ? verify(publicationTx) : inTx(verify, { readOnly: true });
 }
 async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
     try { return reply.send(await execute()); }

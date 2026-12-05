@@ -21,14 +21,15 @@ import type { Server } from 'socket.io';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
+    resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
 import { auth } from '@/app/auth/auth';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from '@/app/plugins/availability/operations';
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/operations';
 import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
@@ -524,25 +525,13 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
     if (managed.machineSetup !== null && readManagedCreationSetup(managed).runnable) {
         return { bound: false };
     }
-    const materializations = await tx.pluginMachineMaterialization.findMany({
-        where: { accountId: delivery.accountId, serverIdentityId: input.homeId, machineId: guest.id,
-            pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion, enabled: true },
-        select: { materializationId: true },
-        orderBy: { materializationId: 'asc' },
+    const [materialization] = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+        tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
+        machineId: guest.id, machineInstallationId: guestAccess.installationId,
+        pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion,
+        requiredMachineOperationCapability: 'pluginWebhookClaim', orderByMaterializationId: true,
     });
-    let materializationId: string | undefined;
-    for (const candidate of materializations) {
-        const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
-            tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
-            machineId: guest.id, machineInstallationId: guestAccess.installationId,
-            materializationId: candidate.materializationId, pluginId: delivery.targetPluginId,
-            version: delivery.targetPluginVersion, requiredMachineOperationCapability: 'pluginWebhookClaim',
-        });
-        if (current.kind !== 'current') continue;
-        materializationId = candidate.materializationId;
-        break;
-    }
-    if (!materializationId) return { bound: false };
+    if (!materialization) return { bound: false };
     const updated = await tx.pluginWebhookDelivery.updateMany({
         where: {
             id: delivery.id,
@@ -554,7 +543,7 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
         data: {
             targetMachineId: input.enrolledMachineId,
             targetMachineInstallationId: guestAccess.installationId,
-            targetMaterializationId: materializationId,
+            targetMaterializationId: materialization.materializationId,
             revision: { increment: 1 },
         },
     });
@@ -978,19 +967,8 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     }
     const webhookTargets = webhookInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, webhookInputs) : [];
     const replyHandoffTargets = replyHandoffInputs.length > 0 ? await resolveManagedWakeTargetsInTx(tx, replyHandoffInputs) : [];
-    const presetAcquisitions: ManagedPresetAcquisitionWakeV1[] = [];
+    const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
-        const controllerManageByAccountId = new Map<string, boolean>();
-        const requesterMayManageController = async (accountId: string) => {
-            const resolved = controllerManageByAccountId.get(accountId);
-            if (resolved !== undefined) return resolved;
-            const admitted = await resolveMachineAdmissionInTx(tx, {
-                actorAccountId: accountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
-            });
-            const allowed = admitted.kind === 'admitted' && admitted.installationId === request.controller.installationId;
-            controllerManageByAccountId.set(accountId, allowed);
-            return allowed;
-        };
         const now = new Date();
         for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 16 })) {
             const queuedPresetRuns = await tx.automationRun.findMany({
@@ -1016,8 +994,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     || placement.controllerMachineId !== request.controller.machineId
                     || (placement.controllerInstallationId !== undefined
                         && placement.controllerInstallationId !== request.controller.installationId)) continue;
-                if (!await requesterMayManageController(run.accountId)) continue;
-                presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
+                presetAcquisitionCandidates.push({
                     homeId: request.homeId,
                     presetId: placement.presetId,
                     runId: run.id,
@@ -1025,7 +1002,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     revision: run.revision,
                     controller: request.controller,
                     reason: 'admitted-work',
-                }));
+                });
             }
             const deliveries = await tx.pluginWebhookDelivery.findMany({
                 where: {
@@ -1041,17 +1018,26 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             });
             for (const delivery of deliveries) {
                 const target = ExecutionTargetV1Schema.safeParse(delivery.executionTarget);
-                if (!target.success || target.data.kind !== 'managedPreset'
-                    || !await requesterMayManageController(delivery.accountId)) continue;
-                presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
+                if (!target.success || target.data.kind !== 'managedPreset') continue;
+                presetAcquisitionCandidates.push({
                     homeId: request.homeId, presetId: target.data.presetId,
                     requestId: delivery.id, accountId: delivery.accountId, revision: delivery.revision,
                     origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
                     controller: request.controller, reason: 'admitted-work',
-                }));
+                });
             }
         }
     }
+    const candidateAccountId = (candidate: ManagedPresetAcquisitionWakeV1) =>
+        'runAccountId' in candidate ? candidate.runAccountId : candidate.accountId;
+    const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidateAccountId))];
+    const admissions = await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
+        actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
+    })));
+    const allowed = new Set(admissions.flatMap(admission =>
+        admission.kind === 'admitted' && admission.installationId === request.controller.installationId ? [admission.actorAccountId] : []));
+    const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidateAccountId(candidate)))
+        .map(candidate => ManagedPresetAcquisitionWakeV1Schema.parse(candidate));
     return {
         targets: [
             ...targets,

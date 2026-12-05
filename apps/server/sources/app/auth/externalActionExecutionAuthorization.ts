@@ -187,7 +187,8 @@ import { isManagedPresetAcquireInputV1, ManagedAdmissionInputV1Schema } from '@h
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
-    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx } from '@/app/machines/managed/managedRows';
+    readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx,
+    managedWorkspaceSyncStorageSelect } from '@/app/machines/managed/managedRows';
 import { resolveManagedGuestActivityAdmissionInTx } from '@/app/machines/managed/managedGuestActivity';
 import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -5940,13 +5941,10 @@ const WORKSPACE_SYNC_PREFETCH_SELECT = withMachineContentSelect({
     installationPublicKey: true,
     managedResource: {
         select: {
-            custodianAccountId: true,
+            ...managedWorkspaceSyncStorageSelect(),
             controllerMachineId: true,
             controllerInstallationId: true,
             observation: true,
-            creationState: true,
-            allocation: true,
-            archivedAt: true,
         },
     },
 } as const);

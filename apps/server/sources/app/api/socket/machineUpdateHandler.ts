@@ -119,12 +119,20 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     }
     // Ordinary beats only renew reachability. Transitions and changed work facts
     // publish their separate content-free notifications.
-    await publishMachineAliveObservation(userId, machineId, timestamp, presence, !input.continuingBeat,
+    const publication = publishMachineAliveObservation(userId, machineId, timestamp, presence, !input.continuingBeat,
         input.workSummaryChanged === true);
-    if (input.managedActivityChanged === true) {
-        // The hint wakes Home managed policy only; signed exact activity still decides idle.
-        const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
-        if (installationId) await publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId });
+    const activityInstallation = input.managedActivityChanged === true
+        ? readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) : null;
+    if (activityInstallation) {
+        // A recipient failure cannot swallow the independent managed-policy wake.
+        // Signed exact activity still decides idle.
+        const outcomes = await Promise.allSettled([
+            publication,
+            publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
+        ]);
+        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+    } else {
+        await publication;
     }
     if (!input.continuingBeat) {
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);

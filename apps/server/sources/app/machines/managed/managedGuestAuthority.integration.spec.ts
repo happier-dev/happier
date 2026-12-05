@@ -10,7 +10,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { createFakeSocket, createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { observeMachineAliveFromSocket } from '@/app/api/socket/machineUpdateHandler';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, removeMachineAccessGrantInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachinePrincipalAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -153,19 +156,35 @@ describe('managed guest grants and controller Manage', () => {
         } finally { await app.close(); }
     });
 
-    it('wakes the controller policy when a same-Account guest publishes activity', async () => {
+    it('wakes the controller policy even when the same beat cannot read its work summary audience', async () => {
         const { custodian, stranger, create } = await createCreatorFixture();
         const row = await create(custodian.id);
         const installationId = randomUUID();
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-            installationId, metadata: '{}' } });
+            installationId, metadata: '{}', active: true, lastActiveAt: new Date() } });
         await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
         const publication = { accountId: custodian.id, machineId: guest.id, installationId };
         const changes = () => db.accountChange.findMany({ where: { entityId: row.id }, select: { accountId: true } });
         await publishManagedGuestActivityAvailable({ ...publication, accountId: stranger.id });
         expect(await changes()).toEqual([]);
-        await publishManagedGuestActivityAvailable(publication);
-        expect(await changes()).toEqual([{ accountId: custodian.id }]);
+        const socket = createFakeSocket({ id: guest.id, data: { clientType: 'machine-scoped', machineId: guest.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } });
+        const failure = new Error('Work summary audience read unavailable');
+        let failedAudienceReads = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.transactionId === undefined && request.action === 'queryRaw'
+                && JSON.stringify(request.args).includes('LEFT JOIN audience r')) {
+                failedAudienceReads++;
+                throw failure;
+            }
+        } });
+        try {
+            await expect(observeMachineAliveFromSocket({ userId: custodian.id, socket: socket as unknown as Socket,
+                machineId: guest.id, timestamp: Date.now(), continuingBeat: true, workSummaryChanged: true,
+                managedActivityChanged: true })).rejects.toBe(failure);
+            expect(failedAudienceReads).toBe(1);
+            expect(await changes()).toEqual([{ accountId: custodian.id }]);
+        } finally { stopObserving(); }
     });
 
     it('keeps controller Use separate, inherits Manage, and retains independent guest grants after controller revocation', async () => {

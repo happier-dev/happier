@@ -548,10 +548,6 @@ export async function projectMachineDevcontainerChildrenInTx(tx: Tx, machines: r
     return result;
 }
 
-async function readCurrentMachineManagedEnrollmentInTx(tx: Tx, machineId: string): Promise<StoredManagedMachine | null> {
-    return (await readCurrentMachineManagedEnrollmentsInTx(tx, [machineId])).get(machineId) ?? null;
-}
-
 async function readCurrentMachineManagedEnrollmentsInTx(tx: Tx, machineIds: readonly string[]): Promise<ReadonlyMap<string, StoredManagedMachine>> {
     const result = new Map<string, StoredManagedMachine>();
     if (machineIds.length === 0) return result;
@@ -585,40 +581,51 @@ export function isCurrentMachineManagedEnrollment(
         && classifyMachineAvailabilityState(machine) === 'available';
 }
 
+export function managedWorkspaceSyncStorageSelect() {
+    return {
+        homeId: true, custodianAccountId: true, admittedInput: true,
+        creationState: true, allocation: true, archivedAt: true, resource: true,
+    } as const satisfies Prisma.ManagedMachineSelect;
+}
+
+const WORKSPACE_SYNC_ENDPOINT_MACHINE_SELECT = {
+    id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true,
+    operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true,
+    managedResource: { select: managedWorkspaceSyncStorageSelect() },
+} as const satisfies Prisma.MachineSelect;
+
+type WorkspaceSyncEndpointMachine = Prisma.MachineGetPayload<{ select: typeof WORKSPACE_SYNC_ENDPOINT_MACHINE_SELECT }>;
+type WorkspaceSyncStorageMachine = Pick<WorkspaceSyncEndpointMachine, 'accountId' | 'revokedAt' | 'replacedByMachineId' | 'managedResource'>;
+
 /** A current workspace executes on the admitted Machine's own storage. */
 export async function readMachineDevcontainerWorkspaceSyncEndpointInTx(tx: Tx, input: Readonly<{
     accountServerId: string; machineId: string; rootPath: string;
     operation: Readonly<{ actorAccountId: string; rpcMethod: string }> & MachineOperationRequesterContext;
-    prefetchedMachine?: Readonly<{
-        id: string; accountId: string; installationId: string | null;
-        revokedAt: Date | null; replacedByMachineId: string | null;
-        operationProtocolCapabilities: unknown;
-        operationProtocolCapabilitiesRevision: unknown;
-        managedResource: unknown | null;
-    }> | null;
+    prefetchedMachine?: WorkspaceSyncEndpointMachine | null;
 }>): Promise<Readonly<{ custodianAccountId: string; machineId: string; installationId: string }> | null> {
-    if (input.accountServerId !== await readCurrentServerIdentityId(process.env, tx)) return null;
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (input.accountServerId !== homeId) return null;
     const machine = input.prefetchedMachine !== undefined
         ? input.prefetchedMachine
-        : await tx.machine.findUnique({ where: { id: input.machineId } }).then(decodeMachineStoredContent);
-    if (!machine?.installationId || classifyMachineAvailabilityState(machine) !== 'available'
+        : await tx.machine.findUnique({ where: { id: input.machineId }, select: WORKSPACE_SYNC_ENDPOINT_MACHINE_SELECT });
+    if (!machine?.installationId || !hasCurrentMachineWorkspaceSyncStorage(machine, homeId)
         || !isMachineOperationSupportedForRequester({ ...input.operation, machine })) return null;
-    // Machine.managedResource is the 1:1 inverse of ManagedMachine.enrolledMachineId (@unique):
-    // when prefetched as null, hasCurrentMachineWorkspaceSyncStorageInTx is guaranteed to return true.
-    if (input.prefetchedMachine?.managedResource !== null
-        && !await hasCurrentMachineWorkspaceSyncStorageInTx(tx, input)) return null;
     return { custodianAccountId: machine.accountId, machineId: machine.id, installationId: machine.installationId };
 }
 
-/** An installed workspace endpoint retains its own storage, including a live managed enrollment when present. */
+/** A storage association stays authoritative even when its enrolled resource is stale. */
+function hasCurrentMachineWorkspaceSyncStorage(machine: WorkspaceSyncStorageMachine, homeId: string | null): boolean {
+    const enrollment = machine.managedResource;
+    return enrollment === null
+        ? classifyMachineAvailabilityState(machine) === 'available'
+        : isCurrentMachineManagedEnrollment(enrollment, machine, homeId) && readCurrentStoredManagedResource(enrollment) !== null;
+}
+
 export async function hasCurrentMachineWorkspaceSyncStorageInTx(tx: Tx,
-    input: Readonly<{ accountServerId: string; machineId: string }>,
+    input: Readonly<{ accountServerId: string; machine: WorkspaceSyncStorageMachine }>,
 ): Promise<boolean> {
-    const enrollment = await tx.managedMachine.findUnique({ where: { enrolledMachineId: input.machineId } });
-    if (!enrollment) return true;
-    // A stale enrollment is not an ordinary-Machine fallback.
-    const row = await readCurrentMachineManagedEnrollmentInTx(tx, input.machineId);
-    return row?.homeId === input.accountServerId && Boolean(readCurrentStoredManagedResource(row));
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    return input.accountServerId === homeId && hasCurrentMachineWorkspaceSyncStorage(input.machine, homeId);
 }
 
 /** Physical workspace routing consumes the retained enrollment/controller fact, never Machine metadata. */
@@ -664,7 +671,9 @@ export async function readMachineDevcontainerWorkspaceSyncRouteInTx(tx: Tx, inpu
     return null;
 }
 
-function readCurrentStoredManagedResource(row: StoredManagedMachine): ManagedResourceV1 | null {
+function readCurrentStoredManagedResource(
+    row: Pick<StoredManagedMachine, 'creationState' | 'allocation' | 'archivedAt' | 'resource'>,
+): ManagedResourceV1 | null {
     if (row.creationState !== 'active' || row.allocation !== 'bound' || row.archivedAt !== null) return null;
     const resource = createStoredReadSchema(ManagedResourceV1Schema).safeParse(row.resource);
     return resource.success ? resource.data : null;

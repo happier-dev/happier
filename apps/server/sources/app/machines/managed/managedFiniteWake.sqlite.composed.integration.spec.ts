@@ -14,6 +14,7 @@ import { auth } from '@/app/auth/auth';
 import { db, initDbPostgres } from '@/storage/db';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
+import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
@@ -1162,7 +1163,21 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const preparePath = '/v1/machines/managed/controller/prepare-policy';
         const admitPath = '/v1/machines/managed/controller/admit-policy';
         try {
-            const preview = await invoke(preparePath);
+            const preview = harness ? await (async () => {
+                const baseline = await captureSqliteTransactionModes('ManagedMachine', () => invoke(preparePath));
+                expect(baseline.result.statusCode, baseline.result.body).toBe(200);
+                expect(baseline.writeTransactions).toBe(0);
+                const writer = await holdSqliteWriteLock();
+                try {
+                    const proof = await captureSqliteTransactionModes('ManagedMachine', () => invoke(preparePath));
+                    expect(proof.result.statusCode, proof.result.body).toBe(200);
+                    expect(proof.writeTransactions).toBe(0);
+                    expect(proof.readSnapshots).toBeGreaterThan(0);
+                    return proof.result;
+                } finally {
+                    await writer.release();
+                }
+            })() : await invoke(preparePath);
             expect(preview.statusCode, preview.body).toBe(200);
             const prepared = ManagedPolicyAdmissionOutputV1Schema.parse(preview.json());
             expect(prepared).toMatchObject({ requestId: input.requestId, replayed: false });
@@ -1187,7 +1202,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).toEqual(original);
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.controller.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
-            const admitted = await invoke(admitPath);
+            const admitted = harness ? await (async () => {
+                const effect = await captureSqliteTransactionModes('ManagedMachine', () => invoke(admitPath));
+                expect(effect.writeTransactions).toBeGreaterThan(0);
+                return effect.result;
+            })() : await invoke(admitPath);
             expect(admitted.statusCode, admitted.body).toBe(200);
             const afterAdmission = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
             expect(afterAdmission).toMatchObject({ desired: 'resume', intentRevision: original.intentRevision + 1 });

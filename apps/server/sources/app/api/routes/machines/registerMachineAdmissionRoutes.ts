@@ -157,7 +157,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     signer: { machineId: signer.id, installationId: signer.installationId, custodianAccountId: signer.accountId },
                     prefetchedMachines })
                     || signer.managedResource !== null && !await hasCurrentMachineWorkspaceSyncStorageInTx(db, {
-                        accountServerId: workspaceSyncSeedRouting.target.accountServerId, machineId: signer.id })) {
+                        accountServerId: workspaceSyncSeedRouting.target.accountServerId, machine: signer })) {
                     return reply.code(403).send({ error: 'access_denied' });
                 }
             } else {

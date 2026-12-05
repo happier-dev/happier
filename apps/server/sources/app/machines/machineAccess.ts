@@ -663,7 +663,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
 
 type MachineAdmissionsInput = Omit<MachineAdmissionInput, 'machineId'> & Readonly<{ machineIds: readonly string[] }>;
 /** Mixed-requester placement reads share one graph and recipient-material acquisition. */
-export async function resolveMachineTargetAdmissionsInTx(tx: Tx, targets: readonly MachineActor[]): Promise<readonly MachineAdmission[]> {
+export async function resolveMachineTargetAdmissionsInTx(tx: Tx, targets: readonly MachineAdmissionInput[]): Promise<readonly MachineAdmission[]> {
     if (targets.length === 0) return [];
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     const machineIds = [...new Set(targets.map(target => target.machineId))];

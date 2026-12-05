@@ -1623,10 +1623,12 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     tx: Tx;
     accountId: string;
     serverIdentityId: string;
+    version?: string;
     requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
     /** An admitted row reads what its exact installation published; admission owns lifecycle. */
     retainedInstallation?: boolean;
-}> & (ClaimableMaterializationTarget | Readonly<{ targets: readonly ClaimableMaterializationTarget[] }>)): Promise<readonly (PluginMachineMaterializationV1 & { machineInstallationId: string })[]> {
+}> & (ClaimableMaterializationTarget & Readonly<{ orderByMaterializationId?: true }>
+    | Readonly<{ targets: readonly ClaimableMaterializationTarget[] }>)): Promise<readonly (PluginMachineMaterializationV1 & { machineInstallationId: string })[]> {
     const targets = [...new Map(('targets' in params ? params.targets : [params]).map(target =>
         [JSON.stringify([target.machineId, target.machineInstallationId, target.pluginId]), target])).values()];
     if (targets.length === 0) return [];
@@ -1659,7 +1661,8 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     const rows = [];
     // Account, Home, enabled, trust and Prisma pagination accompany each
     // exact Machine/plugin pair; transport chunks never limit domain results.
-    for (const chunk of portableQueryChunks({ values: currentTargets, bindingsPerValue: 2, fixedBindings: 5 })) {
+    for (const chunk of portableQueryChunks({ values: currentTargets, bindingsPerValue: 2,
+        fixedBindings: 5 + (params.version === undefined ? 0 : 1) })) {
         rows.push(...await params.tx.pluginMachineMaterialization.findMany({
         where: {
             accountId: params.accountId,
@@ -1667,9 +1670,11 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
             ...('targets' in params ? { OR: chunk.map(target => ({ machineId: target.machineId,
                 ...(target.pluginId === undefined ? {} : { pluginId: target.pluginId }) })) }
                 : { machineId: params.machineId, ...(params.pluginId === undefined ? {} : { pluginId: params.pluginId }) }),
+            ...(params.version === undefined ? {} : { version: params.version }),
             enabled: true,
             trustState: "trusted",
         },
+        ...('targets' in params || !params.orderByMaterializationId ? {} : { orderBy: { materializationId: 'asc' } }),
         select: {
             serverIdentityId: true,
             machineId: true,
