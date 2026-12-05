@@ -376,6 +376,7 @@ async function printRecentJourneys([countOption, ...paths]) {
       console.log(`| ${span.phase} | ${span.atMs - journey.startMs} | ${span.durationMs ?? '—'} |`);
     }
     for (const gap of journey.gaps) console.log(formatJourneyGap(journey.kind, gap));
+    for (const boundary of journey.missingBoundaries) console.log(`Missing journey boundary: ${boundary}`);
     for (const freeze of journey.freezes) {
       console.log(`Freeze observed in window: ${freeze.processRole} ${freeze.operations?.join(', ') || freeze.operation} ${freeze.maxDelayMs} ms`);
     }

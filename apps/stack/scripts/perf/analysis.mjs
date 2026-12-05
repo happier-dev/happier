@@ -250,6 +250,16 @@ const JOURNEY_FREEZE_LIMIT_MS = 500;
 const JOURNEY_BOUNDARY_PHASES = new Set([
   'ui_start_to_acceptance', 'mutation_applied', 'runner_wait_for_webhook', 'runner_webhook',
 ]);
+const JOURNEY_REQUIRED_BOUNDARIES = {
+  'session-creation': [
+    ['ui_start_to_acceptance', 'action_invoked'],
+    ['first_assistant_text'],
+  ],
+  'session-turn': [['ui_delivery_decision'], ['first_assistant_text']],
+  'workflow-run': [['ui_dispatch'], ['first_assistant_text']],
+  'settings-save': [['mutation_prepared'], ['mutation_applied']],
+  'machine-picker': [['picker_ready']],
+};
 const isFreezeOperation = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(value);
 
 function projectHomeFreeze(atMs, durationMs, httpRoutes, socketEvents) {
@@ -273,7 +283,11 @@ function readJourneyInterval(span) {
   return { startMs, endMs, phase: span.phase };
 }
 
-function summarizeJourneyCoverage(spans, freezes) {
+function summarizeJourneyCoverage({ kind, spans }, freezes) {
+  const phases = new Set(spans.map(span => span.phase));
+  const missingBoundaries = JOURNEY_REQUIRED_BOUNDARIES[kind]
+    .filter(boundary => !boundary.some(phase => phases.has(phase)))
+    .map(([preferredPhase]) => preferredPhase);
   const intervals = spans.flatMap(span => {
     const { startMs, endMs, phase } = readJourneyInterval(span);
     // Aggregate waits bracket individual stages and expose holes between them.
@@ -298,7 +312,8 @@ function summarizeJourneyCoverage(spans, freezes) {
   const startMs = intervals[0].startMs;
   const endMs = previous.endMs;
   return {
-    startMs, endMs, gaps, status: gaps.length ? 'INCOMPLETE' : 'NO_GAPS',
+    startMs, endMs, gaps, missingBoundaries,
+    status: gaps.length || missingBoundaries.length ? 'INCOMPLETE' : 'NO_GAPS',
     // These are process observations in the window, not per-request causality.
     freezes: freezes.filter(record => freezeSampleOverlaps(record, startMs, endMs)),
   };
@@ -387,7 +402,7 @@ export function summarizeJourneyPhases(records) {
     .sort((left, right) => left.atMs - right.atMs);
   return [...journeys.values()].map(journey => {
     journey.spans.sort((left, right) => readJourneyInterval(left).startMs - readJourneyInterval(right).startMs);
-    return { ...journey, ...summarizeJourneyCoverage(journey.spans, freezes) };
+    return { ...journey, ...summarizeJourneyCoverage(journey, freezes) };
   }).sort((left, right) => left.startMs - right.startMs);
 }
 

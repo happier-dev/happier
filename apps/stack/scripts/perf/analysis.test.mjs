@@ -328,3 +328,23 @@ test('H5 reports operation-tagged freezes over 500 ms in the observed journey wi
   assert.deepEqual(result.journeyPhases[0].freezes[1].operations, ['HTTP /v1/sessions/:id/inputs', 'socket rpc-call']);
   assert.ok(!JSON.stringify(result).includes('token=omit'));
 });
+
+test('H5 requires the actual start and first assistant text on the same initial input', () => {
+  const turn = (phase, localId, atMs) => ({ module: 'session-turn', phase, sessionId: 'new-session', localId, atMs });
+  const result = summarizeLogs([
+    { module: 'session-launch', role: 'ui', phase: 'ui_start_to_acceptance', operationId: 'birth',
+      startedAtMs: 1000, durationMs: 20, atMs: 1020 },
+    { module: 'session-launch', phase: 'spawn_initial_input_admission', sessionId: 'new-session',
+      operationId: 'birth', localId: 'launch-input', atMs: 1050 },
+    turn('first_assistant_text', 'later-send', 1060),
+  ], { startMs: 1000, endMs: 1200 });
+  assert.deepEqual(result.journeyPhases.map(({ kind, missingBoundaries, status, gaps }) =>
+    [kind, missingBoundaries, status, gaps]), [
+    ['session-creation', ['first_assistant_text'], 'INCOMPLETE', []],
+    ['session-turn', ['ui_delivery_decision'], 'INCOMPLETE', []],
+  ]);
+  const complete = summarizeLogs([...result.records, turn('first_assistant_text', 'launch-input', 1065)],
+    { startMs: 1000, endMs: 1200 });
+  assert.equal(complete.journeyPhases[0].status, 'NO_GAPS');
+  assert.deepEqual(complete.journeyPhases[0].missingBoundaries, []);
+});

@@ -73,3 +73,14 @@ test('local journey history prints only recent projected phases, gaps, and freez
   assert.match(result.stdout, /session-host.*agent_runtime_open.*600 ms/);
   assert.doesNotMatch(result.stdout + result.stderr, /SECRET|older_phase/);
 });
+
+test('local history reports a missing first-text boundary even when elapsed coverage has no gaps', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-partial-' });
+  const path = fixture.path('1970-01-01-00-00-00-pid-1.log');
+  await writeFile(path, '[00:00:02.000] [Session launch] Phase timing {"phase":"action_invoked","operationId":"launch"}\n');
+  const entry = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const result = await runNodeCapture([entry, 'recent', '--last=1', path], { env: { ...process.env, TZ: 'UTC' } });
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stdout, /session-creation.*INCOMPLETE/);
+  assert.match(result.stdout, /Missing journey boundary: first_assistant_text/);
+});

@@ -570,10 +570,10 @@ from the same run and clock basis. An alert describes a process observation
 in the window.
 
 An uncovered interval over 100 ms between observed phases marks the journey
-and the capture bundle incomplete. The command exits 2 for a reported gap or
-when it finds no correlated journeys. A gap-free table describes coverage
-between the observed markers. It requires the journey's actual start and
-completion markers to establish full coverage.
+and the capture bundle incomplete. A journey is also incomplete if its start
+or completion marker is missing. For a first answer, the text marker must
+belong to the same input. Local history names the missing marker and exits 2
+if it finds no correlated journeys or any displayed journey is incomplete.
 
 ## Request census (per-screen and per-flow request budgets)
 
