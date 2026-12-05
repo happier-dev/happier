@@ -86,6 +86,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   captureTerminalEnvironment?: boolean;
   /** Canned vendor output for composed structured-task journeys. */
   assistantReply?: string;
+  /** Emit the native modelNotFound variant for this test prompt. */
+  refuseModelForPrompt?: string;
   distinctThreadStarts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
@@ -134,6 +136,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'let threadStarts = 0;',
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
+    `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
     `const modelListStatePath = ${JSON.stringify(params.modelListStatePath ?? null)};`,
     `const expectedResumeThreadId = ${JSON.stringify(expectedResumeThreadId)};`,
     `const goalStatePath = ${JSON.stringify(join(params.dir, 'fake-codex-app-server.goal.json'))};`,
@@ -360,6 +363,16 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    activeTurn = { id: turnId, threadId, items: [{ type: "userMessage", text: promptText }] };',
     '    const messageId = `msg_${turnCounter}`;',
     '    write(JSON.stringify({ id: msg.id, result: { turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '    if (refuseModelForPrompt && promptText.includes(refuseModelForPrompt)) {',
+    '      setTimeout(() => {',
+    '        const error = { message: "Private model lookup detail", codexErrorInfo: "modelNotFound", additionalDetails: null, misalignment: null };',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        activeTurn = null;',
+    '        activeTurnId = null;',
+    '      }, turnDelayMs + 5);',
+    '      return;',
+    '    }',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    }, turnDelayMs + 5);',

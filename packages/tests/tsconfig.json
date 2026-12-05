@@ -77,6 +77,7 @@
     "suites/core-e2e/deployments.journey.slow.e2e.test.ts",
     "suites/core-e2e/muse.retainedNativeApproval.slow.e2e.test.ts",
     "suites/core-e2e/muse.teamClaudeCodex.journey.slow.e2e.test.ts",
+    "suites/core-e2e/providers.codexModelRefusal.slow.e2e.test.ts",
     "suites/core-e2e/pendingQueue.armedModel.busyDelivery.slow.e2e.test.ts",
     "suites/core-e2e/sessions.placedMcp.journey.slow.e2e.test.ts",
     "suites/core-e2e/teamSetup.F.spawnMatrix.slow.e2e.test.ts",
