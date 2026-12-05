@@ -235,6 +235,8 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         // fetched the same Session's parts (3 identical concurrent read-batch requests).
         const id = 'shared-query-row';
         const row = createPlainSessionCurrentProjectionRecordFixture({ id });
+        // Exercise the fallback for a Home row that has no stored display sidecar.
+        const compact = { ...createCompactSessionListRowFixture(row), displayProjectionV1: undefined };
         const physicalBatches: string[][] = [];
         await restoreTestAccount({ connectedSocket: true, physicalRequest: (url, init) => {
             if (new URL(url).pathname === '/v2/sessions/read-batch') {
@@ -243,7 +245,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
             }
             return undefined;
         }, runtimeRequest: path => path === '/v2/sessions/query'
-            ? jsonResponse({ sessions: [{ ...createCompactSessionListRowFixture(row), viewer: createSessionViewerFixture() }], nextCursor: null, hasNext: false,
+            ? jsonResponse({ sessions: [{ ...compact, viewer: createSessionViewerFixture() }], nextCursor: null, hasNext: false,
                 attentionNextCursor: null, attentionHasNext: false }) : undefined });
         domainHttp.mockImplementation(async ({ url }) => new URL(url).pathname === `/v2/sessions/${id}`
             ? jsonResponse({ session: row }) : Response.json({}, { status: 404 }));

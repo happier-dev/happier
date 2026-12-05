@@ -48,6 +48,7 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
             return { id: machine.id, seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
                 active: machine.active, activeAt: machine.activeAt, metadataVersion: machine.metadataVersion,
                 access, storageMode: 'e2ee' as const, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
+                managedMachineRef: null,
                 metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
                 daemonState: null, daemonStateVersion: 1,
                 keyBasis: { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 },

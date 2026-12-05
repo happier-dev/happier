@@ -130,6 +130,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                 accountId: ACCOUNT_ID, serverId: 'daemon-local-profile', machineId: 'fixture-machine', sessionId: 'embed',
                 actionId: 'action.invoke', requestId: 'approval-request' },
         });
+        const { projectApprovalRequestForPublicRead } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
             const url = new URL(String(input));
             paths.push(url.pathname);
@@ -168,18 +169,12 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                 return jsonResponse({
                 v: 1, actionId: 'approval.request.list', execution: { ok: true, result: {
                     items: [{ artifactId: 'embed-approval', status: 'open', actionId: 'action.invoke',
-                        summary: approval.summary, sessionId: 'embed', updatedAtMs: approval.updatedAtMs }],
+                        summary: approval.summary, sessionId: 'embed', updatedAtMs: approval.updatedAtMs,
+                        request: projectApprovalRequestForPublicRead(approval) }],
                     nextCursor: null, queryPlan: { kind: 'approval_artifact_header_scan', hydratedTranscripts: false },
                 } },
                 });
             }
-            if (url.pathname === '/v1/actions/approval.request.get') return jsonResponse({
-                v: 1, actionId: 'approval.request.get', execution: { ok: true, result: {
-                    artifactId: 'embed-approval', request: approval,
-                    queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore',
-                        boundedBy: 'approval artifact id', hydratedTranscripts: false },
-                } },
-            });
             if (url.pathname === '/v1/actions/approval.request.decide') {
                 approvalDecisions.push(JSON.parse(String(init?.body)));
                 return jsonResponse({ v: 1, actionId: 'approval.request.decide', execution: { ok: true, result: {
@@ -206,7 +201,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         expect(paths).toContain('/v1/sessions/embed/messages');
         expect(paths).toContain('/v2/sessions/embed/pending');
         expect(paths.includes('/v1/actions/approval.request.list')).toBe(approvalGranted);
-        expect(paths.includes('/v1/actions/approval.request.get')).toBe(approvalGranted);
+        expect(paths).not.toContain('/v1/actions/approval.request.get');
         expect(paths.every((path) => path.includes('/embed') || path.startsWith('/v1/actions/approval.request.')
             || path === '/v2/cursor' || path === '/v1/features' || path === '/v1/auth/api-tokens/self')).toBe(true);
         expect(storedCredentialRead).not.toHaveBeenCalled();
