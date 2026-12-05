@@ -1,6 +1,6 @@
 import { TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
 import type { PluginWebhookDiscordInstallationScopeV1, PluginWebhookEndpointBindingV1, PluginWebhookEndpointSetupV1, PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
-import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, readPluginWebhookSenderPolicyKindV1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 
 import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
 import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
@@ -20,17 +20,6 @@ export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallat
 /** Shared-app installs require Always-On. Git relays have separate eligibility. */
 export function isHostedSharedAppWebhookSetupV1(setupKind: string | null): boolean {
     return setupKind === "slackSharedInstallationV1" || setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1;
-}
-
-export function readPluginWebhookSenderPolicyKindV1(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
-    switch (verifierKind) {
-        case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return 'telegramSenderAllowListV1';
-        case 'slack_events_hmac_v1': return 'slackSenderAllowListV1';
-        case DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1: return 'discordSenderAllowListV1';
-        case 'inbound_email_webhook_v1': return 'emailSenderAllowListV1';
-        case 'linear_hmac_sha256_v1': return 'linearActorAllowListV1';
-        default: return undefined;
-    }
 }
 
 export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{

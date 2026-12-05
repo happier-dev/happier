@@ -12,6 +12,7 @@ import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/
 import { PluginMachineMaterializationMachineIdV1Schema, PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
+import { PLUGIN_WEBHOOK_SENDER_POLICY_KINDS_V1 } from '../contributions/webhooks.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../actions/protocolComposableSchema.js';
 import type { ProtocolComposableSchema } from '../actions/protocolComposableSchema.js';
@@ -316,6 +317,8 @@ export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.str
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
   readiness: PluginWebhookEndpointReadinessV1Schema,
   routingPolicy: z.optional(PluginWebhookRoutingPolicyV1Schema),
+  /** The sender allow-list this endpoint admits through, present even before any sender is stored. */
+  senderPolicyKind: z.optional(z.enum(PLUGIN_WEBHOOK_SENDER_POLICY_KINDS_V1)),
   publicUrl: PluginWebhookPublicUrlV1Schema,
   createdAt: PluginWebhookTimestampMsV1Schema,
   revokedAt: z.optional(PluginWebhookTimestampMsV1Schema),

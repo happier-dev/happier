@@ -12,7 +12,8 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readPluginWebhookSenderPolicyKindV1, readProviderInstallationSetupV1 } from "./routingKind";
+import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
+import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
@@ -543,7 +544,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             targetMachineInstallationId: true,
             targetMaterializationId: true,
             targetPluginVersion: true,
-            route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true } },
+            route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true } },
         },
     });
     if (
@@ -576,6 +577,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         && resolved.pluginVersion === endpoint.targetPluginVersion
         ? "current" as const
         : "unavailable" as const;
+    const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
     return PluginWebhookEndpointReadResultV1Schema.parse({
         webhookEndpointId: endpoint.id,
         revision: endpoint.revision,
@@ -594,6 +596,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             receiptOnly: endpoint.handlerActionId === null,
         }),
         ...(endpoint.routingPolicy === null ? {} : { routingPolicy: PluginWebhookRoutingPolicyV1Schema.parse(endpoint.routingPolicy) }),
+        ...(senderPolicyKind ? { senderPolicyKind } : {}),
         publicUrl: formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, endpoint.route.opaqueRouteId),
         createdAt: endpoint.createdAt.getTime(),
         ...(endpoint.revokedAt ? { revokedAt: endpoint.revokedAt.getTime() } : {}),

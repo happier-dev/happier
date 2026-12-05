@@ -94,6 +94,7 @@ export type PluginWebhooksActionResultById = {
         publicUrl: string;
         createdAt: number;
         routingPolicy?: undefined | ActionDtoShape_024dfc672fa3205d | ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_d20a3ed426d49855 | ActionDtoShape_4c44c8bfa81012bf;
+        senderPolicyKind?: 'discordSenderAllowListV1' | 'emailSenderAllowListV1' | 'linearActorAllowListV1' | 'slackSenderAllowListV1' | 'telegramSenderAllowListV1' | undefined;
         revokedAt?: number | undefined;
     };
     readonly "plugin.webhook.endpoint.revoke": {

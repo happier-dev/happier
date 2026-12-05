@@ -810,6 +810,17 @@ describe("plugin webhook durable delivery admission", () => {
             const policy = isSlack
                 ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123"] }
                 : { kind: "emailSenderAllowListV1", allowedSenderIds: ["Allowed@example.TEST"] };
+            const readEndpoint = () => app.inject({
+                method: "POST",
+                url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.read"],
+                headers: { "x-test-user-id": account.id },
+                payload: { webhookEndpointId: endpoint.id },
+            });
+            // With nothing stored yet, the read still names the sender list this endpoint accepts.
+            const unset = await readEndpoint();
+            expect(unset.statusCode, unset.body).toBe(200);
+            expect(unset.json().routingPolicy).toBeUndefined();
+            expect(unset.json().senderPolicyKind).toBe(policy.kind);
             expect((await updatePolicy("another-account", endpoint.revision, policy)).statusCode).toBe(404);
             const added = await updatePolicy(account.id, endpoint.revision, policy);
             expect(added.statusCode, added.body).toBe(200);
@@ -818,13 +829,9 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } })).routingPolicy).toEqual(isSlack
                 ? policy
                 : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] });
-            const inspected = await app.inject({
-                method: "POST",
-                url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.read"],
-                headers: { "x-test-user-id": account.id },
-                payload: { webhookEndpointId: endpoint.id },
-            });
+            const inspected = await readEndpoint();
             expect(inspected.statusCode, inspected.body).toBe(200);
+            expect(inspected.json().senderPolicyKind).toBe(policy.kind);
             expect(inspected.json().routingPolicy).toEqual(isSlack
                 ? policy
                 : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] });

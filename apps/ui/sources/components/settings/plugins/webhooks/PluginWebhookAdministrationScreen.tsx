@@ -7,6 +7,7 @@ import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCr
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -31,6 +32,8 @@ import { t } from '@/text';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+
+import { WebhookAllowedSenders } from './WebhookAllowedSenders';
 
 type AccountStatus = Awaited<ReturnType<PluginWebhookAdministrationHttpClient['readStatus']>>;
 type EndpointStatus = AccountStatus['endpoints'][number] & Readonly<{
@@ -107,6 +110,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     });
     const operationKeys = React.useRef(new Map<string, string>());
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
+    const [sendersOpen, setSendersOpen] = React.useState(false);
     const previousCredentialVersionId = endpoint.credentialRotation?.previousCredentialVersionId ?? null;
 
     const stableOperationKey = React.useCallback((operation: string): string => {
@@ -316,6 +320,12 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         }
     }, [endpoint.revision, endpoint.webhookEndpointId, previousCredentialVersionId, props]);
 
+    const { onAcknowledged, refresh } = props;
+    const acknowledgeSendersRevision = React.useCallback((revision: number) => {
+        onAcknowledged(endpoint.webhookEndpointId, { revision });
+        fireAndForget(refresh());
+    }, [endpoint.webhookEndpointId, onAcknowledged, refresh]);
+
     const selectedTarget = selection.state.kind === 'selected' && 'materializationRef' in selection.state.origin
         ? selection.state.origin.materializationRef
         : null;
@@ -349,6 +359,26 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                 copy={endpoint.publicUrl}
                 showChevron={false}
             />
+            <ExpandableItem
+                testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.allowedSenders`}
+                expanded={sendersOpen}
+                onExpandedChange={setSendersOpen}
+                header={(state) => (
+                    <Item
+                        {...state.headerProps}
+                        testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.allowedSenders.header`}
+                        title={t('settingsPlugins.webhookAdministration.allowedSenders.title')}
+                        subtitle={t('settingsPlugins.webhookAdministration.allowedSenders.subtitle')}
+                    />
+                )}
+            >
+                <WebhookAllowedSenders
+                    webhookEndpointId={endpoint.webhookEndpointId}
+                    client={props.client}
+                    disabled={!props.statusCurrent || endpoint.revokedAt !== undefined || endpoint.revocationAcknowledged === true}
+                    onRevision={acknowledgeSendersRevision}
+                />
+            </ExpandableItem>
             {selectableOrigins.length > 1 ? selectableOrigins.map((candidate) => {
                 const origin = composePluginMachineExecutionOriginV1(candidate.materialization);
                 const selected = selection.selectedOrigin !== null
