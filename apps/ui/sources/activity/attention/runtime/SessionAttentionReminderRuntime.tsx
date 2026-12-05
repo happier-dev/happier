@@ -101,9 +101,11 @@ export function SessionAttentionReminderRuntime(): React.ReactElement | null {
         }),
     ), [organizationByServerId]);
     const refreshSession = React.useCallback(async (address: SessionAddress) => {
+        // A due reminder changes the Session's row, not its transcript: an open transcript reads its own messages.
         return await sync.ensureSessionVisibleForMessageRoute(address.sessionId, {
             serverId: address.serverId,
             forceRefresh: true,
+            hydrateMessages: false,
         });
     }, []);
     const refreshReminderInventory = React.useCallback(async (serverId: string) => {
