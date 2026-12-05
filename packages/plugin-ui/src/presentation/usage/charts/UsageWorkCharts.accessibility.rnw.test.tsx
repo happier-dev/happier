@@ -156,11 +156,11 @@ it('keeps both outer Run length labels where they fit and drops the first when t
     try { return [...chart.container.querySelectorAll('svg text')].map(node => node.textContent); } finally { chart.unmount(); }
   };
   const roomy = draw(358);
-  expect(roomy).toContain('10 s');
+  expect(roomy).toContain('1 min');
   expect(roomy).toContain('10 min');
   const tight = draw(140);
   expect(tight).toContain('10 min');
-  expect(tight).not.toContain('10 s');
+  expect(tight).not.toContain('1 min');
 });
 
 it('places every Run length median where it is: short turns spread along the axis instead of piling at its start (82F F2)', () => {
@@ -182,7 +182,7 @@ it('places every Run length median where it is: short turns spread along the axi
     expect(medians[0]).toBeLessThan(medians[1]!);
     expect(medians[1]).toBeLessThan(medians[2]!);
     const dots = [...chart.container.querySelectorAll('svg circle')].map(dot => Number(dot.getAttribute('cx')));
-    // The shortest turn (0.9 s) opens the axis, so nothing is drawn left of it and nothing is drawn at one place for two durations.
+    // The shortest median (4 s) opens the axis at its 1 s rule; the one faster turn (0.9 s) rests at the axis start.
     expect(new Set(dots).size).toBe(dots.length);
     const drawn = [...chart.container.querySelectorAll('svg text')].map(node => node.textContent);
     expect(drawn).toContain('1 s');

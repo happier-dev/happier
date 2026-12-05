@@ -813,6 +813,10 @@ function CapacityCell(
   const rank = cell.rank !== null ? <UsagePlanRank rank={cell.rank} selected={cell.selected} /> : null;
   // A full allowance is its bar and name: a figure appears only below full, where it tells the accounts apart (82C B5).
   const figureShown = props.lone || remaining !== 1 || secondaryAmounts.length > 0 ? valueText : null;
+  // A cell with no figure says its one short qualifier ("no allowance reported") where its neighbours say their figure
+  // ("On-demand spend · No allowance"), so every cell in a row is bar, figure-or-qualifier, name (82F F6).
+  const qualifierAsFigure = !props.lone && !props.listed && figureShown === null && valueText === null
+    && cell.excluded === null && staleDetail === null && usedUpDetail === null && statusDetail !== null && secondaryAmounts.length === 0;
   return (
     <View
       testID={props.testID}
@@ -861,7 +865,9 @@ function CapacityCell(
               address under it keep the whole width (acceptance 11-21 #4). */}
           {/* A full cell keeps its figure's line, so the names in one row stay on one line. */}
           {props.lone ? null : <View style={[styles.cellHead, styles.cellFigureLine, { minHeight: text.title.lineHeight }]}>
-            {figureShown ?? <View style={styles.figureSpacer} />}{rank}</View>}
+            {figureShown ?? (qualifierAsFigure
+              ? <Text style={[styles.cellDetail, text.detail, styles.figureSpacer]} numberOfLines={1}>{statusDetail}</Text>
+              : <View style={styles.figureSpacer} />)}{rank}</View>}
           {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
               so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
           {props.lone ? rank : (
@@ -873,7 +879,8 @@ function CapacityCell(
               included: "last read" or "used up" arrives into it, and settling never resizes the bar. Under the
               pooled bar a label is its figure and plan (lab `d2top-A`); only a state that changes what the viewer
               can do takes a line there. */}
-          {(props.lone && secondaryAmounts.length === 0) || (props.pooled || props.staleSaidOnce) && detail === null ? null : detailLine}
+          {(props.lone && secondaryAmounts.length === 0) || (props.pooled || props.staleSaidOnce) && detail === null ? null
+            : qualifierAsFigure ? <View style={{ minHeight: text.detail.lineHeight }} /> : detailLine}
         </>
       )}
     </View>

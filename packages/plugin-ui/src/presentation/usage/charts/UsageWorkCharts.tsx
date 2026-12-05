@@ -246,14 +246,17 @@ export type UsageRunLengthLabels = Readonly<{
   values: UsageChartValuesLabels & Readonly<{ agentColumn: string; medianColumn: string; p90Column: string; samplesColumn: string; formatCount: (count: number) => string }>;
 }>;
 /**
- * The axis runs from the shortest plotted duration to the longest, on a log scale, so every median, p90 and dot sits
+ * The axis runs from the shortest median to the longest plotted duration, on a log scale, so every median and p90 sits
  * where it is (82F F2: a fixed 20 s floor pinned 14 of 15 real medians to the axis start). Its ends snap outward to the
  * nearest of these rules when one is in reach; a sub-second start or a run past four hours opens the axis at the value itself.
  */
-function runLengthScale(values: readonly number[], rules: readonly (readonly [number, string])[]) {
-  const positive = values.filter(value => value > 0);
+function runLengthScale(medians: readonly number[], values: readonly number[], rules: readonly (readonly [number, string])[]) {
   const first = rules[0]![0];
-  const smallest = positive.length ? Math.min(...positive) : first;
+  // The axis opens at the shortest median (sub-second included), not the single shortest turn: a few instant turns
+  // would otherwise stretch it across decades nobody's typical turn reaches; they rest at its start (82F review).
+  const startAt = medians.filter(value => value > 0);
+  const positive = values.filter(value => value > 0);
+  const smallest = startAt.length ? Math.min(...startAt) : positive.length ? Math.min(...positive) : first;
   const largest = positive.length ? Math.max(...positive) : first;
   let lo = [...rules].reverse().find(([ms]) => ms <= smallest)?.[0] ?? smallest;
   let hi = rules.find(([ms]) => ms >= largest)?.[0] ?? largest;
@@ -348,7 +351,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
         const rules = [[RUN_SECOND_MS, props.labels.duration(RUN_SECOND_MS)], [10 * RUN_SECOND_MS, props.labels.duration(10 * RUN_SECOND_MS)],
           [60_000, props.labels.ticks.minute], [600_000, props.labels.ticks.tenMinutes], [3_600_000, props.labels.ticks.hour],
           [4 * 3_600_000, props.labels.ticks.fourHours]] as const;
-        const scale = runLengthScale([...quantiles.flat(), ...rows.flatMap(row => [row.medianMs, row.p90Ms])], rules);
+        const scale = runLengthScale(rows.map(row => row.medianMs), [...quantiles.flat(), ...rows.flatMap(row => [row.medianMs, row.p90Ms])], rules);
         const lo = Math.log(scale.lo), hi = Math.log(scale.hi);
         // A measured 0 ms sits at the axis start with the shortest turns; log space has no place for it.
         const x = (ms: number) => label + ((Math.log(Math.max(scale.lo, Math.min(scale.hi, ms))) - lo) / (hi - lo)) * plot;
