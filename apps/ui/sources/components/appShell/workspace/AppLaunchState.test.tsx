@@ -86,7 +86,8 @@ describe('launch curtain', () => {
     const screen = await renderScreen(<App stage="boot" />);
     const curtain = () => screen.findAllHostsByTestId('launch-curtain');
     expect(curtain()).toHaveLength(1);
-    expect(screen.findAllHostsByTestId('launch-curtain-still')).toHaveLength(1);
+    // The curtain opens on the empty canvas: no Still frame unless reduced motion keeps it.
+    expect(screen.findAllHostsByTestId('launch-curtain-still')).toHaveLength(0);
     const firstCurtain = curtain()[0];
     const readCurtain = () => screen.root.findByType('CurtainProbe').props.state;
     const pendingPane = () => screen.findHostByTestId('lazy-pane-loading');

@@ -37,7 +37,7 @@ export function resolveLaunchShellTheme(
  * The HTML shell's theme (`public/index.html`, inlined there by `tools/launch/buildLaunchShellTheme.mjs`): runs in
  * the head before the first frame and marks the document `data-launch-theme`, which the shell's canvas colour,
  * and the Loading mark's poster follow. It keeps the browser chrome colour for that theme and
- * preloads that theme's poster.
+ * preloads that theme's poster for reduced motion, the one launch that shows it.
  */
 export function applyLaunchShellTheme(): void {
   let stored: string | null = null;
@@ -63,5 +63,7 @@ export function applyLaunchShellTheme(): void {
   poster.setAttribute('rel', 'preload');
   poster.setAttribute('as', 'image');
   poster.setAttribute('href', `/launch-planet-${theme}.png`);
+  // Only reduced motion shows the poster: everyone else opens on the empty canvas and sees the live mark appear in.
+  poster.setAttribute('media', '(prefers-reduced-motion: reduce)');
   document.head.appendChild(poster);
 }

@@ -23,7 +23,8 @@ const html = readFileSync(
 function openShell({
   stored,
   systemDark,
-}: Readonly<{ stored?: unknown; systemDark: boolean }>) {
+  reducedMotion = false,
+}: Readonly<{ stored?: unknown; systemDark: boolean; reducedMotion?: boolean }>) {
   const { window } = new JSDOM(html, {
     url: 'http://localhost/',
     runScripts: 'dangerously',
@@ -39,7 +40,9 @@ function openShell({
           ? systemDark
           : query.includes('prefers-color-scheme: light')
             ? !systemDark
-            : query === 'all',
+            : query.includes('prefers-reduced-motion: reduce')
+              ? reducedMotion
+              : query === 'all',
         media: query,
         addEventListener() {},
         removeEventListener() {},
@@ -51,9 +54,7 @@ function openShell({
     return !media || window.matchMedia(media).matches;
   };
   const document = window.document;
-  const mark = document.getElementById('launch-planet')!;
   return {
-    posterUnderMark: window.getComputedStyle(mark).backgroundImage,
     // Every script the shell runs or fetches for its first frame.
     fetchedScripts: [...document.querySelectorAll('script[src]')].map((script) => script.getAttribute('src')),
     canvas: window
@@ -76,10 +77,15 @@ const canvas = {
 };
 
 describe('the launch shell’s first frame', () => {
-  it('shows the Loading mark as its poster and fetches no script to draw it', () => {
+  it('opens on the empty canvas: it fetches no poster and no script, and the live mark appears in after its grace', () => {
     const shell = openShell({ stored: { themePreference: 'dark' }, systemDark: false });
-    // The poster is the mark for the whole cold start, so the page's frames go to loading the app.
-    expect(shell.posterUnderMark).toContain('/launch-planet-dark.png');
+    expect(shell.poster).toEqual([]);
+    expect(shell.fetchedScripts).toEqual([]);
+  });
+
+  it('keeps the Still frame for reduced motion: the poster of its theme, fetched up front', () => {
+    const shell = openShell({ stored: { themePreference: 'dark' }, systemDark: false, reducedMotion: true });
+    expect(shell.poster).toEqual(['/launch-planet-dark.png']);
     expect(shell.fetchedScripts).toEqual([]);
   });
 
@@ -89,8 +95,6 @@ describe('the launch shell’s first frame', () => {
       systemDark: false,
     });
     expect(shell.canvas).toBe(canvas.dark);
-    expect(shell.poster).toEqual(['/launch-planet-dark.png']);
-    expect(shell.posterUnderMark).toContain('/launch-planet-dark.png');
     expect(shell.themeColor).toHaveLength(1);
     expect(shell.themeColor[0]?.toLowerCase()).not.toBe('#f5f5f5');
   });
@@ -101,7 +105,7 @@ describe('the launch shell’s first frame', () => {
       systemDark: true,
     });
     expect(shell.canvas).toBe(canvas.light);
-    expect(shell.poster).toEqual(['/launch-planet-light.png']);
+    expect(openShell({ stored: { themePreference: 'light' }, systemDark: true, reducedMotion: true }).poster).toEqual(['/launch-planet-light.png']);
     expect(shell.themeColor).toEqual(['#F5F5F5']);
   });
 
@@ -110,7 +114,7 @@ describe('the launch shell’s first frame', () => {
       openShell({ stored: { themePreference: 'adaptive' }, systemDark: true })
         .canvas,
     ).toBe(canvas.dark);
-    expect(openShell({ systemDark: true }).poster).toEqual([
+    expect(openShell({ systemDark: true, reducedMotion: true }).poster).toEqual([
       '/launch-planet-dark.png',
     ]);
     expect(openShell({ systemDark: false }).canvas).toBe(canvas.light);
