@@ -1,3 +1,4 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTakeoverTargetDirectoryV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -583,7 +584,15 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
           resolveCurrentExternalSessionSourceKeyOwner,
       });
       if (!loaded.ok) {
-        throw failure('plugin_external_takeover_link_unavailable');
+        const code = 'plugin_external_takeover_link_unavailable';
+        throw new PluginError({
+          code,
+          message: code,
+          failureCause: projectActionFailureCauseV1(
+            failure(loaded.error),
+            'external_sessions.takeover.load_link',
+          ),
+        });
       }
       const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(
         loaded.session.metadata,

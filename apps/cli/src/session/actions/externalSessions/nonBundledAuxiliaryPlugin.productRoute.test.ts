@@ -663,6 +663,16 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       );
       expect(takeoverInput.request.targetDirectory).toBe('/local/selected/workspace');
 
+      fetchSessionByIdMock.mockResolvedValueOnce(null);
+      await expect(external.takeover(ref, {
+        targetStorageMode: 'persisted',
+        idempotencyKey: 'missing-linked-session',
+      })).rejects.toMatchObject({
+        code: 'plugin_external_takeover_link_unavailable',
+        data: { failureCause: { errorCode: 'session_not_found' } },
+      });
+      expect(takeoverStart).toHaveBeenCalledOnce();
+
       const linkEffectsBeforeRetirement = getOrCreateSessionByTagMock.mock.calls.length;
       const followEffectsBeforeRetirement = followExecute.mock.calls.length;
       const takeoverEffectsBeforeRetirement = takeoverStart.mock.calls.length;
