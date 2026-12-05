@@ -727,12 +727,18 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
       };
       const receipt = new Date();
       imap.control.addMessage('INBOX', { raw: mime('first', 'FIRST'), internaldate: receipt });
-      await expect(journey.poll()).rejects.toThrow('Lost ingress obligation commit');
+      await expect(journey.poll()).rejects.toMatchObject({
+        name: 'PluginError', code: 'plugin_action_execution_failed',
+        message: expect.not.stringContaining('Lost ingress obligation commit'),
+      });
       const first = polls.at(-1);
       expect(spawns).toBe(1);
       expect(admitted).toHaveLength(0);
       expect(await journey.state.get(checkpoint.rowId)).toEqual(checkpoint);
-      await expect(journey.poll()).rejects.toThrow('Lost checkpoint commit');
+      await expect(journey.poll()).rejects.toMatchObject({
+        name: 'PluginError', code: 'plugin_action_execution_failed',
+        message: expect.not.stringContaining('Lost checkpoint commit'),
+      });
       expect(await journey.state.get(checkpoint.rowId)).toEqual(checkpoint);
       expect(polls.at(-1)).toEqual(first);
       expect(admitted.map(message => message.text)).toEqual(['FIRST\nOn Monday, Alice wrote:\n> HISTORY']);
