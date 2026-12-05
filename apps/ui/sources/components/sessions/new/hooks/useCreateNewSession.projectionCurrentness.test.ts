@@ -33,6 +33,7 @@ import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -42,6 +43,11 @@ import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructio
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
+// Register the person-dialog boundary before the runtime harness imports its owners.
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 // Static owner imports can reach Socket.IO before runtime setup; replace only its external transport.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -148,6 +154,20 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 savedSecretImportRequests.push(requestUrl.pathname);
                 return Response.json({ snapshots: [] });
             }
+        }
+        // Delete's real dependency reader crosses these Home HTTP boundaries before presenting its review.
+        if (managedDeleteSettings && managedMachine) {
+            if (requestUrl.pathname === '/v1/deployments/machine-references') return Response.json({
+                homeId: managedMachine.homeId, machineId: managedMachine.enrolledMachineId,
+                coverage: 'complete', references: [], nextCursor: null,
+            });
+            if (requestUrl.pathname === '/v1/machines/pools/list') return Response.json({ pools: [] });
+            if (requestUrl.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
+                status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+                referenceGuardRevision: 'absent', transferControl: { status: 'absent' },
+            }));
+            if (requestUrl.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 'absent' });
+            if (requestUrl.pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         }
         if (requestUrl.pathname === '/v3/automations') {
             if ((init?.method ?? 'GET') === 'GET') return Response.json({ automations: [...scopeRules.values()].map(({ executionRecipe: _private, ...row }) => ({
@@ -1358,6 +1378,70 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 hook.getCurrent().deleteManagedMachineAfterFailedCreation();
             });
             expect(managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete')).toHaveLength(1);
+            expect(spawnRequests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+    it('releases a failed creation through the same reviewed Delete before a replacement machine applies', async () => {
+        const selection = await createManagedDraft();
+        managedMachine = { id: 'replace-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
+                state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                return { kind: 'accepted', managedId: 'replace-paid', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const order: string[] = [];
+        const retired = vi.fn(() => { order.push('released'); });
+        const hook = await mount(inputs, false, {
+            managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'replaced-send', selection: selection.selection, managedId: 'replace-paid' },
+            launchUserAttemptId: 'replaced-send', onLaunchUserAttemptIdChange: () => {},
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {}, onManagedMachineDeleteRequested: retired,
+        });
+        const deletes = () => managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete');
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ inputTextOverride: 'Held prompt' }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            // Declining the Delete review keeps the failed draft and its machine: nothing is replaced or removed.
+            vi.mocked(Modal.confirm).mockClear();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+            const declined = vi.fn();
+            let releasing: Promise<void> | undefined;
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(declined); });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            await act(async () => { await releasing; });
+            expect(declined).not.toHaveBeenCalled();
+            expect(deletes()).toEqual([]);
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const replaced = vi.fn(() => { order.push('replaced'); });
+            await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(replaced); });
+            await vi.waitFor(() => expect(replaced).toHaveBeenCalledOnce());
+            await act(async () => { await releasing; });
+            expect(order).toEqual(['released', 'replaced']);
+            expect(deletes()).toEqual([{ actionId: 'machines.managed.delete', target: { kind: 'machine', machineId: 'controller' },
+                input: { homeId: runtime.serverIdentityId, managedId: 'replace-paid', when: 'now', expectedRevision: 4,
+                    intent: 'delete', reviewedDependencies: true } }]);
+            // Nothing is allocated any more: the next replacement applies at once and removes nothing.
+            const next = vi.fn();
+            await act(async () => { await hook.getCurrent().releaseFailedCreationThen(next); });
+            expect(next).toHaveBeenCalledOnce();
+            expect(deletes()).toHaveLength(1);
             expect(spawnRequests).toEqual([]);
         } finally { await hook.unmount(); }
     });

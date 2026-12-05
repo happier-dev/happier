@@ -27,6 +27,7 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];
     continueWithoutManagedMachineSetup: UseCreateNewSessionResult['continueWithoutManagedMachineSetup'];
     deleteManagedMachineAfterFailedCreation: UseCreateNewSessionResult['deleteManagedMachineAfterFailedCreation'];
+    releaseFailedCreationThen: UseCreateNewSessionResult['releaseFailedCreationThen'];
     cancelManagedMachineCreation: UseCreateNewSessionResult['cancelManagedMachineCreation'];
 }> {
     const {

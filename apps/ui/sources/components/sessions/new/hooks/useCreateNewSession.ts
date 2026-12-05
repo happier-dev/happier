@@ -584,6 +584,12 @@ export function useCreateNewSession(params: Readonly<{
     retryManagedMachineSetup: () => void;
     continueWithoutManagedMachineSetup: () => void;
     deleteManagedMachineAfterFailedCreation: () => void;
+    /**
+     * Applies a replacement machine selection. After a failed or interrupted creation that allocated a machine, it first
+     * releases that machine through the same reviewed Delete Cancel uses, and applies once the Delete is requested; a
+     * declined review keeps the failed draft (owner ruling 2026-12-05: changing the machine leaves no orphan).
+     */
+    releaseFailedCreationThen: (apply: () => void) => Promise<void>;
     cancelManagedMachineCreation: () => void;
 }> {
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
@@ -646,6 +652,9 @@ export function useCreateNewSession(params: Readonly<{
         newSessionBackgroundLaunches.begin();
     }, []);
     const managedAcquisitionRef = React.useRef(params.managedMachineAcquisition ?? null);
+    /** The replacement selection waiting on its release (`releaseFailedCreationThen`). */
+    const replacementAfterDeleteRef = React.useRef<(() => void) | null>(null);
+    const managedProgressRef = React.useRef<ManagedMachineCreationProgress>({ kind: 'idle' });
     const managedAcquisitionPropRef = React.useRef(params.managedMachineAcquisition);
     if (managedAcquisitionPropRef.current !== params.managedMachineAcquisition) {
         managedAcquisitionPropRef.current = params.managedMachineAcquisition;
@@ -1045,6 +1054,9 @@ export function useCreateNewSession(params: Readonly<{
                     });
                     submitted.onLaunchUserAttemptIdChange?.(null);
                     submitted.onManagedMachineDeleteRequested?.();
+                    const replacement = replacementAfterDeleteRef.current;
+                    replacementAfterDeleteRef.current = null;
+                    replacement?.();
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
@@ -2999,7 +3011,24 @@ export function useCreateNewSession(params: Readonly<{
     }, [handleCreateSession]);
     const deleteManagedMachineAfterFailedCreation = React.useCallback(() => {
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
+        replacementAfterDeleteRef.current = null;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'delete' });
+    }, [handleCreateSession]);
+    const releaseFailedCreationThen = React.useCallback(async (apply: () => void) => {
+        const progress = managedProgressRef.current.kind;
+        if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection
+            || (progress !== 'failed' && progress !== 'idle')) {
+            apply();
+            return;
+        }
+        replacementAfterDeleteRef.current = apply;
+        try {
+            await handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined,
+                managedMachineSetupRecovery: 'delete' });
+        } finally {
+            // A declined review, or a Delete that did not go through, leaves the failed draft as it was.
+            if (replacementAfterDeleteRef.current === apply) replacementAfterDeleteRef.current = null;
+        }
     }, [handleCreateSession]);
     const cancelManagedMachineCreation = React.useCallback(() => {
         // Local cancellation must retire custody before a late install can settle,
@@ -3022,6 +3051,7 @@ export function useCreateNewSession(params: Readonly<{
         : visibleManagedProgress;
     const managedMachineCreationProgress: ManagedMachineCreationProgress = (recoveredManagedProgress.kind === 'acquiring' || recoveredManagedProgress.kind === 'session_starting') && managedOperation
         ? { ...recoveredManagedProgress, operation: managedOperation.snapshot, operationObservation: managedOperation.observation } : recoveredManagedProgress;
+    managedProgressRef.current = managedMachineCreationProgress;
     // A creation no operation reports for (the Account recipe this device runs, or one whose app was closed):
     // its one retained row's recorded facts are the stages (58B-U1) and say when it was interrupted.
     const unreportedProgress = managedMachineCreationProgress.kind === 'idle' || managedMachineCreationProgress.kind === 'acquiring';
@@ -3045,5 +3075,5 @@ export function useCreateNewSession(params: Readonly<{
 
     return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
-        deleteManagedMachineAfterFailedCreation, cancelManagedMachineCreation };
+        deleteManagedMachineAfterFailedCreation, releaseFailedCreationThen, cancelManagedMachineCreation };
 }

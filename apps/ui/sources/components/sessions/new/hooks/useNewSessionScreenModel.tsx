@@ -2987,24 +2987,30 @@ export function useNewSessionScreenModel(input?: Readonly<{
      * here: the path owner decides whether this is a qualified target change and
      * therefore whether the authored folder may be reconciled at all.
      */
+    // Replacing the machine after a failed creation first releases what it allocated (`releaseFailedCreationThen`, bound
+    // below once the creation owner exists); opening and dismissing the picker replaces nothing, so releases nothing.
+    const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => void>((apply) => apply());
     const commitExactMachineTarget = React.useCallback((target: Readonly<{
         serverId: string | null;
         machineId: string;
         poolId?: string;
     }>) => {
-        if (!target.serverId) return;
-        if (target.serverId === targetServerId) {
-            setSelectedMachineTarget({
+        const serverId = target.serverId;
+        if (!serverId) return;
+        releaseFailedCreationThenRef.current(() => {
+            if (serverId === targetServerId) {
+                setSelectedMachineTarget({
+                    machineId: target.machineId,
+                    selectionOrigin: target.poolId ? { kind: 'machine_pool', poolId: target.poolId } : null,
+                });
+            }
+            router.setParams({
                 machineId: target.machineId,
-                selectionOrigin: target.poolId ? { kind: 'machine_pool', poolId: target.poolId } : null,
+                machinePoolId: target.poolId,
+                spawnServerId: serverId,
+                directory: undefined,
+                path: undefined,
             });
-        }
-        router.setParams({
-            machineId: target.machineId,
-            machinePoolId: target.poolId,
-            spawnServerId: target.serverId,
-            directory: undefined,
-            path: undefined,
         });
     }, [router, setSelectedMachineTarget, targetServerId]);
     const selectMachineTarget = React.useCallback((machine: Machine, serverId: string | null) => {
@@ -3029,13 +3035,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, serverId = targetServerId, options?: NewSessionData['managedMachineUseOptions']) => {
         // A stable Home identity is never a local server-profile routing id.
         if (!serverId || getServerProfileById(serverId)?.serverIdentityId !== draft.selection.homeId) return;
-        setManagedMachinePrewarm(options?.prewarmAccountId ? { draft, accountId: options.prewarmAccountId } : null);
-        setManagedMachineSubmission(options?.send === true || options?.create === true
-            ? { draft, createOnly: options.create === true } : null);
-        managedDraftTouchedRef.current = true;
-        setManagedMachineAcquisition(null);
-        setManagedMachineTarget(draft, serverId);
-        router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: serverId });
+        releaseFailedCreationThenRef.current(() => {
+            setManagedMachinePrewarm(options?.prewarmAccountId ? { draft, accountId: options.prewarmAccountId } : null);
+            setManagedMachineSubmission(options?.send === true || options?.create === true
+                ? { draft, createOnly: options.create === true } : null);
+            managedDraftTouchedRef.current = true;
+            setManagedMachineAcquisition(null);
+            setManagedMachineTarget(draft, serverId);
+            router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: serverId });
+        });
     }, [router, setManagedMachineTarget, targetServerId]);
     // Read as the configurator opens, never subscribed: a drafted prompt makes its receipt "Create and start a session".
     const managedMachineStartsSession = React.useCallback(() => promptStore.getPrompt().trim().length > 0, [promptStore]);
@@ -4338,6 +4346,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         retryManagedMachineSetup,
         continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedCreation,
+        releaseFailedCreationThen,
         cancelManagedMachineCreation: abortManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
         teamCredentialPresentation,
@@ -4468,6 +4477,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // A failed creation's Cancel (owner ruling 2026-12-05) removes what it allocated through the reviewed Delete, which
     // retires the draft's machine once accepted; with nothing allocated, the draft just drops the machine. Text stays.
     const allocatedManagedId = managedMachineAcquisition?.managedId;
+    releaseFailedCreationThenRef.current = (apply) => { void releaseFailedCreationThen(apply); };
     const cancelFailedManagedMachineCreation = React.useCallback(() => {
         if (allocatedManagedId) deleteManagedMachineAfterFailedCreation();
         else cancelManagedMachineCreation();
