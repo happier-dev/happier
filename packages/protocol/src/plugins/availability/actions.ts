@@ -221,10 +221,10 @@ export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZo
     if (index >= 0) context.addIssue({ code: 'custom', path: ['claims', index], message: 'Expected one publication per plugin' });
   })));
 
-/** Validate the whole publication before any side effects, allowing a host to yield between large manifests. */
+/** Validate the whole publication before side effects, yielding between declarations and decoded schema documents. */
 export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
   input: unknown,
-  betweenClaims: () => Promise<void>,
+  yieldToHost: () => Promise<void>,
   options?: Readonly<{
     decodedJson: true;
     onManifestAdmitted?: (wireManifest: unknown, claim: Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { manifest: unknown }>) => void;
@@ -232,14 +232,15 @@ export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
 ): Promise<z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchInputV1Schema> | null> {
   const envelope = CollectionWritersClaimBatchEnvelopeV1Schema.safeParse(input);
   if (!envelope.success) return null;
-  const schemaAdmission = options?.decodedJson ? createDecodedPluginJsonSchemaAdmissionContext() : undefined;
+  const schemaAdmission = options?.decodedJson ? createDecodedPluginJsonSchemaAdmissionContext(yieldToHost) : undefined;
   const claims: PluginAvailabilityCollectionWritersClaimActionInputV1[] = [];
   for (const raw of envelope.data.claims) {
-    await betweenClaims();
-    const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParse(raw, schemaAdmission);
+    await yieldToHost();
+    const claim = await PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParseAsync(raw, schemaAdmission);
     if (!claim.success) return null;
     if (options?.onManifestAdmitted && 'manifest' in claim.data && raw !== null
       && typeof raw === 'object' && 'manifest' in raw) {
+      await yieldToHost();
       options.onManifestAdmitted(raw.manifest, claim.data);
     }
     claims.push(claim.data);

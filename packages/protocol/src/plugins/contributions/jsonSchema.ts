@@ -180,12 +180,32 @@ const PluginJsonSchemaV2Definition: z.ZodMiniType<PluginJsonSchemaV2> = lazyZodS
 
 const decodedSchemaAdmission = Symbol('decoded-schema-admission');
 type DecodedSchemaAdmissionContext = z.core.ParseContext<z.core.$ZodIssue> & {
-  [decodedSchemaAdmission]?: { documents: Map<string, PluginJsonSchemaV2>; parsingDocument: boolean };
+  [decodedSchemaAdmission]?: {
+    documents: Map<string, PluginJsonSchemaV2>;
+    enqueue: <T>(admit: () => T | Promise<T>) => Promise<T>;
+  };
 };
 
 /** @internal Reuse exact structural admission within one JSON-decoded transport batch. */
-export function createDecodedPluginJsonSchemaAdmissionContext(): DecodedSchemaAdmissionContext {
-  return { [decodedSchemaAdmission]: { documents: new Map(), parsingDocument: false } };
+export function createDecodedPluginJsonSchemaAdmissionContext(
+  yieldToHost: () => Promise<void>,
+): DecodedSchemaAdmissionContext {
+  let pending: Promise<unknown> = Promise.resolve();
+  return {
+    [decodedSchemaAdmission]: {
+      documents: new Map(),
+      enqueue(admit) {
+        // Zod starts sibling parses eagerly. Start the next document only after
+        // the previous one settles so each has its own host event-loop turn.
+        const next = pending.then(async () => {
+          await yieldToHost();
+          return admit();
+        });
+        pending = next;
+        return next;
+      },
+    },
+  };
 }
 
 function decodedSchemaText(value: unknown): string | undefined {
@@ -204,38 +224,36 @@ function decodedSchemaText(value: unknown): string | undefined {
   }
 }
 
-// Reuse only admitted immutable identities. Native lazy delegation gives the
-// recursive grammar one parse context rather than re-entering safeParse at
-// every node of a declared Action schema.
-export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(
-  z.unknown(), z.lazy(() => PluginJsonSchemaV2Definition),
-);
-PluginJsonSchemaV2Schema._zod.run = PluginJsonSchemaV2Schema._zod.parse = (payload, context) => {
+// Keep admission in the pipeline's shared inner schema so contribution
+// schemas that add their own checks reuse it too.
+const PluginJsonSchemaDocumentV2Schema = z.lazy(() => PluginJsonSchemaV2Definition);
+PluginJsonSchemaDocumentV2Schema._zod.run = PluginJsonSchemaDocumentV2Schema._zod.parse = (payload, context) => {
   if (isNormalizedPluginJsonSchema(payload.value)) return payload;
-  const admission = (context as DecodedSchemaAdmissionContext)[decodedSchemaAdmission];
-  if (!admission || admission.parsingDocument || context.skipChecks || context.direction === 'backward') {
+  const { [decodedSchemaAdmission]: admission } = context as DecodedSchemaAdmissionContext;
+  if (!admission || !context.async || context.skipChecks || context.direction === 'backward') {
     return PluginJsonSchemaV2Definition._zod.run(payload, context);
   }
-  const text = decodedSchemaText(payload.value);
-  const existing = text === undefined ? undefined : admission.documents.get(text);
-  if (existing) {
-    payload.value = structuredClone(existing);
-    return payload;
-  }
-  // One key per document. Re-hashing each recursive position would repeat
-  // the largest documents' subtrees on every walk.
-  admission.parsingDocument = true;
-  try {
-    const parsed = PluginJsonSchemaV2Definition._zod.run(payload, context);
-    if (text !== undefined && !(parsed instanceof Promise) && parsed.issues.length === 0) {
+  return admission.enqueue(async () => {
+    const text = decodedSchemaText(payload.value);
+    const existing = text === undefined ? undefined : admission.documents.get(text);
+    if (existing) {
+      payload.value = structuredClone(existing);
+      return payload;
+    }
+    // The recursive grammar uses one parse context without re-queuing or
+    // re-keying the document's subtrees.
+    const documentContext = { ...context, [decodedSchemaAdmission]: undefined };
+    const parsed = await PluginJsonSchemaV2Definition._zod.run(payload, documentContext);
+    if (text !== undefined && parsed.issues.length === 0) {
       // Zod exposes the internal payload as unknown even after this typed grammar succeeds.
       admission.documents.set(text, parsed.value as PluginJsonSchemaV2);
     }
     return parsed;
-  } finally {
-    admission.parsingDocument = false;
-  }
+  });
 };
+export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(
+  z.unknown(), PluginJsonSchemaDocumentV2Schema,
+);
 // Keep the published definition identity and references independent of the
 // runtime delegation used above.
 PluginJsonSchemaV2Schema._zod.processJSONSchema = (context, _json, params) => {

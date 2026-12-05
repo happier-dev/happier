@@ -90,6 +90,30 @@ it('admits a repeated exact wire schema once and keeps each declaration output i
   }
 });
 
+it('allows other work between schema documents in one decoded declaration', async () => {
+  const action = (id: string) => ({
+    id, title: id, surfaces: ['plugin'], scopes: ['global'], execution: { target: 'daemon' },
+    dangerLevel: 'safe', inputSchema: { type: 'string', default: id },
+  });
+  const input = {
+    claims: [{ manifest: manifest({ contributes: { actions: [action('first'), action('second')] } }) }],
+  };
+  const observed: string[][] = [];
+  const parse = vi.spyOn(PluginJsonValueV2Schema._zod, 'run');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(input, async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      observed.push(parse.mock.calls.flatMap(([payload]) =>
+        payload.value === 'first' || payload.value === 'second' ? [payload.value] : []));
+    }, { decodedJson: true });
+
+    expect(result?.claims).toHaveLength(1);
+    expect(observed).toContainEqual(['first']);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
 it('reads per-Machine declaration identities without inventing an Account-selected declaration', () => {
   const declaration = { declarationDigestSha256: `sha256:${'c'.repeat(64)}` };
   const read = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
