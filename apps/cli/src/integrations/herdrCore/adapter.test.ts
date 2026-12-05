@@ -238,7 +238,9 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
       const session = new AbortController();
       const startedAt = Date.now();
       const pending = adapter.injectUserPrompt(handle, { ...prompt('hi', { timeoutMs: 30_000 }), signal: session.signal });
-      setTimeout(() => session.abort(), 50);
+      // End the session only once the core is holding the send, not while the terminal is still being looked up.
+      await vi.waitFor(() => expect(api.requests.some((request) => request.method === 'terminal.send')).toBe(true));
+      session.abort();
       const result = await pending;
       expect(Date.now() - startedAt).toBeLessThan(2_000);
       expect(result).toMatchObject({ status: 'failed', phase: 'after_enter_unknown' });
