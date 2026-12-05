@@ -2211,6 +2211,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: unknown;
     }>): Promise<PluginAvailabilityMaterializationsReadActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityMaterializationsReadActionInputV1Schema, params.input);
+        const coordinate = ({ pluginId, version }: Pick<PluginMachineMaterializationV1, 'pluginId' | 'version'>) => `${pluginId}\0${version}`;
         // A reader naming its plugins gets only their rows: Session start needs a few
         // supplying plugins, not every installation on every Account Machine.
         const pluginFilter = input.pluginIds ? { pluginId: { in: [...input.pluginIds] } } : {};
@@ -2254,7 +2255,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             for (const row of materializationRows) materializationsByMachine.get(row.machineId)!.push(row);
             const machines = currentMachines.map(({ id }) => ({ id, pluginMaterializations: materializationsByMachine.get(id)! }));
             const portableRows = materializationRows.filter(row => row.portableRelease);
-            const coordinates = new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, {
+            const coordinates = new Map(portableRows.map(row => [coordinate(row), {
                 pluginId: row.pluginId, version: row.version,
             }]));
             if (groupStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.group`,
@@ -2304,12 +2305,27 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 unreadableMachines,
             }, "Unreadable refreshable plugin materializations were omitted from Account availability");
         }
-        const materializations = snapshots.flatMap(snapshot => snapshot.materializations);
-        const releases = releaseRows.map(releaseFactsFromRow).filter(release => materializations.some(
-            materialization => isExactPluginMachineMaterializationReleaseCorrespondenceV1(materialization, release),
-        ));
+        const portableMaterializationsByCoordinate = new Map<string, PluginMachineMaterializationV1[]>();
+        let materializationCount = 0;
+        for (const snapshot of snapshots) {
+            materializationCount += snapshot.materializations.length;
+            for (const row of snapshot.materializations) {
+                if (!row.portableRelease) continue;
+                const key = coordinate(row);
+                const rows = portableMaterializationsByCoordinate.get(key);
+                if (rows) rows.push(row);
+                else portableMaterializationsByCoordinate.set(key, [row]);
+            }
+        }
+        const releases = releaseRows.flatMap(row => {
+            const candidates = portableMaterializationsByCoordinate.get(coordinate(row));
+            if (!candidates) return [];
+            const release = releaseFactsFromRow(row);
+            return candidates.some(candidate => isExactPluginMachineMaterializationReleaseCorrespondenceV1(candidate, release))
+                ? [release] : [];
+        });
         if (admissionStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.admit`,
-            performance.now() - admissionStarted, undefined, { rowCount: materializations.length });
+            performance.now() - admissionStarted, undefined, { rowCount: materializationCount });
         return { availabilityCursor, snapshots, releases, inventoryComplete: unreadableMachines.length === 0 };
     }
 

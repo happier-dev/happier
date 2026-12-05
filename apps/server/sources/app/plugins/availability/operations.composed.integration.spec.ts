@@ -14,6 +14,7 @@ import historicalUiGraphPublication from "./historicalUiGraphPublication.fixture
 import historicalTriageCollections from "./historicalTriageCollections.fixture.json";
 import { createReleaseLessDeclarationV1, readStoredPluginManifestV2 } from "./currentDeclaration";
 import * as manifestDigest from "@happier-dev/protocol/plugins/manifest/digest";
+import * as availabilityProtocol from "@happier-dev/protocol/plugins/availability/v1";
 
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -4290,6 +4291,37 @@ describe("plugin Availability operations", () => {
         });
         expect(read.snapshots[0]?.materializations[0]).not.toHaveProperty("releaseFacts");
         await expect(db.pluginMachineMaterialization.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(1);
+    });
+
+    it("checks release correspondence only within the installed coordinate", async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        const releases = Array.from({ length: 12 }, (_, index) => {
+            const pluginId = `fixture.coordinate-${index}`;
+            return PluginReleaseFactsV1Schema.parse(releaseFacts({ ref: { ...RELEASE, pluginId },
+                normalizedManifest: { ...releaseFacts().normalizedManifest, id: pluginId } }));
+        });
+        for (const facts of releases) {
+            await service.publishRelease({ accountId: ACCOUNT_ID, input: { facts, sourceClass: 'registryPackage' } });
+        }
+        const materializations = releases.map((facts, index) => ({
+            serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+            materializationId: `coordinate-install-${index}`, pluginId: facts.ref.pluginId, version: facts.ref.version,
+            sourceClass: 'registryPackage' as const, portableRelease: true,
+            archiveDigestSha256: index === 0 ? `sha256:${'d'.repeat(64)}` : facts.archiveDigestSha256,
+            uiArtifacts: facts.uiSlots, enabled: true, trustState: 'trusted' as const, observedAt: 1,
+        }));
+        await service.reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID, materializations } } });
+
+        const correspondence = vi.spyOn(availabilityProtocol, 'isExactPluginMachineMaterializationReleaseCorrespondenceV1');
+        try {
+            const full = await service.readMaterializations({ accountId: ACCOUNT_ID, input: {} });
+            expect(full.snapshots[0]?.materializations).toHaveLength(releases.length);
+            expect(full.releases?.map(release => release.ref.pluginId).sort())
+                .toEqual(releases.slice(1).map(release => release.ref.pluginId).sort());
+            expect(correspondence).toHaveBeenCalledTimes(releases.length);
+        } finally { correspondence.mockRestore(); }
     });
 
     it("admits only the exact current, trusted materialization tuple through one transaction-local owner", async () => {
