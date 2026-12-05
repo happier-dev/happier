@@ -1247,14 +1247,14 @@ describe('current-global External Sessions takeover source resolution', () => {
         }),
         isCurrent: () => true,
       });
-      const author = service.bindCallerAuthorService({
+      const author = createCurrentGlobalExternalSessionsAuthorBinding({
         pluginId: 'synthetic.non-bundled',
-        contextualTakeover: createCurrentGlobalExternalSessionsTakeoverAdapter({
-          activeServerDir,
-          pluginId: 'synthetic.non-bundled',
-          startDurableTakeover: startPluginTakeover,
-          resolveSourceOps: () => sourceOwnerAvailable ? service.takeoverSourceOps : null,
-        }),
+        signal: new AbortController().signal,
+        isOccurrenceCurrent: () => true,
+        activeServerDir,
+        takeoverStart: startPluginTakeover,
+        resolveCurrent: () => sourceOwnerAvailable ? service : null,
+        activateConfiguredSources: async () => {},
       });
       const listed = await author.list();
       expect(listed.items).toHaveLength(2);
@@ -1323,8 +1323,11 @@ describe('current-global External Sessions takeover source resolution', () => {
   });
 });
 
-describe('current-global External Sessions takeover durability without sources', () => {
-  it('replays a committed takeover with zero configured sources and still fails a true miss', async () => {
+describe('current-global External Sessions takeover durability', () => {
+  it.each([
+    { sourceState: 'no configured sources', activationFailure: undefined },
+    { sourceState: 'a configured source that cannot activate', activationFailure: 'plugin_agent_activation_failed' },
+  ])('settles replay and conflict with $sourceState', async ({ activationFailure }) => {
     const activeServerDir = await mkdtemp(
       join(tmpdir(), 'happier-current-global-sourceless-takeover-'),
     );
@@ -1399,19 +1402,29 @@ describe('current-global External Sessions takeover durability without sources',
       });
 
       const startPluginTakeover = vi.fn();
+      let publicAccess: CurrentGlobalExternalSessionsPublicAccess = { status: 'denied' };
+      const activateConfiguredSources = vi.fn(async () => {
+        if (activationFailure) {
+          throw new PluginError({ code: activationFailure, message: activationFailure });
+        }
+      });
       const binding = createCurrentGlobalExternalSessionsAuthorBinding({
         pluginId,
         signal: new AbortController().signal,
         isOccurrenceCurrent: () => true,
         activeServerDir,
         takeoverStart: startPluginTakeover as never,
-        // The last configured External Sessions source was removed, so the
-        // current-global source owner is gone. A committed operation must stay
-        // recoverable regardless.
+        // A removed source and a cold configured source both lack a current owner.
         resolveCurrent: () => null,
-        activateConfiguredSources: async () => {},
+        activateConfiguredSources,
+        readCurrentPublicAccess: () => publicAccess,
       });
 
+      await expect(binding.takeover(externalSessionRef, {
+        targetStorageMode: 'persisted',
+        idempotencyKey: callerKey,
+      })).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+      publicAccess = { status: 'available', scopes: [{ access: ['read', 'control'] }] };
       await expect(binding.takeover(externalSessionRef, {
         targetStorageMode: 'persisted',
         idempotencyKey: callerKey,
@@ -1420,18 +1433,24 @@ describe('current-global External Sessions takeover durability without sources',
         operationId: 'external-takeover:committed-before-source-removal',
         revision: 4,
       });
-      expect(startPluginTakeover).not.toHaveBeenCalled();
+      await expect(binding.takeover(externalSessionRef, {
+        targetStorageMode: 'external-linked',
+        idempotencyKey: callerKey,
+      })).rejects.toMatchObject({
+        code: 'plugin_external_takeover_idempotency_conflict',
+      });
+      expect(activateConfiguredSources).not.toHaveBeenCalled();
 
-      // A true miss still needs current source authority and fails closed.
+      const sourceErrorCode = activationFailure ?? 'plugin_external_sources_unavailable';
       await expect(binding.takeover(externalSessionRef, {
         targetStorageMode: 'persisted',
         idempotencyKey: 'never-started-key',
       })).rejects.toMatchObject({
-        code: 'plugin_external_sources_unavailable',
+        code: sourceErrorCode,
       });
-      // Every other source-dependent operation stays unavailable.
+      expect(activateConfiguredSources).toHaveBeenCalledExactlyOnceWith(externalSessionRef.agentId);
       await expect(binding.list()).rejects.toMatchObject({
-        code: 'plugin_external_sources_unavailable',
+        code: sourceErrorCode,
       });
       expect(startPluginTakeover).not.toHaveBeenCalled();
     } finally {

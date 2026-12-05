@@ -5,6 +5,7 @@ import type { ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationRe
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import {
+  captureExternalSessionOperationAccountAdmission,
   resolveExternalSessionPluginOperationPreflightAdmission,
   type ExternalSessionPluginOperationPreflightAdmission,
 } from '@/session/actions/externalSessions/operationRecordStore';
@@ -90,6 +91,7 @@ export type ContextualExternalSessionTakeoverDependencies = Readonly<{
   activeServerDir: string;
   pluginId: string;
   resolveSourceOps(): ContextualExternalSessionTakeoverSourceOps | null;
+  activateConfiguredSources?(agentId: ExternalSessionsAgentId): Promise<void>;
   startDurableTakeover:
     ExternalSessionPluginTakeoverStartActionExecutor['startPluginTakeover'];
 }>;
@@ -114,8 +116,9 @@ export function createContextualExternalSessionTakeoverAdapter(
       const request = readTakeoverRequest(rawRequest);
       assertAdmissionCurrent(options);
       const operationSignal = options?.signal;
-      const sourceOps = dependencies.resolveSourceOps();
-      const accountAdmission = await sourceOps?.captureAccount?.();
+      const currentSourceOps = dependencies.resolveSourceOps();
+      const accountAdmission = await currentSourceOps?.captureAccount?.()
+        ?? await captureExternalSessionOperationAccountAdmission(dependencies.activeServerDir);
       const durableIdempotencyKey =
         deriveExternalSessionPluginOperationDurableKey({
           pluginId: dependencies.pluginId,
@@ -150,6 +153,17 @@ export function createContextualExternalSessionTakeoverAdapter(
         throw pluginFailure(
           'plugin_external_takeover_idempotency_conflict',
         );
+      }
+
+      // Only a new takeover needs Agent activation. Activation can publish a
+      // new source owner, so keep the admitted Account and read the new owner.
+      const activateConfiguredSources = dependencies.activateConfiguredSources;
+      let sourceOps = currentSourceOps;
+      if (activateConfiguredSources) {
+        assertAdmissionCurrent(options);
+        await activateConfiguredSources(ref.agentId);
+        assertAdmissionCurrent(options);
+        sourceOps = dependencies.resolveSourceOps();
       }
       if (!sourceOps) throw pluginFailure('plugin_external_sources_unavailable');
 
@@ -343,7 +357,11 @@ function readCanonicalBoundedString(
 }
 
 function readStableRef(value: unknown): HostExternalSessionRef {
-  const record = readInputObject(value, 'plugin_external_ref_invalid');
+  const record = readStrictInputRecord(
+    value,
+    Object.keys(ExternalSessionRefSchema.shape),
+    'plugin_external_ref_invalid',
+  );
   const parsed = ExternalSessionRefSchema.safeParse(record);
   if (!parsed.success) {
     throw pluginFailure('plugin_external_ref_invalid');

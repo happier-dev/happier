@@ -122,13 +122,9 @@ export function createCurrentGlobalExternalSessionsTakeoverAdapter(params: Reado
   pluginId: string;
   startDurableTakeover: ExternalSessionPluginTakeoverStart;
   resolveSourceOps(): CurrentGlobalExternalSessionsTakeoverSourceOps | null;
+  activateConfiguredSources?(agentId: string): Promise<void>;
 }>): ContextualExternalSessionTakeoverAdapter {
-  return createContextualExternalSessionTakeoverAdapter({
-    activeServerDir: params.activeServerDir,
-    pluginId: params.pluginId,
-    resolveSourceOps: params.resolveSourceOps,
-    startDurableTakeover: params.startDurableTakeover,
-  });
+  return createContextualExternalSessionTakeoverAdapter(params);
 }
 
 export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonly<{
@@ -153,6 +149,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
         pluginId: params.pluginId,
         startDurableTakeover: params.takeoverStart,
         resolveSourceOps: () => params.resolveCurrent()?.takeoverSourceOps ?? null,
+        activateConfiguredSources: params.activateConfiguredSources,
       })
     : undefined;
   let boundOwner: CurrentGlobalExternalSessionsAuthorService | null = null;
@@ -219,22 +216,15 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     status: 'unavailable' as const,
     code,
   });
-  const invoke = async <T>(input: Readonly<{
-    agentId?: string;
+  type PublicInvocation = Readonly<{
     operationSignal?: AbortSignal;
     /** Ratified Session scope level this public operation requires. */
     requiredAccess: 'read' | 'control';
-    /**
-     * Takeover alone survives an absent configured-source owner, because its
-     * durable replay/conflict admission precedes every source read. Every other
-     * operation still fails closed with `plugin_external_sources_unavailable`.
-     */
-    withoutCurrentSourceOwner?(signal: AbortSignal): Promise<T>;
-    operation(
-      service: HostExternalSessionsAuthorService,
-      signal: AbortSignal,
-    ): Promise<T>;
-  }>): Promise<T> => {
+  }>;
+  const invoke = async <T>(
+    input: PublicInvocation,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> => {
     const invocationSignal = AbortSignal.any([
       params.signal,
       ...(input.operationSignal ? [input.operationSignal] : []),
@@ -251,15 +241,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
       }
       invocationSignal.addEventListener('abort', onAbort, { once: true });
       void (async () => {
-        await params.activateConfiguredSources(input.agentId);
-        assertCallerCurrent(input.operationSignal);
-        const service = readCurrent();
-        if (!service && !input.withoutCurrentSourceOwner) {
-          throw failure('plugin_external_sources_unavailable');
-        }
-        return service
-          ? await input.operation(service, invocationSignal)
-          : await input.withoutCurrentSourceOwner!(invocationSignal);
+        return await operation(invocationSignal);
       })().then(resolve, reject).finally(() => {
         invocationSignal.removeEventListener('abort', onAbort);
       });
@@ -268,11 +250,21 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
       throw error;
     });
   };
+  const invokeWithConfiguredSources = async <T>(input: PublicInvocation & Readonly<{
+    agentId?: string;
+    operation(service: HostExternalSessionsAuthorService, signal: AbortSignal): Promise<T>;
+  }>): Promise<T> => await invoke(input, async (signal) => {
+    await params.activateConfiguredSources(input.agentId);
+    assertCallerCurrent(input.operationSignal);
+    const service = readCurrent();
+    if (!service) throw failure('plugin_external_sources_unavailable');
+    return await input.operation(service, signal);
+  });
   return Object.freeze<HostExternalSessionsAuthorService>({
     async capabilities(options) {
       try {
         const parsedOptions = readAuthorCancellationOptions(options);
-        return await invoke({
+        return await invokeWithConfiguredSources({
           requiredAccess: 'read',
           ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
           operation: async (service, signal) => await service.capabilities({ signal }),
@@ -297,7 +289,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async list(query, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         ...(query?.agentId ? { agentId: query.agentId } : {}),
         requiredAccess: 'read',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -312,7 +304,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async attach(ref, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         agentId: ref.agentId,
         requiredAccess: 'control',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -321,7 +313,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async readTranscript(ref, query, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
+      return await invokeWithConfiguredSources({
         agentId: ref.agentId,
         requiredAccess: 'read',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
@@ -334,7 +326,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async followTranscript(ref, options, listener) {
       try {
-        const result = await invoke({
+        const result = await invokeWithConfiguredSources({
           agentId: ref.agentId,
           requiredAccess: 'read',
           ...(options.signal ? { operationSignal: options.signal } : {}),
@@ -379,29 +371,23 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
     },
     async takeover(ref, request, options) {
       const parsedOptions = readAuthorCancellationOptions(options);
-      return await invoke({
-        agentId: ref.agentId,
+      const invocation: PublicInvocation = {
         requiredAccess: 'control',
         ...(parsedOptions?.signal ? { operationSignal: parsedOptions.signal } : {}),
-        // Same adapter instance the bound owner uses, so there is exactly one
-        // durable admission owner whether or not a source owner is current.
-        ...(contextualTakeover
-          ? {
-              withoutCurrentSourceOwner: async (signal) =>
-                await contextualTakeover.takeover(
-                  ref as Parameters<
-                    ContextualExternalSessionTakeoverAdapter['takeover']
-                  >[0],
-                  request as Parameters<
-                    ContextualExternalSessionTakeoverAdapter['takeover']
-                  >[1],
-                  Object.freeze({
-                    signal,
-                    isCurrent: () => readCallerFailureCode() === null,
-                  }),
-                ),
-            }
-          : {}),
+      };
+      if (contextualTakeover) {
+        return await invoke(invocation, async (signal) => await contextualTakeover.takeover(
+          ref as Parameters<ContextualExternalSessionTakeoverAdapter['takeover']>[0],
+          request,
+          Object.freeze({
+            signal,
+            isCurrent: () => readCallerFailureCode() === null,
+          }),
+        ));
+      }
+      return await invokeWithConfiguredSources({
+        ...invocation,
+        agentId: ref.agentId,
         operation: async (service, signal) => await service.takeover(
           ref,
           request,
