@@ -81,7 +81,11 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { createActionToolExecutorBridge } from '../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
-import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, getUsageSessionEvidenceDemandKey } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
+    type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { createUsageSessionFactRecordsV1, projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ClientActionReverseRuntime } from '@/components/appShell/runtime/ClientActionReverseRuntime';
@@ -2755,10 +2759,26 @@ describe('mounted Usage page scope commands', () => {
         expect(transcriptEvidence(), 'near Coach uses the available compact facts').toHaveLength(0);
     });
 
-    it.each([false, true])('acquires each demanded fact scope once through the cold Today Overview entry (quota arrival: %s)', async connected => {
+    function createOverviewEvidenceFixture(id: string, nowMs: number) {
+        const { seq, metadataVersion, agentStateVersion, metadataLayoutVersion, effectiveAccess } =
+            createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1 });
+        const session = { id, seq, createdAt: nowMs - 1_000, updatedAt: nowMs - 100, active: false, metadataVersion,
+            agentStateVersion, metadataLayoutVersion, encryptionMode: 'plain' as const, dataEncryptionKey: null,
+            viewerRole: 'owner' as const, access: effectiveAccess };
+        const turns = { status: 200 as const, body: { v: 1 as const, sessionId: id, updatedAt: session.updatedAt, turns: [
+            { turnId: 'turn', agentId: 'codex', status: 'completed' as const, startedAt: nowMs - 900,
+                terminalAt: nowMs - 600, updatedAt: session.updatedAt },
+        ] } };
+        const opened = { ...session, metadata: null, agentState: null, sessionTurns: turns.body };
+        const facts = createUsageSessionFactRecordsV1(opened, projectSessionUsageWorkEvidence(opened, [], { messagesComplete: true }));
+        return { session, turns, facts };
+    }
+
+    it.each([false, true])('settles Work before Coach through the cold Today Overview entry (quota arrival: %s)', async connected => {
         const nowMs = 1_710_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
-        const releaseEvidence = createDeferred<void>();
+        const releaseCoach = createDeferred<void>();
+        const { session, facts, turns } = createOverviewEvidenceFixture('cold-overview-session', nowMs);
         const accountingStarted = createDeferred<void>();
         const releaseAccounting = createDeferred<void>();
         const quotaStarted = createDeferred<void>();
@@ -2797,8 +2817,15 @@ describe('mounted Usage page scope commands', () => {
                     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
                 if (request.path === USAGE_SESSION_EVIDENCE_PATH) {
                     const input = UsageSessionEvidenceRequestSchema.parse(request.body);
-                    await releaseEvidence.promise;
-                    return Response.json({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [] })), results: [] });
+                    const demand = input.requests[0]!;
+                    if (demand.sessionIds !== undefined) await releaseCoach.promise;
+                    const records = facts.filter(fact => input.workFactKinds?.includes(fact.kind))
+                        .map(fact => ({ kind: fact.kind, content: { t: 'plain' as const, v: projectNativeJsonValueForTransport(fact) } }));
+                    return Response.json({
+                        requests: [{ query: demand.query, sessionIds: [session.id] }],
+                        results: [{ sessionId: session.id, workFacts: { session, records },
+                            ...(demand.sessionIds === undefined ? { turns } : {}) }],
+                    } satisfies UsageSessionEvidenceResponse);
                 }
                 return artifacts.handle(request.url.toString(), { method: request.method })
                     ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
@@ -2814,7 +2841,8 @@ describe('mounted Usage page scope commands', () => {
         </InjectedAuthProvider>);
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
-        const evidenceReads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
+        const evidenceReads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
+            .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
         try {
             // With no plan connected, Projections leaves Overview beside the one Limits connect scene (82 follow-up).
             await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(connected ? 7 : 6));
@@ -2829,20 +2857,22 @@ describe('mounted Usage page scope commands', () => {
                 expect(screen.findAllByType(UsagePeriodSummaryWidget)).toHaveLength(1);
                 expect(screen.findAllByType(UsageCoachWidget)).toHaveLength(1);
             });
-            await vi.waitFor(() => expect(evidenceReads().length).toBeGreaterThan(0));
-            await flushHookEffects({ cycles: 40 });
-        } finally { releaseQuota.resolve(); releaseAccounting.resolve(); releaseEvidence.resolve(); }
-        await flushHookEffects({ cycles: 40 });
-        const demands = evidenceReads().flatMap(request => {
-            const input = UsageSessionEvidenceRequestSchema.parse(request.body);
-            return input.requests.map(demand => ({ ...demand, workFactKinds: input.workFactKinds,
-                key: getUsageSessionEvidenceDemandKey({ ...demand.query, includeCoach: input.workFactKinds?.includes('coach') }, input.nowMs, demand.sessionIds) }));
-        });
-        // The mounted siblings share one compact discovery, even when it finds no Sessions.
-        expect(demands.map(demand => demand.workFactKinds)).toEqual([['work', 'coach']]);
-        expect(new Set(demands.map(demand => demand.key)).size, 'one shared empty membership serves both fact scopes').toBe(1);
-        expect(evidenceReads(), 'duplicate cards, Coach and quota arrival do not rediscover the empty cohort').toHaveLength(1);
-        await vi.waitFor(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage).toMatchObject({ selected: 0 }));
+            await waitForHomeGovernance(() => {
+                expect(evidenceReads()).toHaveLength(2);
+                expect(screen.findByType(UsagePeriodSummaryWidget).props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300);
+            });
+            expect(screen.findByType(UsageCoachWidget).props.slice.sources)
+                .toContainEqual({ source: 'how_you_work', status: 'pending' });
+        } finally { releaseQuota.resolve(); releaseAccounting.resolve(); releaseCoach.resolve(); }
+        await waitForHomeGovernance(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage)
+            .toMatchObject({ selected: 1, admitted: 1 }));
+        expect(evidenceReads().map(input => ({
+            kinds: input.workFactKinds,
+            demands: input.requests.map(demand => ({ ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence })),
+        }))).toEqual([
+            { kinds: ['work'], demands: [{ ids: undefined, transcript: false }] },
+            { kinds: ['coach'], demands: [{ ids: [session.id], transcript: false }] },
+        ]);
     });
 
     it.each(['summary', 'transcript'] as const)('projects each opaque Usage %s record before the remaining cohort arrives without publishing an incomplete cohort', async phase => {
@@ -2872,11 +2902,20 @@ describe('mounted Usage page scope commands', () => {
         })));
         const credentials = { token: createServedHomeAccountToken('account-a'), secret: encodeBase64(secret, 'base64url') };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'e2ee' });
+        const compactRows = await Promise.all(ids.map(async id => {
+            const { session, facts, turns } = createOverviewEvidenceFixture(id, nowMs);
+            const records = await Promise.all(facts.map(async fact => ({ kind: fact.kind,
+                content: { t: 'encrypted' as const, c: await encryption.getSessionEncryption(id)!.encryptRaw(projectNativeJsonValueForTransport(fact)) },
+            })));
+            return { sessionId: id, turns,
+                workFacts: { session: { ...session, encryptionMode: 'e2ee' as const, dataEncryptionKey }, records } };
+        }));
         const firstRecord = createDeferred<void>();
         const releaseTail = createDeferred<void>();
+        const releaseCoach = createDeferred<void>();
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-incremental-overview.test', accountId: 'account-a',
             credentials, accountMode: 'e2ee', encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) }],
-            route: request => {
+            route: async request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
@@ -2885,14 +2924,22 @@ describe('mounted Usage page scope commands', () => {
                     const input = UsageSessionEvidenceRequestSchema.parse(request.body);
                     const demand = input.requests[0]!;
                     const selectedIds = demand.sessionIds ?? ids;
-                    const rows = selectedIds.map(id => ({ sessionId: id, detail: { status: 200 as const, body: { session: records[ids.indexOf(id)]! } },
-                        turns: { status: 200 as const, body: { v: 1 as const, sessionId: id, updatedAt: nowMs - 100, turns: [
-                            { turnId: 'turn', agentId: 'codex', status: 'completed' as const, startedAt: nowMs - 900, terminalAt: nowMs - 600, updatedAt: nowMs - 100 },
-                        ] } }, ...(demand.query.includeTranscriptEvidence ? { messages: { status: 200 as const, body: { messages: [{
-                            id: `message-${id}`, localId: null, seq: 1, createdAt: nowMs - 800, updatedAt: nowMs - 800,
-                            content: { t: 'encrypted' as const, c: ciphertext[ids.indexOf(id)]! },
-                        }], hasMore: false } } } : {}) }));
-                    if (demand.query.includeTranscriptEvidence !== (phase === 'transcript'))
+                    const rows = selectedIds.map(id => {
+                        const index = ids.indexOf(id);
+                        const { sessionId, turns, workFacts } = compactRows[index]!;
+                        if (phase === 'summary') return { sessionId,
+                            workFacts: { session: workFacts.session,
+                                records: workFacts.records.filter(record => input.workFactKinds?.includes(record.kind)) },
+                            ...(demand.sessionIds === undefined ? { turns } : {}),
+                        };
+                        return { sessionId, turns, detail: { status: 200 as const, body: { session: records[index]! } },
+                            ...(demand.query.includeTranscriptEvidence ? { messages: { status: 200 as const, body: { messages: [{
+                                id: `message-${id}`, localId: null, seq: 1, createdAt: nowMs - 800, updatedAt: nowMs - 800,
+                                content: { t: 'encrypted' as const, c: ciphertext[index]! },
+                            }], hasMore: false } } } : {}) };
+                    });
+                    if (phase === 'summary' && demand.sessionIds !== undefined) await releaseCoach.promise;
+                    if (demand.query.includeTranscriptEvidence !== (phase === 'transcript') || demand.sessionIds !== undefined && phase === 'summary')
                         return Response.json({ requests: [{ query: demand.query, sessionIds: selectedIds }], results: rows });
                     return new Response(new ReadableStream<Uint8Array>({ async start(controller) {
                         const encoder = new TextEncoder();
@@ -2911,6 +2958,8 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         syncPerformanceTelemetry.configure({ enabled: true });
         syncPerformanceTelemetry.reset();
+        const evidenceReads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
+            .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
         try {
             const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
                 <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
@@ -2926,15 +2975,19 @@ describe('mounted Usage page scope commands', () => {
                 && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence === (phase === 'transcript')))).toBe(true));
             await firstRecord.promise;
             await vi.waitFor(() => expect(syncPerformanceTelemetry.snapshot().events
-                .filter(event => event.name === (phase === 'transcript' ? 'sync.encryption.decryptMessages.batchDecrypt' : 'sync.encryption.decryptMetadata'))
+                .filter(event => event.name === (phase === 'transcript' ? 'sync.encryption.decryptMessages.batchDecrypt' : 'sync.encryption.decryptRaw'))
                 .reduce((count, event) => count + event.count, 0),
                 'the real crypto owner consumes the first opaque row while the network still holds the rest').toBeGreaterThan(0));
             expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources).toContainEqual({
                 source: phase === 'transcript' ? 'how_you_work:transcripts' : 'how_you_work', status: 'pending' });
-            if (phase === 'summary') expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBeUndefined();
+            if (phase === 'summary') {
+                expect(evidenceReads()).toHaveLength(1);
+                expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBeUndefined();
+            }
             releaseTail.resolve();
             await waitForHomeGovernance(() => {
                 if (phase === 'summary') {
+                    expect(evidenceReads()).toHaveLength(2);
                     expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(600);
                 } else {
                     expect(screen.findAllByType(UsageCoachWidget)[0]?.props.slice.sources)
@@ -2942,15 +2995,27 @@ describe('mounted Usage page scope commands', () => {
                 }
             });
             expect(home.httpRequests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(0);
-            const reads = home.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
-                .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
-            const demands = reads.flatMap(input => input.requests);
-            expect(reads.filter(input => input.readWorkFacts).map(input => input.workFactKinds))
-                .toEqual([['work', 'coach']]);
-            expect(demands.filter(demand => !demand.query.includeTranscriptEvidence),
-                'the compact evidence is acquired once').toHaveLength(1);
-            expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(phase === 'summary' ? 0 : 1);
-        } finally { releaseTail.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
+            if (phase === 'summary') {
+                expect(screen.findByType(UsageCoachWidget).props.slice.sources)
+                    .toContainEqual({ source: 'how_you_work', status: 'pending' });
+                releaseCoach.resolve();
+                await waitForHomeGovernance(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage)
+                    .toMatchObject({ selected: ids.length, admitted: ids.length }));
+                expect(evidenceReads().map(input => ({
+                    kinds: input.workFactKinds,
+                    demands: input.requests.map(demand => ({ ids: demand.sessionIds?.toSorted(), transcript: demand.query.includeTranscriptEvidence })),
+                }))).toEqual([
+                    { kinds: ['work'], demands: [{ ids: undefined, transcript: false }] },
+                    { kinds: ['coach'], demands: [{ ids: [...ids].sort(), transcript: false }] },
+                ]);
+            } else {
+                const reads = evidenceReads();
+                expect(reads.filter(input => input.readWorkFacts).map(input => input.workFactKinds)).toEqual([['work', 'coach']]);
+                const demands = reads.flatMap(input => input.requests);
+                expect(demands.filter(demand => !demand.query.includeTranscriptEvidence)).toHaveLength(1);
+                expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(1);
+            }
+        } finally { releaseTail.resolve(); releaseCoach.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
     });
 
     it('uses opened E2EE Session time only for Busy time across How-you-work Today visit lenses', async () => {
