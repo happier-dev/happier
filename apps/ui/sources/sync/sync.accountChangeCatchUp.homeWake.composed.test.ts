@@ -6,7 +6,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
@@ -304,35 +304,36 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
         }
     });
 
-    it('revalidates mounted Home projections once on a genuine focused reconnect, not empty catch-up wakes', async () => {
-        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+    it('revalidates mounted Home governance once for a missed policy change on focused reconnect', async () => {
+        await restoreTestAccount({ connectedSocket: true });
+        if (!syncRuntime) throw new Error('Expected restored Sync');
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
         const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
         const { observeHomeGovernance, resetHomeGovernanceEngineForTests } = await import('./engine/home/governance/homeGovernanceEngine');
         const { getHomeGovernanceSnapshot, resetHomeGovernanceSnapshotsForTests } = await import('./store/home/governance/homeGovernanceSnapshots');
         const { NO_HOME_CAPABILITIES_V1 } = await import('@happier-dev/protocol/home/governance');
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected restored Account scope');
-        const socket = sockets.at(-1);
-        if (!socket) throw new Error('Expected focused Account transport');
+        const { apiSocket } = await import('./api/session/apiSocket');
+        for (const [index, transport] of sockets.entries()) transport.id = `fixture-socket-${index}`;
+        const socket = sockets.find(transport => transport.id === apiSocket.getSocketId());
+        if (!socket?.connected) throw new Error('Expected the installed, connected Account transport');
         const { subscribeHomeAccountChange } = await import('./runtime/orchestration/homeAccountChange');
         const wakes: Array<{ serverId: string; source?: string }> = [];
-        const unsubscribe = subscribeHomeAccountChange(event => wakes.push(event));
-        // Deliver genuine SDK transport-boundary events, retaining ApiSocket and Sync.
-        socket.connected = true;
-        for (const listener of socket.listeners('connect')) listener();
+        const unsubscribe = subscribeHomeAccountChange(event => wakes.push(event), { reconnect: 'refresh' });
         let revision = 1;
         let reads = 0;
         domainHttp.mockImplementation(async ({ url }) => {
-            if (new URL(url).pathname !== '/v1/home/governance/get') return Response.json({}, { status: 404 });
+            const path = new URL(url).pathname;
+            if (path === '/v1/home/governance/eligibility/get') return governanceEligibilityResponse();
+            if (path !== '/v1/home/governance/get') return Response.json({}, { status: 404 });
             reads++;
-            return jsonResponse({
+            return jsonResponse(homeGovernanceProjectionFixture({
                 viewer: { accountId: ACCOUNT_ID, homeRole: 'owner', status: 'active' },
                 capabilities: { ...NO_HOME_CAPABILITIES_V1, viewAdministration: true },
-                policy: { revision, teamCreationPolicy: 'managed_only', authentication: { status: 'inherited' } },
-                authenticationOptions: { methods: [], permittedAccountModes: ['plain'], recommendedProvisioningMode: 'plain',
-                    signInService: { deploymentMode: null, canDisable: false } },
-                setupState: 'owned', activeOwnerCount: 1, teamsEnabled: true,
-            });
+                policy: homeGovernancePolicyProjectionFixture({ revision }),
+                activeOwnerCount: 1,
+            }));
         });
         const release = observeHomeGovernance(scope);
         try {
@@ -341,13 +342,17 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             expect(reads).toBe(1);
             expect(wakes.filter(event => event.source === 'connected')).toEqual([]);
             revision = 2;
+            changesResponse.mockResolvedValueOnce({
+                changes: [{ cursor: 1, kind: 'account', entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, changedAt: 1 }],
+                nextCursor: 1,
+            });
             socket.connected = false;
             for (const listener of socket.listeners('disconnect')) listener('transport close');
             socket.connected = true;
             for (const listener of socket.listeners('connect')) listener();
-            expect(wakes.filter(event => event.source === 'connected')).toEqual([
-                expect.objectContaining({ serverId: scope.serverId, source: 'connected' }),
-            ]);
+            await waitForHomeGovernance(() => expect(wakes.filter(event => event.source === 'connected')).toEqual([
+                expect.objectContaining({ serverId: scope.serverId, source: 'connected', changesCatchUp: true }),
+            ]));
             await waitForHomeGovernance(() => expect(getHomeGovernanceSnapshot(scope)?.data?.policy.revision).toBe(2));
             expect(reads).toBe(2);
         } finally {

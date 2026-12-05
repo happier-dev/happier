@@ -21,6 +21,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
             if (path === '/v2/cursor' || path === '/v2/changes' || path === '/v2/sessions/metadata-upgrades') {
                 catchUpRequests.push(path);
             }
+            if (path === '/v2/changes') return undefined;
             if (path === '/v2/sessions') listReads++;
             if (path === '/v2/sessions/metadata-upgrades') {
                 discoveryReads++;
