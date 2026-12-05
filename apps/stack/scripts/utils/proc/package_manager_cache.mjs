@@ -31,8 +31,8 @@ export function applyPackageManagerCachePaths(env, cacheBaseDir) {
 /** pnpm 12.14.0 fs/file_mode.rs requires matching read/execute bits before
  * linking a store inode. Keep child writes at 0644/0755 regardless of the
  * caller's mask, without changing the long-lived controller's global umask. */
-export function resolvePnpmStoreInvocation(invocation, { platform = process.platform } = {}) {
-  if (platform === 'win32') return invocation;
+export function resolvePnpmStoreInvocation(invocation, { pnpmArgs = invocation.args, platform = process.platform } = {}) {
+  if (platform === 'win32' || pnpmArgs[0] !== 'install') return invocation;
   return {
     ...invocation,
     command: '/bin/sh',

@@ -11579,7 +11579,7 @@ bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibil
 
 Development installs use one pnpm content store per host user under the canonical
 Stack home (`pnpm-store`); auxiliary caches and provisioning tools remain scoped
-to their existing Stack or worker home. The pnpm launcher gives POSIX child
+to their existing Stack or worker home. The pnpm installer gives POSIX child
 processes a `022` umask so regular and executable files retain hardlink-compatible
 read/execute bits. Legacy store permission repair is explicit and previewable with
 `package_manager_cache.mjs --store-dir=<path>`; `--apply` changes modes without

@@ -207,14 +207,12 @@ function resolvePmArgs(pm, args) {
 
 function runPm(pm, args, options) {
   const invocation = { command: pm.cmd, args: resolvePmArgs(pm, args) };
-  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation) : invocation;
+  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation, { pnpmArgs: args }) : invocation;
   return run(prepared.command, prepared.args, options);
 }
 
 function spawnPm(label, pm, args, env, options) {
-  const invocation = { command: pm.cmd, args: resolvePmArgs(pm, args) };
-  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation) : invocation;
-  return spawnProc(label, prepared.command, prepared.args, env, options);
+  return spawnProc(label, pm.cmd, resolvePmArgs(pm, args), env, options);
 }
 
 function formatPmCommand(pm, args) {

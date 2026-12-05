@@ -43,7 +43,7 @@ async function installInitialDependencies({ repoDir, env, stdio = 'inherit' }) {
   ]) {
     if (path) await mkdir(path, { recursive: true });
   }
-  const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS, { preferPath: true }));
+  const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS, { preferPath: true }), { pnpmArgs: REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS });
   await run(invocation.command, invocation.args, {
     cwd: repoDir,
     env: installEnv,
@@ -57,7 +57,7 @@ async function prepareInitialUiOutputs({ repoDir, env, force, stdio = 'inherit',
   await import(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
   const installEnv = resolveInitialInstallEnv(env);
   const runPnpm = async (args, postinstallEnv = installEnv, cwd = repoDir) => {
-    const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }));
+    const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }), { pnpmArgs: args });
     await run(invocation.command, invocation.args, {
       cwd, env: postinstallEnv, stdio, captureFailureDiagnostic: true,
     });

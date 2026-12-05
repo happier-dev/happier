@@ -56,13 +56,19 @@ test('pnpm installs preserve store hardlinks across restrictive caller masks and
   const install = async name => {
     const dir = fixture.path(name);
     await mkdir(dir);
-    await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { 'store-proof': `file:${fixture.path('package.tgz')}` } }));
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { 'store-proof': `file:${fixture.path('package.tgz')}` },
+      scripts: { mask: `"${process.execPath}" mask.mjs` } }));
+    await writeFile(join(dir, 'mask.mjs'), 'process.stdout.write(process.umask().toString(8));\n');
     const invocation = cache.resolvePnpmStoreInvocation({ command: 'pnpm', args: ['install', '--ignore-scripts'] });
     // The real caller's restrictive mask stays outside the production invocation.
     execFileSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'proof', invocation.command, ...invocation.args], { cwd: dir, env, stdio: 'pipe' });
     return join(dir, 'node_modules', 'store-proof');
   };
   const first = await install('first install');
+  const script = cache.resolvePnpmStoreInvocation({ command: 'pnpm', args: ['run', '--silent', 'mask'] });
+  const inheritedMask = execFileSync('/bin/sh', ['-c', 'umask 077; exec "$@"', 'proof', script.command, ...script.args],
+    { cwd: fixture.path('first install'), env, encoding: 'utf8' });
+  assert.equal(inheritedMask.trim(), '77', 'package scripts retain their caller mask');
   assert.equal((await stat(join(first, 'index.js'))).mode & 0o777, 0o644, 'restrictive caller masks must not privatize shared content');
   const content = await findFiles(join(storeDir, 'v11', 'files'));
   for (const path of content) await chmod(path, path.endsWith('-exec') ? 0o770 : 0o660);
