@@ -1838,6 +1838,7 @@ export type PluginAvailabilityOperations = Readonly<{
         accountId: string;
         input: unknown;
         publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1>;
     publishUiArtifact(input: Readonly<{
         accountId: string;
@@ -2584,8 +2585,10 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         accountId: string;
         input: unknown;
         publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1> {
-        const batch = await parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop);
+        const batch = await parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop,
+            params.decodedJson ? { decodedJson: true } : undefined);
         if (!batch) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
         const carriesBodies = batch.claims.some(input => "manifest" in input);
         if (carriesBodies) manifestClaimsInFlight += 1;

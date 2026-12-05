@@ -178,14 +178,63 @@ const PluginJsonSchemaV2Definition: z.ZodMiniType<PluginJsonSchemaV2> = lazyZodS
   not: z.optional(PluginJsonSchemaV2Schema),
 }));
 
+const decodedSchemaAdmission = Symbol('decoded-schema-admission');
+type DecodedSchemaAdmissionContext = z.core.ParseContext<z.core.$ZodIssue> & {
+  [decodedSchemaAdmission]?: { documents: Map<string, PluginJsonSchemaV2>; parsingDocument: boolean };
+};
+
+/** @internal Reuse exact structural admission within one JSON-decoded transport batch. */
+export function createDecodedPluginJsonSchemaAdmissionContext(): DecodedSchemaAdmissionContext {
+  return { [decodedSchemaAdmission]: { documents: new Map(), parsingDocument: false } };
+}
+
+function decodedSchemaText(value: unknown): string | undefined {
+  // Only JSON-decoded data reaches this path, so there are no getters, holes,
+  // aliases or toJSON functions. JSON.parse can still produce these numbers,
+  // which JSON.stringify would conflate with different input values.
+  let exact = true;
+  try {
+    const text = JSON.stringify(value, (_key, member: unknown) => {
+      if (typeof member === 'number' && (!Number.isFinite(member) || Object.is(member, -0))) exact = false;
+      return member;
+    });
+    return exact ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Reuse only admitted immutable identities. Native lazy delegation gives the
 // recursive grammar one parse context rather than re-entering safeParse at
 // every node of a declared Action schema.
 export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(
   z.unknown(), z.lazy(() => PluginJsonSchemaV2Definition),
 );
-PluginJsonSchemaV2Schema._zod.run = PluginJsonSchemaV2Schema._zod.parse = (payload, context) =>
-  isNormalizedPluginJsonSchema(payload.value) ? payload : PluginJsonSchemaV2Definition._zod.run(payload, context);
+PluginJsonSchemaV2Schema._zod.run = PluginJsonSchemaV2Schema._zod.parse = (payload, context) => {
+  if (isNormalizedPluginJsonSchema(payload.value)) return payload;
+  const admission = (context as DecodedSchemaAdmissionContext)[decodedSchemaAdmission];
+  if (!admission || admission.parsingDocument || context.skipChecks || context.direction === 'backward') {
+    return PluginJsonSchemaV2Definition._zod.run(payload, context);
+  }
+  const text = decodedSchemaText(payload.value);
+  const existing = text === undefined ? undefined : admission.documents.get(text);
+  if (existing) {
+    payload.value = structuredClone(existing);
+    return payload;
+  }
+  // One key per document. Re-hashing each recursive position would repeat
+  // the largest documents' subtrees on every walk.
+  admission.parsingDocument = true;
+  try {
+    const parsed = PluginJsonSchemaV2Definition._zod.run(payload, context);
+    if (text !== undefined && !(parsed instanceof Promise) && parsed.issues.length === 0) {
+      admission.documents.set(text, parsed.value);
+    }
+    return parsed;
+  } finally {
+    admission.parsingDocument = false;
+  }
+};
 // Keep the published definition identity and references independent of the
 // runtime delegation used above.
 PluginJsonSchemaV2Schema._zod.processJSONSchema = (context, _json, params) => {

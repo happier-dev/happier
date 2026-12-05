@@ -5,6 +5,7 @@ import * as mini from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
+import { createDecodedPluginJsonSchemaAdmissionContext } from '../contributions/jsonSchema.js';
 
 import { PluginCollectionContractRefV1Schema } from '../data/collectionContractRefV1.js';
 import { PluginAccountCollectionContributionV1Schema } from '../data/collectionContributionV1.js';
@@ -224,13 +225,15 @@ export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZo
 export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
   input: unknown,
   betweenClaims: () => Promise<void>,
+  options?: Readonly<{ decodedJson: true }>,
 ): Promise<z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchInputV1Schema> | null> {
   const envelope = CollectionWritersClaimBatchEnvelopeV1Schema.safeParse(input);
   if (!envelope.success) return null;
+  const schemaAdmission = options?.decodedJson ? createDecodedPluginJsonSchemaAdmissionContext() : undefined;
   const claims: PluginAvailabilityCollectionWritersClaimActionInputV1[] = [];
   for (const raw of envelope.data.claims) {
     await betweenClaims();
-    const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParse(raw);
+    const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParse(raw, schemaAdmission);
     if (!claim.success) return null;
     claims.push(claim.data);
   }

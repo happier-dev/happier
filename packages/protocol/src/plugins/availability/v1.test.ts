@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
+import { PluginJsonValueV2Schema } from '../contributions/jsonSchema.js';
 import { preparePluginContributionPointDeclarationsV1, rehydratePluginContributionPointSemanticsV1 } from '../contributions/targetedContributions.js';
+import { parsePluginAvailabilityCollectionWritersClaimBatchV1 } from './actions.js';
 import * as availability from './index.js';
 import { PluginReleaseRefV1Schema as PluginReleaseRefV1NeutralSchema } from './releaseRefV1.js';
 import {
@@ -58,6 +60,35 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
     ...overrides,
   };
 }
+
+it('admits a repeated exact wire schema once and keeps each declaration output independent', async () => {
+  const schema = { type: 'string', default: 'shared fixture' };
+  const claim = (id: string, inputSchema: unknown) => ({
+    manifest: manifest({ id, contributes: { actions: [{
+      id: 'list', title: 'List', surfaces: ['plugin'], scopes: ['global'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema,
+    }] } }),
+  });
+  const wire = JSON.parse(JSON.stringify({ claims: [claim('com.acme.first', schema), claim('com.acme.second', schema)] }));
+  const run = vi.spyOn(PluginJsonValueV2Schema._zod, 'run');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(wire, async () => {}, { decodedJson: true });
+    expect(result?.claims).toHaveLength(2);
+    expect(run.mock.calls.filter(([payload]) => payload.value === 'shared fixture')).toHaveLength(1);
+    const schemas = result?.claims.map(entry => 'manifest' in entry && entry.manifest.contributes.actions[0]?.inputSchema);
+    expect(schemas).toEqual([schema, schema]);
+    expect(schemas?.[0]).not.toBe(schemas?.[1]);
+
+    // JSON.parse can produce a non-finite number, whose JSON.stringify spelling
+    // collides with null. An admitted null must never bless the other input.
+    const lossyWire = JSON.parse(JSON.stringify({
+      claims: [claim('com.acme.first', { default: null }), claim('com.acme.second', { default: 'overflow' })],
+    }).replace('"overflow"', '1e999'));
+    expect(await parsePluginAvailabilityCollectionWritersClaimBatchV1(lossyWire, async () => {}, { decodedJson: true })).toBeNull();
+  } finally {
+    run.mockRestore();
+  }
+});
 
 it('reads per-Machine declaration identities without inventing an Account-selected declaration', () => {
   const declaration = { declarationDigestSha256: `sha256:${'c'.repeat(64)}` };
