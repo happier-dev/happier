@@ -8,7 +8,6 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { resolveComparableCliVersion } from '@/daemon/resolveComparableCliVersion';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
 import { clearDaemonStateForTests, updateSettings, writeCredentialsLegacy, writeDaemonState } from '@/persistence';
-import { projectPath } from '@/projectPath';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
@@ -46,7 +45,7 @@ function encodeJwtPayload(payload: Record<string, unknown>): string {
 function currentCliVersion(): string {
   return resolveComparableCliVersion({
     fallbackVersion: configuration.currentCliVersion,
-    projectRootPath: projectPath(),
+
     readFileSyncImpl: readFileSync,
   });
 }

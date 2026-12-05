@@ -38,7 +38,7 @@ export type DaemonOwnerEvaluation =
 function resolveCurrentCliVersion(): string {
   return resolveComparableCliVersion({
     fallbackVersion: configuration.currentCliVersion,
-    projectRootPath: projectPath(),
+
     readFileSyncImpl: readFileSync,
   });
 }
