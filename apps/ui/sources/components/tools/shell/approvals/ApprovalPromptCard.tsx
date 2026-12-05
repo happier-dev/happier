@@ -85,6 +85,11 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
     toolOutput?: string | null;
     /** Whether the transcript row currently demands its visual body (an approved Agent visual reads as that visual). */
     contentDemand?: boolean;
+    /**
+     * `line`: a settled failure that is not the tray's first reads as its head line alone (what failed, Open, Dismiss);
+     * Open keeps its full cause and recovery one press away. Without a place to open it reads in full.
+     */
+    settledPresentation?: 'full' | 'line';
     confidentialTray?: Readonly<{
         serverId?: string;
         onSendStarted?: () => void;
@@ -501,6 +506,15 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         : projectCommand || computerAction ? null
             // The page's description line: what the stored request says beyond its title.
             : presentedTitle.detail;
+    const failureHeaderAccessory = failureOutcome && props.approval.status !== 'open'
+        ? <ApprovalDecisionFooter isDeciding={false} onDismiss={onDismissFailure} /> : null;
+    if (settledFailure && props.settledPresentation === 'line' && viewToolButton) {
+        return (
+            <ApprovalPromptChrome testID="approval-prompt-card" chrome={chrome} title={cardTitle} titleNumberOfLines={1}
+                tone="danger" icon="warning-circle"
+                headerAccessory={<View style={styles.headerAccessories}>{viewToolButton}{failureHeaderAccessory}</View>} />
+        );
+    }
     const consentWithDecision = checksDecision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={actionTitle} serverId={approvalHome.serverId}
@@ -522,7 +536,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <View style={styles.headerAccessories}>
                     {proposal && proposalMode && props.approval.status === 'open' ? <ResourceProposalModeChip mode={proposalMode} /> : null}
                     {viewToolButton}
-                    {failureOutcome && props.approval.status !== 'open' ? <ApprovalDecisionFooter isDeciding={false} onDismiss={onDismissFailure} /> : null}
+                    {failureHeaderAccessory}
                 </View>
             ) : null}
             // An instructions edit's body already says what its decline kept, so the generic line would say it twice.

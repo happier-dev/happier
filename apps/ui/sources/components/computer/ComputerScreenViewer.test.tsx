@@ -268,10 +268,10 @@ describe('ComputerScreenViewer', () => {
     // The viewport owns picture/input geometry; the existing inline primitive owns the footer's
     // reserved space. Actual browser hit testing remains a loaded-runtime QA check.
     expect(stage.findAllByType(BrowserPresenceCapsule).length).toBe(0);
-    // A finger in control: the presence rides in the touch bar's touch drawer, never a band of its own.
+    // A finger in control: the touch bar rests as the presence capsule, never a band of its own.
     expect(screen.root.findAllByType(BrowserPresenceCapsule).length).toBe(0);
     expect(screen.findByTestId('v-input-controls-surface-hand-back')).not.toBeNull();
-    // Escape stands in the bar's own row, one press from the picture.
+    // Touch unfolded Escape's row above the capsule; the keyboard stays in the capsule itself.
     expect(screen.findByTestId('v-input-controls-key-Escape')?.props.disabled).toBe(false);
     expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
 
@@ -320,7 +320,8 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findHostByTestId('v-input-controls')).not.toBeNull();
     // No second band: the presence footer steps aside while the bar carries its control.
     expect(screen.findByTestId('v-presence-frame')).toBeNull();
-    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
+    // The capsule's state and Hand back stand at rest, no drawer to open first.
+    expect(screen.findByTestId('v-input-controls-state')).not.toBeNull();
     await screen.pressByTestIdAsync('v-input-controls-surface-hand-back');
     expect(onHandBack).toHaveBeenCalledTimes(1);
     await screen.unmount();
@@ -343,9 +344,11 @@ describe('ComputerScreenViewer', () => {
     const screen = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
     await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
     expect(screen.findByTestId('v-input-controls')).not.toBeNull();
+    // The person holds the picture, so the bar rests as the presence capsule; Touch unfolds the keys.
+    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
     await screen.pressByTestIdAsync('v-input-controls-tabs:modifiers');
     await screen.pressByTestIdAsync('v-input-controls-modifier-control');
-    // A held modifier waits across drawers for the next key: Escape stands in the bar's own row.
+    // A held modifier waits across drawers for the next key: Escape stands in the unfolded keys row.
     await screen.pressByTestIdAsync('v-input-controls-tabs:arrows');
     await screen.pressByTestIdAsync('v-input-controls-key-Escape');
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'keyboard_key', key: 'Escape', modifiers: ['control'] }));

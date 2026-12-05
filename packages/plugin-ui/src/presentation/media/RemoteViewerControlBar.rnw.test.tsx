@@ -33,6 +33,7 @@ const host: RemoteViewerControlBarHost = {
       </Text>
     </Pressable>
   ),
+  StateLine: (props) => <Text testID={props.testID}>{props.text}</Text>,
 };
 
 const labels: RemoteViewerControlBarProps['labels'] = {
@@ -217,44 +218,67 @@ describe('remote viewer control bar', () => {
     }
   });
 
-  it('keeps the pointer mode, zoom and the offered hand back in the touch drawer', async () => {
-    let handedBack = 0;
-    const mounted = mountThroughReactNativeWeb(
-      <Bar
-        gestures={[]}
-        mode="trackpad"
-        handBack={{
-          title: 'You have control',
-          label: 'Hand back',
-          onPress: () => {
-            handedBack += 1;
-          },
-        }}
-      />,
-    );
+  it('keeps the pointer mode and zoom in the touch drawer', async () => {
+    const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} mode="trackpad" />);
     try {
       const { container } = mounted;
-      expect(query(container, 'bar-surface-hand-back')).toBeNull();
       await act(async () => {
         query(container, 'bar-tabs:touch')!.click();
       });
-      expect(
-        query(container, 'bar-mode:trackpad')!.getAttribute('aria-selected'),
-      ).toBe('true');
-      expect(
-        query(container, 'bar-mode:direct')!.getAttribute('aria-selected'),
-      ).not.toBe('true');
+      expect(query(container, 'bar-mode:trackpad')!.getAttribute('aria-selected')).toBe('true');
+      expect(query(container, 'bar-mode:direct')!.getAttribute('aria-selected')).not.toBe('true');
       expect(query(container, 'bar-reset-zoom')).not.toBeNull();
-      // Hand back is one of the bar's own keys: its words in the bar's accent ink, no second material.
+      expect(query(container, 'bar-presence')).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('rests as the presence capsule while this viewer holds the picture, every other key folded behind Touch', async () => {
+    let handedBack = 0;
+    const gestures: HappierLiveStreamInputGesture[] = [];
+    const mounted = mountThroughReactNativeWeb(
+      <Bar gestures={gestures} mode="trackpad"
+        handBack={{ title: 'You have control', label: 'Hand back', onPress: () => { handedBack += 1; } }} />,
+    );
+    try {
+      const { container } = mounted;
+      // One row at rest: the keyboard, the state's words, Hand back and Touch; no second row of keys.
+      const presence = query(container, 'bar-presence')!;
+      expect(query(container, 'bar-state')!.textContent).toBe('You have control');
       const handBack = query(container, 'bar-surface-hand-back')!;
       expect(handBack.textContent).toBe('Hand back');
       expect(handBack.getAttribute('data-accent')).toBe('true');
-      expect(handBack.getAttribute('data-hint')).toBe('You have control');
-      expect(query(container, 'bar-drawer')!.contains(handBack)).toBe(true);
-      await act(async () => {
-        handBack.click();
-      });
+      for (const id of ['keyboard', 'state', 'surface-hand-back', 'tabs:touch'])
+        expect(presence.querySelector(`[data-testid="bar-${id}"]`), id).not.toBeNull();
+      for (const id of ['row', 'drawer', 'key-Escape', 'tabs:modifiers', 'mode:direct'])
+        expect(query(container, `bar-${id}`), id).toBeNull();
+      expect(query(container, 'bar-tabs:touch')!.getAttribute('aria-expanded')).toBe('false');
+      await act(async () => { handBack.click(); });
       expect(handedBack).toBe(1);
+
+      // Touch unfolds every other key in one row above the capsule; the capsule keeps its place at the foot.
+      await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
+      expect(query(container, 'bar-tabs:touch')!.getAttribute('aria-expanded')).toBe('true');
+      const keys = query(container, 'bar-row')!;
+      expect(keys.compareDocumentPosition(query(container, 'bar-presence')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      for (const id of ['key-Escape', 'tabs:modifiers', 'tabs:arrows', 'tabs:clipboard', 'mode:direct', 'mode:trackpad', 'reset-zoom'])
+        expect(keys.querySelector(`[data-testid="bar-${id}"]`), id).not.toBeNull();
+      expect(query(container, 'bar-mode:trackpad')!.getAttribute('aria-selected')).toBe('true');
+      expect(query(container, 'bar-keyboard')!.closest('[data-testid="bar-presence"]')).not.toBeNull();
+
+      // A drawer rises above the keys row and its keys still send.
+      await act(async () => { query(container, 'bar-tabs:modifiers')!.click(); });
+      const drawer = query(container, 'bar-drawer')!;
+      expect(drawer.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await act(async () => { query(container, 'bar-key-Tab')!.click(); });
+      expect(gestures).toEqual([{ kind: 'keyboard_key', key: 'Tab' }]);
+
+      // Touch folds the keys and their drawer away again.
+      await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
+      expect(query(container, 'bar-row')).toBeNull();
+      expect(query(container, 'bar-drawer')).toBeNull();
+      expect(query(container, 'bar-state')).not.toBeNull();
     } finally {
       mounted.unmount();
     }
@@ -281,8 +305,7 @@ describe('remote viewer control bar', () => {
 
   it('stands every short drawer on the icon row\'s own columns, from its leading edge; Arrows keeps its eight', async () => {
     const mounted = mountThroughReactNativeWeb(
-      <Bar gestures={[]} supportedModifiers={['shift', 'control', 'alt', 'meta']}
-        handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
+      <Bar gestures={[]} supportedModifiers={['shift', 'control', 'alt', 'meta']} />,
     );
     try {
       const { container } = mounted;
@@ -314,14 +337,11 @@ describe('remote viewer control bar', () => {
     }
   });
 
-  it.each([5, 6])('aligns Touch and Hand back exactly with the %i-column row', async (columns) => {
-    const mounted = mountThroughReactNativeWeb(
-      <Bar gestures={[]} keyboard={columns === 6} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
-    );
+  it.each([5, 6])('aligns the Touch drawer exactly with the %i-column row', async (columns) => {
+    const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} keyboard={columns === 6} />);
     try {
       const { container } = mounted;
       await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
-      const slot = columnOf(container, 'bar-drawer', 'bar-surface-hand-back');
       const row = query(container, 'bar-row')!;
       expect(row.children).toHaveLength(columns);
       expect(query(container, 'bar-keyboard') === null).toBe(columns === 5);
@@ -335,24 +355,36 @@ describe('remote viewer control bar', () => {
         expect((drawer.start - main.start) * 8 * KEY.width).toBe(0);
         expect(drawer.span).toBe(main.span);
       }
-      expect([slot.start, slot.span]).toEqual([(columns - 2) / columns, 2 / columns]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it.each([true, false])('stands Hand back over two columns of the capsule and Touch in its last (keyboard: %s)', async (keyboard) => {
+    const mounted = mountThroughReactNativeWeb(
+      <Bar gestures={[]} keyboard={keyboard} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
+    );
+    try {
+      const { container } = mounted;
+      const touch = columnOf(container, 'bar-presence', 'bar-tabs:touch');
+      const slot = columnOf(container, 'bar-presence', 'bar-surface-hand-back');
+      const state = columnOf(container, 'bar-presence', 'bar-state');
+      // The capsule stands on the widest drawer's grid, so it is exactly as wide as every row that rises above it.
+      expect(touch.columns).toBe(8);
+      expect([touch.start, touch.span]).toEqual([7 / 8, 1 / 8]);
+      expect([slot.start, slot.span]).toEqual([5 / 8, 2 / 8]);
+      expect([state.start, state.span]).toEqual(keyboard ? [1 / 8, 4 / 8] : [0, 5 / 8]);
       // Flex-item padding would be deducted from shared free space before flexGrow divides it, shrinking every
-      // sibling column in the touch drawer. The cell itself must carry zero horizontal padding; the trailing inset
-      // lives inside the two-column cell.
+      // sibling column. The Hand back cell carries zero horizontal padding; its trailing inset lives inside it and
+      // ends where a key centred in its second column ends.
       expect(slot.cell.style.paddingRight || '').toBe('');
-      expect(slot.cell.style.paddingLeft || '').toBe('');
-      // The rows are as wide as the widest drawer (8 keys); a key centred in column 1 starts half a column, less
-      // half a key, in. Hand back ends the same distance before the trailing edge.
-      const rowsWidth = 8 * KEY.width;
-      const column = rowsWidth / columns;
-      const leadingInset = column / 2 - KEY.width / 2;
+      expect([state.cell.style.paddingLeft || '', state.cell.style.paddingRight || '']).toEqual(['', '']);
+      const column = 8 * KEY.width / 8;
       const insetBox = slot.cell.firstElementChild as HTMLElement;
       const percent = Number.parseFloat(insetBox.style.paddingRight) / 100;
-      expect(insetBox.style.paddingRight.endsWith('%')).toBe(true);
       const keyBox = insetBox.firstElementChild as HTMLElement;
       const trailingInset = (2 * column) * percent + Number.parseFloat(keyBox.style.marginRight || '0');
-      expect(trailingInset - leadingInset).toBe(0);
-      expect(keyBox.contains(query(container, 'bar-surface-hand-back'))).toBe(true);
+      expect(trailingInset).toBe(column / 2 - KEY.width / 2);
     } finally {
       mounted.unmount();
     }

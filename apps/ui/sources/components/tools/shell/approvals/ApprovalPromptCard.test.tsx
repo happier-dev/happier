@@ -321,14 +321,14 @@ describe('ApprovalPromptCard', () => {
 
     async function renderCard(approval: ApprovalRequest, options: Readonly<{
         serverId?: string; header?: boolean; chrome?: 'inline'; location?: { kind: 'top'; messageId: string; seq: number };
-        toolOutput?: string;
+        toolOutput?: string; settledPresentation?: 'line';
     }> = {}) {
         const serverId = options.serverId ?? homeId;
         await seedApproval(approval, serverId);
         return renderWithSessionTranscriptSource(<ApprovalPromptCard
             artifact={approvalArtifact(options.header === false ? undefined : serverId)}
             approval={approval} sessionId="session-1" canApprove chrome={options.chrome} location={options.location}
-            toolOutput={options.toolOutput}
+            toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
 
@@ -897,6 +897,25 @@ describe('ApprovalPromptCard', () => {
         expect(screen.getTextContent()).not.toContain('Write . in mqa2-c14-clone.');
         expect(screen.getTextContent().match(/approvals\.staleFailure/g)).toHaveLength(1);
         expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
+    });
+
+    it('lists a later settled failure as its head line alone; Open keeps its full cause and recovery one press away', async () => {
+        const approval = ApprovalRequestSchema.parse({ ...failedWriteFile(), status: 'failed',
+            execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' } });
+        const screen = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line',
+            location: { kind: 'top', messageId: 'tool:tool-1', seq: 10 } });
+        try {
+            // What failed, Open and Dismiss: the cause stays in the transcript card Open goes to.
+            expect(screen.getTextContent()).toContain('approvals.failureNotRun');
+            expect(screen.findByTestId('approval-prompt-execution-failure')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('approvals.staleFailure');
+            expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
+            await screen.pressByTestIdAsync('approval-prompt-view-tool');
+            expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+        } finally { await screen.unmount(); }
+        // With nowhere to open, a line would hide the cause: the failure reads in full.
+        const unplaced = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line' });
+        expect(unplaced.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
     });
 
     it('heads a non-stale pre-effect failure as not run', async () => {

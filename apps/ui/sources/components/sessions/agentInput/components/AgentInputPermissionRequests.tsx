@@ -281,6 +281,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         return null;
     }
 
+    // One settled failure leads in full; each later one is its head line (Open keeps the rest), so a stack of failures
+    // never takes the transcript's room above the composer.
+    const leadingFailure = shownRequests.find((item) => !isPendingAttentionRequest(item));
     const renderRequest = (item: AttentionRequest, dividerAbove: boolean) => (
         <React.Fragment key={getAttentionRequestKey(item)}>
             {dividerAbove ? (
@@ -322,6 +325,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     metadata={props.metadata}
                     canApprovePermissions={props.canApprovePermissions}
                     disabledReason={props.disabledReason}
+                    settledPresentation={isPendingAttentionRequest(item) || item === leadingFailure ? undefined : 'line'}
                     confidentialTray={{
                         serverId: props.serverId,
                         onSendStarted: () => {

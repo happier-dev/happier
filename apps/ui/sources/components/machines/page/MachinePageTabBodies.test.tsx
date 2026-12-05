@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
+import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 import { renderScreen } from '@/dev/testkit';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
@@ -187,6 +188,22 @@ describe('MachinePageTabBodies', () => {
             expect(style.flexGrow ?? 0).toBe(0);
         }
         await tree.unmount();
+    });
+
+    it.each([false, true])('lifts a sized state only when the body fills its height (scroll owned: %s), so no slack stands above Ask', async (scrollOwned) => {
+        const entry: MachinePageTabEntry = {
+            id: 'processes', titleKey: 'machineDetailPage.tabs.overview', parseParams: () => ({ id: 'processes' }) as MachinePageTabParams,
+            Body: () => <HappierSurfaceStateFrame size="page" testID="tab-state">{null}</HappierSurfaceStateFrame>,
+        };
+        const tree = await renderScreen(<MachinePageTabBodies tabs={[entry]} active={{ entry, params: { id: 'processes' } }}
+            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+            barAccessoriesInBar={false} footer={<TrackedAsk name="page-ask" />} footerShown scrollOwned={scrollOwned} />);
+        try {
+            const frame = StyleSheet.flatten(tree.findHostByTestId('tab-state')?.props.style) ?? {};
+            // In the page scroll the body is its content's height: the state's room ends where it does, Ask right after.
+            if (scrollOwned) expect(Number(frame.paddingBottom)).toBeGreaterThan(Number(frame.paddingTop));
+            else expect(frame.paddingBottom).toBe(frame.paddingTop);
+        } finally { await tree.unmount(); }
     });
 
     it('hides the page Ask block on a page a tab pushes without rebuilding it, and switching tabs keeps it', async () => {

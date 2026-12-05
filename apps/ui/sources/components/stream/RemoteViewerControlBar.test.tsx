@@ -176,16 +176,19 @@ describe('remote viewer control bar glass craft', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('writes Hand back in the bar\'s quiet control label, not a title', async () => {
+    it('rests as the presence capsule, its state and Hand back in the bar\'s quiet control label, not a title', async () => {
         pointer.coarse = true;
         const offer = { title: 'You have control', label: 'Hand back', onPress: () => {} };
         function Offer() { useRemoteViewerHandBackOffer(offer); return null; }
         const screen = await renderScreen(<RemoteViewerHandBackScope><Offer /><Bar /></RemoteViewerHandBackScope>);
         try {
-            await screen.pressByTestIdAsync('controls-tabs:touch');
             const key = screen.findHostByTestId('controls-surface-hand-back') as unknown as HostNode;
             const [text] = key.findAll(node => typeof flatStyle(node.props.style).fontSize === 'number');
             expect(flatStyle(text!.props.style).fontSize).toBe(Typography.variant('label').fontSize);
+            const state = screen.findHostByTestId('controls-state') as unknown as HostNode;
+            expect(state.props.numberOfLines).toBe(1);
+            expect(flatStyle(state.props.style).fontSize).toBe(Typography.variant('label').fontSize);
+            expect(screen.getTextContent()).toContain('You have control');
         } finally { await screen.unmount(); }
     });
 

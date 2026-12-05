@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HappierSurfaceStateFit } from '@happier-dev/plugin-ui/presentation';
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 
@@ -42,8 +43,10 @@ export function MachinePageTabBodies(props: Readonly<{
     const opened = retained.current.params;
     // A linked plugin page the catalog does not list yet still mounts, so its own state can say why.
     const tabs = props.tabs.some(entry => machinePageTabEntryKey(entry) === activeKey) ? props.tabs : [...props.tabs, activeEntry];
+    // In the page scroll a body is its content's height, so a sized state has no room to sit above centre: its lift
+    // would only stand as slack before the Ask block. A body that owns its scroll fills the page and keeps the lift.
     return (
-        <>
+        <HappierSurfaceStateFit.Provider value={props.scrollOwned === true ? 'fill' : 'content'}>
             {tabs.map(entry => {
                 const key = machinePageTabEntryKey(entry);
                 if (props.scrollOwned === true && key !== activeKey) return null;
@@ -65,7 +68,7 @@ export function MachinePageTabBodies(props: Readonly<{
             <RetainedPanelSurface mode="content" isActive={props.footerShown} testID="machine-page-tab-footer">
                 {props.footer}
             </RetainedPanelSurface>
-        </>
+        </HappierSurfaceStateFit.Provider>
     );
 }
 

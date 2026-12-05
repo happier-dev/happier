@@ -533,6 +533,24 @@ it('yields its composer to the New Session dock while the dock is shown, and ret
     await screen.unmount();
 });
 
+// RU2 V3: the composer-led Ask on a resource tab opens with the same one compact line as the Overview's head, so the
+// composer and its prompts start right under the title.
+it('heads the composer-led Ask with the Overview’s one compact line', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_tab_ask_head';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://tab-ask-head.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-tab-head', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" />);
+    try {
+        const head = screen.root.findAll(node => node.props?.title === t('machineResources.ask.title') && 'description' in node.props)[0]!;
+        expect(head.props).toMatchObject({ description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' });
+        expect(screen.root.findAll(node => node.props?.testID === 'machine-resources-ask.composer')).toHaveLength(1);
+    } finally { await screen.unmount(); }
+});
+
 // machine-surfaces-1204 b1: the Overview asks in one line with its prompts as chips; the line or a chip opens the real
 // composer in place, on the same draft and host, so the page never holds a second composer.
 it('opens the one composer in place from the Overview’s compact line or a chip', async () => {

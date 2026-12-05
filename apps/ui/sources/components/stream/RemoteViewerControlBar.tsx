@@ -40,8 +40,8 @@ const HandBackSlotContext = React.createContext<HandBackSlot | null>(null);
 
 /**
  * One remote viewer (its picture, its touch bar and its presence footer). While a finger controls the picture the
- * bar stands at the stage's foot; the presence capsule's "Hand back" then rides in the bar's touch drawer instead of
- * a second band under it. The footer publishes the offer, the bar takes it while it stands.
+ * bar stands at the stage's foot and rests as the presence capsule ("You have control · Hand back") instead of a
+ * second band under it. The footer publishes the offer, the bar takes it while it stands.
  */
 export function RemoteViewerHandBackScope(props: Readonly<{ children: React.ReactNode }>) {
     const [handBack, publish] = React.useState<RemoteViewerHandBack | null>(null);
@@ -167,9 +167,17 @@ function ViewerSurface(props: React.ComponentProps<RemoteViewerControlBarHost['S
         testID={props.testID}>{props.children}</FloatingTabBarSurface>;
 }
 
+/** The presence state's words in the bar's quiet control label and chrome ink, on one line. */
+function ViewerStateLine(props: React.ComponentProps<RemoteViewerControlBarHost['StateLine']>) {
+    const key = useViewerKeyMetrics();
+    return <ChromeGlyph size={key.iconSize}>{ink => <Text testID={props.testID} numberOfLines={1}
+        style={[styles.keyLabel, { color: ink.color }, ink.style]}>{props.text}</Text>}</ChromeGlyph>;
+}
+
 const HOST: RemoteViewerControlBarHost = {
     Surface: ViewerSurface,
     IconButton: ViewerIconButton,
+    StateLine: ViewerStateLine,
 };
 
 /** The gap between the bar's rows. */

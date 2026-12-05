@@ -485,8 +485,21 @@ describe('AgentInputPermissionRequests', () => {
             const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
                 approval('failed-1', 'executed'), approval('failed-2', 'executed'),
             ])));
-            expect(screen.findAll((node) => String(node.type) === 'ApprovalPromptCard').map((node) => node.props.artifact.id)).toEqual(['failed-1', 'failed-2']);
+            const cards = screen.findAll((node) => String(node.type) === 'ApprovalPromptCard');
+            expect(cards.map((node) => node.props.artifact.id)).toEqual(['failed-1', 'failed-2']);
             expect(screen.findByTestId(FOLD_TEST_ID)).toBeNull();
+            // One failure leads in full; each later one is its head line, so the transcript keeps the room.
+            expect(cards.map((node) => node.props.settledPresentation ?? 'full')).toEqual(['full', 'line']);
+        });
+
+        it('lists shown earlier failures after the first as lines too, and never folds a pending request', async () => {
+            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
+                approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),
+            ])));
+            await screen.pressByTestIdAsync(FOLD_TEST_ID);
+            const cards = screen.findAll((node) => String(node.type) === 'ApprovalPromptCard');
+            expect(cards.map((node) => [node.props.artifact.id, node.props.settledPresentation ?? 'full']))
+                .toEqual([['pending', 'full'], ['failed-1', 'full'], ['failed-2', 'line']]);
         });
     });
 

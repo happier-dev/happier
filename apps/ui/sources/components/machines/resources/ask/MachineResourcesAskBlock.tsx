@@ -86,11 +86,9 @@ export const MachineResourcesAskBlock = React.memo(
         surface="none"
         title={t('machineResources.ask.title')}
         // Offline, the machine page has already said so once (its Overview banner): the block just offers the prompts,
-        // which open a new session wherever the person chooses. Compact (lab b1 `ask`), the head is one line: the title
-        // and what the agent does, as its meta.
-        {...(online ? compact
-          ? { description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' as const }
-          : { description: t('machineResources.ask.description') } : {})}
+        // which open a new session wherever the person chooses. Online, the head is one line on every tab (lab b1
+        // `ask`): the title and what the agent does, as its meta, so the composer starts right under it.
+        {...(online ? { description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' as const } : {})}
       >
         <View testID="machine-resources-ask" style={styles.stack}>
           {online ? (
