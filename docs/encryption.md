@@ -4535,10 +4535,15 @@ client already holds opened Session evidence. Its sequence and content versions
 identify the Session input it describes; active or changed Sessions remain
 unconverted. Usage opens converted facts for every How-you-work range and Coach
 without reading their transcripts. Missing facts remain a typed Not read count.
-Today, 7D and 30D views open missing evidence into memory for the active selection.
+In 0.3 development, a presented Usage view saves the finished Sessions it
+converts during ordinary evidence opening. The viewer seals their own records
+and sends one batch after the view publishes. Home checks each Session's content
+versions and the observed record revisions, then publishes one Account change
+for the committed batch. Current facts are reused across clients. A Home that
+omits the optional record-revision projection still serves the evidence view.
 Wider windows open missing private evidence through `usage.history.read`. That
-explicit Action owns durable conversion in every window, with Account-owned
-progress and local cancellation. A headless invocation uses the same conversion
+explicit Action supports every window, with Account-owned progress and local
+cancellation. A headless invocation uses the same conversion
 and carries the admitted requester’s Account custody to the existing Session
 record route. The signed History purpose permits only Usage evidence reads and
 upserts of the two derived Usage fact addresses. The query's transcript-output

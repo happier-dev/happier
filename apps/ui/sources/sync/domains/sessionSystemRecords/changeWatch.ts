@@ -1,7 +1,7 @@
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionSystemRecordRepository } from './repository';
-import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangeV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 
 /** Session and sharing publications can change the exact Session's records or access. */
 export function isSessionSystemRecordChangeKind(kind: string): boolean {
@@ -17,8 +17,8 @@ export function invalidateSessionSystemRecordsFromChanges(params: Readonly<{
     if (!areServerAccountScopesEqual(params.scope, params.repository.scope)) return;
     const targets: SessionSystemRecordInvalidationV1[] = [];
     for (const change of params.changes) {
-        const record = readSessionSystemRecordChangeV1(change);
-        if (record) { targets.push(record); continue; }
+        const records = readSessionSystemRecordChangesV1(change);
+        if (records) { for (const record of records) targets.push(record); continue; }
         if (!isSessionSystemRecordChangeKind(change.kind)) continue;
         if (change.kind === 'session' && isSessionSystemRecordUnchangedHintV1(change.hint)) {
             params.repository.invalidateLegacyWorkflows({ serverId: params.scope.serverId, sessionId: change.entityId });

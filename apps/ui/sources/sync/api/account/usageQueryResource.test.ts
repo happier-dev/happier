@@ -99,7 +99,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { USAGE_COACH_DETECTOR_IDS } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
   ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsertRequestSchema, SessionSystemRecordStoredUpsertRequestSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { createUsageQuerySessionInputs, type SessionInputEvidence } from './usageQuerySessionInputs';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import * as usageWorkEvidence from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -522,6 +522,39 @@ describe('usage query captured Resource adapter', () => {
     const { readUiUsageHistory } = await import('./usageQueryResource');
     expect(await readUiUsageHistory(captured, { query })).toMatchObject({ status: 'complete' });
     expect(writes()).toEqual([{ kind: 'coach', seq: 2 }, { kind: 'work', seq: 2 }]);
+  });
+
+  it('sends the finished-fact batch after a presented Usage Resource has published its evidence', async () => {
+    const id = 'presented-fact-write';
+    const written = createDeferred<void>();
+    const captured = await context(request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.method === 'PUT' && request.path === SESSION_SYSTEM_RECORDS_BATCH_PATH) {
+        const snapshot = entry.getSnapshot().value;
+        expect(snapshot && decodeUsageQueryResource(snapshot).results[0]?.howYouWork?.inputs?.acceptedCount).toBe(1);
+        expect(SessionSystemRecordStoredBatchUpsertRequestSchema.parse(request.body).sessions.map(session => session.sessionId)).toEqual([id]);
+        written.resolve();
+        return Response.json({ ok: true });
+      }
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+      return Response.json({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [id] })),
+        results: [{ sessionId: id,
+          detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, active: false, seq: 1,
+            createdAt: 1, updatedAt: 900, metadataVersion: 1, agentStateVersion: 1 }) } },
+          turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns: [
+            { turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 900 },
+          ] } }, workFactRevisions: { work: null, coach: null },
+          ...(input.requests[0]!.query.includeTranscriptEvidence ? { messageEvidence: { acceptedInputs: [{ inputId: 'input',
+            workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200, deliveryKind: 'steer', turnId: 'turn' }] }, messagesComplete: true } : {}),
+        }] } satisfies UsageSessionEvidenceResponse);
+    });
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeActivity: true, includeTranscriptEvidence: true,
+      includeQuota: false, includeComparison: false, includeCoach: false, includeWorkEvidence: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const stop = entry.subscribe(() => {}, true);
+    try { await written.promise; } finally { stop(); }
   });
 
   it('checks only named non-member Session candidates when a live Usage window wakes', async () => {
@@ -996,7 +1029,7 @@ describe('usage query captured Resource adapter', () => {
     });
 
   it.each(['plain', 'e2ee'] as const)('round-trips both scoped facts through real sealing for a %s Session', async mode => {
-    const [{ openUsageCompactInput, persistUsageCompactInput }, { captureServerRequestAuthorityForServerAccountScope },
+    const [{ openUsageCompactInput, persistUsageCompactInputBatch }, { captureServerRequestAuthorityForServerAccountScope },
       { Encryption }, { encodeBase64 }, { sealEncryptedDataKeyEnvelopeV1 }] = await Promise.all([
       import('./usageCompactInput'), import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope'),
       import('@/sync/encryption/encryption'), import('@/encryption/base64'), import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
@@ -1011,10 +1044,14 @@ describe('usage query captured Resource adapter', () => {
     const credentials = { token: createServedHomeAccountToken('account-a'),
       ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
     const captured = await context(request => {
-      if (request.path !== `/v2/sessions/${id}/system-records` || request.method !== 'PUT') return undefined;
-      const record = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
-      stored.set(record.address.localId, record.content);
-      return successfulUsageFactWrite(request.body);
+      if (request.path !== '/v2/sessions/system-records' || request.method !== 'PUT') return undefined;
+      const { sessions } = request.body as { sessions: { sessionId: string; records: unknown[] }[] };
+      expect(sessions.map(session => session.sessionId)).toEqual([id]);
+      for (const body of sessions[0]!.records) {
+        const record = SessionSystemRecordStoredUpsertRequestSchema.parse(body);
+        stored.set(record.address.localId, record.content);
+      }
+      return Response.json({ ok: true });
     }, undefined, undefined, { credentials, accountMode: mode,
       encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     const authority = await captureServerRequestAuthorityForServerAccountScope({ scope: captured.accountLifetime.scope,
@@ -1025,9 +1062,11 @@ describe('usage query captured Resource adapter', () => {
       coach: { compositionCoverage: 'partial' as const, composition: [], detail: { coverage: 'partial' as const,
         compactions: [{ evidenceId: 'saved-compaction', observedAtMs: 300, sessionId: id, turnId: null }], mcpUsage: [], modelRequests: [] } } };
     try {
-      expect(await persistUsageCompactInput({ context: captured, opening: authority.context,
-        value: { session, callerDataKeyEnvelope: dataEncryptionKey, detail, completeMessageCoverage: true },
-        isCurrent: captured.accountLifetime.isCurrent })).toBe(true);
+      await persistUsageCompactInputBatch({ context: captured, opening: authority.context,
+        sessions: [session, { ...session, id: 'active-session', active: true }].map(candidate => ({
+          value: { session: candidate, callerDataKeyEnvelope: dataEncryptionKey, detail, completeMessageCoverage: true },
+          revisions: { work: null, coach: null },
+        })), isCurrent: captured.accountLifetime.isCurrent });
       expect([...stored.keys()]).toEqual(['coach', 'work']);
       expect([...stored.values()].map(content => content.t)).toEqual(mode === 'plain' ? ['plain', 'plain'] : ['encrypted', 'encrypted']);
       const identity = { id, seq: 2, createdAt: 0, updatedAt: session.updatedAt, active: false,
@@ -9467,7 +9506,7 @@ describe('usage query captured Resource adapter', () => {
     expect(grown.results[0]?.howYouWork?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
   });
 
-  it.each(['unmaterialized', 'materialized'] as const)('opens both Agents demands across a 3,200-Session %s stream without writes', async history => {
+  it('saves one batch for a 3,200-Session Agents open and reopens cold with zero transcript rows', async () => {
     const ids = Array.from({ length: 3_200 }, (_, index) => `stream-member-${index}`);
     const records = new Map(ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({
       id, createdAt: 1, updatedAt: 900, seq: 1, metadataVersion: 1, agentStateVersion: 1,
@@ -9477,9 +9516,16 @@ describe('usage query captured Resource adapter', () => {
     const evidence = { summary: [] as number[], transcript: [] as number[] };
     const rows = { compact: 0, detail: 0, transcript: 0 };
     const streamedBytes = { summary: 0, transcript: 0 };
+    const saved = new Map<string, ReturnType<typeof SessionSystemRecordStoredBatchUpsertRequestSchema.parse>['sessions'][number]['records']>();
     const encoder = new TextEncoder();
-    const captured = await context(request => {
+    const respond: Parameters<typeof context>[0] = request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.method === 'PUT' && request.path === SESSION_SYSTEM_RECORDS_BATCH_PATH) {
+        const batch = SessionSystemRecordStoredBatchUpsertRequestSchema.parse(request.body);
+        expect(batch.sessions).toHaveLength(ids.length);
+        for (const { sessionId, records } of batch.sessions) saved.set(sessionId, records);
+        return Response.json({ ok: true });
+      }
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
       const input = UsageSessionEvidenceRequestSchema.parse(request.body);
       const [demand] = input.requests;
@@ -9510,23 +9556,21 @@ describe('usage query captured Resource adapter', () => {
             inputId: 'input', workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200,
             deliveryKind: 'steer' as const, turnId: 'turn',
           }] };
-          if (history === 'materialized' && input.readWorkFacts) {
+          const durable = saved.get(id);
+          if (durable && input.readWorkFacts) {
             rows.compact++;
             const session = { id, seq: record.seq, createdAt: record.createdAt, updatedAt: record.updatedAt,
               active: false, metadataVersion: record.metadataVersion, agentStateVersion: record.agentStateVersion,
               metadataLayoutVersion: record.metadataLayoutVersion, encryptionMode: 'plain' as const,
               dataEncryptionKey: null, viewerRole: 'owner' as const, access: ownerSessionAccess.effectiveAccess };
-            const opened = { ...session, sessionTurns, metadata: null, agentState: null };
-            const detail = projectSessionUsageWorkEvidence(opened, undefined, { messageEvidence, messagesComplete: true });
-            const facts = usageWorkEvidence.createUsageSessionFactRecordsV1(opened, detail);
-            return { sessionId: id, workFacts: { session, records: facts
-              .filter(fact => (input.workFactKinds ?? ['work']).includes(fact.kind))
-              .map(fact => ({ kind: fact.kind, content: { t: 'plain' as const, v: projectNativeJsonValueForTransport(fact) } })) } };
+            return { sessionId: id, workFacts: { session, records: (input.workFactKinds ?? ['work'])
+              .map(kind => ({ kind, content: durable.find(fact => fact.address.localId === kind)?.content ?? null })) } };
           }
           rows.detail++;
           if (phase === 'transcript') rows.transcript++;
           return { sessionId: id, detail: { status: 200, body: { session: record } },
             turns: { status: 200, body: sessionTurns },
+            ...(input.readWorkFacts ? { workFactRevisions: { work: null, coach: null } } : {}),
             ...(phase === 'transcript' ? { messageEvidence, messagesComplete: true } : {}) };
         })();
         const chunk = encoder.encode(JSON.stringify(row) + '\n');
@@ -9534,7 +9578,8 @@ describe('usage query captured Resource adapter', () => {
         index++;
         controller.enqueue(chunk);
       } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
-    });
+    };
+    let captured = await context(respond);
     const base = { period: { startMs: 0, endMs: 1000 }, includeAccounting: true, includeWorkEvidence: false,
       includeQuota: false, includeQuotaHistory: false, includeComparison: false, includeCoach: false };
     const score = normalizeUsageQuery({ ...base, includeActivity: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
@@ -9545,18 +9590,37 @@ describe('usage query captured Resource adapter', () => {
     expect(first.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(ids.length * 300);
     expect.soft(evidence, 'Score alone opens only admitted summary evidence').toEqual({ summary: [ids.length], transcript: [] });
     const constellationStarted = performance.now();
-    const result = await readUiUsageQueryBatch(captured, { queries: [score, constellation] });
+    let saveAfterRead: (() => Promise<void>) | undefined;
+    const result = await readUiUsageQueryBatch(captured, { queries: [score, constellation] }, undefined, undefined,
+      { materializeFinishedFacts: save => { saveAfterRead = save; } });
     const constellationMs = performance.now() - constellationStarted;
-    const factWrites = home!.requests.filter(request => request.method === 'PUT' && request.path.endsWith('/system-records')).length;
-    console.info('Agents fixture counts', { history, sessions: ids.length, scoreMs: Math.round(scoreMs),
-      constellationMs: Math.round(constellationMs), requests: evidence, rows, streamedBytes, factWrites });
+    const factWrites = () => home!.requests.filter(request => request.method === 'PUT' && request.path.endsWith('/system-records')).length;
     expect(result.results[0]?.howYouWork?.intervals).toEqual(first.results[0]?.howYouWork?.intervals);
     expect(result.results[1]?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
-    expect(evidence).toEqual({ summary: [ids.length], transcript: history === 'materialized' ? [] : [ids.length] });
-    expect(rows).toEqual(history === 'materialized'
-      ? { compact: ids.length, detail: 0, transcript: 0 }
-      : { compact: 0, detail: ids.length * 2, transcript: ids.length });
-    expect(factWrites).toBe(0);
+    expect(evidence).toEqual({ summary: [ids.length], transcript: [ids.length] });
+    expect(rows).toEqual({ compact: 0, detail: ids.length * 2, transcript: ids.length });
+    expect(factWrites()).toBe(0);
+    expect(saveAfterRead).toBeDefined();
+    await saveAfterRead!();
+    expect(factWrites()).toBe(1);
+    console.info('Agents fixture initial open', { sessions: ids.length, scoreMs: Math.round(scoreMs),
+      constellationMs: Math.round(constellationMs), requests: evidence, rows, streamedBytes, factWrites: factWrites() });
+
+    await home!.dispose();
+    captured = await context(respond);
+    evidence.summary.length = 0;
+    evidence.transcript.length = 0;
+    Object.assign(rows, { compact: 0, detail: 0, transcript: 0 });
+    Object.assign(streamedBytes, { summary: 0, transcript: 0 });
+    const onWrite = vi.fn();
+    const reopened = await readUiUsageQueryBatch(captured, { queries: [score, constellation] }, undefined, undefined,
+      { materializeFinishedFacts: onWrite });
+    expect(reopened.results[1]?.howYouWork?.inputs).toEqual(result.results[1]?.howYouWork?.inputs);
+    expect(evidence).toEqual({ summary: [ids.length], transcript: [] });
+    expect(rows).toEqual({ compact: ids.length, detail: 0, transcript: 0 });
+    expect(onWrite).not.toHaveBeenCalled();
+    expect(factWrites()).toBe(0);
+    console.info('Agents fixture cold reopen', { sessions: ids.length, requests: evidence, rows, streamedBytes, factWrites: factWrites() });
   }, 120_000);
 
   it('settles a summary slice while a sibling transcript in the same batch is held or fails', async () => {

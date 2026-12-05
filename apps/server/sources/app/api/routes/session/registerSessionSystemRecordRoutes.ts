@@ -15,6 +15,7 @@ import {
     readPermissionMediationRecord,
     upsertSessionSystemRecord,
     upsertSessionSystemRecordV1,
+    upsertUsageSessionFactsBatchV1,
     writePermissionMediationRecord,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
 import { isSessionSystemRecordsProtocolV1Active } from "@/app/session/systemRecords/sessionSystemRecordProtocolContract";
@@ -23,6 +24,9 @@ import { LegacyHostSessionSystemRecordLatestQuerySchema, LegacyHostSessionSystem
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { SessionSystemRecordCountQuerySchema, SessionSystemRecordCountResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsertRequestSchema,
+    SessionSystemRecordStoredBatchUpsertResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { SessionPermissionMediationRecordIdentityV1Schema } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -438,6 +442,20 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
         return reply.send(LegacyHostSessionSystemRecordLatestResponseSchema.parse({
             record: result.record ? toPublicSessionSystemRecord(result.record) : null,
         }));
+    });
+
+    app.put(SESSION_SYSTEM_RECORDS_BATCH_PATH, {
+        preHandler: app.authenticate,
+        errorHandler: handleSystemRecordRouteError,
+        bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+        schema: { body: SessionSystemRecordStoredBatchUpsertRequestSchema,
+            response: { 200: SessionSystemRecordStoredBatchUpsertResponseSchema } },
+    }, async (request, reply) => {
+        if (!isSystemRecordV1Request(request)) return sendPluginRecordError(reply, { code: 'plugin_session_record_invalid_query' });
+        const result = await upsertUsageSessionFactsBatchV1({ ...request.body, actorUserId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) });
+        if (!result.ok) return sendPluginRecordError(reply, result);
+        return reply.send({ ok: true });
     });
 
     app.put("/v2/sessions/:sessionId/system-records", {

@@ -54,7 +54,7 @@ import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { isSessionSystemRecordChangeKind } from '@/sync/domains/sessionSystemRecords/changeWatch';
 import type { HomeAccountChangeEvent } from './homeAccountChange';
 import type { SessionListRowMembershipFacets } from '@/sync/domains/session/listing/sessionListQuerySelection';
-import { isSessionSystemRecordChangeEntityV1, isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangeV1, SESSION_ROW_ONLY_HINT_KEYS } from '@happier-dev/protocol/sessions/board/changeHint';
+import { isSessionSystemRecordChangeEntityV1, isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, readSessionSystemRecordChangeV1, SESSION_ROW_ONLY_HINT_KEYS } from '@happier-dev/protocol/sessions/board/changeHint';
 
 export type PlannedKvAction =
     | { type: 'none' }
@@ -393,7 +393,7 @@ export function classifyChangeForCheckpoint(
 
     const coverage = CHANGE_CHECKPOINT_COVERAGE[kind];
     if (isSessionSystemRecordChangeEntityV1(change)) {
-        return readSessionSystemRecordChangeV1(change)
+        return readSessionSystemRecordChangesV1(change)
             ? { kind, cursor, entityId, decision: 'critical', plannerOwner: 'session-system-records',
                 snapshotDomain: 'session-system-records', materializationProof: 'session-system-records-invalidation' }
             : { kind, cursor, entityId, decision: 'unsupported', plannerOwner: 'session-system-records',
@@ -645,7 +645,7 @@ export function planSyncActionsFromChanges(
         // Account settings/profile nor Session membership on content-free wakes.
         if (isDeploymentAccountChange(change)) continue;
         if (isSessionSystemRecordChangeEntityV1(change)) {
-            if (!readSessionSystemRecordChangeV1(change)) unsupportedChanges.push({ cursor: String(change.cursor), kind: String(kind), entityId: change.entityId });
+            if (!readSessionSystemRecordChangesV1(change)) unsupportedChanges.push({ cursor: String(change.cursor), kind: String(kind), entityId: change.entityId });
             continue;
         }
         if (claimsProjectAccountRow(change)) {
@@ -1397,7 +1397,7 @@ export function plannedChangesAffectUsageAccounting(planned: PlannedChangeAction
         // Compact records publish private evidence, independently of UsageEvent
         // accounting changes. Socket wakes retain the canonical entity without
         // its feed hint; malformed detailed hints still require recovery.
-        if (readSessionSystemRecordChangeV1(change) !== null
+        if (readSessionSystemRecordChangesV1(change) !== null
             || (change.hint === undefined && isSessionSystemRecordChangeEntityV1(change))) return false;
         // Access rosters and independent Discussions alter private evidence,
         // not the Account-owned UsageEvent/report population. Actual access

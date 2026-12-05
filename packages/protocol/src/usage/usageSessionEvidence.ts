@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { SessionSystemRecordRevisionSchema } from '../sessions/system/records/sessionSystemRecordRevision.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageQuerySchema, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
 import { SessionReadBatchResultV1Schema } from '../sessions/read/sessionReadBatchV1.js';
@@ -10,6 +11,10 @@ import { UsageSessionFactKindV1Schema, getUsageSessionFactKinds } from './usageS
 import { createUsageNdjsonFramer } from './usageNdjson.js';
 
 export const USAGE_SESSION_EVIDENCE_PATH = '/v2/usage/session-evidence';
+const UsageWorkFactRevisionsSchema = lazyZodSchema(() => z.strictObject({
+    work: z.nullable(SessionSystemRecordRevisionSchema), coach: z.nullable(SessionSystemRecordRevisionSchema),
+}));
+export type UsageWorkFactRevisions = z.infer<typeof UsageWorkFactRevisionsSchema>;
 /** Full Session histories retain relative window identity as its read end advances. */
 export function getUsageSessionEvidenceDemandKey(query: UsageQuery, nowMs: number, sessionIds?: readonly string[]): string {
     const request = usageQueryToAnalyticsRequest(query, nowMs);
@@ -52,6 +57,7 @@ const UsageSessionEvidenceResultSchema = lazyZodSchema(() => z.safeExtend(Sessio
             viewerRole: z.enum(['owner', 'recipient']), access: SessionEffectiveAccessV1Schema }),
         records: z.array(z.strictObject({ kind: UsageSessionFactKindV1Schema, content: z.nullable(SessionSystemRecordContentSchema) })),
     })),
+    workFactRevisions: z.optional(UsageWorkFactRevisionsSchema),
     stateEvidence: z.optional<z.ZodMiniType<UsageSessionStateEvidence>>(UsageSessionStateEvidenceSchema),
     messageEvidence: z.optional<z.ZodMiniType<UsageSessionMessageEvidence>>(UsageSessionMessageEvidenceSchema), messagesComplete: z.optional(z.boolean()),
 }));

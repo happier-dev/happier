@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionSystemRecordAddressSchema } from '../system/records/sessionSystemRecordAddress.js';
+import { getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '../../usage/usageSessionFactKinds.js';
 
 /** A missing address revalidates the Session's records and access. No content travels here. */
 export const SessionSystemRecordInvalidationV1Schema = z.strictObject({
@@ -15,6 +16,8 @@ export const SessionSystemRecordChangeHintV1Schema = z.strictObject({
   sessionRecords: z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), address: SessionSystemRecordAddressSchema }),
 });
 const SESSION_RECORD_CHANGE_PREFIX = 'session-record:';
+const USAGE_FACTS_CHANGE_PREFIX = 'usage-session-facts:';
+const UsageFactsBatchHintSchema = z.strictObject({ v: z.literal(1), usageFactSessionIds: z.array(asProtocolZod(SessionIdSchema)) });
 
 /** One retained feed entity per physical record, independent of transcript coalescing. */
 export function buildSessionSystemRecordChangeV1(recordId: string, target: Required<SessionSystemRecordInvalidationV1>) {
@@ -23,13 +26,32 @@ export function buildSessionSystemRecordChangeV1(recordId: string, target: Requi
 }
 
 export function isSessionSystemRecordChangeEntityV1(change: Readonly<{ kind: string; entityId: string }>) {
-  return change.kind === 'account' && change.entityId.startsWith(SESSION_RECORD_CHANGE_PREFIX);
+  return change.kind === 'account' && (change.entityId.startsWith(SESSION_RECORD_CHANGE_PREFIX)
+    || change.entityId.startsWith(USAGE_FACTS_CHANGE_PREFIX));
 }
 
 export function readSessionSystemRecordChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>) {
-  if (!isSessionSystemRecordChangeEntityV1(change) || change.entityId === SESSION_RECORD_CHANGE_PREFIX) return null;
+  if (change.kind !== 'account' || !change.entityId.startsWith(SESSION_RECORD_CHANGE_PREFIX)
+    || change.entityId === SESSION_RECORD_CHANGE_PREFIX) return null;
   const hint = SessionSystemRecordChangeHintV1Schema.safeParse(change.hint);
   return hint.success ? hint.data.sessionRecords : null;
+}
+
+/** One Account publication for an atomic set of viewer-owned Usage records. */
+export function buildUsageFactsBatchChangeV1(batchId: string, sessionIds: string[]) {
+  return { kind: 'account' as const, entityId: `${USAGE_FACTS_CHANGE_PREFIX}${batchId}`,
+    hint: UsageFactsBatchHintSchema.parse({ v: 1, usageFactSessionIds: sessionIds }) };
+}
+
+export function readSessionSystemRecordChangesV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): readonly SessionSystemRecordInvalidationV1[] | null {
+  if (change.kind === 'account' && change.entityId.startsWith(USAGE_FACTS_CHANGE_PREFIX)) {
+    const hint = UsageFactsBatchHintSchema.safeParse(change.hint);
+    return hint.success ? hint.data.usageFactSessionIds.flatMap(sessionId => USAGE_SESSION_FACT_KINDS.map(kind => ({
+      sessionId, address: getUsageSessionFactRecordAddress(kind),
+    }))) : null;
+  }
+  const record = readSessionSystemRecordChangeV1(change);
+  return record ? [record] : null;
 }
 
 const sequence = z.number().check(z.int(), z.minimum(0));

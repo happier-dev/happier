@@ -9,7 +9,7 @@ import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
-import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangeV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
     mergeSessionCoalescedHint, sessionCoalescedHintSql } from './sessionProjectionChangeHint';
@@ -347,10 +347,11 @@ function collectSessionSystemRecordWakeTargets(
     // committed wake. A later known transcript cannot narrow that audience.
     if (wake.sessionSystemRecords === null) return;
     for (const entityId of entityIds) {
-        const record = readSessionSystemRecordChangeV1({ kind, entityId, hint });
+        const records = readSessionSystemRecordChangesV1({ kind, entityId, hint });
         const followReceiver = readSessionFollowReceiverChangeV1({ kind, entityId });
-        if (record) {
-            (wake.sessionSystemRecords ??= new Map()).set(JSON.stringify([kind, entityId]), record);
+        if (records) {
+            const targets = wake.sessionSystemRecords ??= new Map();
+            for (const [index, record] of records.entries()) targets.set(JSON.stringify([kind, entityId, index]), record);
         } else if (followReceiver !== null) {
             // This known domain key carries the same receiver as its Session
             // projection, not an unknown Account-wide records invalidation.

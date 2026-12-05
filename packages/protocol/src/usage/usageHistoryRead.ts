@@ -241,12 +241,14 @@ export async function persistUsageHistoryFacts(input: Readonly<{
     session: Parameters<typeof createUsageSessionFactRecordsV1>[0];
     detail: Parameters<typeof createUsageSessionFactRecordsV1>[1];
     signal?: AbortSignal;
+    kinds?: readonly UsageSessionFactKindV1[];
     seal(payload: JsonValue): Promise<SessionSystemRecordContent>;
     write(payload: SessionSystemRecordStoredUpsertRequest): Promise<void>;
 }>): Promise<boolean> {
     const facts = createUsageSessionFactRecordsV1(input.session, input.detail);
     if (!readCurrentUsageSessionFactRecordV1(input.session, facts[0])) return false;
     for (const fact of [...facts].reverse()) {
+        if (input.kinds && !input.kinds.includes(fact.kind)) continue;
         input.signal?.throwIfAborted();
         const content = await input.seal(projectNativeJsonValueForTransport(fact));
         input.signal?.throwIfAborted();

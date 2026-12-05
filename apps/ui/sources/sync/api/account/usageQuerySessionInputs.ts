@@ -16,7 +16,7 @@ import { SessionPartsHttpError } from '@/sync/runtime/orchestration/serverScoped
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { readUsageHistoryFailure } from './usageHistoryReadState';
 import type { UsageAccountingSliceRefusal } from './usageAccountingReader';
-import { getUsageSessionEvidenceDemandKey } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { getUsageSessionEvidenceDemandKey, type UsageWorkFactRevisions } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { hasSameUsageQueryWorkEvidenceMembership } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageQueryWorkEvidence, selectUsageQueryWorkEvidenceSessionIds } from '@/sync/domains/usage/usageWorkEvidence';
@@ -27,6 +27,9 @@ export type SessionInputEvidence = Readonly<{
     detail: ReturnType<typeof projectSessionUsageWorkEvidence>;
     messageEvidence?: UsageSessionMessageEvidence;
     completeMessageCoverage: boolean;
+    workFactRevisions?: UsageWorkFactRevisions;
+    /** The compact read witnessed these facts missing or stale. */
+    workFactWriteKinds?: readonly UsageSessionFactKindV1[];
     /** Compact identities without a current fact still need their private Session context. */
     sessionContextComplete?: boolean;
     /** Completed reads retain opened facts while their encrypted write is retried. */

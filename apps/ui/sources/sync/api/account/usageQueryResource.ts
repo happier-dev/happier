@@ -64,8 +64,9 @@ import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMemb
     type UsageSessionMessageEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
     createUsageSessionEvidenceStreamDecoder,
-    type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import { getUsageSessionFactKinds } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+    type UsageSessionEvidenceResponse, type UsageWorkFactRevisions } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { getUsageSessionFactKinds, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { ConnectedServiceQuotaGetInputV1Schema, projectProviderAccountUsageQuotaReadV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -106,7 +107,7 @@ import { canReadUnconvertedSessionHistory, createUsageHistoryEvidenceAdmission, 
 import { readUsageHistoryFailure, UsageHistoryResponseHttpError } from './usageHistoryReadState';
 import { canRetryUsageCoverageFailure, createUsageHomeHttpReadError, usagePageReadFamily } from './usageReadFailure';
 import type { UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
-import { openUsageCompactInput, persistUsageCompactInput } from './usageCompactInput';
+import { openUsageCompactInput, persistUsageCompactInput, persistUsageCompactInputBatch, type UsageCompactInputBatchCandidate } from './usageCompactInput';
 
 import { projectRetainedUsageActivity, projectUsageQueryBatch, settleUsageQueryProjection, projectUsageEnteredPrices, type HowYouWorkEvidenceSnapshot, type HowYouWorkReadSnapshot,
     type OpenedQuotaRead, type UsageQueryReprojection, type PreparedUsageAccountingSnapshot } from './usageQueryProjection';
@@ -809,7 +810,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         converted(sessionId: string): void; succeeded(sessionId: string): void;
         failed(code: string, sessionId?: string, retryable?: boolean): void }>,
     previous?: UsageQueryResultSlice,
-    origin?: string): Promise<OpenedHowYouWorkSnapshot[]> {
+    origin?: string,
+    finishedFacts?: Map<string, UsageCompactInputBatchCandidate>): Promise<OpenedHowYouWorkSnapshot[]> {
     const sessionInputs = accountStores.get(resolveUsageOwnerLifetime(context))!.sessionInputs;
     const queries = [query];
     const requestedSummary = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
@@ -827,7 +829,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             readWorkFacts: true, workFactKinds: factKinds,
         } : {}), requests: [{ query, ...(sessionIds ? { sessionIds } : {}),
             ...(candidateSessionIds ? { candidateSessionIds } : {}) }] });
-        const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+        const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+            ...(finishedFacts && factKinds ? { [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } : {}) },
             body: JSON.stringify(input), signal: phaseSignal };
         const observeAdmission = sessionInputs.beginDetailAdmission(origin);
         const consume = async (response: Response) => {
@@ -958,11 +961,18 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             scope: context.accountLifetime.scope, activeRequest: context.request, signal: ownerSignal,
         });
         const factKinds = getUsageSessionFactKinds(query);
+        const revisions = new Map<string, UsageWorkFactRevisions>();
+        const observeRevisions = (row: UsageSessionEvidenceResponse['results'][number]) => {
+            if (row.workFactRevisions) revisions.set(row.sessionId, row.workFactRevisions);
+        };
         const openCompact = async (row: UsageSessionEvidenceResponse['results'][number],
-            recordKinds: typeof factKinds, work?: SessionInputEvidence) =>
-            openUsageCompactInput({ context, opening: (await openAuthority()).context, row, recordKinds, priorWork: work,
+            recordKinds: typeof factKinds, work?: SessionInputEvidence) => {
+            const value = await openUsageCompactInput({ context, opening: (await openAuthority()).context, row, recordKinds, priorWork: work,
                 isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
                 readAccountCurrentness: accountCurrentnessSource.read });
+            const workFactRevisions = row.workFactRevisions ?? work?.workFactRevisions;
+            return value && (workFactRevisions ? { ...value, workFactRevisions } : value);
+        };
         const openDetail = async (row: UsageSessionEvidenceResponse['results'][number]) => {
             const authority = await openAuthority();
             const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds: [row.sessionId],
@@ -979,11 +989,19 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         };
         const openSummaries = (ids: readonly string[] | undefined, candidates?: readonly string[]) =>
             openUsageHistorySummaries<SessionInputEvidence>({
-                read: (open, fallbackIds) => readProjected(query, fallbackIds ?? ids, ownerSignal, open,
+                read: (open, fallbackIds) => readProjected(query, fallbackIds ?? ids, ownerSignal, row => {
+                    observeRevisions(row);
+                    return open(row);
+                },
                     fallbackIds ? undefined : candidates, fallbackIds ? undefined : factKinds),
                 prepareRow: async () => { await openAuthority(); },
                 openCompact: row => openCompact(row, factKinds),
-                openDetail,
+                openDetail: async row => {
+                    const value = await openDetail(row);
+                    const observed = revisions.get(row.sessionId);
+                    return observed ? { ...value, workFactRevisions: observed,
+                        workFactWriteKinds: USAGE_SESSION_FACT_KINDS.filter(kind => observed[kind] === null || factKinds.includes(kind)) } : value;
+                },
             });
         try {
             if (!priorWork || !sessionIds) {
@@ -1228,7 +1246,12 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 requireCurrent(context, signal);
                 assertCurrent();
                 const value = { session, callerDataKeyEnvelope, detail, messageEvidence, completeMessageCoverage, sessionContextComplete };
-                if (!saveHistory || !completeMessageCoverage) return value;
+                if (!saveHistory || !completeMessageCoverage) {
+                    if (finishedFacts && admitted.workFactRevisions && admitted.workFactWriteKinds?.length && completeMessageCoverage && !session.active) {
+                        finishedFacts.set(sessionId, { value, revisions: admitted.workFactRevisions, kinds: admitted.workFactWriteKinds });
+                    }
+                    return value;
+                }
                 try {
                     const workFactsPersisted = await persistUsageCompactInput({ context, opening: authority.context, value, signal,
                         isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
@@ -1657,6 +1680,8 @@ export async function readUiUsageQueryBatch(
     options?: Readonly<{
         /** Async consumers return their existing progress drain so settlement can reuse its projection. */
         onProgress?: (reproject: UsageQueryReprojection) => void | Promise<void>;
+        /** The presented Resource schedules this optional write after publishing the read. */
+        materializeFinishedFacts?: (save: () => Promise<void>) => void;
         referenceKey?: string;
         activityRead?: (query: UsageQuery, snapshot: OpenedHowYouWorkSnapshot | undefined) => void;
         previousActivity?: (queryKey: string) => UsageActivityAdmission | undefined;
@@ -1690,6 +1715,8 @@ export async function readUiUsageQueryBatch(
     // clearing this private cell rather than only the parameter binding.
     const readOptions = options ? { ...options } : undefined;
     options = undefined;
+    const finishedFacts = readOptions?.materializeFinishedFacts && !readOptions.readUnconvertedHistory
+        ? new Map<string, UsageCompactInputBatchCandidate>() : undefined;
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
     if (queries.some(query => query.includeAccounting)) {
@@ -2118,7 +2145,7 @@ export async function readUiUsageQueryBatch(
                         converted: id => history?.converted(id),
                         succeeded: id => history?.succeeded(id),
                         failed: (code, id, retryable) => history?.failed(code, id, retryable) }, priorSlices.get(getUsageQueryKey(query)),
-                    readOptions?.referenceKey);
+                    readOptions?.referenceKey, finishedFacts);
             } catch (error) {
                 requireCurrent(context, signal);
                 if (!history || !isTransientConnectivityError(error)) throw error;
@@ -2201,7 +2228,18 @@ export async function readUiUsageQueryBatch(
         requireCurrent(context, signal);
         // Settlement reuses this finite read's last consumed projection. The
         // retained reproject closure still evaluates future presentation wakes.
-        return projectCurrent();
+        const result = projectCurrent();
+        if (finishedFacts?.size) {
+            const sessions = [...finishedFacts.values()];
+            readOptions?.materializeFinishedFacts?.(async () => {
+                if (!context.accountLifetime.isCurrent()) return;
+                const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+                await runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope, activeRequest: context.request },
+                    authority => persistUsageCompactInputBatch({ context, opening: authority.context, sessions,
+                        isCurrent: context.accountLifetime.isCurrent }));
+            });
+        }
+        return result;
     } finally {
         // A read can end after publishing private facts but before settlement.
         // Its retained presentation closure needs the latest consumed admission,
@@ -2214,6 +2252,7 @@ export async function readUiUsageQueryBatch(
         // Clear the observer on its private cell, including on cancellation.
         if (readOptions) {
             readOptions.onProgress = undefined;
+            readOptions.materializeFinishedFacts = undefined;
             readOptions.activityRead = undefined;
             readOptions.previousActivity = undefined;
             readOptions.retainActivity = undefined;
@@ -2222,6 +2261,7 @@ export async function readUiUsageQueryBatch(
             readOptions.onAllowanceSettled = undefined;
         }
         sessionCurrentnessClosed = true;
+        finishedFacts?.clear();
         unwatchNightHours?.();
         // Construction is only a module import and local observation capture;
         // never await a pending private network read during teardown.
@@ -3116,6 +3156,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 const entry = owner.store.getEntry(reference);
                 const entryKey = resourceKey(reference);
+                let saveFinishedFacts: (() => Promise<void>) | undefined;
                 let terminal: UsageEntryAccountingOutcome | undefined;
                 let resolveRead!: (outcome: UsageEntryAccountingOutcome) => void;
                 const entryRead: UsageEntryRead = {
@@ -3543,6 +3584,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         return await readUiUsageQueryBatch(readContext, { queries }, options?.signal, previous,
                         {
                             referenceKey: resourceKey(reference),
+                            ...(!caller?.context && readDemand.length ? {
+                                materializeFinishedFacts: (save: () => Promise<void>) => { saveFinishedFacts = save; },
+                            } : {}),
                             activityRead: (query, snapshot) => {
                                 const key = getUsageQueryKey(query);
                                 if (snapshot?.opened && snapshot.sessions) {
@@ -3705,6 +3749,16 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         const content = await acquire();
                         entryRead.projected = content;
                         settle({ ok: true, value: content });
+                        if (saveFinishedFacts) {
+                            const save = saveFinishedFacts;
+                            const start = () => {
+                                if (lifetime.isCurrent() && !options?.signal?.aborted) void save().catch(() => {
+                                    // The displayed evidence is already usable. A later cold read can try again.
+                                });
+                            };
+                            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { requestAnimationFrame(start); });
+                            else setTimeout(start, 0);
+                        }
                         return content;
                     } catch (error) {
                         settle({ ok: false, error });

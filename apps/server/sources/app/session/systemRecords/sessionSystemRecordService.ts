@@ -17,7 +17,11 @@ import { type SessionStoredMessageContent } from '@happier-dev/protocol/sessions
 import { type SessionSystemRecordKind } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordKind';
 import { SESSION_PERMISSION_SYSTEM_RECORD_KINDS, SESSION_PERMISSION_SYSTEM_RECORD_NAMESPACE, deriveSessionPermissionMediationRecordLocatorV1, SessionPermissionMediationRecordIdentityV1Schema, type SessionPermissionMediationRecordIdentityV1 } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { SessionBoardItemRecordContentV1Schema, SessionBoardLayoutRecordContentV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
-import { buildSessionSystemRecordChangeV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { randomUUID } from 'node:crypto';
+import { buildSessionSystemRecordChangeV1, buildUsageFactsBatchChangeV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import type { SessionSystemRecordStoredBatchUpsertRequest } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { getUsageSessionFactRecordAddress, isUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { readCurrentUsageSessionFactRecordV1, UsageSessionFactRecordV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { getSessionSystemRecordStoredPayloadSchema } from "@happier-dev/protocol/sessions/system/records/sessionSystemRecordCatalog";
 import { isSessionSurfaceItemIdentityCorrespondingV1, type SessionSurfaceItemV1 } from "@happier-dev/protocol/sessions/board/item";
@@ -1533,6 +1537,68 @@ export async function upsertSessionSystemRecordV1(
     return await upsertSessionSystemRecordV1Attempt(params, true);
 }
 
+function planV1RecordUpsert(
+    params: Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
+    found: FoundV1Record,
+) {
+    const current = found.row;
+    if (!current) {
+        return params.expectedRevision == null ? { kind: "create" as const }
+            : { ok: false as const, code: "plugin_session_record_revision_conflict" as const };
+    }
+    const projected = storedV1Record(current, found.expected);
+    if (!projected.ok) return projected;
+    if (current.kind !== params.address.kind) {
+        return { ok: false, code: "plugin_session_record_kind_conflict" as const };
+    }
+    let sameEnvelope = isDeepStrictEqual(projected.record.content, params.content);
+    if (params.address.owner === "host" && projected.record.content.t === "plain" && params.content.t === "plain") {
+        // Stored payload projection may supply canonical defaults. Compare
+        // both sides through that same codec, without changing write bytes.
+        const codec = getSessionSystemRecordStoredPayloadSchema(params.address.namespace, params.address.kind);
+        const currentPayload = codec?.safeParse(projected.record.content.v);
+        const requestedPayload = codec?.safeParse(params.content.v);
+        sameEnvelope = currentPayload?.success === true && requestedPayload?.success === true
+            && isDeepStrictEqual(currentPayload.data, requestedPayload.data);
+    }
+    const expected = params.expectedRevision === undefined || params.expectedRevision === null
+        ? null
+        : parseSessionSystemRecordRevision(params.expectedRevision);
+    if (params.expectedRevision === null) {
+        if (sameEnvelope) return projected;
+        return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
+    }
+    if (expected && (expected.id !== current.id || expected.version !== current.version)) {
+        if (sameEnvelope) return projected;
+        return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
+    }
+    if (sameEnvelope) return projected;
+    if (current.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) {
+        return { ok: false, code: "plugin_session_record_revision_exhausted" as const };
+    }
+    return { kind: "update" as const, current };
+}
+
+function createV1RecordData(
+    params: Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent }>,
+    found: FoundV1Record,
+    scope: SessionSystemRecordScopeInTx,
+): Prisma.SessionSystemRecordCreateManyInput {
+    return {
+        accountId: scope.accountId,
+        sessionId: scope.sessionId,
+        ownerKind: found.expected.ownerKind,
+        pluginId: found.expected.pluginId,
+        namespace: params.address.namespace,
+        kind: params.address.kind,
+        localId: params.address.localId,
+        ...systemRecordContentForStorage(params.content),
+        namespaceAddressKey: found.keys.namespaceAddressKey,
+        recordAddressKey: found.keys.recordAddressKey,
+        version: 1,
+    };
+}
+
 async function upsertSessionSystemRecordV1InTx(
     tx: Tx,
     params: SessionSystemRecordV1BaseParams & Readonly<{ address: SessionSystemRecordAddress; content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
@@ -1540,48 +1606,11 @@ async function upsertSessionSystemRecordV1InTx(
 ): Promise<SessionSystemRecordV1Result<{ record: SessionSystemRecordStored }> | V1UpsertMutationRace> {
     const found = await findV1RecordByAddress(tx, params, access);
     if (!found) return { ok: false, code: "plugin_session_record_invalid_query" as const };
-    const current = found.row;
-    if (current) {
-        const projected = storedV1Record(current, found.expected);
-        if (!projected.ok) return projected;
-        if (current.kind !== params.address.kind) {
-            return { ok: false, code: "plugin_session_record_kind_conflict" as const };
-        }
-        let sameEnvelope = isDeepStrictEqual(projected.record.content, params.content);
-        if (params.address.owner === "host" && projected.record.content.t === "plain" && params.content.t === "plain") {
-            // Stored payload projection may supply canonical defaults. Compare
-            // both sides through that same codec, without changing write bytes.
-            const codec = getSessionSystemRecordStoredPayloadSchema(params.address.namespace, params.address.kind);
-            const currentPayload = codec?.safeParse(projected.record.content.v);
-            const requestedPayload = codec?.safeParse(params.content.v);
-            sameEnvelope = currentPayload?.success === true && requestedPayload?.success === true
-                && isDeepStrictEqual(currentPayload.data, requestedPayload.data);
-        }
-        const expected = params.expectedRevision === undefined || params.expectedRevision === null
-            ? null
-            : parseSessionSystemRecordRevision(params.expectedRevision);
-        if (params.expectedRevision === null) {
-            if (sameEnvelope) return projected;
-            return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
-        }
-        if (expected && (expected.id !== current.id || expected.version !== current.version)) {
-            if (sameEnvelope) return projected;
-            return { ok: false, code: "plugin_session_record_revision_conflict" as const, currentRevision: projected.record.revision };
-        }
-        if (sameEnvelope) return projected;
-        if (current.version >= SESSION_SYSTEM_RECORD_VERSION_MAX) {
-            return { ok: false, code: "plugin_session_record_revision_exhausted" as const };
-        }
-        const updated = await tx.sessionSystemRecord.updateMany({
-            where: {
-                accountId: access.accountId,
-                sessionId: access.sessionId,
-                recordAddressKey: found.keys.recordAddressKey,
-                id: current.id,
-                ...(params.expectedRevision === undefined ? {} : { version: current.version }),
-            },
-            data: { ...systemRecordContentForStorage(params.content), version: { increment: 1 } },
-        });
+    const plan = planV1RecordUpsert(params, found);
+    if ("ok" in plan) return plan;
+    if (plan.kind === "update") {
+        const { current } = plan;
+        const updated = await updateV1RecordInTx(tx, params, found, access, current);
         if (updated.count !== 1) {
             return {
                 kind: params.expectedRevision === undefined
@@ -1601,27 +1630,107 @@ async function upsertSessionSystemRecordV1InTx(
         return next ? storedV1Record(next, found.expected) : { ok: false, code: "plugin_session_record_internal" as const };
     }
 
-    if (params.expectedRevision !== undefined && params.expectedRevision !== null) {
-        return { ok: false, code: "plugin_session_record_revision_conflict" };
-    }
     const created = await tx.sessionSystemRecord.create({
-        data: {
-            accountId: access.accountId,
-            sessionId: access.sessionId,
-            ownerKind: found.expected.ownerKind,
-            pluginId: found.expected.pluginId,
-            namespace: params.address.namespace,
-            kind: params.address.kind,
-            localId: params.address.localId,
-            ...systemRecordContentForStorage(params.content),
-            namespaceAddressKey: found.keys.namespaceAddressKey,
-            recordAddressKey: found.keys.recordAddressKey,
-            version: 1,
-        },
+        data: createV1RecordData(params, found, access),
         select: SESSION_SYSTEM_RECORD_SELECT,
     }) as PersistedSessionSystemRecordRow;
     await publishHostRecordChangeInTx(tx, { ...params, ...access, recordId: created.id });
     return storedV1Record(created, found.expected);
+}
+
+function updateV1RecordInTx(tx: Tx,
+    params: Readonly<{ content: SessionSystemRecordContent; expectedRevision?: SessionSystemRecordRevision | null }>,
+    found: FoundV1Record, access: SessionSystemRecordScopeInTx, current: PersistedSessionSystemRecordRow,
+) {
+    return tx.sessionSystemRecord.updateMany({ where: {
+        accountId: access.accountId, sessionId: access.sessionId, recordAddressKey: found.keys.recordAddressKey,
+        id: current.id, ...(params.expectedRevision === undefined ? {} : { version: current.version }),
+    }, data: { ...systemRecordContentForStorage(params.content), version: { increment: 1 } } });
+}
+
+/** Batch settlement for the same actor-owned records the scalar History PUT writes. */
+export async function upsertUsageSessionFactsBatchV1(params: Omit<SessionSystemRecordV1BaseParams, 'sessionId' | 'pluginId'>
+    & SessionSystemRecordStoredBatchUpsertRequest): Promise<SessionSystemRecordV1Result<object>> {
+    const invalid = { ok: false, code: 'plugin_session_record_invalid_query' } as const;
+    if (params.authentication.authority !== 'present_user' || params.authentication.externalActionExecutionAuthorized) {
+        return { ok: false, code: 'plugin_session_record_forbidden' };
+    }
+    if (!isSessionSystemRecordsProtocolV1Active()) return { ok: false, code: 'plugin_session_records_unavailable' };
+    const ids = params.sessions.map(session => session.sessionId);
+    if (new Set(ids).size !== ids.length || !params.actorUserId) return invalid;
+    for (const session of params.sessions) {
+        if (!session.records.length || session.records.length > USAGE_SESSION_FACT_KINDS.length
+            || new Set(session.records.map(record => record.address.localId)).size !== session.records.length) return invalid;
+        for (const record of session.records) {
+            if (!isUsageSessionFactRecordAddress(record.address)) return invalid;
+            if (record.content.t === 'plain') {
+                const fact = UsageSessionFactRecordV1Schema.safeParse(record.content.v);
+                if (!fact.success || fact.data.kind !== record.address.localId || !readCurrentUsageSessionFactRecordV1(fact.data, session)) return invalid;
+            }
+        }
+    }
+    const accountId = params.actorUserId;
+    const storagePolicy = readEncryptionFeatureEnv(process.env).storagePolicy;
+    const policy = resolveV1HostPolicy({ ...getUsageSessionFactRecordAddress('work'), operation: 'write' });
+    if (policy?.accountScope !== 'actor') return invalid;
+    try {
+        return await inTx(async tx => {
+            await acquireSessionAccountCursorLocksInTx(tx, ids, [accountId]);
+            const projection = await readSessionAccessProjectionContextInTx(tx, [accountId]);
+            const creates: Prisma.SessionSystemRecordCreateManyInput[] = [];
+            const updates: Array<() => PromiseLike<{ count: number }>> = [];
+            const changed = new Set<string>();
+            for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                const batch = params.sessions.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                const batchIds = batch.map(session => session.sessionId);
+                const rows = await tx.session.findMany({ where: { id: { in: batchIds } }, select: {
+                    ...buildSessionAccessProjectionSelect(accountId, projection), seq: true, active: true,
+                    metadataVersion: true, agentStateVersion: true, encryptionMode: true,
+                } });
+                const access = await resolveSessionAccessForRowsInTx(tx, { accountId, authentication: params.authentication,
+                    capability: 'readTranscript' }, rows);
+                const byId = new Map(rows.map(row => [row.id, row]));
+                if (batchIds.some(id => access.get(id)?.status !== 'allowed')) return { ok: false, code: 'plugin_session_not_found' } as const;
+                const candidates = batch.filter(session => readCurrentUsageSessionFactRecordV1(byId.get(session.sessionId)!, session));
+                if (!candidates.length) continue;
+                const existing = await tx.sessionSystemRecord.findMany({ where: {
+                    accountId, sessionId: { in: candidates.map(session => session.sessionId) }, ownerKind: 'host', namespace: 'usage',
+                }, select: SESSION_SYSTEM_RECORD_SELECT });
+                const byAddress = new Map(existing.map(row => [JSON.stringify([row.sessionId, row.localId]), row]));
+                for (const { sessionId, records } of candidates) {
+                    const row = byId.get(sessionId)!;
+                    const scope = { accountId, sessionId };
+                    const decision = access.get(sessionId)!;
+                    if (decision.status !== 'allowed' || !satisfiesSystemRecordPolicy(decision.access, policy.requirement)) return invalid;
+                    const mode = row.encryptionMode;
+                    if (mode !== 'plain' && mode !== 'e2ee') return invalid;
+                    for (const record of records) {
+                        if (!buildStorageModeRejection({ storagePolicy, sessionEncryptionMode: mode, content: record.content }).ok) return invalid;
+                        const expected = persistedV1Address(undefined, record.address)!;
+                        const keys = deriveSessionSystemRecordAddressKeys(expected);
+                        const found = { expected, keys, row: byAddress.get(JSON.stringify([sessionId, record.address.localId])) ?? null };
+                        const plan = planV1RecordUpsert(record, found);
+                        if ('ok' in plan) {
+                            if (!plan.ok && plan.code !== 'plugin_session_record_revision_conflict') return plan;
+                            continue;
+                        }
+                        if (plan.kind === 'create') creates.push(createV1RecordData(record, found, scope));
+                        else updates.push(() => updateV1RecordInTx(tx, record, found, scope, plan.current));
+                        changed.add(sessionId);
+                    }
+                }
+            }
+            if (creates.length) await tx.sessionSystemRecord.createMany({ data: creates });
+            for (const update of updates) {
+                if ((await update()).count !== 1) throw new Error('Session System Record batch lost its admitted revision');
+            }
+            if (changed.size) await markAccountsChanged(tx, { accountIds: [accountId], ...buildUsageFactsBatchChangeV1(randomUUID(), [...changed]) });
+            return { ok: true } as const;
+        }, { isolationLevel: 'ReadCommitted' });
+    } catch (error) {
+        reportSystemRecordFailure('v1-batch-upsert', error);
+        return { ok: false, code: 'plugin_session_record_internal' };
+    }
 }
 
 async function upsertSessionSystemRecordV1Attempt(

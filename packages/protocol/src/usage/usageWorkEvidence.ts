@@ -167,7 +167,7 @@ export function readCurrentUsageSessionWorkFactsV1(session: Pick<OpenedUsageSess
     return readCurrentUsageSessionFactRecordV1(session, session.usageWorkFactsV1);
 }
 
-export function readCurrentUsageSessionFactRecordV1<T extends UsageSessionFactRecordV1>(session: Pick<OpenedUsageSession,
+export function readCurrentUsageSessionFactRecordV1<T extends Pick<UsageSessionFactRecordV1, 'seq' | 'metadataVersion' | 'agentStateVersion'>>(session: Pick<OpenedUsageSession,
     'seq' | 'active' | 'metadataVersion' | 'agentStateVersion'>, facts: T | undefined): T | null {
     return facts && session.active !== true && session.seq !== undefined && facts.seq === session.seq
         && (facts.metadataVersion === undefined || facts.metadataVersion === session.metadataVersion)

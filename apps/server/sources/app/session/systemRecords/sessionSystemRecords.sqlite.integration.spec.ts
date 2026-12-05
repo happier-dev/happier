@@ -1,5 +1,7 @@
 import { SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION } from "@happier-dev/protocol";
 import { SessionBoardLayoutOperationV1Schema, applySessionBoardLayoutOperationV1 } from "@happier-dev/protocol/sessions/board";
+import { getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { createUsageSessionFactRecordsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -69,7 +71,63 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         await harness?.close();
     });
 
+    it('upserts finished Usage facts for 3,200 Sessions with one Account change', async () => {
+        const { account, session } = await createAccountAndSession(randomUUID());
+        const versions = { seq: 4, metadataVersion: 3, agentStateVersion: 2 };
+        await db.session.update({ where: { id: session.id }, data: { active: false, ...versions } });
+        await db.session.createMany({ data: Array.from({ length: 3_199 }, () => ({
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: '{}', active: false, ...versions,
+        })) });
+        const finished = await db.session.findMany({ where: { accountId: account.id } });
+        const active = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: true, ...versions,
+            encryptionMode: 'e2ee', metadata: '{}',
+        } });
+        const changed = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: false, ...versions, agentStateVersion: versions.agentStateVersion + 1,
+            encryptionMode: 'e2ee', metadata: '{}',
+        } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        let actor = outsider.id;
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            request.userId = actor;
+            request.authAuthority = 'present_user';
+        });
+        registerSessionSystemRecordRoutes(app);
+        const write = () => app.inject({ method: 'PUT', url: '/v2/sessions/system-records',
+            headers: { 'x-happier-session-system-records-protocol': '1' }, payload: { sessions: [...finished, active, changed].map(row => ({
+                sessionId: row.id, ...versions,
+                records: USAGE_SESSION_FACT_KINDS.map(kind => ({
+                    address: getUsageSessionFactRecordAddress(kind),
+                    content: row.encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'AQID' } : { t: 'plain', v:
+                        createUsageSessionFactRecordsV1({ ...row, createdAt: row.createdAt.getTime(), metadata: null, agentState: null }, {
+                            status: 'available', acceptedInputs: [], phaseEvents: [],
+                        }).find(fact => fact.kind === kind)! }, expectedRevision: null,
+                })),
+            })) } });
+        try {
+            expect((await write()).statusCode).toBe(404);
+            expect(await db.sessionSystemRecord.count({ where: { accountId: { in: [account.id, outsider.id] } } })).toBe(0);
+            actor = account.id;
+            const first = await write();
+            expect(first.statusCode, first.body).toBe(200);
+            expect(await db.sessionSystemRecord.count({ where: { accountId: account.id } })).toBe(6_400);
+            expect(await db.sessionSystemRecord.count({ where: { sessionId: { in: [active.id, changed.id] } } })).toBe(0);
+            const changes = () => db.accountChange.findMany({ where: { accountId: account.id, kind: 'account' } });
+            const firstChanges = await changes();
+            expect(firstChanges).toHaveLength(1);
+            expect((await write()).statusCode).toBe(200);
+            expect(await changes()).toEqual(firstChanges);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("requires authentication before Board mutation handling", async () => {
+        const recordsBefore = await db.sessionSystemRecord.count();
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -81,7 +139,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 layoutContent: { t: "plain", v: { v: 1, tabs: [] } },
             } });
             expect(response.statusCode).toBe(401);
-            expect(await db.sessionSystemRecord.count()).toBe(0);
+            expect(await db.sessionSystemRecord.count()).toBe(recordsBefore);
         } finally {
             await app.close();
         }

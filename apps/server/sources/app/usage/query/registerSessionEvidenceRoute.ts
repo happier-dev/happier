@@ -1,6 +1,7 @@
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
     type UsageSessionEvidenceRequest, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import { getUsageSessionFactKinds, getUsageSessionFactRecordAddress } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { getUsageSessionFactKinds, getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { USAGE_COLLABORATION_TOOL_LEAF_KEYS, projectSessionUsageWorkEvidence, usageQueryNeedsSessionCandidates,
     UsageSessionPermissionRequestProjectionSchema, UsageSessionPermissionCompletedProjectionSchema,
     projectUsageSessionStateEvidenceFromRequests, type UsageSessionPermissionRequestProjection,
@@ -73,11 +74,12 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
         const unavailable = (reason: unknown) => ({ status: 503 as const,
             body: { error: readDatabaseErrorCode(reason) ?? 'session_read_unavailable' } });
         if (request.body.readWorkFacts) {
+            const includeRevisions = request.headers[SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER] === SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE;
             const factKinds = [...new Set(request.body.workFactKinds ?? getUsageSessionFactKinds({ includeCoach: false }))];
             const kindsByLocalId = new Map<string, typeof factKinds[number]>(factKinds.map(kind => [getUsageSessionFactRecordAddress(kind).localId, kind]));
             const workAddress = getUsageSessionFactRecordAddress('work');
             const records = await readActorSessionSystemRecordsV1({ actorUserId: request.userId, authentication,
-                sessionIds: ids, addresses: factKinds.map(getUsageSessionFactRecordAddress) });
+                sessionIds: ids, addresses: (includeRevisions ? USAGE_SESSION_FACT_KINDS : factKinds).map(getUsageSessionFactRecordAddress) });
             if (reply.raw.destroyed) { reply.hijack(); return; }
             const evidenceIds = new Set(selected.flatMap(row => row.query.includeSessionEvidence ? row.sessionIds : []));
             const workEvidenceIds = new Set(selected.flatMap(row => row.query.includeWorkEvidence ? row.sessionIds : []));
@@ -117,9 +119,14 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                     dataEncryptionKey: projectViewerSessionDataKey(session),
                     viewerRole: record.transcriptDecision.access.level === 'owner' ? 'owner' : 'recipient',
                     access: projectSessionEffectiveAccessV1(record.transcriptDecision.access),
-                }, records: record.records.map(({ address, record }) => ({
-                    kind: kindsByLocalId.get(address.localId)!, content: record?.content ?? null,
-                })) },
+                }, records: record.records.flatMap(({ address, record }) => {
+                    const kind = kindsByLocalId.get(address.localId);
+                    return kind ? [{ kind, content: record?.content ?? null }] : [];
+                }) },
+                ...(includeRevisions ? { workFactRevisions: {
+                    work: record.records.find(row => row.address.localId === workAddress.localId)?.record?.revision ?? null,
+                    coach: record.records.find(row => row.address.localId === getUsageSessionFactRecordAddress('coach').localId)?.record?.revision ?? null,
+                } } : {}),
                 ...(turn ? { turns: turn.status === 'fulfilled' ? turn.value : unavailable(turn.reason) } : {}) };
             });
             return sendEvidence(results);
