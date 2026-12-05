@@ -142,6 +142,10 @@ describe('OpenCode native interactions', () => {
         content: [{ type: 'text', text: 'OK' }] },
     ], sessionId);
     vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: 'router-user' });
+    vi.mocked(client.providersList).mockResolvedValue([
+      { id: 'default-provider', models: { 'openai/gpt-4.1-mini': { name: 'Default', limit: { context: 400_000 } } } },
+      { id: 'happier-openrouter', models: { 'openai/gpt-4.1-mini': { name: 'Router', limit: { context: 128_000 } } } },
+    ]);
     const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
     const native = createOpenCodeSessionRuntime({ operations: runtime,
       request: { kind: 'create', sessionId: 'happier-session-1', cwd: '/repo' },
@@ -155,10 +159,41 @@ describe('OpenCode native interactions', () => {
       runtime.beginTurnLifecycle('router-turn');
       await runtime.sendTurnPrompt('hello');
       vi.mocked(client.sessionMessages).mockResolvedValue(history);
+      // A late attachment can see the terminal event without having seen the step start.
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.step.ended', {
+        sessionID: sessionId, assistantMessageID: 'router-answer',
+      }));
       await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: sessionId }));
-      expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'router-turn', emittedAtMs: 1794542191683 }]);
+      expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{
+        turnId: 'router-turn',
+        emittedAtMs: 1794542191683,
+        modelId: 'openai/gpt-4.1-mini',
+        context: { modelId: 'happier-openrouter/openai/gpt-4.1-mini', usedTokens: 1718, windowTokens: 128_000 },
+      }]);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'router-turn' }));
     } finally { watcher.dispose(); await native.dispose(); }
+  });
+
+  it('ignores settled accounting events from unrelated sessions on the same V2 server', async () => {
+    const client = createClient();
+    const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
+    const foreignSessionId = 'unrelated-native-session';
+    vi.mocked(client.sessionMessages).mockResolvedValue(normalizeOpenCodeV2Messages([{
+      id: 'unrelated-assistant', type: 'assistant', finish: 'stop', time: { created: 1, completed: 2 },
+      model: { id: 'sonnet', providerID: 'anthropic' }, tokens: { input: 20, output: 5 }, content: [],
+    }], foreignSessionId));
+    const events: Array<{ kind: string }> = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.step.ended', {
+        sessionID: foreignSessionId, assistantMessageID: 'unrelated-assistant',
+      }));
+      expect(events.filter(event => event.kind === 'usage-observed')).toEqual([]);
+      expect(client.sessionMessages).not.toHaveBeenCalledWith({ sessionId: foreignSessionId });
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
   it('binds recorded live paid inferences to their admitted turn without assigning late accounting to a newer turn', async () => {

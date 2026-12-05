@@ -376,13 +376,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     publishMessage(event);
   };
   const retryProgress = createOpenCodeRetryProgress({ state, scope: params.scope, publish: publishRuntimeEvent });
+  const providerNativeChildSessions = new Map<string, Readonly<{ info: Record<string, unknown>; status: OpenCodeNativeChildStatus; attentionAbortController: AbortController }>>();
+  const ownsNativeSession = (nativeSessionId: string): boolean =>
+    nativeSessionId === state.providerSessionId || providerNativeChildSessions.has(nativeSessionId);
+  const readNativeModelId = (info: Readonly<Record<string, unknown>>): string | null => {
+    const providerId = readNonBlankOpaqueIdentifier(info.providerID);
+    const modelId = readNonBlankOpaqueIdentifier(info.modelID);
+    return providerId && modelId ? `${providerId}/${modelId}` : null;
+  };
   const observeNativeModel = (info: Readonly<Record<string, unknown>> | null, fromHistory = false): boolean => {
     if (!info || info.role !== 'assistant' || info.summary === true
       || readNonBlankOpaqueIdentifier(info.sessionID) !== state.providerSessionId) return false;
-    const providerId = readNonBlankOpaqueIdentifier(info.providerID);
-    const modelId = readNonBlankOpaqueIdentifier(info.modelID);
-    if (!providerId || !modelId) return false;
-    const currentModelId = `${providerId}/${modelId}`;
+    const currentModelId = readNativeModelId(info);
+    if (!currentModelId) return false;
     // A rebound server resumes the transcript with a new private model. Its
     // prior turns cannot prove drift in the replacement runtime. Stop at this
     // newest assistant; an older matching turn is not current evidence either.
@@ -444,6 +450,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (paidUsageFingerprints.get(key)?.fingerprint === fingerprint) return;
     paidUsageFingerprints.set(key, { fingerprint, ...(turnId ? { turnId } : {}) });
     const observedAtMs = parseTimestampMs(time?.completed) ?? Date.now();
+    const contextModelId = ownsCurrentInference && contextTokens !== null ? readNativeModelId(info) : null;
+    const contextWindowTokens = contextModelId
+      ? modelCatalog.models?.find((model) => model.id === contextModelId)?.contextWindowTokens ?? null
+      : null;
     publishRuntimeEvent({ kind: 'usage-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: observedAtMs,
       observationId: key, source: 'opencode-native-accounting', scope: 'turn_delta', ...(modelId ? { modelId } : {}),
       ...(turnId ? { turnId } : {}),
@@ -452,9 +462,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       // Session ledger. Canonical categories resolve the native dialect overlap.
       ...(ownsCurrentInference && contextTokens !== null ? { context: {
         v: 1,
-        modelId: modelId ?? null,
+        modelId: contextModelId,
         usedTokens: contextTokens,
-        windowTokens: null,
+        windowTokens: contextWindowTokens,
         totalProcessedTokens: null,
         baselineTokens: null,
         isAutoCompactEnabled: null,
@@ -467,8 +477,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       tokens: usage.tokens, ...(usage.cost ? { cost: usage.cost } : {}) });
   };
   const refreshSettledNativeAccounting = async (nativeSessionId: string): Promise<void> => {
+    if (state.disposed || !ownsNativeSession(nativeSessionId)) return;
     try {
       const messages = await client.sessionMessages({ sessionId: nativeSessionId });
+      if (state.disposed || !ownsNativeSession(nativeSessionId)) return;
       observeNativeModelFromHistory(messages);
       for (const message of messages) {
         publishPaidUsage(asRecord(asRecord(message)?.info));
@@ -1406,7 +1418,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (
       !requestId
       || !providerSessionId
-      || (providerSessionId !== state.providerSessionId && !providerNativeChildSessions.has(providerSessionId))
+      || !ownsNativeSession(providerSessionId)
     ) return;
     const requestKey = `${providerSessionId}:${requestId}`;
     if (handledQuestionRequestKeys.has(requestKey)) return;
@@ -1678,7 +1690,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
-  const providerNativeChildSessions = new Map<string, Readonly<{ info: Record<string, unknown>; status: OpenCodeNativeChildStatus; attentionAbortController: AbortController }>>();
   const childToolEventKeys = new Set<string>();
   // Released V2 separates tool name, input and result across native frames.
   const nativeToolParts = new Map<string, OpenCodeToolPart>();
@@ -1854,7 +1865,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!type || (eventDirectory && eventDirectory !== params.directory)) return;
 
     if (type.startsWith('session.next.tool.')) {
-      if (!eventSessionId || (eventSessionId !== state.providerSessionId && !providerNativeChildSessions.has(eventSessionId))) return;
+      if (!eventSessionId || !ownsNativeSession(eventSessionId)) return;
       const callID = readNonBlankOpaqueIdentifier(properties.id);
       if (!callID) return;
       const key = readOpenCodeToolCallKey({ sessionID: eventSessionId, callID });
