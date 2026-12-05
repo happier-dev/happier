@@ -1639,9 +1639,12 @@ export const DeploymentEnvironmentDetail = React.memo(
                   testID="project-deployments.environment.services"
                   title={t('projects.deployments.overviewStatus.whatRunsTitle')}
                   titleAccessory={<ManagedSectionCount count={services.length} />}
+                  // Railpack builds the app from its repository (lab siaR3-q8): there is no Compose file to name.
                   description={knownMachine(machineIds[0])
-                    ? t('projects.deployments.overviewStatus.servicesRun', { machine: keepNamesWhole(knownMachine(machineIds[0])!) })
-                    : t('projects.deployments.overviewStatus.servicesRunAny')}
+                    ? t(railpack ? 'projects.deployments.overviewStatus.servicesRunRailpack'
+                      : 'projects.deployments.overviewStatus.servicesRun', { machine: keepNamesWhole(knownMachine(machineIds[0])!) })
+                    : t(railpack ? 'projects.deployments.overviewStatus.servicesRunRailpackAny'
+                      : 'projects.deployments.overviewStatus.servicesRunAny')}
                   surface="none"
                   action={machineIds.length === 1 ? (
                     <SectionActionButton

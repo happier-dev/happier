@@ -652,6 +652,28 @@ it.each(['manager', 'deployer', 'reader'] as const)(
   },
 );
 
+it('says what Railpack built under What runs on a Railpack Environment, never the Compose file (BAG Q8)', async () => {
+  const { t } = await import('@/text');
+  const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+  const base = environmentDetailForHome();
+  const detail = environmentDetailForHome({ content: { ...base.content,
+    definition: { kind: 'repository', ref: 'main', railpack: { root: 'apps/web', port: 3000 } } } });
+  const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
+  const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: servingId! }) });
+  const { controller } = controllerFor({ detail, receipt: serving });
+  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  try {
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);
+    await waitForContent(screen, 'project-deployments.environment.services');
+    const section = screen.findAllByType(ItemGroup).find(node => node.props.testID === 'project-deployments.environment.services');
+    // A Railpack Environment has no Compose file to name.
+    expect(section?.props.description).toBeTruthy();
+    expect(String(section?.props.description)).not.toContain('Compose');
+  } finally { controller.retire(); }
+});
+
 it('leads the deployed Overview with what runs, then one Definition with one Compose file row', async () => {
   const { t } = await import('@/text');
   const base = environmentDetailForHome();
