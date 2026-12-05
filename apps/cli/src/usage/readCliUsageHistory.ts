@@ -95,21 +95,23 @@ async function readCliUsageHistory(
         if (refusal) throw createActionExecuteFailureError(refusal);
         return response;
     };
-    const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverUrl, signal,
+    let storageRead: ReturnType<typeof resolveCliAccountStorageContext> | undefined;
+    const readStorage = () => storageRead ??= resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverUrl, signal,
         authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
-    const cryptoFor = (raw: Parameters<typeof resolveCredentialSessionContentCrypto>[1]) => {
+    const cryptoFor = (raw: Parameters<typeof resolveCredentialSessionContentCrypto>[1], storage: Awaited<ReturnType<typeof readStorage>>) => {
         const resolved = resolveCredentialSessionContentCrypto(credentials, raw, storage.recipientEnvelopeReadiness);
         if (!resolved.crypto) throw createHttpStatusError(403, 'Usage Session content unavailable', resolved.errorCode);
         return resolved.crypto;
     };
-    const openDetails = (row: EvidenceRow) => {
+    const openDetails = async (row: EvidenceRow) => {
         const raw = requirePart(row.detail).session;
         const role = readSessionAccessProjectionRoleV1(raw);
         if (role === 'unavailable') throw invalidEvidence();
         if (raw.effectiveAccess?.capabilities.readTranscript === false) {
             throw createHttpStatusError(403, 'Usage Session transcript refused', 'forbidden');
         }
-        const crypto = cryptoFor(raw);
+        const storage = await readStorage();
+        const crypto = cryptoFor(raw, storage);
         const ownerMetadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: storage.mode, rawSession: raw });
         const metadata = MetadataSchema.safeParse(ownerMetadata);
         if (role === 'owner' && !metadata.success) throw createHttpStatusError(403, 'Usage Session metadata unavailable', 'metadata_unavailable');
@@ -208,15 +210,15 @@ async function readCliUsageHistory(
                 const records = await openCurrentUsageHistoryRecords(compact, kinds,
                     async content => openSessionStoredContent({ ...(crypto ??= cryptoFor({
                         ...compact.session, effectiveAccess: compact.session.access,
-                    })), content }), invalidEvidence);
+                    }, await readStorage())), content }), invalidEvidence);
                 if (!records || !records.some(record => record.kind === 'work') && row.turns?.status !== 200) return null;
                 return { session: compact.session, completeMessageCoverage: kinds.every(kind => records.some(record => record.kind === kind)) };
             },
-            openDetail: async row => ({ session: openDetails(row).session, completeMessageCoverage: false }),
+            openDetail: async row => ({ session: (await openDetails(row)).session, completeMessageCoverage: false }),
         }),
         readTranscripts: async (transcript, ids, consume) => { await readEvidence(transcript, ids, false, consume); },
         convert: async row => {
-            const { session, crypto } = openDetails(row);
+            const { session, crypto } = await openDetails(row);
             if (session.active) return false;
             const evidence = await projectUsageHistoryTranscript({ session, mode: crypto.mode, row,
                 readSealed: async () => {

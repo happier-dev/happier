@@ -109,8 +109,10 @@ describe('headless Usage History Account transport', () => {
             return frame.body;
         };
         const writes: string[] = [];
+        let currentnessReads = 0;
         app.route({ method: ['GET', 'POST'], url: '/v1/account/encryption/currentness', handler: async request => {
             checkRequester(request);
+            currentnessReads++;
             return createAccountEncryptionCurrentnessFixture({ mode: accountMode, contentKeyFingerprint });
         } });
         app.post('/v2/usage/query', async request => {
@@ -176,17 +178,21 @@ describe('headless Usage History Account transport', () => {
                     progress: { completed: 0, failed: interruption === 'bodyless 503' ? 0 : 1 },
                 } });
                 expect(writes).toEqual([]);
+                if (interruption === 'bodyless 503') expect(currentnessReads).toBe(0);
                 interrupted = false;
             }
+            const beforeAdmitted = currentnessReads;
             const result = await execute(session.id);
             expect(requestErrors).toEqual([]);
             expect(result).toEqual({ ok: true, result: fixture.complete });
             expect(writes).toEqual(fixture.writes);
+            expect(currentnessReads).toBe(beforeAdmitted + 1);
             expect(await execute('another-person-session')).toMatchObject({
                 ok: true, result: { status: 'partial', errorCode: 'session_access_denied' },
             });
             expect(requestErrors).toEqual([]);
             expect(writes).toEqual(fixture.writes);
+            expect(currentnessReads).toBe(beforeAdmitted + 1);
         } finally {
             release();
             await app.close();
