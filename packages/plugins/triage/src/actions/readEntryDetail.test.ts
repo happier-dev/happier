@@ -539,4 +539,50 @@ describe('the entry detail read', () => {
         expect(await handler({ ...input, entryRef: { ...ENTRY_REF, kindId: 'undeclared' } }, context))
             .toEqual({ kind: 'unavailable' });
     });
+
+    it('skips user-mark and review.get reads when paging linked Sessions with linkedSessionsCursor', async () => {
+        const { collections } = await seedTwoConnections();
+        for (let index = 0; index < MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1; index += 1) {
+            await linkEntryToSession({
+                collections,
+                entryRef: ENTRY_REF,
+                display: { locator: { v: 1, displayPath: 'example/repository#17' }, scopeLabel: 'example/repository' },
+                sessionId: `session-page-${index}`,
+                nowMs: 1_000 + index,
+            });
+        }
+        await setAdmittedReview({
+            collections,
+            entryRef: ENTRY_REF,
+            admittedReview: { reviewId: 'review-paged-1', roundOrdinal: 1 },
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' },
+            nowMs: 2_000,
+        });
+
+        const userMarkGetSpy = vi.spyOn(collections.userMarks, 'get');
+        const readReview = vi.fn(async () => ({ id: 'review-paged-1' }));
+        const handler = createTriageReadEntryDetailActionHandler();
+
+        const first = TriageReadEntryDetailResultV1Schema.parse(
+            await handler(detailInput(INSTANCE_A), createContext({ collections, readReview })),
+        );
+        expect(first.kind).toBe('read');
+        if (first.kind !== 'read') return;
+        expect(first.admittedReview?.reviewId).toBe('review-paged-1');
+        expect(first.linkedSessionsNextCursor).toBeDefined();
+        expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
+        expect(readReview).toHaveBeenCalledTimes(1);
+
+        const second = TriageReadEntryDetailResultV1Schema.parse(
+            await handler(
+                { ...detailInput(INSTANCE_A), linkedSessionsCursor: first.linkedSessionsNextCursor },
+                createContext({ collections, readReview }),
+            ),
+        );
+        expect(second.kind).toBe('read');
+        if (second.kind !== 'read') return;
+        expect(second.linkedSessions.length).toBeGreaterThan(0);
+        expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
+        expect(readReview).toHaveBeenCalledTimes(1);
+    });
 });

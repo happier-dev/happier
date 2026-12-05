@@ -62,7 +62,8 @@ export async function readTriageEntryDetail(
     const [sourceLinks, reviewOutcome] = await Promise.all([
         deps.sourceRelations.read({ entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
             paged: true, ...(input.linkedSessionsCursor === undefined ? {} : { cursor: input.linkedSessionsCursor }) }),
-        deps.readReviewOutcome?.(input.entryRef, options),
+        // Linked-Session pagination only continues the pager; skip entry-level user-mark + review.get reads.
+        input.linkedSessionsCursor === undefined ? deps.readReviewOutcome?.(input.entryRef, options) : undefined,
     ]);
     const { admittedReview, reviewSkip } = reviewOutcome ?? {};
     return Object.freeze({
