@@ -98,14 +98,14 @@ describe('Provider Settings present-user approval policy', () => {
         actionCaller: { kind: 'plugin', pluginId: 'unrelated-plugin' } } }).required).toBe(true);
     }, 60_000,
   );
-  it('admits guarded first configuration writes while retaining replacement and automation review', async () => {
+  it('admits first writes and attempt drafts while retaining established replacement and automation review', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
     const actionId = 'connectedServices.configuration.replace';
     const spec = getActionSpec(actionId);
-    for (const target of [
-      { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, modeId: 'token' },
-      { target: { kind: 'attempt', attemptId: 'attempt' } },
+    for (const { target, established } of [
+      { target: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, modeId: 'token' }, established: true },
+      { target: { target: { kind: 'attempt', attemptId: 'attempt' } }, established: false },
     ]) {
       const input = { ...target, expectedRevision: null, values: {}, secretValues: {} };
       expect(spec.inputSchema.safeParse(input).success).toBe(true);
@@ -113,8 +113,9 @@ describe('Provider Settings present-user approval policy', () => {
       const firstWrite = resolveActionApprovalRouting({ actionId, spec, input, context });
       expect(firstWrite.required).toBe(false);
       expect(firstWrite.uiConfirmationRequired).toBeUndefined();
-      expect(resolveActionApprovalRouting({ actionId, spec, input: { ...input, expectedRevision: 'existing' }, context }))
-        .toMatchObject({ required: false, uiConfirmationRequired: true });
+      const savedWrite = resolveActionApprovalRouting({ actionId, spec, input: { ...input, expectedRevision: 'existing' }, context });
+      expect(savedWrite.required).toBe(false);
+      expect(savedWrite.uiConfirmationRequired === true).toBe(established);
       expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     }
   }, 60_000);
@@ -141,12 +142,13 @@ describe('Provider Settings present-user approval policy', () => {
       for (const surface of ['ui', 'agent', 'mcp', 'cli'] as const) {
         const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const };
         const spec = getActionSpec(actionId);
+        const input = actionId === 'settings.set' ? { anchor: 'appearance.themeMode', value: 'dark' } : undefined;
         const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-        const waivedDecision = resolveActionApprovalRouting({ actionId, spec, context, settings: waived });
+        const waivedDecision = resolveActionApprovalRouting({ actionId, spec, input, context, settings: waived });
         expect(waivedDecision.required, `${actionId}/${surface}`).toBe(false);
         expect(waivedDecision.uiConfirmationRequired, `${actionId}/${surface}`).toBeUndefined();
         const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
-        expect(resolveActionApprovalRouting({ actionId, spec, context, settings: ask }).required, `${actionId}/${surface}`).toBe(surface !== 'ui');
+        expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings: ask }).required, `${actionId}/${surface}`).toBe(surface !== 'ui');
       }
     }
   }, 60_000);
