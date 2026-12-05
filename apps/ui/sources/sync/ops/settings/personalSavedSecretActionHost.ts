@@ -15,6 +15,7 @@ import { listSavedSecretVaultFieldsInContext, linkSavedSecretVaultItemsInContext
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { installedSecretSourceDeclarations, listSavedSecretSources } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 function refusal(reason: string, details?: unknown): never {
     const code = reason === 'changed' ? 'revision_conflict' : reason;
@@ -23,7 +24,8 @@ function refusal(reason: string, details?: unknown): never {
 }
 /** Captured Account resources remain the sole personal secret storage authority. */
 export function createUiPersonalSavedSecretActionExecute(account: LazyActionAccountContext,
-    home: NonNullable<ActionExecutorDeps['homeDomainAction']>): NonNullable<ActionExecutorDeps['personalSavedSecretActionExecute']> {
+    home: NonNullable<ActionExecutorDeps['homeDomainAction']>,
+    readDeploymentAction?: () => ActionExecutorDeps['deploymentAction']): NonNullable<ActionExecutorDeps['personalSavedSecretActionExecute']> {
     return async ({ actionId, input, context }) => {
         const scope = { serverId: account.serverId, accountId: account.accountId };
         const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = async mutation => {
@@ -47,7 +49,27 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 'ref' in entry && entry.relationship === 'owner');
         };
         const execute = createPersonalSavedSecretActionExecuteV1({
-            usedBy: async secretId => readSavedSecretUsedBy(scope, formatSharedSavedSecretRefV1(secretId)),
+            usedBy: async secretId => {
+                const ref = formatSharedSavedSecretRefV1(secretId);
+                const references = readSavedSecretUsedBy(scope, ref);
+                if (!references?.some(row => row.owner === 'deploymentEnvironment') || context.externalActionCredential
+                    || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) return references;
+                const list = readDeploymentAction?.();
+                if (!list) return references;
+                const { resolveSavedSecretEnvironmentLabelsV1 } = await import('@happier-dev/deployments');
+                try {
+                    return await resolveSavedSecretEnvironmentLabelsV1(ref, references, {
+                        listEnvironments: cursor => list(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
+                            { serverId: account.serverId, cursor }, { ...context, onTransportIssued: undefined }),
+                        readArtifacts: ids => account.readArtifactContents(ids, { signal: context.signal, fresh: true }),
+                    });
+                } catch {
+                    return references;
+                } finally {
+                    account.assertCurrent();
+                    context.signal?.throwIfAborted();
+                }
+            },
             list: async secretId => {
                 const secrets = await Promise.all((await read(secretId)).map(async entry => {
                     const ref = parseSavedSecretRefV1(entry.ref);

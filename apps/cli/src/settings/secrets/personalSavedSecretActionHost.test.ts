@@ -1,7 +1,9 @@
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -518,15 +520,37 @@ describe('personal Saved Secret key rotation', () => {
             if (path === PROFILE_TRANSFER_ROUTE_V1 || path.startsWith('/v1/account/')) return { status: 200, data: { status: 'absent' } };
             throw new Error(`Unexpected boundary request ${path}`);
         });
-        const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
+        const detail = createDeploymentEnvironmentDetailV1();
+        const environment = { ...detail.environment, serverId: 'describe-home' };
+        const ref = formatSharedSavedSecretRefV1('one');
+        const artifact = { id: environment.contentArtifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            headerVersion: environment.contentHeaderVersion, bodyVersion: environment.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 2,
+            header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Private Staging' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...detail.content, bindings: [{ purpose: 'variable', name: 'API_KEY',
+                phase: 'runtime', source: { kind: 'secret', ref, resourceRevision: 1 } }] }) }) };
+        vi.mocked(axios.request).mockImplementation(async config => {
+            expect(new URL(String(config.url)).pathname).toBe('/v1/deployments/environments');
+            const admitted = config.headers?.Authorization === `Bearer ${token}`;
+            return { status: 200, data: { ok: true, items: admitted ? [environment] : [], nextCursor: null, coverage: 'complete' } };
+        });
+        vi.mocked(axios.post).mockImplementation(async (url, input, config) => {
+            expect(new URL(String(url)).pathname).toBe('/v1/artifacts/read');
+            expect(input).toEqual({ artifactIds: [artifact.id] });
+            expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+            return { status: 200, data: { items: [{ artifactId: artifact.id, ok: true, artifact, recipientCensus: null }] } };
+        });
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext, serverIdentityId: 'describe-home',
             home: async () => { throw new Error('Describe must not mutate'); } });
         const executor = createActionExecutor({ personalSavedSecretActionExecute: execute });
-        const ref = formatSharedSavedSecretRefV1('one');
         const agent = { surface: 'agent', authority: 'account_automation' } as const;
         const result = await executor.execute('secrets.usedBy', { ref }, agent);
+        expect(vi.mocked(axios.request)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1);
         expect(result).toMatchObject({ ok: true, result: { references: [{ owner: 'connectedAccountCredential',
             referrer: { id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work credential' } },
-            { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }] } });
+            { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings',
+                referrer: { kind: 'deploymentEnvironment', id: environment.id, displayName: 'Private Staging' } }] } });
         const censusReads = vi.mocked(axios.get).mock.calls.filter(([url, config]) =>
             new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
             && config?.params?.includeReferenceCensus === true);
@@ -544,16 +568,18 @@ describe('personal Saved Secret key rotation', () => {
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
                     loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(otherToken), settingsSecretsReadKeys: [] } });
             const otherExecutor = createActionExecutor({ personalSavedSecretActionExecute: createCliPersonalSavedSecretActionExecute({
-                credentials: otherCredentials, operationContext: otherContext,
+                credentials: otherCredentials, operationContext: otherContext, serverIdentityId: 'describe-home',
                 home: async () => { throw new Error('Used-by must not mutate'); } }) });
             await expect(otherExecutor.execute('secrets.usedBy', { ref }, agent)).resolves.toEqual({ ok: true, result: { references: null } });
             await expect(otherExecutor.execute('secrets.usedBy', { ref, accountId }, agent))
                 .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         } finally { resetActiveAccountSettingsSnapshotForTests(); }
+        expect(axios.post).toHaveBeenCalledTimes(1);
         resource.entry.deploymentReferenceState = 'unavailable';
         await expect(executor.execute('secrets.usedBy', { ref }, agent)).resolves.toEqual({ ok: true, result: { references: null } });
         resource.entry.deploymentReferenceState = 'unreferenced';
         vi.mocked(axios.get).mockClear();
+        vi.mocked(axios.post).mockClear();
         await expect(execute({ actionId: 'secrets.list', input: { secretId: 'one' }, context: { surface: 'cli' } }))
             .resolves.toMatchObject({ secrets: [{ secretId: 'one', name: 'Key' }], usedBy: [{ owner: 'connectedAccountCredential',
                 referrer: { kind: 'connectedAccountCredential', id: connectedEntitySubjectKeyV1({ kind: 'account', account }), displayName: 'Work credential' } }] });

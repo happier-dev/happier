@@ -28,6 +28,7 @@ import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@ha
 import { assertSavedSecretNativeSourceAccessForOperation, readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1 } from './savedSecretCatalog';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 type SharedSavedSecretUpdateInputV1 = ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>;
 
@@ -152,6 +153,7 @@ export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecr
 /** Plaintext lives only in the caller process; resources use the incumbent mode/sealing/census owners. */
 export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedSecretOperationParams & Readonly<{
     home: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+    serverIdentityId?: string;
     readingMachineId?: string;
     onlyIfUnshared?: true;
     resolveNativeSecretSourceRuntime?(contribution: PluginContributionIdentityV1, signal?: AbortSignal): Promise<Readonly<{
@@ -249,8 +251,34 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         const execute = createPersonalSavedSecretActionExecuteV1({
             usedBy: async secretId => {
                 const { captured, references } = await captureReferences(secretId, true);
-                return projectSavedSecretUsedByV1({ ref: formatSharedSavedSecretRefV1(secretId), references,
-                    deploymentReferenceState: captured.resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState });
+                const ref = formatSharedSavedSecretRefV1(secretId);
+                const deploymentReferenceState = captured.resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState;
+                const coarse = projectSavedSecretUsedByV1({ ref, references, deploymentReferenceState });
+                const serverId = params.serverIdentityId ?? context.serverIdentityId;
+                // A received credential only authorizes its admitted Action. The installed Account cannot lend a Deployment read.
+                if (deploymentReferenceState !== 'referenced' || !serverId || context.externalActionCredential
+                    || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization) return coarse;
+                const [{ resolveSavedSecretEnvironmentLabelsV1 }, { createCliDeploymentActionDeps }, { createCredentialedAccountArtifactStore }] = await Promise.all([
+                    import('@happier-dev/deployments'), import('@/deployments/createCliDeploymentActionDeps'), import('@/api/artifacts/accountArtifactStore'),
+                ]);
+                const { deploymentAction } = createCliDeploymentActionDeps({ serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                    admitAccount: async () => { await assertCurrent(); return null; },
+                    resolveRequestHeaders: () => ({ ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                        Authorization: `Bearer ${params.credentials.token}` }),
+                    dispatchReceipt: async () => refusal('unsupported_action'),
+                });
+                const artifacts = createCredentialedAccountArtifactStore(params.credentials);
+                try {
+                    return await resolveSavedSecretEnvironmentLabelsV1(ref, coarse, {
+                        listEnvironments: cursor => deploymentAction!(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
+                            { serverId, cursor }, { ...context, serverIdentityId: serverId, onTransportIssued: undefined }),
+                        readArtifacts: ids => artifacts.readArtifactContents(ids, { signal: context.signal }),
+                    });
+                } catch {
+                    return coarse;
+                } finally {
+                    await assertCurrent();
+                }
             },
             sources: () => params.operationContext?.secretSources?.list() ?? [],
             list: async () => {

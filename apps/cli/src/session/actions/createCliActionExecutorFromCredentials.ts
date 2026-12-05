@@ -1249,6 +1249,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     });
     const personalSavedSecretActionExecute = accountServerActionDeps.homeDomainAction
       ? createCliPersonalSavedSecretActionExecute({ credentials, home: accountServerActionDeps.homeDomainAction,
+          serverIdentityId,
           readingMachineId: params.machineActionDirectTargetTransport?.machineId ?? (machineAdmissionTransport ? params.machineId : undefined),
           operationContext: savedSecretOperationContext, serverHttpBaseUrl: approvalServerApiUrl,
           resolveNativeSecretSourceRuntime: async (contribution, signal) => {

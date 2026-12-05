@@ -11501,8 +11501,13 @@ the existing value-free Saved Secret reference census (`owner`, diagnostic `path
 and optional owner-supplied `referrer: { kind, id, displayName? }`). Ordinary lists
 do not run a census. `usedBy: null` means complete reference coverage is unavailable;
 an empty array means the census found no references. The app reads held Account
-Settings and catalog metadata, without fetching or polling; the CLI reuses the
-existing delete preparation. Paths are diagnostic, never names or navigation ids.
+Settings and catalog metadata for the census. The CLI reuses the existing delete
+preparation. In development, the selected Secret's Used by presentation also
+opens Deployment content admitted for the current Account. It shows an
+Environment name when that content confirms the binding, and the generic
+Environment label when the read cannot establish a name. The deletion census
+continues to carry the coarse reference. Paths are diagnostic, never names or
+navigation ids.
 The `updatedAt`/`expectedUpdatedAt` fields on these Actions are aliases for the
 private resource's revision concurrency token, not wall-clock timestamps.
 The existing encrypted/plain private-resource mutation owner remains the writer;

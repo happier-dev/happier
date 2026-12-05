@@ -1,4 +1,6 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
+import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentArtifactContentReferenceV1Schema, readDeploymentArtifactHeaderV1, readDeploymentArtifactContentV1,
     deploymentArtifactReadFailureV1, type DeploymentArtifactReadFailureV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1, type DeploymentArtifactReadResultV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -36,4 +38,39 @@ export function readDeploymentReceiptArtifactHeaderV1(reference: ContentReferenc
 
 export function readDeploymentEnvironmentArtifactV1(reference: ContentReference, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentEnvironmentContentStoredReadV1Schema>> {
     return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DeploymentEnvironmentContentStoredReadV1Schema);
+}
+
+/** Enriches a presentation after Deployment admission and the viewer's Account open. */
+export async function resolveSavedSecretEnvironmentLabelsV1(
+    ref: string,
+    references: readonly AccountSettingsSavedSecretReference[] | null,
+    port: Readonly<{
+        listEnvironments(cursor: string | undefined): Promise<unknown>;
+        readArtifacts(ids: readonly string[]): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
+    }>,
+): Promise<readonly AccountSettingsSavedSecretReference[] | null> {
+    if (!references) return null;
+    const generic = references.find(row => row.owner === 'deploymentEnvironment' && row.referrer === undefined);
+    if (!generic) return references;
+
+    const named = new Map<string, AccountSettingsSavedSecretReference>();
+    let cursor: string | undefined;
+    do {
+        const page = DeploymentEnvironmentListResultV1Schema.safeParse(await port.listEnvironments(cursor));
+        if (!page.success || !page.data.ok) break;
+        const readable = page.data.items.filter(row => row.contentRedacted !== true);
+        const ids = [...new Set(readable.map(row => row.contentArtifactId))];
+        const artifacts = ids.length ? await port.readArtifacts(ids) : [];
+        const byId = new Map(ids.map((id, index) => [id, artifacts[index]]));
+        for (const row of readable) {
+            const artifact = byId.get(row.contentArtifactId);
+            const opened = readDeploymentEnvironmentArtifactV1(row, artifact?.status === 'fulfilled' ? artifact.value : null);
+            if (opened.ok && opened.content.bindings.some(binding => binding.source.kind === 'secret' && binding.source.ref === ref)) {
+                named.set(row.id, { ...generic, referrer: { kind: 'deploymentEnvironment', id: row.id, displayName: opened.title } });
+            }
+        }
+        cursor = page.data.nextCursor ?? undefined;
+    } while (cursor);
+
+    return named.size ? references.flatMap(row => row === generic ? [...named.values()] : [row]) : references;
 }

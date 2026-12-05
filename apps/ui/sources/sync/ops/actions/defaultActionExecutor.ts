@@ -1806,7 +1806,8 @@ function deferActionPort<T>(create: () => T): () => T {
     ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization) : undefined);
   const readPersonalSavedSecretAction = deferActionPort(() => {
     const home = readRawHomeDomainAction();
-    return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home) : undefined;
+    return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home,
+      () => readDeploymentActionDeps?.()?.deploymentAction) : undefined;
   });
   const readMcpServerAction = deferActionPort(() => accountContext ? createUiMcpServerActionExecuteV1(accountContext, readConnectedServiceAction(), {
     registryActionExecute: readRegistryAction(),

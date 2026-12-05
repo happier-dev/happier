@@ -4,8 +4,9 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import {
     readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1,
-    createDeploymentReceiptArtifactHeaderV1, readDeploymentReceiptArtifactHeaderV1 } from './deploymentArtifacts.js';
+    createDeploymentReceiptArtifactHeaderV1, readDeploymentReceiptArtifactHeaderV1, resolveSavedSecretEnvironmentLabelsV1 } from './deploymentArtifacts.js';
 import { readDeploymentDomainArtifactV1 } from './deploymentArtifacts.js';
+import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 describe('deployment Artifact content boundary', () => {
     const detail = createDeploymentEnvironmentDetailV1();
@@ -34,6 +35,29 @@ describe('deployment Artifact content boundary', () => {
         expect(readDeploymentEnvironmentArtifactV1(reference, artifact)).toEqual({ ok: true, content: detail.content, title: 'Staging' });
         const { body: _body, ...header } = artifact;
         expect(readDeploymentEnvironmentArtifactHeaderV1(reference, header)).toEqual({ ok: true, title: 'Staging' });
+    });
+    it('names a bound Environment only through the reader’s admitted, current Deployment content', async () => {
+        const ref = formatSharedSavedSecretRefV1('shared-secret');
+        const references = projectSavedSecretUsedByV1({ ref, references: [], deploymentReferenceState: 'referenced' });
+        const boundArtifact = { ...artifact, body: JSON.stringify({ ...detail.content, bindings: [{ purpose: 'variable',
+            name: 'API_KEY', phase: 'runtime', source: { kind: 'secret', ref, resourceRevision: 1 } }] }) };
+        const opened: string[] = [];
+        const read = async (items: readonly (typeof reference)[], openedArtifact = boundArtifact) => {
+            return resolveSavedSecretEnvironmentLabelsV1(ref, references, {
+                listEnvironments: async () => ({ ok: true, items, nextCursor: null, coverage: 'complete' }),
+                readArtifacts: async ids => ids.map(id => {
+                    opened.push(id);
+                    return { status: 'fulfilled', value: openedArtifact };
+                }),
+            });
+        };
+        expect(await read([reference])).toEqual([{ ...references?.[0],
+            referrer: { kind: 'deploymentEnvironment', id: reference.id, displayName: 'Staging' } }]);
+        expect(await read([])).toEqual(references);
+        expect(await read([{ ...reference, contentRedacted: true }])).toEqual(references);
+        expect(opened).toEqual([reference.contentArtifactId]);
+        expect(await read([reference], { ...boundArtifact, revision: { headerVersion: 1, bodyVersion: 2 } })).toEqual(references);
+        expect(references).toEqual([{ owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }]);
     });
     it('opens exact private Domains with optional health without accepting credentials', () => {
         const content = { hostname: 'app.example.test', target: { service: 'web', containerPort: 3000, redirectTo: 'example.test' },

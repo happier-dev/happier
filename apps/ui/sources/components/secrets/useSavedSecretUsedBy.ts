@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useShallow } from 'zustand/react/shallow';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { observeSavedSecretUsedBySources, projectSavedSecretUsedBy, readSavedSecretUsedBySources,
     subscribeSavedSecretUsedBySources } from '@/sync/store/settings/savedSecretUsedBy';
@@ -24,7 +25,24 @@ export function useSavedSecretUsedBy(scope: ServerAccountScope | null, ref: stri
     const settled = React.useRef<Readonly<{ key: string; value: readonly AccountSettingsSavedSecretReference[] }> | null>(null);
     if (current?.status === 'ready') settled.current = { key, value: current.references };
     else if (current?.status === 'unavailable') settled.current = null;
-    return current?.references ?? (settled.current?.key === key ? settled.current.value : null);
+    const references = current?.references ?? (settled.current?.key === key ? settled.current.value : null);
+    const [opened, setOpened] = React.useState<Readonly<{ key: string; source: typeof references; references: typeof references }> | null>(null);
+    React.useEffect(() => {
+        if (!active || !captured || !ref || !references?.some(row => row.owner === 'deploymentEnvironment')) {
+            setOpened(null);
+            return;
+        }
+        const operation = new AbortController();
+        void import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(async ({ createFrontDoorUiActionExecutor }) => {
+            const execute = createFrontDoorUiActionExecutor(undefined, { serverId: captured.serverId, expectedAccountId: captured.accountId });
+            const result = await execute('secrets.usedBy', { ref }, { signal: operation.signal });
+            if (operation.signal.aborted) return;
+            const parsed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.usedBy'].safeParse(result);
+            if (parsed.success && parsed.data.references) setOpened({ key, source: references, references: parsed.data.references });
+        }).catch(() => { /* Keep the settled coarse presentation when private content cannot be opened. */ });
+        return () => operation.abort();
+    }, [active, captured, key, ref, references]);
+    return active && opened?.key === key && opened.source === references ? opened.references : references;
 }
 const noSubscription = () => () => {};
 
