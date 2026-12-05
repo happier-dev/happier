@@ -11,6 +11,7 @@ import { inTx } from '@/storage/inTx';
 import { markPluginWebhookAccountChangedInTxV1 } from './accountChange';
 import { PluginWebhookEndpointStoreError } from './endpointStore';
 import { isPluginWebhookRoutingPolicyCompatibleV1 } from './routingKind';
+import { isPluginWebhookRouteVerifierKindV1 } from './verifiers/catalog';
 
 /** Replace one Account endpoint's sender allow-list under its revision. */
 export async function updatePluginWebhookEndpointRoutingPolicyV1(params: Readonly<{
@@ -35,7 +36,8 @@ export async function updatePluginWebhookEndpointRoutingPolicyV1(params: Readonl
             },
         });
         if (!endpoint || !endpoint.enabled || endpoint.revokedAt !== null || endpoint.releasedAt !== null
-            || endpoint.pluginId === null || !isPluginWebhookRoutingPolicyCompatibleV1({
+            || endpoint.pluginId === null || !isPluginWebhookRouteVerifierKindV1(endpoint.route.verifierKind)
+            || !isPluginWebhookRoutingPolicyCompatibleV1({
                 verifierKind: endpoint.route.verifierKind,
                 routingPolicy,
             })) {

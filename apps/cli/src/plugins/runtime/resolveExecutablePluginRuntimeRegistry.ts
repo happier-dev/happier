@@ -4820,7 +4820,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ...(physical ? { hostExecutionTarget: { machineId: physical.machineId, installationId: physical.installationId } } : {}) });
             },
             ...(accountExecution ? { accountExecution: { ...accountExecution,
-                ...(!accountExecution.resolveServerFeaturesSnapshot && params?.resolveServerFeaturesSnapshot
+                ...((!('resolveServerFeaturesSnapshot' in accountExecution) || !accountExecution.resolveServerFeaturesSnapshot)
+                    && params?.resolveServerFeaturesSnapshot
                     ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
                 isCurrent: async () => accountExecution.isCurrent() } } : {}),
             ...(params?.acquireServiceExportForward ? { acquireServiceExportForward: params.acquireServiceExportForward } : {}),

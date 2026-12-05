@@ -65,7 +65,7 @@ async function applyMissingLegacyState(
         });
         if (settled === 'settled') return row;
         const latest = await fetchSessionRecordsBatch({ token: credentials.token, sessionIds: [raw.id], signal });
-        const current = latest.get(raw.id) ?? null;
+        const current: RawSessionRecord | null = latest.get(raw.id) ?? null;
         if (current?.metadataVersion === raw.metadataVersion) {
             throw new Error('Legacy Session metadata is unavailable at its current revision');
         }

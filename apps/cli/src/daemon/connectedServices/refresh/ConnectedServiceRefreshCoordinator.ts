@@ -1,6 +1,6 @@
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialRefreshFailureKindV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
@@ -408,21 +408,13 @@ function isReconnectRequiredProfileStatus(status: unknown): boolean {
   return status === 'needs_reauth';
 }
 
-function readBoundedPluginDiagnosticCode(
-  result: PluginConnectedAccountHealthResult | QualifiedConnectedAccountRefreshSettlement['result'],
-): string | undefined {
-  const diagnostic = 'diagnostic' in result ? result.diagnostic : undefined;
-  const details = diagnostic?.details;
-  const providerCode = details !== null && typeof details === 'object' && !Array.isArray(details)
-    && 'providerErrorCode' in details ? details.providerErrorCode : undefined;
-  const code = typeof providerCode === 'string' ? providerCode.trim() : diagnostic?.code.trim();
-  return code && code.length <= 128 ? code : undefined;
-}
-
 function buildCredentialHealthFromPluginStatus(
   result: PluginConnectedAccountHealthResult | QualifiedConnectedAccountRefreshSettlement['result'],
 ): ConnectedServiceCredentialHealthV1 {
-  const providerErrorCode = readBoundedPluginDiagnosticCode(result);
+  const diagnostic = 'diagnostic' in result ? result.diagnostic : undefined;
+  const details = readRecord(diagnostic && 'details' in diagnostic ? diagnostic.details : undefined);
+  const code = typeof details.providerErrorCode === 'string' ? details.providerErrorCode.trim() : diagnostic?.code.trim();
+  const providerErrorCode = code && code.length <= 128 ? code : undefined;
   if (result.status === 'connected') {
     return {
       v: 1,
@@ -430,10 +422,8 @@ function buildCredentialHealthFromPluginStatus(
       reconnectRequired: false,
     };
   }
-  const rawDetails = result.diagnostic?.details;
-  const details = isJsonObject(rawDetails) ? rawDetails : undefined;
-  const failureKind = ConnectedServiceCredentialRefreshFailureKindV1Schema.safeParse(details?.credentialRefreshFailureKind);
-  const providerHttpStatus = ConnectedServiceCredentialHealthV1Schema.shape.providerHttpStatus.safeParse(details?.providerHttpStatus);
+  const failureKind = ConnectedServiceCredentialRefreshFailureKindV1Schema.safeParse(details.credentialRefreshFailureKind);
+  const providerHttpStatus = ConnectedServiceCredentialHealthV1Schema.shape.providerHttpStatus.safeParse(details.providerHttpStatus);
   const diagnosticHealth = {
     ...(providerHttpStatus.success && providerHttpStatus.data !== undefined ? { providerHttpStatus: providerHttpStatus.data } : {}),
     ...(providerErrorCode ? { providerErrorCode } : {}),

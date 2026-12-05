@@ -16,7 +16,7 @@ import {
     isPluginWebhookRoutingPolicyCompatibleV1,
     type PluginWebhookRoutingKindV1,
 } from "./routingKind";
-import { isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
+import { isPluginWebhookRouteVerifierKindV1, isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 
 export type ActivePluginWebhookRouteV1 = Readonly<{
     routeId: string;
@@ -285,8 +285,7 @@ async function readEndpointForRouteV1(routeId: string, routingKind: PluginWebhoo
         !route
         || !route.enabled
         || route.revokedAt !== null
-        || (!isPluginWebhookSignedVerifierKindV1(route.verifierKind) && route.verifierKind !== "capabilityUrl_v1"
-            && route.verifierKind !== DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1)
+        || !isPluginWebhookRouteVerifierKindV1(route.verifierKind)
         || route.routingKind !== routingKind
         || providerInstallationId === undefined
         || providerInstallationId.length === 0

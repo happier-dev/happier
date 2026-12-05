@@ -771,7 +771,7 @@ export class ApiClient {
         });
 
         logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
-        let raw = response.data.session;
+        const raw = response.data.session;
         const manager = SessionManagerV1Schema.safeParse(raw.manager);
         const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
         const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
@@ -813,11 +813,10 @@ export class ApiClient {
         };
 
         const sessionEncryptionMode: 'e2ee' | 'plain' =
-          (raw as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+          raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
         assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
         const metadataLayoutVersion = readSessionMetadataLayoutVersion(raw.metadataLayoutVersion);
-        const rawOwnerMetadata =
-          (raw as Readonly<{ ownerMetadata?: unknown }>).ownerMetadata;
+        const rawOwnerMetadata = raw.ownerMetadata;
         const parsedOwnerMetadataEnvelope =
           StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
             rawOwnerMetadata,
@@ -848,7 +847,7 @@ export class ApiClient {
             : tryDecryptSessionOwnerMetadata({
                 credentials: this.credential,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
-                rawSession: raw,
+                rawSession: { metadataLayoutVersion: raw.metadataLayoutVersion, ownerMetadata: rawOwnerMetadata },
               });
           if (!ownerMetadata) {
             throw new SessionMetadataPrivacyUpgradeRequiredError([]);

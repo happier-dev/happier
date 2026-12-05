@@ -1,4 +1,4 @@
-import type { SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
+import type { SessionAccountChangesCheckpoint } from '../../../api/client/accountChangesCheckpoint';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';

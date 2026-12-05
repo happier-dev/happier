@@ -5,7 +5,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { resolveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createApprovalRequestArtifact, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import type { ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalRequesterConfirmationV1, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { developmentPluginInstallApprovalIdentityV1 as developmentApprovalIdentity,
@@ -51,7 +51,7 @@ type PluginInstallReview = Extract<PluginChangePendingReviewResult, { reviewKind
 type PluginInstallIntent = Omit<PluginInstallReview, 'pendingChangeId'>;
 type PluginInstallMachine = Readonly<{ machineId: string; serverIdentityId: string }>;
 
-function readPluginInstallApprovalCandidateId(request: ApprovalRequestV2): string | undefined {
+function readPluginInstallApprovalCandidateId(request: StoredApprovalRequestV2): string | undefined {
   return request.settledReceiptV1?.pluginInstall?.pendingChangeId
     ?? readPluginInstallApprovalPendingReview(request.preview)?.pendingChangeId;
 }
@@ -270,7 +270,7 @@ export function createCliApprovalCreation(params: Readonly<{
         hasCandidate: result => result.inspection.sameCandidate || result.hasTerminalPredecessor,
         inspect: artifact => {
           const request = artifact?.access === 'owner' ? readBuiltInApprovalArtifact(artifact.header, artifact.body) : null;
-          if (!request || !matchPluginInstallApprovalSubject(request, { pendingReview, origin }, identity).matched) {
+          if (request?.v !== 2 || !matchPluginInstallApprovalSubject(request, { pendingReview, origin }, identity).matched) {
             return { followSuccessor: false, sameCandidate: false };
           }
           const sameCandidate = readPluginInstallApprovalCandidateId(request) === pendingReview.pendingChangeId;

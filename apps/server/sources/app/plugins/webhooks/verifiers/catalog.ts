@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readTelegramWebhookRouting } from '@happier-dev/plugins-channel-telegram/hosted';
-import type { PluginWebhookSignedVerifierKindV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookSignedVerifierKindV1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { z } from 'zod';
 import { slackProviderInstallationIdV1 } from "../routingKind";
 
@@ -288,6 +288,11 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
 
 export function isPluginWebhookSignedVerifierKindV1(kind: string): kind is PluginWebhookSignedVerifierKindV1 {
     return Object.hasOwn(SIGNED_VERIFIERS_V1, kind);
+}
+
+export function isPluginWebhookRouteVerifierKindV1(kind: string): kind is PluginWebhookVerifierV1['kind'] {
+    return kind === 'capabilityUrl_v1' || kind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1
+        || isPluginWebhookSignedVerifierKindV1(kind);
 }
 
 /** Sole lookup for signed verifier kinds; capability URLs and unknown kinds have none. */

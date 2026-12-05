@@ -20,7 +20,7 @@ import type {
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import { spawnRegularProcessAndWaitForWebhook } from './spawnRegularProcessAndWaitForWebhook';
 import type { SessionHostAccountCurrentnessSource, DaemonSessionHost } from '../sessionHost/daemonSessionHost';
-import type { SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
+import type { SessionAccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { spawnTmuxHostedSessionAndWaitForWebhook } from './spawnTmuxHostedSessionAndWaitForWebhook';
 import { spawnAdapterHostedSessionAndWaitForWebhook } from './spawnAdapterHostedSessionAndWaitForWebhook';

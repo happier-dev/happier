@@ -18,7 +18,7 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { launchDetachedHappierProcess } from './launchDetachedHappierProcess';
 import type { SessionHostAccountCurrentnessSource, DaemonSessionHost, HostedSessionHandle } from '../sessionHost/daemonSessionHost';
-import type { SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
+import type { SessionAccountChangesCheckpoint } from '../../api/client/accountChangesCheckpoint';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { readSessionRunnerStartingModeFromProcessCommand } from '../sessionRunnerRuntime/readSessionRunnerStartingMode';
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
