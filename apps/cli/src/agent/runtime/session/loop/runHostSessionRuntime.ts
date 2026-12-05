@@ -3144,7 +3144,7 @@ async function runHostedSessionRuntime(
   startupPhaseStartedAt = performance.now();
   startupPhase = 'skills_preparation';
   readMcpToolContext = () => ({ mcpServerIdentities: mcpServerIdentities ?? {},
-    ...(mcpServers.happier ? { hasManagedHappierMcp: true as const } : {}),
+    ...(mcpServers['happier'] ? { hasManagedHappierMcp: true as const } : {}),
     prepareCatalog: () => resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }),
     catalog: mcpAccountScopeKey && getActiveAccountSettingsSnapshot()?.scopeKey === mcpAccountScopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken
