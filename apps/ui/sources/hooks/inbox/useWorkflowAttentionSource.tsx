@@ -4,6 +4,7 @@ import { useWorkflowsAvailability } from '@/components/workflows/gating/workflow
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { WorkflowRunListWindowId } from '@/sync/store/domains/workflowRuns';
 
@@ -54,8 +55,8 @@ export const EMPTY_WORKFLOW_ATTENTION_SOURCE: WorkflowAttentionSource = Object.f
     loadMore: NOOP,
 });
 
-function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolean, projection?: 'membership'): WorkflowAttentionSource {
-    const window = useWorkflowRunWindow(windowId, { enabled: available, projection });
+function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolean, projection?: 'membership', demanded = true): WorkflowAttentionSource {
+    const window = useWorkflowRunWindow(windowId, { enabled: available, demanded, projection });
     const phase = !available ? 'idle' : window.knownAt !== null ? 'loaded' : window.status;
     return React.useMemo(() => available ? {
         serverId: window.serverId, available, phase, runIds: window.runIds,
@@ -134,8 +135,10 @@ function useWorkflowAttentionWithoutOccurrences(window: WorkflowAttentionSource,
 /** Mounted once by the app shell's Inbox summary owner. */
 export function WorkflowAttentionSourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const workflows = useWorkflowsAvailability();
-    const workflowWindow = useAttentionSource('attention', workflows.available, 'membership');
-    const automation = useAttentionSource('automationAttention', workflows.available);
+    // The rail badge is waiting for neither window at launch; an open Inbox or a presented summary demands them.
+    const readsAdmitted = useInboxSourceReadsAdmitted();
+    const workflowWindow = useAttentionSource('attention', workflows.available, 'membership', readsAdmitted);
+    const automation = useAttentionSource('automationAttention', workflows.available, undefined, readsAdmitted);
     const occurrenceRunIds = React.useMemo(() => automation.runIds.length > 0 && automation.serverId && workflowWindow.serverId
         && areServerProfileIdentifiersEquivalent(automation.serverId, workflowWindow.serverId)
         ? new Set(automation.runIds) : EMPTY_OCCURRENCES, [automation.runIds, automation.serverId, workflowWindow.serverId]);

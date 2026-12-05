@@ -20,6 +20,8 @@ const NeedsYouCountContext = React.createContext<number | null>(null);
 const BodyDemandContext = React.createContext<((approvals: boolean) => () => void) | null>(null);
 /** Registers one consumer of Inbox rows (lists, grouping, notices); returns its release. */
 const RowDemandContext = React.createContext<(() => () => void) | null>(null);
+/** Whether the Inbox sources read now (`useInboxSourceReadsAdmitted`). Outside a source boundary nothing defers them. */
+const ReadsAdmittedContext = React.createContext(true);
 const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze({});
 
 function InboxNoticeAttentionRead(): null {
@@ -64,8 +66,10 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         if (outcome === 'success') setSettledWindowScope(scope);
     }, [scope]);
     const windowSatisfied = !rowsWanted && !exhausted && items.count > BADGE_COUNT_MAX;
-    // The count-only badge is waiting for nothing at launch: its window is read once the destination is usable.
+    // The count-only badge is waiting for nothing at launch: its sources read once the destination is usable,
+    // or at once while a surface presents Inbox rows or counts (an open Inbox, Home's attention).
     const usable = useLaunchUsable();
+    const readsAdmitted = rowsWanted || usable;
     const inventory = useArtifactInventoryRead(
         !exhausted && (rowsWanted || usable && !windowSettled && !windowSatisfied),
         'inboxOpen',
@@ -99,7 +103,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         <NeedsYouCountContext.Provider value={items.needsYouCount}>
         {readNoticeAttention ? <InboxNoticeAttentionRead /> : null}
         <RowDemandContext.Provider value={demandRows}><BodyDemandContext.Provider value={demandBodies}>
-            <ItemsContext.Provider value={items}>{props.children}</ItemsContext.Provider>
+            <ReadsAdmittedContext.Provider value={readsAdmitted}>
+                <ItemsContext.Provider value={items}>{props.children}</ItemsContext.Provider>
+            </ReadsAdmittedContext.Provider>
         </BodyDemandContext.Provider></RowDemandContext.Provider>
         </NeedsYouCountContext.Provider>
     </OpenCountContext.Provider></SourceContext.Provider>;
@@ -128,6 +134,15 @@ function usePresentingBodyDemand(active: boolean, approvals: boolean): void {
 export function useInboxArtifactRowDemand(active = true): void {
     const demand = React.useContext(RowDemandContext);
     React.useLayoutEffect(() => active && demand ? demand() : undefined, [demand, active]);
+}
+
+/**
+ * Whether the shell's Inbox sources (the summary's own reads, Workflow and Automation attention) read now:
+ * once the launch destination is usable, or at once while a surface presents Inbox rows or counts
+ * (`useInboxArtifactRowDemand`). Before that they publish only what is already known.
+ */
+export function useInboxSourceReadsAdmitted(): boolean {
+    return React.useContext(ReadsAdmittedContext);
 }
 
 /** The shell summary and its open model share one mounted inventory/body demand. */

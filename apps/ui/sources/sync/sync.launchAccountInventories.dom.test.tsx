@@ -14,6 +14,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSessionListSummaryState';
+import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { useMachineFleetModel } from '@/components/machines/widgets/MachineFleetWidget';
 import { storage } from '@/sync/domains/state/storageStore';
 
 const accountId = 'launch-account-inventories';
@@ -27,6 +29,16 @@ function readInventoryReads(counts: ReadonlyMap<string, number>) {
         sessions: read('/v2/sessions') + read('/v2/sessions/query') + read('/v2/sessions/active') + read('/v2/session-organization'),
         machines: read('/v1/machines'),
         projectRows: read(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`),
+    };
+}
+
+/** The reads the rail Inbox badge's own sources start: Workflow and Automation attention, and friend requests. */
+function readInboxBadgeReads(counts: ReadonlyMap<string, number>) {
+    const read = (path: string) => counts.get(path) ?? 0;
+    return {
+        workflowAttention: read('/v3/automations/runs/workflow-storage'),
+        automationAttention: read('/v3/automations/runs'),
+        friendRequests: read('/v1/friends'),
     };
 }
 
@@ -84,13 +96,37 @@ async function coldLaunch(surface?: React.ReactNode) {
         expect(reads.machines).toBeGreaterThan(0);
         expect(reads.projectRows).toBeGreaterThan(0);
     });
-    return { counts, mount, bootReachedInventories, inventoriesRead };
+    /** Workflow and Automation attention are read (friend requests also wait for a ready friends identity). */
+    const attentionRead = () => vi.waitFor(() => {
+        const reads = readInboxBadgeReads(counts);
+        expect(reads.workflowAttention).toBeGreaterThan(0);
+        expect(reads.automationAttention).toBeGreaterThan(0);
+    });
+    return { counts, mount, bootReachedInventories, inventoriesRead, attentionRead };
 }
 
 /** A Session list with nothing on device yet: it is loading, so it is waiting for the Account's list. */
 function LoadingSessionList() {
     const { summary } = useVisibleSessionListSummaryState();
     return React.createElement('LoadingSessionList', { ready: summary.sessionsReady });
+}
+
+/** Settings Overview's Machines section (and the Machines widget): it draws this Home's Machines roster. */
+function MachineFleet() {
+    const { settled, machineCount } = useMachineFleetModel();
+    return React.createElement('MachineFleet', { settled, machineCount });
+}
+
+/** The app rail's Inbox badge: a count no destination is waiting for at launch. */
+function RailInboxBadge() {
+    const { count } = useSharedInboxSummary();
+    return React.createElement('RailInboxBadge', { count });
+}
+
+/** A surface that presents the Inbox summary, such as Home's attention section: it is waiting for it. */
+function PresentedInboxSummary() {
+    const { count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
+    return React.createElement('PresentedInboxSummary', { count });
 }
 
 describe('launch Account inventories', () => {
@@ -117,11 +153,24 @@ describe('launch Account inventories', () => {
         await launch.inventoriesRead();
     });
 
+    it('reads them at boot for a destination that draws the Machines roster', async () => {
+        const launch = await coldLaunch(<MachineFleet />);
+        await launch.inventoriesRead();
+    });
+
+    it('reads the rail Inbox badge sources at once for a surface that presents the Inbox summary', async () => {
+        const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /><PresentedInboxSummary /></InboxSummaryProvider>);
+        await launch.attentionRead();
+    });
+
     it('reads none while a destination that waits for none of them is still painting, then reads them', async () => {
-        const launch = await coldLaunch();
+        // The app shell's rail badge is mounted on every destination and waits for none of them either.
+        const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider>);
         await launch.bootReachedInventories();
         expect(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
+        expect(readInboxBadgeReads(launch.counts)).toEqual({ workflowAttention: 0, automationAttention: 0, friendRequests: 0 });
         finishLaunchCurtain();
         await launch.inventoriesRead();
+        await launch.attentionRead();
     });
 });

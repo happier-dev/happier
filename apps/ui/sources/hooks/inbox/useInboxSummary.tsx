@@ -4,7 +4,6 @@ import type { StoreApi } from 'zustand/vanilla';
 import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigationProvider';
 
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
-import { useLaunchUsable } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
@@ -14,7 +13,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
-import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand } from './useInboxArtifactSource';
+import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -36,12 +35,12 @@ export type InboxSummary = Readonly<{
 const NO_ROWS: ArrayLike<unknown> = Object.freeze({ length: 0 });
 const UNKNOWN_SUMMARY: InboxSummary = Object.freeze({ count: null, needsYouCount: null, hasContent: null });
 
-export function useInboxSummary(demanded = false): InboxSummary {
+export function useInboxSummary(): InboxSummary {
     const activity = useActivityOverviewSummary();
     const artifactSource = useInboxArtifactSource();
     // The rail badge is waiting for nothing at launch: its own reads start once the destination is usable.
     // A surface that presents the summary demands it, and an open Inbox reads through its own model.
-    const usable = useLaunchUsable() || demanded;
+    const usable = useInboxSourceReadsAdmitted();
     const activeServerId = storage(state => state.profileScope?.serverId ?? null);
     const serverId = usable ? activeServerId : null;
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -52,7 +51,7 @@ export function useInboxSummary(demanded = false): InboxSummary {
     const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
     const friendsEnabled = useFriendsEnabled();
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
-    const friendRequestCount = useFriendRequestCount();
+    const friendRequestCount = useFriendRequestCount(usable);
     const actionOperations = useInboxActionOperationSummary();
     // Workflow attention is 03's window membership; the Inbox folds a step session's request
     // under its run, so a run is counted once here and its step rows are presentation.
@@ -95,11 +94,7 @@ export function useInboxSummary(demanded = false): InboxSummary {
         : UNKNOWN_SUMMARY, [count, needsYouCount, artifactSource.phase]);
 }
 
-const InboxSummaryContext = React.createContext<Readonly<{
-    store: StoreApi<InboxSummary>;
-    /** Registers one surface that presents the summary (not the rail badge); returns its release. */
-    demand: () => () => void;
-}> | null>(null);
+const InboxSummaryContext = React.createContext<StoreApi<InboxSummary> | null>(null);
 
 /** Standalone specimens and surfaces use the same summary producer as the app shell. */
 export function InboxSummaryBoundary(props: Readonly<{ children: React.ReactNode }>) {
@@ -137,17 +132,11 @@ export function useInboxSessionNeedsYou(address: SessionAddress | null, presente
 }
 
 function InboxSummaryContextProvider(props: Readonly<{ children: React.ReactNode }>) {
-    const [presenters, setPresenters] = React.useState(0);
-    const demand = React.useCallback(() => {
-        setPresenters(value => value + 1);
-        return () => setPresenters(value => value - 1);
-    }, []);
-    const summary = useInboxSummary(presenters > 0);
+    const summary = useInboxSummary();
     const [store] = React.useState(() => createStore<InboxSummary>(() => summary));
     React.useLayoutEffect(() => { store.setState(summary, true); }, [store, summary]);
-    const shared = React.useMemo(() => ({ store, demand }), [store, demand]);
     return (
-        <InboxSummaryContext.Provider value={shared}>
+        <InboxSummaryContext.Provider value={store}>
             {props.children}
         </InboxSummaryContext.Provider>
     );
@@ -166,12 +155,10 @@ const subscribeNothing = () => () => {};
 
 export function useSharedInboxSummary(presented = true, options?: Readonly<{ exactArtifactCounts: boolean }>): InboxSummary {
     const layoutPresented = useLayoutPresentationActive();
-    const presentsRows = presented && layoutPresented && options?.exactArtifactCounts === true;
-    useInboxArtifactRowDemand(presentsRows);
-    const shared = React.useContext(InboxSummaryContext);
-    if (!shared) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
-    const { store, demand } = shared;
-    React.useLayoutEffect(() => presentsRows ? demand() : undefined, [demand, presentsRows]);
+    // Presenting exact counts demands the rows, which also admits the summary's own reads at once.
+    useInboxArtifactRowDemand(presented && layoutPresented && options?.exactArtifactCounts === true);
+    const store = React.useContext(InboxSummaryContext);
+    if (!store) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
     const held = React.useRef(store.getState());
     const read = React.useCallback(() => presented ? store.getState() : held.current, [store, presented]);
     const summary = React.useSyncExternalStore(presented ? store.subscribe : subscribeNothing, read, read);
