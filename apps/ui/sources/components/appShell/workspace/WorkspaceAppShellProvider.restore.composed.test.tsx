@@ -24,7 +24,8 @@ vi.mock('expo-router', async () => ({
 // Keep the cockpit router live and let the native tab view render its selected route.
 vi.mock('@react-navigation/native', async importOriginal => {
     const navigation = await importOriginal<typeof import('@react-navigation/native')>();
-    return { ...navigation, NavigationContainer: ({ theme, children, onStateChange }:
+    const boundary = (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock();
+    return { ...navigation, usePreventRemove: boundary.usePreventRemove, NavigationContainer: ({ theme, children, onStateChange }:
         React.ComponentProps<typeof navigation.NavigationContainer>) => (
         <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
             {children}
@@ -64,9 +65,8 @@ const { WorkspaceAppShellProvider } = await import('./WorkspaceAppShellProvider'
 const { Home } = await import('@/app/(app)/index');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { WorkspaceRouteEntry } = await import('./createWorkspaceRouteEntry');
-const { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } = await import('./WorkspaceRouteHostingContext');
+const { WorkspaceShellWillHostRoutesContext } = await import('./WorkspaceRouteHostingContext');
 const { useOptionalWorkspaceNavigation } = await import('./WorkspaceNavigationContext');
-const { resolvePostAuthLanding } = await import('@/components/onboarding/state/resolvePostAuthLanding');
 const { storage } = await import('@/sync/domains/state/storage');
 const { saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
@@ -180,16 +180,21 @@ it('lets the live signed-out route commit its landing before the workspace takes
     }
 });
 
-it.each(['cold', 'compact arrival', 'compact root arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
-    const compact = arrival !== 'cold';
-    const actualRoot = arrival === 'compact root arrival';
+it.each(['cold', 'compact arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
+    const { WorkspaceShell } = await import('./WorkspaceShell');
+    const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');
+    const { AppPaneModalProvider } = await import('../providers/AppPaneModalProvider');
+    const { DefaultTheme, ThemeProvider } = await import('@react-navigation/native');
+    const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+    registerWorkspaceRouteContext(Object.assign(() => import('@/app/(app)/index'), { keys: () => ['./(app)/index.tsx'] }));
+    const compact = arrival === 'compact arrival';
     const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const dimensions = compact ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
     const settingsStarted = createDeferred<void>();
     const settings = createDeferred<void>();
     const requests: string[] = [];
-    const replace = actualRoot ? navigation.replace : vi.fn();
+    const replace = navigation.replace;
     replace.mockReset();
     const restoration = restoreServerAccountForTest({
         serverUrl: `https://${accountId}.example.test`, accountId, credentials,
@@ -214,30 +219,19 @@ it.each(['cold', 'compact arrival', 'compact root arrival'] as const)('admits th
     // of the optional encryption capability probe.
     await settingsStarted.promise;
     function WorkspaceRead() {
-        const { isAuthenticated } = useAuth();
         const navigation = useOptionalWorkspaceNavigation();
-        const phoneArrival = React.useContext(WorkspacePhoneHomeArrivalContext);
-        const openedWelcome = React.useRef(!isAuthenticated);
-        const selected = React.useRef(false);
-        React.useLayoutEffect(() => {
-            if (actualRoot || !compact || !isAuthenticated || selected.current) return;
-            const admitted = phoneArrival?.take();
-            if (admitted) {
-                selected.current = true;
-                replace(admitted);
-            } else if (openedWelcome.current) {
-                selected.current = true;
-                resolvePostAuthLanding({ replace, revealHome: href => {
-                    if (href !== '/home' || !phoneArrival?.defer(href)) replace(href);
-                } });
-            }
-        }, [isAuthenticated, phoneArrival]);
-        return React.createElement('AdmittedWorkspace', { catalog: navigation?.catalog, accountId: storage.getState().profileScope?.accountId });
+        return <>
+            {React.createElement('AdmittedWorkspace', { catalog: navigation?.catalog, accountId: storage.getState().profileScope?.accountId,
+                groupId: navigation?.state.focusedGroupId })}
+            {compact ? <WorkspaceShell catalog={navigation?.catalog ?? []} /> : null}
+        </>;
     }
-    const shell = <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider>
-        {actualRoot ? <MainAppTabStateProvider><Home /></MainAppTabStateProvider> : null}
+    const shell = <ThemeProvider value={DefaultTheme}><AppPaneModalProvider><SessionCockpitChromeRegistryProvider>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><MainAppTabStateProvider>
+        {compact ? <WorkspaceRouteEntry Body={Home} /> : null}
         <WorkspaceRead />
-    </WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>;
+    </MainAppTabStateProvider></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </SessionCockpitChromeRegistryProvider></AppPaneModalProvider></ThemeProvider>;
     const inlineApp = (published: typeof credentials | null) => <InjectedAuthProvider credentials={published}>{shell}</InjectedAuthProvider>;
     const screen = await renderScreen(compact ? inlineApp(null) : <AuthProvider initialCredentials={credentials}>{shell}</AuthProvider>);
     try {
@@ -269,7 +263,15 @@ it.each(['cold', 'compact arrival', 'compact root arrival'] as const)('admits th
         });
         expect(screen.root.findByType('AdmittedWorkspace').props.accountId).toBe(accountId);
         expect(screen.root.findByType('AdmittedWorkspace').props.catalog.length).toBeGreaterThan(0);
-        if (compact) expect(replace.mock.calls).toEqual([['/home']]);
+        if (compact) {
+            const layoutEvent = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } };
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                const groupId = screen.root.findByType('AdmittedWorkspace').props.groupId;
+                invokeTestInstanceHandler(screen.findByTestId(`split-canvas-content-slot-${groupId}`), 'onLayout', layoutEvent);
+            });
+            await vi.waitFor(() => expect(replace.mock.calls.map(([href]) => href)).toEqual(['/home']));
+        }
         expect(storage.getState().settingsVersion).toBe(0);
         expect(requests).toContain('/v1/account/profile');
         expect(requests).toContain('/v2/account/settings');

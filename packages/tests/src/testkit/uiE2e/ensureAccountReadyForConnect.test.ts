@@ -173,6 +173,24 @@ describe('ensureAccountReadyForConnect', () => {
     await expect(ensureAccountReadyForConnect({ page, timeoutMs: 50 })).resolves.toBeUndefined();
   });
 
+  it.each([true, false])('recognizes the authenticated Home only when visible (%s)', async visible => {
+    const page = createFakePage({
+      testIdCounts: { 'home-hub': [1] },
+      testIdVisible: { 'home-hub': [visible] },
+    });
+    const readiness = ensureAccountReadyForConnect({ page, timeoutMs: 50 });
+    if (visible) await expect(readiness).resolves.toBeUndefined();
+    else await expect(readiness).rejects.toThrow(Error);
+  });
+
+  it('recognizes Home after the create-account action replaces Welcome', async () => {
+    const page = createFakePage({
+      testIdCounts: { 'welcome-primary-start': [1, 0], 'home-hub': [1] },
+    });
+    await expect(ensureAccountReadyForConnect({ page, timeoutMs: 50 })).resolves.toBeUndefined();
+    expect(page.clickCalls['welcome-primary-start']).toBe(1);
+  });
+
   it('treats hidden getting-started kind markers as a ready authenticated state', async () => {
     const page = createFakePage({
       testIdCounts: {

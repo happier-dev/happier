@@ -169,9 +169,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
     }
-    // Reserve the workspace route during the sign-in commit as well as Account restore.
-    // An Expo leaf can otherwise act on an empty pane before the retained host opens it.
-    const deferred = pendingFirstAccount || (hasWorkspace && presentation === null);
+    // Reserve private routes during restoration, after the live public route has
+    // committed its auth landing in the presentation handoff above.
+    const deferred = pendingFirstAccount;
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
         entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
         inputPending={inputPending} presentationCatalog={presentationCatalog}
