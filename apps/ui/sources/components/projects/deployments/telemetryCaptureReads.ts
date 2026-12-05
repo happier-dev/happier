@@ -555,6 +555,12 @@ const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRea
   funnelRead: 'funnel',
 };
 
+/** The server's typed answers for "Hosted Analytics is not offered here" (`hostedAnalyticsService`). */
+const HOSTED_ANALYTICS_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  'hosted_analytics_not_configured',
+  'hosted_analytics_not_included',
+]);
+
 async function defaultQueryHostedAnalytics(
   request: Parameters<HostedAnalyticsQuery>[0],
 ): Promise<unknown> {
@@ -595,6 +601,8 @@ export function createHostedAnalyticsReads(
   options?: Readonly<{
     queryHostedAnalytics?: HostedAnalyticsQuery;
     readReceipts?: TelemetryReceiptsRead;
+    /** The server answered that Hosted Analytics is not configured there, or not part of the owner's plan. */
+    onUnavailable?: () => void;
   }>,
 ): TelemetryCaptureReads {
   const query = options?.queryHostedAnalytics ?? defaultQueryHostedAnalytics;
@@ -633,12 +641,18 @@ export function createHostedAnalyticsReads(
     ): Promise<TelemetryAnalyticsResult<K>> {
       const operation = HOSTED_ANALYTICS_OPERATIONS[kind];
       if (!operation) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
-      const raw = await query({
-        scope: environment.scope,
-        operation,
-        input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
-        signal,
-      });
+      let raw: unknown;
+      try {
+        raw = await query({
+          scope: environment.scope,
+          operation,
+          input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+          signal,
+        });
+      } catch (error) {
+        if (HOSTED_ANALYTICS_UNAVAILABLE_CODES.has(telemetryCaptureFailureCode(error))) options?.onUnavailable?.();
+        throw error;
+      }
       const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
       if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       return parsed.data as TelemetryAnalyticsResult<K>;

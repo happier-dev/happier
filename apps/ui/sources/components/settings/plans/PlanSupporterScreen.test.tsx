@@ -687,6 +687,35 @@ describe('PlanSupporterScreen', () => {
         expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal');
     });
 
+    it('offers a lapsed subscriber Resubscribe on their plan, opening that plan\'s checkout; a renewing one keeps Current plan', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        const plan = (lapsed: boolean): AccountPlanResponseV1 => ({
+            ...freeOnCloud([lite]),
+            plan: lapsed
+                ? { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: Date.UTC(2026, 10, 1), renews: false, graceEndsAt: Date.UTC(2027, 1, 1), overdue: false }
+                : { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 1), renews: true, graceEndsAt: null, overdue: false },
+        });
+        respond = () => Response.json(plan(true));
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        expect(screen.findAllByTestId('plan-ladder-current-lite')).toHaveLength(0);
+        const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-lite' && node.props.title !== undefined);
+        expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);
+
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-ladder-resubscribe-lite');
+        await flush();
+        expect(openBrowser).toHaveBeenCalledTimes(1);
+        expect(String(openBrowser.mock.calls[0]![0])).toContain('https://buy.example.test/x');
+
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json(plan(false));
+        const renewing = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        expect(renewing.findAllByTestId('plan-ladder-resubscribe-lite')).toHaveLength(0);
+        expect(renewing.findAllByTestId('plan-ladder-current-lite').length).toBeGreaterThan(0);
+    });
+
     it('lets an existing supporter support again, opening the offer on a one-time amount', async () => {
         respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
         const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);

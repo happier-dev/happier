@@ -90,9 +90,9 @@ function capabilityLine(t: SocialTranslate, provider: SocialProviderFacts, local
     provider.requiresArticleTitle ? t('plugins.social.settings.cap.article', 'Articles with a title') : null,
     provider.supportsReplies ? t('plugins.social.settings.cap.replies', 'Replies') : null,
     provider.supportsMetrics ? t('plugins.social.settings.cap.metrics', 'Post numbers') : null,
-    provider.cloudEligible
-      ? t('plugins.social.settings.cap.cloud', 'Posts from Happier Cloud')
-      : t('plugins.social.settings.cap.machine', 'Posts from your Machine'),
+    // Every network publishes through the connected Machine until a zero-Machine Social job producer exists;
+    // `cloudEligible` only says the network's grant could be held for one.
+    t('plugins.social.settings.cap.machine', 'Posts from your Machine'),
   ].filter((fact) => fact !== null).join(' \u00B7 ');
 }
 

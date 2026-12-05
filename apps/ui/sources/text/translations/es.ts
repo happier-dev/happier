@@ -1595,6 +1595,7 @@ export const es: TranslationStructure = {
         teamFreeTier: "Team gratis",
         teamFreeTierValue: ({ count }: { count: number }) => `Hasta ${count} miembros`,
         currentPlan: "Plan actual",
+        resubscribe: "Volver a suscribirte",
         upgradeToPlan: ({ plan }: { plan: string }) => `Pasar a ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Cambiar a ${plan}`,
         setUpTeam: "Crear un equipo",

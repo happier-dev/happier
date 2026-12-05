@@ -1608,6 +1608,7 @@ export const pl: TranslationStructure = {
         teamFreeTier: "Team za darmo",
         teamFreeTierValue: ({ count }: { count: number }) => `Do ${count} osób`,
         currentPlan: "Obecny plan",
+        resubscribe: "Odnów subskrypcję",
         upgradeToPlan: ({ plan }: { plan: string }) => `Przejdź na ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Zmień na ${plan}`,
         setUpTeam: "Utwórz zespół",

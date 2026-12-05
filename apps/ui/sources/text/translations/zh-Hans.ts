@@ -1595,6 +1595,7 @@ export const zhHans: TranslationStructure = {
         teamFreeTier: "免费 Team",
         teamFreeTierValue: ({ count }: { count: number }) => `最多 ${count} 名成员`,
         currentPlan: "当前方案",
+        resubscribe: "重新订阅",
         upgradeToPlan: ({ plan }: { plan: string }) => `升级到 ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `改为 ${plan}`,
         setUpTeam: "创建团队",

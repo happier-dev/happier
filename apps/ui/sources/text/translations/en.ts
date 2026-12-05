@@ -25736,6 +25736,7 @@ const enPlanSurface = {
         teamFreeTier: "Team Free",
         teamFreeTierValue: ({ count }: { count: number }) => `Up to ${count} members`,
         currentPlan: "Current plan",
+        resubscribe: "Resubscribe",
         upgradeToPlan: ({ plan }: { plan: string }) => `Upgrade to ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Move to ${plan}`,
         setUpTeam: "Set up a Team",

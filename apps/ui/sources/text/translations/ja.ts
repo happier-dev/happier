@@ -1579,6 +1579,7 @@ export const ja: TranslationStructure = {
         teamFreeTier: "無料の Team",
         teamFreeTierValue: ({ count }: { count: number }) => `${count}人まで`,
         currentPlan: "現在のプラン",
+        resubscribe: "再登録",
         upgradeToPlan: ({ plan }: { plan: string }) => `${plan}にアップグレード`,
         moveToPlan: ({ plan }: { plan: string }) => `${plan}に変更`,
         setUpTeam: "チームを作成",

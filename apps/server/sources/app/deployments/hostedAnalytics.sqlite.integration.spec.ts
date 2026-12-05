@@ -486,6 +486,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(0);
     });
 
+    it('refuses reads with a typed not-included code when the owner plan has no hosted analytics events', async () => {
+        await start();
+        const f = await fixture();
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: null } });
+        const result = await query(f);
+        expect(result.statusCode).toBe(403);
+        expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_included' });
+        expect(writes).toHaveLength(0);
+    });
+
     it('serves the canonical browser analytics script at GET /v1/hosted/analytics/script.js and keeps visitor hashes stable across replicas', async () => {
         await start();
         const script = await app.inject({ method: 'GET', url: '/v1/hosted/analytics/script.js' });

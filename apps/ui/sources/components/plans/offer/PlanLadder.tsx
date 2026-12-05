@@ -40,6 +40,8 @@ export type PlanLadderProps = Readonly<{
   onChoosePlan: (planId: string) => void;
   /** A plan below a paid one: the billing portal owns cancelling and downgrades. */
   onMovePlan: (() => void) | null;
+  /** The person's plan lapsed (its paid period ended without renewing): their column opens that plan's checkout again. */
+  onResubscribe?: (() => void) | null;
   onSetUpTeam: (() => void) | null;
 }>;
 
@@ -77,6 +79,20 @@ export const PlanLadder = React.memo(function PlanLadder(
     column: PlanLadderColumn,
     index: number,
   ): React.ReactNode => {
+    if (column.current && props.onResubscribe && props.purchasable) {
+      return (
+        <RoundButton
+          testID={`plan-ladder-resubscribe-${column.id}`}
+          size="normal"
+          display="default"
+          style={styles.actionFull}
+          title={t('planSurface.resubscribe')}
+          loading={props.busyPlanId === column.id}
+          disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
+          onPress={props.onResubscribe}
+        />
+      );
+    }
     if (column.current) {
       return (
         <View

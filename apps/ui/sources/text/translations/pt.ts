@@ -1630,6 +1630,7 @@ export const pt: TranslationStructure = {
         teamFreeTier: "Team grátis",
         teamFreeTierValue: ({ count }: { count: number }) => `Até ${count} membros`,
         currentPlan: "Plano atual",
+        resubscribe: "Assinar novamente",
         upgradeToPlan: ({ plan }: { plan: string }) => `Mudar para ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Voltar para ${plan}`,
         setUpTeam: "Criar uma equipe",

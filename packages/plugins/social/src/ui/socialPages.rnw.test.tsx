@@ -672,7 +672,9 @@ describe('Settings → Social', () => {
     expect(byTestId('social.settings.network.mastodon')?.textContent).toContain('Posts from your Machine');
     expect(byTestId('social.settings.network.mastodon')?.textContent).toContain('Not connected');
     expect(byTestId('social.settings.network.devto')?.textContent).toContain('No length limit');
-    expect(byTestId('social.settings.network.devto')?.textContent).toContain('Posts from Happier Cloud');
+    // No network publishes from Happier Cloud yet (no zero-Machine Social job producer), so none may claim it.
+    expect(byTestId('social.settings.network.devto')?.textContent).toContain('Posts from your Machine');
+    expect(networks).not.toContain('Happier Cloud');
     await page.press(await buttonNamed(page, 'Instagram Business or Creator'));
     expect(byTestId('social.settings.setup.instagram')?.textContent).toContain('Connect a professional account with content publishing permission.');
     await page.press(await page.getByRole('button', { name: 'Connect Instagram' }));

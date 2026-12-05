@@ -315,13 +315,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // The print stands only where the server offers a plan to buy; a server with `plans: []` shows none.
     const showLadder = props.plans && ladder.some((column) => column.price !== null && column.price.amountMinor > 0);
     const currentColumn = ladder.find((column) => column.current) ?? null;
+    // Lapsed: the person's own paid period ended without renewing and the plan now runs on its grace days.
+    const lapsedPlanId = data.plan && data.plan.via === 'account' && !data.plan.renews && data.plan.graceEndsAt !== null
+        ? data.plan.id
+        : null;
+    const reportCheckout = (result: CheckoutOpenResult) => {
+        if (result !== 'opened') setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
+    };
     // A plan above the person's opens its upgrade sheet; with no current column to compare, checkout opens directly.
     const choosePlan = (chosenId: string) => {
         const target = ladder.find((column) => column.id === chosenId);
         if (!target || !currentColumn) {
-            void startCheckout(chosenId).then((result) => {
-                if (result !== 'opened') setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
-            });
+            void startCheckout(chosenId).then(reportCheckout);
             return;
         }
         showPlanUpgradeSheet({
@@ -402,6 +407,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         busyPlanId={busyPlanId}
                         onChoosePlan={choosePlan}
                         onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
+                        onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId).then(reportCheckout) : null}
                         onSetUpTeam={cloudPlans ? () => router.push(SETTINGS_ROUTES.teams) : null}
                     />
                     <View style={styles.printNotes}>

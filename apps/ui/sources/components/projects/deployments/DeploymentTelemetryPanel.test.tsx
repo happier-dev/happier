@@ -1769,4 +1769,35 @@ describe('Environment Telemetry capability views', () => {
       await screen.unmount();
     }
   });
+
+  it.each(['hosted_analytics_not_configured', 'hosted_analytics_not_included'])(
+    'falls back to the telemetry setup state instead of a broken Hosted Analytics panel when the server answers %s',
+    async (code) => {
+      const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+      const hostedDetail = { ...detail, environment: { ...detail.environment, telemetryMachineId: null } };
+      const { TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
+      const { HappyError } = await import('@/utils/errors/errors');
+      const screen = await renderScreen(
+        <AppPresentationPlatformProvider>
+          <ModalProvider>
+            <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
+              <TelemetryCaptureTransportContext.Provider value={{
+                queryHostedAnalytics: async () => { throw new HappyError(code, false, { code }); },
+                readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+              }}>
+                <DeploymentTelemetryPanel detail={hostedDetail} lifetime={lifetime} environmentName="Production" active onChanged={() => {}} />
+              </TelemetryCaptureTransportContext.Provider>
+            </TelemetryCaptureFixtureProvider>
+          </ModalProvider>
+        </AppPresentationPlatformProvider>,
+      );
+      try {
+        await settle();
+        expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).toBeNull();
+        expect(screen.findByTestId('project-deployments.telemetry.off')).not.toBeNull();
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
 });

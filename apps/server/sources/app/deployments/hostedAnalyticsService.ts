@@ -305,6 +305,14 @@ export function createHostedAnalyticsService(
             ));
             if (!loaded.ok) return refuse(loaded.error === 'deployment_access_denied' ? 403 : 404, loaded.error);
             if (loaded.row.deletedAt !== null) return refuse(404, 'deployment_unavailable');
+            // The owner's plan (Account or Team pool) decides whether Hosted Analytics is part of it at all: the same
+            // admission ingest uses, asked for one event against an empty month, refuses only a zero allowance.
+            const { owner } = loaded.admission;
+            const included = await inReadSnapshot(tx => admitHostedAnalyticsEventsInTx(tx,
+                owner.kind === 'account' ? owner.accountId : owner, 0, 1, env, new Date()));
+            if (!included.ok && included.error === 'hosted_analytics_events_limit' && included.limit === 0) {
+                return refuse(403, 'hosted_analytics_not_included');
+            }
             if (operation === 'deleteActor' && !loaded.admission.canManage && !canEditDeploymentEnvironmentData(loaded.admission, loaded.row)) {
                 return refuse(403, 'deployment_access_denied');
             }

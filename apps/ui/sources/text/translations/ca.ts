@@ -1562,6 +1562,7 @@ export const ca: TranslationStructure = {
         teamFreeTier: "Team gratuït",
         teamFreeTierValue: ({ count }: { count: number }) => `Fins a ${count} membres`,
         currentPlan: "Pla actual",
+        resubscribe: "Torna a subscriure't",
         upgradeToPlan: ({ plan }: { plan: string }) => `Passa a ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Canvia a ${plan}`,
         setUpTeam: "Crea un equip",

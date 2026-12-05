@@ -133,16 +133,20 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     });
   }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
   const openSetupOnRoute = useEventCallback(() => open());
+  // A server without Hosted Analytics, or an owner plan without it, leaves this Environment on the setup state.
+  const [hostedUnavailableFor, setHostedUnavailableFor] = React.useState<string | null>(null);
+  const markHostedUnavailable = useEventCallback(() => setHostedUnavailableFor(environment.id));
   const setupRequested = props.openTelemetrySetup === true && props.active !== false && canManage && lifetime !== null;
   React.useEffect(() => {
     if (setupRequested) openSetupOnRoute();
   }, [setupRequested, openSetupOnRoute]);
   if (!collectorId) {
-    if (detail.content?.telemetry?.events === true && lifetime) {
+    if (detail.content?.telemetry?.events === true && lifetime && hostedUnavailableFor !== environment.id) {
       return (
         <HostedProductAnalyticsPanel
           detail={detail}
           lifetime={lifetime}
+          onUnavailable={markHostedUnavailable}
           active={props.active ?? true}
           environmentName={props.environmentName}
           hostedServingDeploymentId={props.hostedServingDeploymentId}
@@ -201,9 +205,10 @@ function HostedProductAnalyticsPanel(
     environmentName: string;
     hostedServingDeploymentId?: string | null;
     eventsEndpoint: ProductEventsEndpoint;
+    onUnavailable: () => void;
   }>,
 ) {
-  const { detail, lifetime, active } = props;
+  const { detail, lifetime, active, onUnavailable } = props;
   const environment = detail.environment;
   const transportOverride = React.useContext(TelemetryCaptureTransportContext);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
@@ -225,9 +230,10 @@ function HostedProductAnalyticsPanel(
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
         readReceipts: transportOverride.readReceipts,
+        onUnavailable,
       },
     ),
-    [environment.id, environment.serverIdentityId, lifetime.scope, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
+    [environment.id, environment.serverIdentityId, lifetime.scope, onUnavailable, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
