@@ -1318,7 +1318,7 @@ test('typecheck declaration phase cannot wait while retaining an inherited packa
   }, { lockPath: owned, signal: t.signal });
 });
 
-test('a startup producer waiting for admission leaves its publication lease available', { skip: process.platform !== 'linux', timeout: 20000 }, async t => {
+for (const devStartup of [true, false]) test(`a ${devStartup ? 'startup runtime' : 'web export'} producer waiting for admission leaves its publication lease available`, { skip: process.platform !== 'linux', timeout: 20000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-startup-producer-convoy-' });
   const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
   writeFakeBin({ root: fixture.root, binDirName: 'native-owner/node_modules/.bin', name: 'awk', content: '#!/bin/sh\ncase \"$*\" in */proc/meminfo*) printf \"1 73400320\\n\" ;; *) exec /usr/bin/awk \"$@\" ;; esac\n' });
@@ -1327,11 +1327,13 @@ test('a startup producer waiting for admission leaves its publication lease avai
   const holder = await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 73400320, availableKiB: 1 });
   let pending;
   try {
-    pending = runWorkspaceBuildAdmission({ command: '/bin/sh',
-      args: [native.launcher, '--heavyweight-admission', '--class=source-bundle', '--machine=local',
-        '--', process.execPath, '-e', 'process.stdout.write("published")'],
+    pending = runWorkspaceBuildAdmission({ command: devStartup ? '/bin/sh' : process.execPath,
+      args: devStartup ? [native.launcher, '--heavyweight-admission', '--class=source-bundle', '--machine=local',
+        '--', process.execPath, '-e', 'process.stdout.write("published")']
+        : ['-e', 'process.stdout.write("published")'],
       locks: [{ path: lockPath }], launcherPath: native.launcher, cwd: fixture.root,
-      env: buildNativeAdmissionFixtureEnv(native.env), devStartup: true, admissionClass: 'source-bundle',
+      env: buildNativeAdmissionFixtureEnv(native.env), devStartup,
+      admissionClass: devStartup ? 'source-bundle' : 'source-web-export',
       stdio: ['ignore', 'pipe', 'pipe'], signal: cancellation.signal });
     await Promise.race([waitForBrokerState(native, state => state.waitingCount === 1, t.signal),
       pending.then(result => assert.fail(`producer exited before capacity wait: ${result.status}: ${result.stderr.split("\n").filter(line => !/token|secret|password|credential|bearer|:\/\//i.test(line)).join("\n")}`))]);
