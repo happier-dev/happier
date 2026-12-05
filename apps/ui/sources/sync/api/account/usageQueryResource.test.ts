@@ -498,7 +498,7 @@ describe('usage query captured Resource adapter', () => {
         }] } satisfies UsageSessionEvidenceResponse);
     });
     const { resolveUsageWidgetQuery } = await import('@/components/settings/usage/widgets/usageWidgetBatch');
-    const query = resolveUsageWidgetQuery({ period: { startMs: 0, endMs: 1000 } }, {}, 'usage_constellation', false)!.query;
+    const query = resolveUsageWidgetQuery({}, { period: { startMs: 0, endMs: 1000 } }, 'usage_constellation', false)!.query;
     const writes = () => home!.requests.filter(request => request.method === 'PUT'
       && request.path === `/v2/sessions/${id}/system-records`).map(request => {
         const { content } = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
