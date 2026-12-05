@@ -14,7 +14,7 @@ describe('Kimi plugin manifest', () => {
     const result = ingestPluginManifestV2(PLUGIN_MANIFEST);
     expect(result).toMatchObject({ ok: true });
     expect(ingestPluginManifestV2(JSON.stringify(PLUGIN_MANIFEST))).toEqual(result);
-    expect(PLUGIN_MANIFEST).toHaveProperty('entrypoints.daemon', './.happier-plugin/daemon.js');
+    expect(PLUGIN_MANIFEST).toHaveProperty('entrypoints.daemon', './.happier-plugin-build/daemon.js');
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'kimi',
