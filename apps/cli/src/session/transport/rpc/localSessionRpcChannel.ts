@@ -51,9 +51,9 @@ const CALL_PATH = '/v1/session-rpc/call';
 const CANCEL_PATH = '/v1/session-rpc/cancel';
 /** The daemon hands a hosted Session a secret before serving it to that Session's Agent. */
 const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
-/** Ordinary Session RPC packet fields a caller may send; routing/authority fields are server-only. */
+/** Ordinary Session RPC fields, including Home request diagnostics discarded on this hop. */
 const LOCAL_PACKET_FIELDS: ReadonlySet<string> = new Set([
-  'method', 'params', 'requestId', 'traceId', 'timeoutMs', 'waitForResultOnCancel', 'authorization',
+  'method', 'params', 'requestId', 'traceId', 'requestOrigin', 'timeoutMs', 'waitForResultOnCancel', 'authorization',
   'transportResponseEnvelopeVersion',
 ]);
 
