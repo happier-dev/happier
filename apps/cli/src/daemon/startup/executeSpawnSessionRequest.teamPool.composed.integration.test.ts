@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { io } from 'socket.io-client';
-import { MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, deriveSessionCreationTagV1,
   ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -209,7 +208,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     const answersObserved: string[] = [];
     const completedIngresses: string[] = [];
     const brokerRefusals: unknown[] = [];
-    let freshHomeAuthority: Extract<ReturnType<typeof ProviderBrokerOpenResponseV1Schema.parse>, { ok: true }>['authority'] | undefined;
+    const sessionBrokerOpens: Array<{
+      kind: 'initial' | 'refresh';
+      authority: Extract<ReturnType<typeof ProviderBrokerOpenResponseV1Schema.parse>, { ok: true }>['authority'];
+    }> = [];
     const homeRequestPaths: string[] = [];
     const machineRpcMethods: string[] = [];
     const prelaunchExecutionMachineIds: unknown[] = [];
@@ -263,7 +265,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     const worker = await createManagedRunLaunchFixture({ directory: join(directory, 'agent'), happyHomeDir: configuration.happyHomeDir,
       controller: pluginReloadController, physicalGateway: true, signedOutAgentCli: true, readUpstreamAnswer: true,
       includeBundledDeclarations: true,
-      runtimeCredentialHeader: { name: MACHINE_HTTP_LOCAL_CAPABILITY_HEADER, format: 'raw' },
+      runtimeCredentialHeader: { name: 'x-api-key', format: 'raw' },
       connectedAccounts: [{ purpose: 'primary', service, required: false, credentialKinds: ['oauth'], materializationKinds: ['httpHeaders'] }] });
     const source = createSharedGatewayRegistryTestkit({ directory: join(directory, 'source'),
       includeBundledDeclarations: true,
@@ -392,11 +394,16 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         request.headers['x-test-user-id'] = recipient.id;
         request.authTokenEpoch = recipient.tokenEpoch;
       });
-      const resourceCatalogPath = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: team.id }).path;
+      const resourceCatalogPaths = new Set([
+        bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: team.id }).path,
+        bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', {
+          teamIds: [team.id], resourceIds: [resource.id],
+        }).path,
+      ]);
       app.addHook('preHandler', async request => {
         const input = request.body ?? request.query;
-        if (prelaunchProjectionActive && request.url.split('?')[0] === resourceCatalogPath
-          && typeof input === 'object' && input !== null && 'application' in input) {
+        if (prelaunchProjectionActive && resourceCatalogPaths.has(request.url.split('?')[0]!)
+          && typeof input === 'object' && input !== null && ('application' in input || 'applications' in input)) {
           prelaunchExecutionMachineIds.push('executionMachineId' in input ? input.executionMachineId : undefined);
         }
       });
@@ -407,7 +414,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         const openRequest = ProviderBrokerOpenRequestV1Schema.parse(request.body);
         const refresh = Boolean(openRequest.refreshAuthority);
         if (result.data.ok) {
-          if (refresh) freshHomeAuthority = result.data.authority;
+          if (openRequest.consumer.kind === 'session') {
+            sessionBrokerOpens.push({ kind: refresh ? 'refresh' : 'initial', authority: result.data.authority });
+          }
         } else {
           brokerRefusals.push({ reasonCode: result.data.reasonCode, refresh });
         }
@@ -724,7 +733,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             modelSelection: launch.modelSelection, resume: launch.resume,
             backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
           }, { pluginRuntimeRegistryLease: worker.lease, prepareTeamCredentialProviderBinding: async input => {
-            freshHomeAuthority = undefined;
+            sessionBrokerOpens.length = 0;
             let inferenceDialed = false;
             const runtime: DaemonMachineIrohRuntime = {
               available: true,
@@ -736,12 +745,14 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               openTransport: unavailable,
               shutdown: unavailable,
               async openHttpTunnel(transport) {
-                // Home admission must finish before native starts first-stream
-                // custody. Keep the signed handshake on the real launch path.
+                // Native uses this Session's one Home open on the first stream.
+                // Check the signed handshake and any extra opens before use.
                 if (!inferenceDialed) {
-                  expect(freshHomeAuthority, 'Fresh Home grant must precede native dial').toBeDefined();
+                  expect(sessionBrokerOpens.map(open => open.kind), 'Home must admit the Session once before native dial')
+                    .toEqual(['initial']);
                   const handshake = await transport.handshakeProvider?.();
-                  expect(handshake).toMatchObject({ kind: 'provider_broker', authority: freshHomeAuthority });
+                  expect(handshake).toMatchObject({ kind: 'provider_broker', authority: sessionBrokerOpens[0]?.authority });
+                  expect(sessionBrokerOpens.map(open => open.kind)).toEqual(['initial']);
                   inferenceDialed = true;
                 }
                 return { localPort: carrierAddress.port, localCapability: 'synthetic-carrier-capability',
@@ -1226,8 +1237,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               // The public Resume waits for native open. The exact late broker
               // refusal must remain visible without consuming the accepted input.
               const offlineResume = await resume();
-              expect(offlineResume, JSON.stringify(offlineResume)).toMatchObject({ ok: false, errorCode: 'resume_failed',
-                details: { errorDetail: { kind: 'launch_error', code: 'broker_unavailable' } } });
+              expect(offlineResume, JSON.stringify(offlineResume)).toMatchObject({ ok: false, errorCode: 'broker_unavailable',
+                details: { errorDetail: { kind: 'launch_error', code: 'broker_unavailable' } },
+                failureCause: { errorCode: 'initiator_endpoint_missing' } });
               await expect(runner).resolves.toBeUndefined();
               await Promise.all(exitTasks);
               expect(startupFailures).toHaveLength(2);
