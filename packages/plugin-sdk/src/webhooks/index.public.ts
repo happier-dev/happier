@@ -8,6 +8,7 @@ export type { PluginWebhookEndpointIdV1 } from '../webhooks.js';
 export { PluginWebhookEndpointIdV1JsonSchema } from '../webhooks.js';
 export { PluginWebhookEndpointIdV1Schema } from '../webhooks.js';
 export { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1 } from '../webhooks.js';
+export { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '../webhooks.js';
 export type { PluginWebhookEndpointBindingV1 } from '../webhooks.js';
 export { PluginWebhookEndpointBindingV1ProtocolSchema } from '../webhooks.js';
 export type { PluginWebhookEndpointSetupV1 } from '../webhooks.js';

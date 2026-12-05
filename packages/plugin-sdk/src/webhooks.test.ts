@@ -1,11 +1,13 @@
 import { readFile } from 'node:fs/promises';
 
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/plugin-sdk/webhooks';
 import {
   compilePluginJsonSchema,
   isValidPluginJsonSchemaValue,
 } from '@happier-dev/protocol/plugins/manifest';
 import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 as canonicalGithubAppWebhookContribution } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import {
   PluginWebhookActionInputV1DeclarationSchema,
   PluginWebhookActionResultV1DeclarationSchema,
@@ -90,6 +92,10 @@ describe('webhook authoring surface', () => {
 
     expectTypeOf<PluginWebhookContribution['verifier']['kind']>()
       .toEqualTypeOf<PluginWebhookVerifierV1['kind']>();
+  });
+
+  it('exposes the canonical GitHub App webhook reference to plugin authors', () => {
+    expect(GITHUB_APP_WEBHOOK_CONTRIBUTION_V1).toBe(canonicalGithubAppWebhookContribution);
   });
 
   it('projects the webhook action boundary schemas and raw-body decoder without exposing a general codec', () => {

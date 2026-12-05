@@ -1,5 +1,6 @@
 import {
   decodePluginWebhookActionRawBody,
+  GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
   PluginWebhookActionInputSchema,
   type PluginWebhookActionInput,
   type PluginWebhookActionResult,
@@ -8,7 +9,6 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isAutomationEventSourcesListPageProgressingV1, projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
-import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 import {
   normalizeGithubWebhookDelivery,

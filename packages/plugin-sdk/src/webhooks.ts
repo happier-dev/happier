@@ -41,7 +41,11 @@ export type {
   PluginWebhookContributionV1 as PluginWebhookContribution,
   PluginWebhookVerifierV1 as PluginWebhookVerifier,
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-export { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+export {
+  DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1,
+  GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+  SLACK_APP_WEBHOOK_CONTRIBUTION_V1,
+} from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 export type {
   PluginWebhookActionInputV1 as PluginWebhookActionInput,

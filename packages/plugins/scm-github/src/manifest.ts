@@ -36,6 +36,7 @@ import {
   PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
 } from '@happier-dev/plugin-sdk/events';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/plugin-sdk/webhooks';
 
 
 
@@ -103,7 +104,6 @@ import {
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
   GithubDeploymentMonitoringSelectionV1Schema,
 } from './observations/githubProviderContracts.js';
-import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import {
   GITHUB_TRIAGE_ACTION_IDS_V1,
   GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1,

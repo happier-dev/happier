@@ -4723,6 +4723,7 @@
 | `./voice/speech` | `VoiceSpeechTranscribeRequest` | type | daemon |
 | `./voice/speech` | `VoiceSpeechTranscribeResult` | type | daemon |
 | `./webhooks` | `DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1` | value | any |
+| `./webhooks` | `GITHUB_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
 | `./webhooks` | `PluginWebhookActionInput` | type | any |
 | `./webhooks` | `PluginWebhookActionInputSchema` | value | any |
 | `./webhooks` | `PluginWebhookActionResult` | type | any |
