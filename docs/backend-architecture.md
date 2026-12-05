@@ -606,9 +606,10 @@ configuration may seed version 1 once; changing that configuration does not
 rewrite a stored card. The existing retention worker cadence
 materializes `AccountDailyCostRollup` in the background from saved Voice usage,
 Artifact bytes and Account-prefix Backup Vault byte listings. The owner period
-read at `/v1/home/economics/period` uses indexed provider movements, fixed costs,
-saved byte snapshots and current Voice source rows, so an Account need not have
-an existing rollup to appear. Account erasure flushes saved Voice usage before
+read at `/v1/home/economics/period` uses indexed provider movements, fixed costs
+and saved daily costs. It prices Voice source rows on days without a rollup using
+the rate version effective at the conversation time; missing daily snapshots
+mark the period estimate incomplete. Account erasure flushes saved Voice usage before
 the source rows cascade, removes the personal rollup key and retains period
 totals. The route requires an active Home owner and returns aggregates only;
 rate values and provider cost configuration stay on the server.

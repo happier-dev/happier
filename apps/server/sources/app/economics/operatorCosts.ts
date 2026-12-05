@@ -23,9 +23,14 @@ const rateSchema = z.strictObject({
 
 export type RateCard = z.infer<typeof rateSchema>;
 
+export function parseOperatorCostRateCard(value: unknown): RateCard | null {
+    const parsed = rateSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+}
+
 function parseRateCard(raw: string | undefined): RateCard | null {
     if (!raw) return null;
-    try { return rateSchema.safeParse(JSON.parse(raw)).data ?? null; }
+    try { return parseOperatorCostRateCard(JSON.parse(raw)); }
     catch { return null; }
 }
 
@@ -44,11 +49,29 @@ export async function seedOperatorCostRateV1(env: NodeJS.ProcessEnv): Promise<bo
     }
 }
 
-export async function readCurrentRateCard(tx: Tx = db): Promise<RateCard | null> {
-    const stored = await tx.operatorCostRateVersion.findFirst({ orderBy: { version: 'desc' } });
-    if (!stored) return null;
-    const parsed = rateSchema.safeParse(stored.rates);
-    return parsed.success ? parsed.data : null;
+export type CostRateVersion = Readonly<{ effectiveAt: Date; rates: RateCard }>;
+
+export async function readOperatorCostRateVersions(tx: Tx = db): Promise<CostRateVersion[]> {
+    const stored = await tx.operatorCostRateVersion.findMany({
+        orderBy: [{ createdAt: 'asc' }, { version: 'asc' }],
+        select: { createdAt: true, rates: true },
+    });
+    return stored.map(version => {
+        const rates = parseOperatorCostRateCard(version.rates);
+        if (!rates) throw new Error('invalid_operator_cost_rate_version');
+        return { effectiveAt: version.createdAt, rates };
+    });
+}
+
+export function rateCardEffectiveAt(versions: readonly CostRateVersion[], at: Date): RateCard | null {
+    if (versions.length === 0) return null;
+    // The first seeded card also covers conversations that predate cost recording.
+    let selected = versions[0]!;
+    for (const candidate of versions) {
+        if (candidate.effectiveAt > at) break;
+        selected = candidate;
+    }
+    return selected.rates;
 }
 
 export function dayBounds(dayKey: string): { start: Date; end: Date } {
@@ -71,9 +94,10 @@ export async function materializeDailyAccountCosts(
 ): Promise<number> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return 0;
     await seedOperatorCostRateV1(env);
-    const rates = await readCurrentRateCard();
-    if (!rates) return 0;
     const { start, end } = dayBounds(dayKey);
+    const versions = await readOperatorCostRateVersions();
+    const storageRates = rateCardEffectiveAt(versions, new Date(end.getTime() - 1));
+    if (!storageRates) return 0;
     const b2Config = readBackupVaultB2Config(env);
     let b2: Awaited<ReturnType<typeof openBackupVaultB2>> | null = null;
     let count = 0;
@@ -91,7 +115,7 @@ export async function materializeDailyAccountCosts(
         const conversations = await db.voiceConversation.findMany({
             where: { createdAt: { gte: start, lt: end }, ...(cursor ? { id: { gt: cursor } } : {}) },
             orderBy: { id: 'asc' }, take: scanPageSize,
-            select: { id: true, accountId: true, providerUsage: true },
+            select: { id: true, accountId: true, createdAt: true, providerUsage: true },
         });
         if (conversations.length === 0) break;
         cursor = conversations.at(-1)?.id;
@@ -103,6 +127,7 @@ export async function materializeDailyAccountCosts(
                 continue;
             }
             if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
+            const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
             voiceByAccount.set(conversation.accountId,
                 (voiceByAccount.get(conversation.accountId) ?? 0)
                 + calculateHostedVoiceProviderCost(usage.data, rates.voice));
@@ -121,7 +146,7 @@ export async function materializeDailyAccountCosts(
             if (voiceUsd === 0 && artifactBytes === 0 && !vaults.has(accountId)) continue;
             const voiceCents = Math.round(voiceUsd * 100);
             const storageCents = Math.round((artifactBytes + vaultBytes) / 2 ** 30
-                * rates.storageUsdPerGiBMonth / 30 * 100);
+                * storageRates.storageUsdPerGiBMonth / 30 * 100);
             const measuredMask = (voiceByAccount.has(accountId) && !incompleteVoiceAccounts.has(accountId) ? measuredVoice : 0)
                 | measuredArtifactBytes | (vaultMeasured ? measuredVaultBytes : 0);
             await db.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
@@ -137,8 +162,8 @@ export async function materializeDailyAccountCosts(
 
 /** Flush reconstructible Voice work before the Account cascade removes its source rows. */
 export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string): Promise<void> {
-    const rates = await readCurrentRateCard(tx);
-    if (rates) {
+    const versions = await readOperatorCostRateVersions(tx);
+    if (versions.length > 0) {
         const voiceByDay = new Map<string, number>();
         const incompleteVoiceDays = new Set<string>();
         let cursor: string | undefined;
@@ -158,6 +183,7 @@ export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string):
                     continue;
                 }
                 if (usage.data.llmUsageIncomplete) incompleteVoiceDays.add(dayKey);
+                const rates = rateCardEffectiveAt(versions, conversation.createdAt)!;
                 voiceByDay.set(dayKey, (voiceByDay.get(dayKey) ?? 0)
                     + calculateHostedVoiceProviderCost(usage.data, rates.voice));
             }

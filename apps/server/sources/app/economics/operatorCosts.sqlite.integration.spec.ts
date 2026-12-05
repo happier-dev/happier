@@ -118,4 +118,59 @@ describe('operator cost sources on SQLite', () => {
         const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-05', '2026-02-07', account.id);
         expect(period.costs).toMatchObject([{ storageCents: 5, measuredMask: 0 }]);
     });
+
+    it('marks a period estimated when a day has no Account snapshot', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: account.id, dayKey: '2026-02-05', storageCents: 3, totalCents: 3, measuredMask: 6,
+        } });
+        const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-05', '2026-02-07', account.id);
+        expect(period.costs).toMatchObject([{ storageCents: 3, measuredMask: 0 }]);
+    });
+
+    it('keeps materialized v1 Voice cost and prices cold days with their effective rate version', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const v1 = JSON.parse(cloudEnv.HAPPIER_COST_RATES__CONFIG);
+        await db.operatorCostRateVersion.upsert({ where: { version: 1 }, create: {
+            version: 1, rates: v1, createdAt: new Date('2026-02-01T00:00:00.000Z'),
+        }, update: { rates: v1, createdAt: new Date('2026-02-01T00:00:00.000Z') } });
+        await db.operatorCostRateVersion.create({ data: {
+            version: 2, rates: { ...v1, voice: { ...v1.voice, sttPerMinute: 0.5 } },
+            createdAt: new Date('2026-02-06T00:00:00.000Z'),
+        } });
+        for (const day of ['2026-02-04', '2026-02-05', '2026-02-07']) {
+            await db.voiceConversation.create({ data: {
+                accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+                createdAt: new Date(`${day}T12:00:00.000Z`), providerUsage: {
+                    inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+                    sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false,
+                },
+            } });
+        }
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: account.id, dayKey: '2026-02-05', voiceCents: 20, totalCents: 20, measuredMask: 1,
+        } });
+        const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-04', '2026-02-08', account.id);
+        expect(period.costs).toMatchObject([{ voiceCents: 90, totalCents: 90 }]);
+        await materializeDailyAccountCosts(cloudEnv, '2026-02-05');
+        expect(await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: account.id, dayKey: '2026-02-05' } },
+        })).toMatchObject({ voiceCents: 20 });
+
+        const erased = await db.account.create({ data: { publicKey: randomUUID() } });
+        await db.voiceConversation.create({ data: {
+            accountId: erased.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+            createdAt: new Date('2026-01-15T12:00:00.000Z'), providerUsage: {
+                inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false,
+            },
+        } });
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: erased.id, dayKey: '2026-01-15', voiceCents: 20, totalCents: 20, measuredMask: 1,
+        } });
+        await inTx(tx => anonymizeAccountDailyCostsInTx(tx, erased.id));
+        await db.account.delete({ where: { id: erased.id } });
+        expect((await readOperatorEconomicsPeriod(cloudEnv, '2026-01-15', '2026-01-16')).costs)
+            .toMatchObject([{ accountId: null, voiceCents: 20, totalCents: 20 }]);
+    });
 });
