@@ -10,7 +10,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
     it('recovers draft changes and persists the cursor across Account-change wakes without rereading 188 held drafts', async () => {
         const drafts = await import('./ops/sessionDrafts/sessionDraftRepository');
         const { createSessionDraftCipher } = await import('./encryption/sessionDraftEncryption');
-        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
         const { SessionDraftReadRequestV2Schema, SessionDraftListRequestV2Schema, canonicalSessionDraftAddressV2 } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
         const paths: string[] = [];
         let sessionContextAvailable = false;
@@ -96,12 +96,12 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         const harness = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
         const { loadChangesCursor } = await import('./domains/state/persistence');
         for (let wake = 0; wake < 6; wake += 1) {
-            await harness.handleUpdate(accountChangeWake(`held-drafts-${wake}`));
+            await harness.handleUpdate({ ...accountChangeWake(`held-drafts-${wake}`), seq: 189 });
             await harness.resumeInFlight;
             expect(harness.changesCursor).toBe('189');
             expect(loadChangesCursor(harness.getChangesCursorScope())).toBe('189');
         }
-        expect(requestedCursors).toEqual([1, 189, 189, 189, 189, 189]);
+        expect(requestedCursors).toEqual([1]);
         expect(paths.filter(path => path.includes('/session-drafts/'))).toEqual([]);
         expect(drafts.getSessionComposerDraftSnapshot(scope, previous.address)?.composer.text.value).toBe('edited on another device');
 
@@ -113,7 +113,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         changesResponse.mockImplementation(async ({ url }: { url: string }) => ({
             changes: feed.filter(change => change.cursor > Number(new URL(url).searchParams.get('after'))), nextCursor: '190',
         }));
-        await harness.handleUpdate(accountChangeWake('one-draft-advanced'));
+        await harness.handleUpdate({ ...accountChangeWake('one-draft-advanced'), seq: 190 });
         await harness.resumeInFlight;
         expect(paths.filter(path => path.includes('/session-drafts/'))).toEqual(['/v2/account/session-drafts/read']);
         expect(drafts.getSessionComposerDraftSnapshot(scope, previous.address)?.composer.text.value).toBe('advanced during Account wake');
@@ -125,17 +125,16 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         author.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { text: 'recover when its Session is readable' } });
         records.push({ address: sessionAddress, revision: 1, createdAt: 1, updatedAt: 1,
             content: await cipher.seal(sessionAddress, author.getSessionDraftSnapshot(scope, sessionAddress)!.document) });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an active draft Account');
         changesResponse.mockResolvedValue({ changes: [], nextCursor: '190' });
         await sync.resumeSync('manual');
         expect(drafts.getSessionDraftSnapshot(scope, sessionAddress)).toBeNull();
         sessionContextAvailable = true;
         paths.length = 0;
-        socket.connected = false;
-        for (const listener of socket.listeners('disconnect')) listener('transport close');
-        socket.connected = true;
-        for (const listener of socket.listeners('connect')) listener();
         await sync.resumeSync('socket-reconnect');
-        expect(paths.filter(path => path === SESSION_DRAFT_V2_ROUTE_LIST)).toHaveLength(2);
+        await sync.prepareSessionDraftSurface(lifetime, [sessionAddress]);
+        expect(paths.filter(path => path.includes('/session-drafts/'))).toEqual(['/v2/account/session-drafts/read']);
         expect(drafts.getSessionComposerDraftSnapshot(scope, sessionAddress)?.composer.text.value).toBe('recover when its Session is readable');
         paths.length = 0;
         vi.useFakeTimers();

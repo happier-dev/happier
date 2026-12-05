@@ -18,6 +18,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         const cursorCaptured = createDeferred<void>();
         const oldDetail = createDeferred<void>();
         const freshDetail = createDeferred<void>();
+        const freshDetailStarted = createDeferred<void>();
         let detailReads = 0;
         let cursorReads = 0;
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
@@ -42,6 +43,7 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
                         capabilities: projectLegacySessionAccessCapabilitiesV1({ level }) },
                 } });
                 if (read === 1) oldDetailStarted.resolve();
+                else freshDetailStarted.resolve();
                 await (read === 1 ? oldDetail.promise : freshDetail.promise);
                 return response;
             }
@@ -62,15 +64,20 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             resumed = sync.resumeSync('socket-reconnect');
             void resumed.catch(() => {});
             await cursorCaptured.promise;
-            // Let the repair reach the hydration owner while the old detail remains held.
-            await new Promise<void>(resolve => setTimeout(resolve, 0));
-            if (retired) sync.disposeEmbedSession({ preserveSessionState: true });
-            oldDetail.resolve();
             if (retired) {
+                await freshDetailStarted.promise;
+                sync.disposeEmbedSession({ preserveSessionState: true });
+                oldDetail.resolve();
+                freshDetail.resolve();
                 await Promise.allSettled([bootstrap, resumed]);
-                expect(detailReads).toBe(1);
+                const { storage } = await import('./domains/state/storage');
+                expect(storage.getState().sessions.embed).toBeUndefined();
+                expect(detailReads).toBe(2);
                 expect(owner.changesCursor).toBeNull();
             } else {
+                // Reach the hydration owner while the old detail remains held.
+                await new Promise<void>(resolve => setTimeout(resolve, 0));
+                oldDetail.resolve();
                 await bootstrap;
                 await vi.waitFor(() => expect(detailReads).toBe(2));
                 expect(owner.changesCursor).toBeNull();

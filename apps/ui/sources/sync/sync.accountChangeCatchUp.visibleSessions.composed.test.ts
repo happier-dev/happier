@@ -185,13 +185,20 @@ describe('sync AccountChange catch-up projection · visible Sessions', () => {
         expect(batches).toEqual([]);
         pinned = createPlainSessionCurrentProjectionRecordFixture({ id: pinned.id, seq: 2, updatedAt: 2,
             metadataVersion: 2, metadata: { path: '/pin-updated', host: 'home' } });
-        await sync.consumeSessionRealtimeUpdateForHome({ serverId, credentials: account.credentials,
-            encryption: null, isCurrent: () => true,
-            update: { id: 'off-page-pin-revision', seq: 2, createdAt: 2, body: { t: 'update-session', id: pinned.id,
-                metadataLayoutVersion: 1, metadataDocument: 'omitted', metadataVersion: 2 } },
-        });
-        await sync.refreshSessions({ awaitSessionListHydration: true });
-        expect(batches).toEqual([[pinned.id]]);
-        expect(storage.getState().sessions[pinned.id]?.ownerMetadataView?.path).toBe('/pin-updated');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const release = retainVisibleSessionListSurfaces([{ serverId, sessionId: pinned.id }]);
+        try {
+            await sync.consumeSessionRealtimeUpdateForHome({ serverId, credentials: account.credentials,
+                encryption: null, isCurrent: () => true,
+                update: { id: 'off-page-pin-revision', seq: 2, createdAt: 2, body: { t: 'update-session', id: pinned.id,
+                    metadataLayoutVersion: 1, metadataDocument: 'omitted', metadataVersion: 2 } },
+            });
+            await waitForHomeGovernance(() => {
+                expect(storage.getState().sessionListRowsByServerId[serverId]?.[pinned.id]?.metadata?.path).toBe('/pin-updated');
+            });
+            expect(batches).toEqual([[pinned.id]]);
+        } finally {
+            release();
+        }
     });
 });
