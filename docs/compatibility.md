@@ -5710,6 +5710,12 @@ matching plugin definition. Use matching 0.3 daemon, Home and recipient readers
 for custom Direct material. The inspected 0.2 frontier `fefcd09158e` has no
 Team Direct material schema.
 
+The unreleased 0.3 Direct material endpoint returns `team_context_required`
+and `team_visibility_required` in its existing operation-error envelope after
+the requester passes Direct entitlement. Use matching 0.3 Home and recipient
+builds to display these policy refusals. The stored material and its request
+format are unchanged.
+
 The immutable 0.2.17 UI reader at
 `b8d1c449c46ab4dfa8637db36b66f643d149e66d` admits arbitrary Account entity ids
 and uses its existing broad Account refresh. Its planner rejects an unknown

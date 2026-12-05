@@ -721,7 +721,7 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
   'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'update_required', 'resource_corrupt',
   'resource_not_found', 'resource_forbidden', 'model_not_allowed',
-  'member_not_eligible', 'session_policy_incompatible',
+  'member_not_eligible', 'session_policy_incompatible', 'team_context_required', 'team_visibility_required',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
   'token_limit_unavailable', 'cost_limit_unavailable', 'team_credential_usage_limit',
   'plugin_declaration_not_found',
@@ -765,6 +765,8 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
       return 404;
     case 'resource_changed':
     case 'session_policy_incompatible':
+    case 'team_context_required':
+    case 'team_visibility_required':
       return 409;
     case 'team_authentication_policy_unavailable':
     case 'feature_disabled':

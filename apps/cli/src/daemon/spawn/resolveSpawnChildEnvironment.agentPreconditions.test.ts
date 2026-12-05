@@ -461,7 +461,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     }
   });
 
-  it('uses an admitted Team broker route without native login, but never caller intent or another purpose', async () => {
+  it('uses an admitted Team inference route without native login, but never caller intent or another purpose', async () => {
     const home = await createTempDir('happier-spawn-team-auth-', tmpdir());
     try {
       const cli = writeExecutableShimSync({ dir: home,
@@ -492,6 +492,22 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
           .toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'team_credential_provider_binding_unavailable' });
       }
       expect(await resolveSpawnChildEnvironment({ ...params, existingSessionMetadata: metadata, acceptedTeamCredentialBinding: binding }))
+        .toMatchObject({ ok: true });
+      const directBinding = { ...binding, deliveryMode: 'direct' as const,
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } };
+      const directMetadata = createModelIntentV2MetadataCasCandidate({ nowMs: () => 10, selection: { v: 2, updatedAt: 10, ref: {
+        source: 'team_resource', resourceId: binding.resourceId, teamId: binding.teamId,
+        expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: 'direct',
+        ...directBinding.providerModelSelection,
+      } } }).update(metadata);
+      const direct = { ...params, options: { ...params.options, teamCredentialBindings: [directBinding] } };
+      expect(await resolveSpawnChildEnvironment(direct)).toMatchObject({ ok: false, errorCode: 'agent_signed_out' });
+      expect(await resolveSpawnChildEnvironment({ ...direct, acceptedTeamCredentialBinding: directBinding }))
+        .toMatchObject({ ok: true });
+      const retainedDirect = { ...direct, existingSessionMetadata: directMetadata };
+      expect(await resolveSpawnChildEnvironment(retainedDirect)).toMatchObject({ ok: false,
+        errorMessage: 'team_credential_provider_binding_unavailable' });
+      expect(await resolveSpawnChildEnvironment({ ...retainedDirect, acceptedTeamCredentialBinding: directBinding }))
         .toMatchObject({ ok: true });
       const nativeDelivery = { managedId: 'managed', controllerInstallationId: 'controller-installation',
         guestInstallationId: 'guest-installation', bindingKey: 'binding', placeholderRef: 'placeholder',

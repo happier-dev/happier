@@ -381,9 +381,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const unrelatedSession = await db.session.create({ data: {
             accountId: recipient.id, tag: 'direct-review-unrelated', metadata: '{}', encryptionMode: 'plain',
         } });
-        const createWorkflow = (originSessionId: string) => db.automationRun.create({ data: {
+        const createWorkflow = (originSessionId: string | null, visibleTeamId: string | null = null) => db.automationRun.create({ data: {
             id: crypto.randomUUID(), accountId: recipient.id, originKind: 'direct', causeKind: null,
-            originSessionId, claimedByMachineId: worker.id, state: 'running',
+            originSessionId, visibleTeamId, claimedByMachineId: worker.id, state: 'running',
             scheduledAt: new Date(0), dueAt: new Date(0),
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
             assignments: { create: { machineId: worker.id, admittedMachineInstallationId: installationId } },
@@ -393,6 +393,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const workflowIdByRun = new Map([
             ['detached-reviewer', reviewWorkflow.id],
             ['unrelated-reviewer', unrelatedWorkflow.id],
+            ['detached-team-workflow', (await createWorkflow(null, team.id)).id],
         ]);
 
         const app = createAuthenticatedTestApp();
@@ -504,15 +505,17 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 consumer: { kind: "execution_run", executionRunId: "detached-run", workerMachineId: worker.id },
                 slot: { kind: "provider_model" },
                 sourceMemberKey,
-            })).resolves.toEqual({ ok: false, reason: "access_removed" });
+            })).resolves.toEqual({ ok: false, operationError: { error: "team_visibility_required" } });
             const openReviewer = (executionRunId: string) => directClient.open({
                 teamId: team.id,
                 ...attachedRequest,
                 consumer: { ...attachedRequest.consumer, executionRunId },
             });
             await expect(openReviewer("detached-reviewer")).resolves.toMatchObject({ ok: true });
-            await expect(openReviewer("unrelated-reviewer")).resolves.toEqual({ ok: false, reason: "access_removed" });
-            // Finite platform work has no Session context; the same visibility policy still refuses it.
+            await expect(openReviewer("unrelated-reviewer")).resolves.toEqual({
+                ok: false, operationError: { error: "team_visibility_required" },
+            });
+            // An unverified platform operation receives the opaque authority refusal.
             const standalone = await app.inject({
                 method: "POST",
                 url: `/v2/teams/${team.id}/credential-resources/${resource.id}/direct-material`,
@@ -552,6 +555,12 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 credential: { kind: "apiKey", value: "direct-provider-secret" },
             });
 
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'team_context_required' } });
+            await expect(openReviewer('detached-team-workflow')).resolves.toMatchObject({ ok: true });
+            await expect(openReviewer('detached-run')).resolves.toEqual({
+                ok: false, operationError: { error: 'team_context_required' },
+            });
+
             // Each fresh material open applies the current grant. Regranting
             // restores access through the same owners.
             await db.teamCredentialMemberGrant.deleteMany({ where: {
@@ -563,9 +572,11 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 })).resolves.toEqual({ ok: false, reason: "access_removed" });
             }
             await expect(openReviewer("detached-reviewer")).resolves.toEqual({ ok: false, reason: "access_removed" });
+            await expect(openReviewer('detached-run')).resolves.toEqual({ ok: false, reason: 'access_removed' });
             await db.teamCredentialMemberGrant.create({ data: {
                 resourceId: resource.id, teamMembershipId: recipientMembership.id, deliveryMode: "direct",
             } });
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'team_visibility_required' } });
             await expect(directClient.open({ teamId: team.id, ...attachedRequest }))
                 .resolves.toMatchObject({ ok: true });
         } finally {

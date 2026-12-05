@@ -517,7 +517,7 @@ export type CurrentTeamCredentialRecipientMaterialResult =
     }>
     | Readonly<{ ok: false; outcome: "unavailable"; reason: "access_removed" | "disabled" | "preparing" | "source_changed" | "recipient_binding_changed" | "resource_corrupt" }>
     | Readonly<{ ok: false; outcome: "operation_error"; error: "team_authentication_required" | "team_authentication_policy_unavailable"
-        | "plugin_declaration_not_found" }>;
+        | "plugin_declaration_not_found" | "team_context_required" | "team_visibility_required" }>;
 
 export async function readCurrentTeamCredentialRecipientMaterialInTx(
     tx: Tx,
@@ -588,7 +588,13 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         deliveryMode: "direct",
         authentication: input.sessionAuthentication,
     });
-    if (!admitted.ok || admitted.binding.resourceId !== input.resourceId) {
+    if (!admitted.ok) {
+        if (admitted.reason === "team_context_required" || admitted.reason === "team_visibility_required") {
+            return { ok: false, outcome: "operation_error", error: admitted.reason };
+        }
+        return { ok: false, outcome: "unavailable", reason: "access_removed" };
+    }
+    if (admitted.binding.resourceId !== input.resourceId) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "access_removed" as const };
     }
     if (input.consumer.kind === 'action_operation') {

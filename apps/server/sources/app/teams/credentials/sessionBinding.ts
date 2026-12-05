@@ -874,6 +874,7 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.accountId });
     if (!entitlement.ok) return entitlement;
     if (input.deliveryMode === "brokered" && !entitlement.mayBroker) return { ok: false, reason: "access_removed" };
+    if (input.deliveryMode === "direct" && !entitlement.mayReceiveDirect) return { ok: false, reason: "access_removed" };
     if (input.expectedResourceRevision !== undefined && resource.revision !== input.expectedResourceRevision) {
         return { ok: false, reason: "resource_changed",
             revisionComparison: { expectedRevision: input.expectedResourceRevision, observedRevision: resource.revision } };
@@ -960,8 +961,6 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         if (!entitlement.allowedRoutes.includes('vendor-native') || parsedSourceBinding.data.kind !== 'provider_connection') {
             return { ok: false, reason: 'access_removed' };
         }
-    } else if (input.deliveryMode !== "direct" || !entitlement.mayReceiveDirect) {
-        return { ok: false, reason: "access_removed" };
     }
     return {
         ok: true,

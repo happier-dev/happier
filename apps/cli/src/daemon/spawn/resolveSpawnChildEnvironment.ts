@@ -860,8 +860,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       && (acceptedTeamBinding?.slot.kind !== 'provider_model'
         || acceptedTeamBinding.resourceId === null
         || resolveRetainedTeamProviderBindingRevisionV1(retainedModel.ref, acceptedTeamBinding) === null
-        || (retainedModel.ref.deliveryMode === 'vendor-native' && (!retainedModel.ref.nativeDelivery || !acceptedTeamBinding.nativeDelivery))
-        || (retainedModel.ref.deliveryMode === 'direct' && !params.providerBindingContext))) {
+        || (retainedModel.ref.deliveryMode === 'vendor-native' && (!retainedModel.ref.nativeDelivery || !acceptedTeamBinding.nativeDelivery)))) {
       return {
         ok: false,
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
@@ -876,10 +875,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
       && acceptedTeamBinding?.slot.kind === 'provider_model'
       && acceptedTeamBinding.resourceId !== null
-      && (acceptedTeamBinding.deliveryMode === 'brokered'
+      && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
         || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
     // The admitted Provider route owns credential transport. External bindings
     // materialize above; managed bindings materialize after Session admission.
+    // The runner opens Direct Team material through the accepted Session slot.
     // Selected Connected Accounts have already passed purpose admission and
     // materialization, including native files/environment and request auth.
     // Their credential authority supersedes an unrelated ambient sign-in probe.

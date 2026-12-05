@@ -2830,6 +2830,10 @@ requester’s Account and the authenticated installation assigned to the live
 Workflow Run. It applies current Team visibility and context policy on each
 fresh credential open. If Home cannot resolve an origin, the resource’s
 Session-use policy applies to the detached Run without a Session context.
+An inline Workflow can set `source.visibleTeamId` to run in that Team's context.
+For Direct delivery, Home returns `team_context_required` or
+`team_visibility_required` to an entitled requester when the corresponding
+policy refuses the Run.
 The development Home and worker must both support the Workflow Run
 attestation to use the origin Session.
 
@@ -3312,10 +3316,11 @@ A Team model launch commits its Session
 before native-auth preflight. Owner detail projects the Home-written model-slot
 witness into the protected attach snapshot; rejoin reads that Session's accepted
 selection rather than treating a new caller intent as accepted. The attaching
-host consumes the snapshot before capturing native runtime inputs. Only an
-accepted brokered inference binding satisfies native-auth preflight; native
-Sessions retain their sign-in check. Broker open admits the job against current
-resource, source and consumer authority, including Execution Run custody; each
+host consumes the snapshot before capturing native runtime inputs. An accepted
+Direct, brokered, or vendor-native inference binding satisfies native-auth
+preflight. The Session runner opens Direct material through its accepted
+model slot. Native Sessions retain their sign-in check. Broker open admits the
+job against current resource, source and consumer authority, including Run custody. Each
 later request only checks that the admitted job is still active (see Brokered).
 
 A fresh Pi or OpenCode Session that selects a brokered Team Muse Account and an
