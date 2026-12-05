@@ -10241,8 +10241,9 @@ class Sync {
         assertCanDisclose();
         let accountCurrentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>;
         try {
-            accountCurrentness = await fetchAccountEncryptionCurrentness(credentials, {
-                request: (path, init) => requestContext.request(path, init, { includeAuth: false }),
+            accountCurrentness = await fetchBorrowedAccountEncryptionCurrentness(credentials, {
+                request: appliedContext.request,
+                readTransport: appliedContext.readTransport,
                 signal,
             });
         } catch {

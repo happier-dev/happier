@@ -14,7 +14,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchLatestMemorySynopsisSystemRecord } from '@/session/systemRecords/memory/fetchMemorySystemRecords';
 import { readMemorySynopsisPointerV1FromSessionMetadata } from '@/session/memoryArtifacts/memorySynopsisPointerV1';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import type { HappierReplayDialogItem } from './types';
 import { fetchEncryptedTranscriptMessagesPage } from './fetchEncryptedTranscriptMessages';
@@ -296,7 +296,7 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
     throw createExternalActionHeaderRefusalError();
   }
-  const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
+  const accountEncryptionCurrentness = await readAccountEncryptionCurrentnessForRead({
     credentials: params.credentials, token: params.credentials.token,
     ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
   });

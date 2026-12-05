@@ -2,7 +2,8 @@ import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInva
 import { createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, sameAccountEncryptionIdentity,
     waitForAccountEncryptionObservation, type AccountE2eeCustody, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { readAccountE2eeCustodyForToken, type AccountE2eeCustodyHolder } from '@/persistence';
+import { readAccountE2eeCustodyForToken } from '@/persistence';
+import { admitCliReportedAccountMode } from './accountModeAdmission';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
@@ -50,6 +51,7 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
 type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true }>;
 type Observation = Readonly<{
+    subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
     readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
     isCurrent(expected: AccountEncryptionIdentity): boolean;
@@ -96,6 +98,7 @@ type ConnectedCurrentnessHolder = Readonly<{
     token: string;
     serverBaseUrl: string;
     held: CredentialAccountEncryptionCurrentness;
+    canRefresh: boolean;
 }>;
 // Same-process connected Account sockets (such as a live Session host's user
 // socket) push identity changes without opening a duplicate observer socket.
@@ -108,10 +111,13 @@ const connectedCurrentnessKey = (serverBaseUrl: string, token: string) =>
 export function registerConnectedAccountEncryptionCurrentness(
     scope: Readonly<{ accountId: string; token: string; serverBaseUrl: string }>,
     held: CredentialAccountEncryptionCurrentness,
+    options?: Readonly<{ pushOnly?: true }>,
 ): () => void {
     const serverBaseUrl = normalizeServerHttpBaseUrl(scope.serverBaseUrl);
     const key = connectedCurrentnessKey(serverBaseUrl, scope.token);
-    const entry: ConnectedCurrentnessHolder = { accountId: scope.accountId, token: scope.token, serverBaseUrl, held };
+    const entry: ConnectedCurrentnessHolder = {
+        accountId: scope.accountId, token: scope.token, serverBaseUrl, held, canRefresh: !options?.pushOnly,
+    };
     let entries = connectedCurrentnessHolders.get(key);
     if (!entries) {
         entries = new Set();
@@ -129,11 +135,15 @@ export function registerConnectedAccountEncryptionCurrentness(
     };
 }
 
-function admittedConnectedCurrentness(scope: Readonly<{ accountId?: string; token: string; serverBaseUrl: string }>): CredentialAccountEncryptionCurrentness | undefined {
+function admittedConnectedCurrentness(
+    scope: Readonly<{ accountId?: string; token: string; serverBaseUrl: string }>,
+    options?: Readonly<{ refresh?: true }>,
+): CredentialAccountEncryptionCurrentness | undefined {
     const entries = connectedCurrentnessHolders.get(connectedCurrentnessKey(scope.serverBaseUrl, scope.token));
     if (!entries) return undefined;
     for (const entry of entries) {
         if (scope.accountId !== undefined && entry.accountId !== scope.accountId) continue;
+        if (options?.refresh && !entry.canRefresh) continue;
         if (entry.held.getDiagnosticState().connected) return entry.held;
     }
     return undefined;
@@ -191,7 +201,7 @@ export function readObservedAccountEncryptionCurrentnessWitness(scope: Readonly<
 }>, options?: Readonly<{ refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse> | null {
     const observed = admittedObservation(scope);
     if (observed) return readAdmittedObservation(observed, scope, () => observed.readWitness(scope.signal, options));
-    const connectedHeld = admittedConnectedCurrentness(scope);
+    const connectedHeld = admittedConnectedCurrentness(scope, options);
     return connectedHeld ? connectedHeld.readWitness(scope.signal, options) : null;
 }
 
@@ -217,6 +227,11 @@ export function createCredentialAccountEncryptionCurrentness(input: Readonly<{
 }
 export type CredentialAccountEncryptionCurrentness = ReturnType<typeof createCredentialAccountEncryptionCurrentness>;
 
+function canBorrowAccountCurrentness(token: string, headers?: Readonly<Record<string, string>>): boolean {
+    if (!headers) return true;
+    return Object.entries(headers).find(([key]) => key.toLowerCase() === 'authorization')?.[1] === `Bearer ${token}`;
+}
+
 /**
  * The Account encryption currentness read rule (one owner, two usages):
  *
@@ -233,19 +248,23 @@ export type CredentialAccountEncryptionCurrentness = ReturnType<typeof createCre
  *   witness must carry the Account-wide cursor, which an observation cannot
  *   supply (a claim advances that cursor before its socket wake).
  */
-export async function readAccountEncryptionCurrentnessForRead(params: Readonly<{
-    token: string; credentials?: AccountE2eeCustodyHolder; serverBaseUrl?: string; signal?: AbortSignal;
-    /** The caller's own connected Account update transport state for this exact credential. */
-    held?: CredentialAccountEncryptionCurrentness | null;
-}>): Promise<AccountEncryptionCurrentnessResponse> {
+export async function readAccountEncryptionCurrentnessForRead(
+    params: Parameters<typeof fetchAccountEncryptionCurrentnessFromServer>[0] & Readonly<{
+        /** The caller's own connected Account update transport state for this exact credential. */
+        held?: CredentialAccountEncryptionCurrentness | null;
+    }>,
+): Promise<AccountEncryptionCurrentnessResponse> {
     const { held, ...read } = params;
     const serverBaseUrl = read.serverBaseUrl ?? resolveServerHttpBaseUrl();
-    const observed = readObservedAccountEncryptionCurrentnessWitness({ token: read.token, serverBaseUrl,
-        ...(read.signal ? { signal: read.signal } : {}) });
-    if (observed) return await observed;
-    // A disconnected transport holds no fact; its first read after (re)connect
-    // is the one fresh read that every later read shares.
-    if (held?.getDiagnosticState().connected) return await held.readWitness(read.signal);
+    if (!read.request && canBorrowAccountCurrentness(read.token, read.authorizationHeaders)) {
+        const observed = readObservedAccountEncryptionCurrentnessWitness({ token: read.token, serverBaseUrl, signal: read.signal });
+        const borrowed = observed ?? (held?.getDiagnosticState().connected ? held.readWitness(read.signal) : null);
+        if (borrowed) {
+            const witness = await borrowed;
+            if (read.credentials) await admitCliReportedAccountMode(witness.mode, read.credentials);
+            return witness;
+        }
+    }
     return await fetchAccountEncryptionCurrentnessFromServer({ ...read, serverBaseUrl });
 }
 
@@ -268,11 +287,8 @@ export function readRequesterAccountEncryptionCurrentness<T>(scope: RequesterCur
 export async function readRequesterAccountEncryptionCurrentness<T>(scope: RequesterCurrentnessReadScope,
     consume?: (currentness: AccountEncryptionIdentity) => Promise<T>): Promise<AccountEncryptionIdentity | T> {
     const serverBaseUrl = scope.serverBaseUrl ?? resolveServerHttpBaseUrl();
-    const suppliedAuthorization = scope.authorizationHeaders
-        ? Object.entries(scope.authorizationHeaders).find(([key]) => key.toLowerCase() === 'authorization')?.[1]
-        : null;
     // A signed Action request must retain its own fresh authenticated transport.
-    const canBorrowObserved = !scope.authorizationHeaders || suppliedAuthorization === `Bearer ${scope.token}`;
+    const canBorrowObserved = canBorrowAccountCurrentness(scope.token, scope.authorizationHeaders);
     const observed = canBorrowObserved ? admittedObservation({ ...scope, serverBaseUrl }) : undefined;
     const connectedHeld = !observed && canBorrowObserved
         ? admittedConnectedCurrentness({ ...scope, serverBaseUrl }) : undefined;
@@ -334,6 +350,13 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
         readWitness: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
             : owned.readWitness(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
         isCurrent: expected => !released && owned.isCurrent(expected),
+        subscribeWitness(listener, onRetired) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const detach = owned.subscribeWitness(listener);
+            const retire = () => { detach(); onRetired?.(); };
+            subscriptions.add(retire);
+            return () => { subscriptions.delete(retire); detach(); };
+        },
         subscribeAccountSettings(listener) {
             if (released) throw new AccountEncryptionCurrentnessUnavailableError();
             const release = owned.subscribeAccountSettings(listener);
@@ -815,6 +838,7 @@ function createObservation(scope: Scope): SharedObservation {
     return {
         scope: { accountId: scope.accountId, serverBaseUrl: normalizeServerHttpBaseUrl(scope.serverBaseUrl) },
         references,
+        subscribeWitness: currentness.subscribeWitness,
         subscribeAccountSettings(listener) {
             settingsListeners.add(listener);
             if (settingsEvent) listener(settingsEvent);

@@ -18,7 +18,7 @@ import {
 } from '@/session/transport/http/sessionsHttp';
 import { getSessionTranscript } from './getSessionTranscript';
 import type { SemanticTranscriptItem } from './transcript/semanticTranscriptItem';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { projectCliSessionAwarenessV1 } from '@/cli/output/session/sessionAwareness';
 import { projectCliSessionListFilterFactsV1, readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -321,7 +321,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
         }),
-    fetchAccountEncryptionCurrentness({
+    readAccountEncryptionCurrentnessForRead({
       credentials: params.credentials, token: params.credentials.token,
       ...(params.resolveAuthorizationHeaders
         ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! }

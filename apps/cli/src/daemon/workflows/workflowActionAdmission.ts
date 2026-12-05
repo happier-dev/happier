@@ -11,8 +11,7 @@ import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import type { StoredCredentials } from '@/persistence';
 import { createAutomationAccountEncryptionMaterialSnapshotV1,
   resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
-import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -106,9 +105,7 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
     const signal = context.signal ?? new AbortController().signal;
     const resolved = await resolveValidatedAutomationAccountEncryptionV1({ signal,
       resolveAccountEncryptionCurrentness: async currentnessSignal => requester?.accountEncryptionCurrentness
-        ?? readObservedAccountEncryptionCurrentnessWitness({ token: params.credentials.token,
-          serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal })
-        ?? fetchAccountEncryptionCurrentness({ token: params.credentials.token, credentials: params.credentials,
+        ?? readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
           serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
       resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
     });

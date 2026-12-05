@@ -7,6 +7,10 @@ import { expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonPluginStoredImageReadRequestSchema, DaemonPluginStoredImageReadResponseSchema } from '@happier-dev/protocol/daemon/pluginStoredImage';
 
+import {
+    createCredentialAccountEncryptionCurrentness,
+    registerConnectedAccountEncryptionCurrentness,
+} from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerMap } from '@/api/rpc/types';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -16,11 +20,15 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
-it('denies a stored image before fetching Session data when the current plugin has no Session read grant', async () => {
+it('serves stored images from the held Account identity and refuses a plugin with no Session read grant', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-plugin-stored-image-'));
     const home = fastify();
     const origin = 'http://stored-image-home.test';
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
+    const accountId = 'image-fixture-account';
+    const token = 'stored-image-fixture-token';
+    const held = createCredentialAccountEncryptionCurrentness({ accountId, serverBaseUrl: origin, readToken: () => token });
+    const unregister = registerConnectedAccountEncryptionCurrentness({ accountId, token, serverBaseUrl: origin }, held);
     let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     try {
         const sessionId = 'image-session';
@@ -51,7 +59,7 @@ it('denies a stored image before fetching Session data when the current plugin h
                 files: { 'daemon.mjs': 'export function activate() {}' },
             })),
             runtimeOptions: { scopedActionRuntime: {
-                credentials: { token: 'stored-image-fixture-token', encryption: null },
+                credentials: { token, encryption: null },
                 actionsSettingsProvider: createActionSettingsProvider(),
             } },
         }));
@@ -70,13 +78,25 @@ it('denies a stored image before fetching Session data when the current plugin h
             return DaemonPluginStoredImageReadResponseSchema.parse(response);
         };
 
-        await expect(read(allowed)).resolves.toEqual({ ok: true, image: { bytesBase64, mimeType: 'image/png', width: 1, height: 1 } });
+        held.connected({ refresh: false });
+        await held.readWitness();
+        requests.length = 0;
+        const expected = { ok: true, image: { bytesBase64, mimeType: 'image/png', width: 1, height: 1 } };
+        await expect(read(allowed)).resolves.toEqual(expected);
+        await expect(read(allowed)).resolves.toEqual(expected);
+        expect.soft(requests.filter(url => url === '/v1/account/encryption/currentness')).toHaveLength(0);
         expect(requests.some(url => url.startsWith(`/v2/sessions/${sessionId}`))).toBe(true);
         requests.length = 0;
         const refusal = await read(denied);
         expect.soft(refusal).toEqual({ ok: false, code: 'plugin_session_scope_unavailable' });
         expect(requests).toEqual([]);
+
+        held.disconnected();
+        await expect(read(allowed)).resolves.toEqual(expected);
+        expect(requests.filter(url => url === '/v1/account/encryption/currentness')).toHaveLength(1);
     } finally {
+        unregister();
+        held.dispose();
         try { await runtime?.dispose(); } finally {
             restoreHttp();
             await home.close();

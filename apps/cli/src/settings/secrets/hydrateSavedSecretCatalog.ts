@@ -141,6 +141,9 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
   if (context && (context.credentials.token !== input.credentials.token || !await context.isCurrent())) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
+  if (context && !isDeepStrictEqual(context.credentials.encryption, input.credentials.encryption)) {
+    throw new Error('saved_secret_account_mode_or_identity_changed');
+  }
   input.signal?.throwIfAborted();
   // Catalog readers consume secret admission; load their transports only for
   // this cross-catalog capture, after the Account operation has been admitted.
@@ -158,12 +161,9 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
   const remoteHosts = context ? createCliRemoteHostStoreForOperation({ operationContext: context, signal: input.signal }) : createCliRemoteHostStore(input);
   const notifications = createCliNotificationChannelStore(input);
   const prompts = createCliPromptLibraryStore(input);
-  const storage = await mcp.readStorageContext();
-  const otherStorage = await Promise.all([acp.readStorageContext(), providers.readStorageContext(), connected.readStorageContext(),
-    remoteHosts.readStorageContext(), notifications.readStorageContext(), prompts.readStorageContext()]);
-  if (otherStorage.some(value => value.mode !== storage.mode || !isDeepStrictEqual(value.material, storage.material))) {
-    throw new Error('saved_secret_account_mode_or_identity_changed');
-  }
+  // Every row belongs to this captured Account and Home. Capture one opening
+  // identity for the batch. The live admission below still protects mutation.
+  const storage = await mcp.readStorageContext('identity');
   const [mcpRow, acpRow, providerRow, configurationRow, purposeRow, remoteHostRow, notificationRow, registryRow] = await Promise.all([
     mcp.readRow(), acp.readRow(), providers.readRow(), connected.readRow('configurations'), connected.readRow('purposes'),
     remoteHosts.readRow(), notifications.readRow(), prompts.readRow('registry-sources'),

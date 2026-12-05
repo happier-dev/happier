@@ -27,7 +27,7 @@ import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes
 import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -102,12 +102,12 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
       || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) throw unavailable('lifetime');
   };
   // Reuse admission currentness only within this preparation and exact Account/Home.
-  const currentnessByScope = new Map<string, ReturnType<typeof fetchAccountEncryptionCurrentness>>();
+  const currentnessByScope = new Map<string, ReturnType<typeof readAccountEncryptionCurrentnessForRead>>();
   const getCurrentness = (args: CliVoicePromptStackInput) => {
     const key = JSON.stringify([resolveAccountSettingsScopeKey(args.credentials!), args.serverUrl ?? null]);
     let currentness = currentnessByScope.get(key);
     if (!currentness) {
-      currentness = fetchAccountEncryptionCurrentness({ credentials: args.credentials!, token: args.credentials!.token,
+      currentness = readAccountEncryptionCurrentnessForRead({ credentials: args.credentials!, token: args.credentials!.token,
         serverBaseUrl: args.serverUrl, signal: args.signal });
       currentnessByScope.set(key, currentness);
     }

@@ -51,6 +51,7 @@ export async function startSessionHost(params: Readonly<{
   runSessionCommand: (argv: readonly string[], launch: SessionHostLaunchRecordV1) => Promise<void>;
   /** The daemon that launched this host: the only caller admitted on its endpoint. */
   readTrustedCaller: () => Promise<ProcessBirthWitness | null>;
+  holdAccountCurrentness?: LocalSessionHostAdmission['holdAccountCurrentness'];
   /** Loads the runner code a Session command runs, before the first held-for Session arrives. */
   preloadSessionRunner?: () => Promise<unknown>;
   process?: Pick<EventEmitter, 'on' | 'removeListener'>;
@@ -214,6 +215,7 @@ export async function startSessionHost(params: Readonly<{
   try {
     retireEndpoint = await serveLocalSessionHost({ addSession, endSession, watchSession, readSessionLiveWork, handOver, hold,
       isIdle, stopIfIdle,
+      holdAccountCurrentness: params.holdAccountCurrentness,
       readTrustedCaller: params.readTrustedCaller });
   } catch (error) {
     closing = true;

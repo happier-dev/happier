@@ -131,12 +131,16 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     const retirement = new AbortController();
     let pending: Promise<void> | null = null;
     let readError: unknown = null;
-    const invalidate = () => {
+    const listeners = new Set<(witness: AccountEncryptionCurrentnessResponse | null) => void>();
+    const publish = () => { for (const listener of listeners) listener(fact?.witness ?? null); };
+    const invalidate = (announce = true) => {
+        const hadFact = fact !== null;
         lifetime.abort();
         lifetime = new AbortController();
         fact = null;
         pending = null;
         readError = null;
+        if (hadFact && announce) publish();
     };
     const hasTerminalReadFailure = () => readError !== null && typeof readError === 'object'
         && 'canTryAgain' in readError && readError.canTryAgain === false;
@@ -146,9 +150,11 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         const witness = AccountEncryptionCurrentnessResponseSchema.parse(next);
         admitReportedAccountMode({ reported: witness.mode, custody: options.accountE2eeCustody() });
         if (connected && !disposed && lifetime === captured) {
-            fact = { witness, identity: fact && sameAccountEncryptionIdentity(witness, fact.identity)
-                ? fact.identity : projectAccountEncryptionIdentity(witness) };
+            const prior = fact;
+            fact = { witness, identity: prior && sameAccountEncryptionIdentity(witness, prior.identity)
+                ? prior.identity : projectAccountEncryptionIdentity(witness) };
             readError = null;
+            if (prior?.identity !== fact.identity) publish();
         }
         return witness;
     };
@@ -175,11 +181,37 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         if (!connected || !fact) throw readError ?? Object.assign(options.unavailable(), { retryable: true });
         return fact;
     };
+    const receiveWitness = (next: AccountEncryptionCurrentnessResponse | null): boolean => {
+        if (!connected || disposed) return false;
+        if (next && fact && next.version < fact.witness.version) return false;
+        if (next) {
+            try {
+                admitReportedAccountMode({ reported: next.mode, custody: options.accountE2eeCustody() });
+            } catch (error) {
+                // Settled like any non-retryable verdict until real invalidation.
+                invalidate();
+                readError = error;
+                return true;
+            }
+        }
+        if (next && fact && sameAccountEncryptionIdentity(next, fact.identity)) {
+            // Cursor advances still fence stale pushes without retiring an
+            // unchanged encryption identity or its consumers' live work.
+            fact = { witness: next, identity: fact.identity };
+            return false;
+        }
+        // A push retires the old HTTP lifetime before publishing its fact.
+        const hadFact = fact !== null;
+        invalidate(false);
+        fact = next ? { witness: next, identity: projectAccountEncryptionIdentity(next) } : null;
+        if (hadFact || fact) publish();
+        return true;
+    };
     return {
         /** Passive redacted facts; never refreshes or exposes Account identity/content. */
         getDiagnosticState: (): Readonly<{ connected: boolean; factPresent: boolean; pending: boolean; disposed: boolean }> =>
             ({ connected, factPresent: fact !== null, pending: pending !== null, disposed }),
-        invalidate,
+        invalidate: () => invalidate(),
         connected(input?: Readonly<{ refresh?: boolean }>) {
             if (disposed) return;
             connected = true;
@@ -201,28 +233,13 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
             }
             if (parsed.data.body.t !== 'update-account' || parsed.data.body.id !== options.accountId
                 || !('encryptionCurrentness' in parsed.data.body)) return false;
-            const next = parsed.data.body.encryptionCurrentness;
-            if (next && fact && next.version < fact.witness.version) return false;
-            if (next) {
-                try {
-                    admitReportedAccountMode({ reported: next.mode, custody: options.accountE2eeCustody() });
-                } catch (error) {
-                    // Settled like any non-retryable verdict until real invalidation.
-                    invalidate();
-                    readError = error;
-                    return true;
-                }
-            }
-            if (next && fact && sameAccountEncryptionIdentity(next, fact.identity)) {
-                // Cursor advances still fence stale pushes without retiring an
-                // unchanged encryption identity or its consumers' live work.
-                fact = { witness: next, identity: fact.identity };
-                return false;
-            }
-            // A push retires the old HTTP lifetime before publishing its fact.
-            invalidate();
-            fact = next ? { witness: next, identity: projectAccountEncryptionIdentity(next) } : null;
-            return true;
+            return receiveWitness(parsed.data.body.encryptionCurrentness ?? null);
+        },
+        receiveWitness,
+        subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void): () => void {
+            listener(fact?.witness ?? null);
+            if (!disposed) listeners.add(listener);
+            return () => { listeners.delete(listener); };
         },
         isCurrent: (expected: AccountEncryptionIdentity) => !disposed && connected && fact !== null
             && sameAccountEncryptionIdentity(fact.identity, expected),
@@ -249,6 +266,6 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
             }
             return await (signal ? waitForAccountEncryptionObservation(operation, signal) : operation);
         },
-        dispose() { disposed = true; connected = false; retirement.abort(); invalidate(); },
+        dispose() { disposed = true; connected = false; retirement.abort(); invalidate(); listeners.clear(); },
     };
 }

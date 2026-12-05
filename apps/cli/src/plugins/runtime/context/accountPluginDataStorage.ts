@@ -63,7 +63,7 @@ import type {
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { readObservedAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -831,14 +831,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // ApiMachine's authenticated holder owns the subscription.
                     // Borrow only its exact credential/Home identity; absent
                     // holders retain this operation's fresh transport and signal.
-                    const observed = freshness === 'observed' && !params.resolveAccountEncryptionCurrentness
-                        ? readObservedAccountEncryptionCurrentness({
-                            token: current.token, serverBaseUrl: resolveBaseUrl(), signal,
+                    const read = freshness === 'observed' && !params.resolveAccountEncryptionCurrentness
+                        ? readAccountEncryptionCurrentnessForRead({
+                            token: current.token, credentials: current, serverBaseUrl: resolveBaseUrl(), timeoutMs: 0, signal,
                         })
-                        : null;
-                    return await (observed ?? waitForObservation(
-                        resolveAccountEncryptionCurrentness(current, signal), signal,
-                    ));
+                        : resolveAccountEncryptionCurrentness(current, signal);
+                    return await waitForObservation(read, signal);
                 });
                 await assertCurrentAccount(current, operationSignal);
                 if (currentness.mode === 'plain') {

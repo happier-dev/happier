@@ -12,7 +12,7 @@ import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1, sealAutomationO
 import { sealAutomationConversationReplyContextStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, ActionExecutorDeps, AutomationConversationActionHttpRequestByIdV1, AutomationConversationActionIdV1, AutomationConversationAdmitHttpRequestV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchChangesAccountId } from '@/api/changes';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
@@ -125,7 +125,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       ...(signal ? { signal } : {}),
     }));
   const resolveAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
-    ?? (async (signal?: AbortSignal) => await fetchAccountEncryptionCurrentness({
+    ?? (async (signal?: AbortSignal) => await readAccountEncryptionCurrentnessForRead({
       credentials: params.credentials, token: params.credentials.token,
       ...(signal ? { signal } : {}),
     }));

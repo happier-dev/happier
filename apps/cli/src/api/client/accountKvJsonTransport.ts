@@ -8,7 +8,7 @@ import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
-import { readRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
@@ -40,7 +40,7 @@ export async function resolveCliAccountStorageContext(params: Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   usage?: 'identity' | 'fresh-authority';
 }>) {
-  const readCurrentness = params.usage === 'identity' ? readRequesterAccountEncryptionCurrentness : fetchAccountEncryptionCurrentness;
+  const readCurrentness = params.usage === 'identity' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness;
   const currentness = await readCurrentness({ token: params.credentials.token, credentials: params.credentials,
     ...(params.serverBaseUrl ? { serverBaseUrl: params.serverBaseUrl } : {}),
     ...(params.authorizationHeaders ? { authorizationHeaders: params.authorizationHeaders } : {}),

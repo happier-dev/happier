@@ -2122,6 +2122,7 @@ export async function startDaemonSessionControlRuntime(
     };
   const sessionHostPlacement = createSessionHostPlacement({
     processEnv: params.processEnv,
+    readAccountCurrentnessSource: account => params.getApiMachineForSessions()?.readSessionHostAccountCurrentnessSource(account),
     logDebug: (message, payload) => logger.debug(message, payload),
   });
   const spawnConcurrencyGate = createSpawnConcurrencyGate(
@@ -11308,19 +11309,14 @@ export async function startDaemonSessionControlRuntime(
         if (!effectiveSessionMetadata && hasConnectedServiceAuthGroupGenerationScope(
           runtimeGenerationTarget(target), projectionSnapshot.projectsService,
         )) {
+          const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
           const [rawSession, accountEncryptionCurrentness] = await Promise.all([
             fetchSessionByIdCompat({ reason: 'session-control',
-              token:
-                accountContext?.bootstrap.credentials.token ??
-                params.credentials.token,
+              token: credentials.token,
               sessionId,
               projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
             }),
-            fetchAccountEncryptionCurrentness({
-              token:
-                accountContext?.bootstrap.credentials.token ??
-                params.credentials.token,
-            }),
+            readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
           ]);
           effectiveSessionMetadata = rawSession
             ? (tryDecryptSessionOwnerMetadataView({

@@ -96,15 +96,15 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 async function readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
   const read = async () => {
     const [{ readStoredCredentials }, { fetchSessionById }, { tryDecryptSessionOwnerMetadataView },
-      { fetchAccountEncryptionCurrentness }] = await Promise.all([
+      { readAccountEncryptionCurrentnessForRead }] = await Promise.all([
         import('../../../persistence'), import('@/session/transport/http/sessionsHttp'),
-        import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/connectedServiceCredentialApi'),
+        import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/accountEncryptionCurrentnessObservation'),
       ]);
     const credentials = context?.requesterSessionBootstrap?.credentials ?? await readStoredCredentials().catch(() => null);
     if (!credentials) return null;
     const [rawSession, accountEncryptionCurrentness] = await Promise.all([
       fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
-      fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
+      readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
     ]);
     if (!rawSession || !accountEncryptionCurrentness || context?.signal?.aborted) return null;
     const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,

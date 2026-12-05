@@ -15,7 +15,7 @@ import type { createCliProfileStore, createCliProfileStoreForOperation } from '@
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { readSettings, StoredCredentials } from '@/persistence';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateViews } from '@/api/privateLabels';
 
@@ -133,7 +133,7 @@ export function createCliManagedMachineReferences(
         readPools: async (): Promise<MachineReferencePoolListV1> => {
           const response = await axios.post(`${machineReferenceServerUrl}${machinePoolActionEndpointPathV1('machines.pools.list')}`, {}, { headers, signal });
           const raw = MachinePoolListOutputV1Schema.parse(response.data);
-          const currentness = await fetchAccountEncryptionCurrentness({
+          const currentness = await readAccountEncryptionCurrentnessForRead({
             credentials: params.credentials!,
             token: params.credentials!.token,
             serverBaseUrl: machineReferenceServerUrl,

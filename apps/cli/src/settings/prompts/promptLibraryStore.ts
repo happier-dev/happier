@@ -181,7 +181,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
   const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+    const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),

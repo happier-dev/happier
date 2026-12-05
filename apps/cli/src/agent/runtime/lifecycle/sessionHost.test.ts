@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import { EventEmitter, once } from 'node:events';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { rm } from 'node:fs/promises';
 
@@ -13,7 +14,7 @@ const testHome = vi.hoisted(() => {
 
 import { runBackendSessionCliCommand } from '@/cli/runBackendSessionCliCommand';
 
-import { addLocalSessionHostSession, endLocalSessionHostSession } from '@/session/transport/rpc/localSessionRpcChannel';
+import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -27,6 +28,10 @@ import { endSessionCommand } from './runnerTerminationHandlers';
 import { onHostedSessionHandover } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
 import { startSessionHost, type SessionHost } from './sessionHost';
+import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
+import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
 function deferred(): Deferred {
@@ -63,6 +68,7 @@ describe('session host', () => {
     runSessionCommand: Parameters<typeof startSessionHost>[0]['runSessionCommand'],
     trustedCallerPid = process.pid,
     preloadSessionRunner?: () => Promise<unknown>,
+    holdAccountCurrentness?: Parameters<typeof startSessionHost>[0]['holdAccountCurrentness'],
   ): Promise<SessionHost> {
     const own = await captureProcessBirthWitness(process.pid);
     hostProcess = new EventEmitter();
@@ -70,6 +76,7 @@ describe('session host', () => {
     host = await startSessionHost({
       runSessionCommand,
       preloadSessionRunner,
+      holdAccountCurrentness,
       readTrustedCaller: async () => own && { ...own, pid: trustedCallerPid },
       process: hostProcess,
       exit: hostExit,
@@ -247,6 +254,95 @@ describe('session host', () => {
   afterAll(async () => {
     processExit.mockRestore();
     await rm(testHome, { recursive: true, force: true });
+  });
+
+  it('borrows the admitted daemon Account witness and retires it when the daemon connection ends', async () => {
+    const held = createSessionHostAccountCurrentness();
+    const account = { accountId: 'account-a', credentialEpoch: 0 };
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${encode({ alg: 'none' })}.${encode({ sub: account.accountId, tokenEpoch: 0 })}.sig`;
+    const credentials = { token, encryption: null };
+    const initial: AccountEncryptionCurrentnessResponse = {
+      mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+    };
+    let getCount = 0;
+    const home = createServer((_request, response) => {
+      getCount++;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ ...initial, version: 9 }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture Home');
+    const origin = `http://127.0.0.1:${address.port}`;
+    const retired = deferred();
+    await startHost(async () => {}, process.pid, undefined, (scope, signal) => {
+      signal.addEventListener('abort', retired.resolve, { once: true });
+      return held.hold(scope, signal);
+    });
+    let update: ((witness: AccountEncryptionCurrentnessResponse | null) => void) | undefined;
+    const connection = publishLocalSessionHostAccountCurrentness({
+      hostPid: process.pid,
+      scope: { ...account, serverId: configuration.activeServerId },
+      subscribe(listener) {
+        update = listener;
+        listener(initial);
+        return () => { update = undefined; };
+      },
+    });
+    try {
+      await expect(connection.admitted).resolves.toBe(true);
+      await runWithServerHttpBaseUrl(origin, async () => {
+        expect(held.attach({ ...account, credentialEpoch: 1 }, credentials)).toBeUndefined();
+        const release = held.attach(account, credentials);
+        expect(release).toBeTypeOf('function');
+        try {
+          const read = () => readAccountEncryptionCurrentnessForRead({ token, credentials });
+          await expect(read()).resolves.toMatchObject({ version: 1 });
+          await expect(read()).resolves.toMatchObject({ version: 1 });
+          expect(getCount).toBe(0);
+          const refresh = readObservedAccountEncryptionCurrentnessWitness({ serverBaseUrl: origin, token }, { refresh: true });
+          void refresh?.catch(() => {});
+          expect(refresh).toBeNull();
+          update?.(null);
+          await expect.poll(() => read().then(value => value.version)).toBe(9);
+          update?.({ ...initial, version: 2 });
+          await expect.poll(() => read().then(value => value.version)).toBe(2);
+
+          connection.release();
+          await retired.promise;
+          await expect(read()).resolves.toMatchObject({ version: 9 });
+          expect(getCount).toBeGreaterThan(1);
+        } finally {
+          release?.();
+        }
+      });
+    } finally {
+      connection.release();
+      const closed = once(home, 'close');
+      home.close();
+      await closed;
+    }
+  });
+
+  it('refuses Account witness publication from a peer other than the owning daemon', async () => {
+    const receive = vi.fn();
+    await startHost(async () => {}, process.pid + 1, undefined, receive);
+    const connection = publishLocalSessionHostAccountCurrentness({
+      hostPid: process.pid,
+      scope: { accountId: 'account-a', credentialEpoch: 0, serverId: configuration.activeServerId },
+      subscribe(listener) {
+        listener(null);
+        return () => {};
+      },
+    });
+    try {
+      await expect(connection.admitted).resolves.toBe(false);
+      expect(receive).not.toHaveBeenCalled();
+    } finally {
+      connection.release();
+    }
   });
 
   it('reuses the host after its last Session ends and stays warm without a retirement request', async () => {

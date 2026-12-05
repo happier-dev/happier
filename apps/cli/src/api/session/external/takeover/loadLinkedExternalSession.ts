@@ -6,7 +6,7 @@ import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/sessi
 
 import type { StoredCredentials } from '@/persistence';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   tryDecryptSessionOwnerMetadataView,
@@ -317,7 +317,7 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
           ? {}
           : { deadlineAtMs: params.deadlineAtMs }),
       }),
-      fetchAccountEncryptionCurrentness({
+      readAccountEncryptionCurrentnessForRead({
         credentials: params.credentials, token: params.credentials.token,
         ...(params.signal ? { signal: params.signal } : {}),
       }),

@@ -34,7 +34,7 @@ import {
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { deepEqual } from '@/utils/deterministicJson';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import {
     createQualifiedExternalSessionHookIngress,
@@ -169,7 +169,7 @@ export async function resolveDurableCurrentLink(
         sourceKey: sourceKeyOwner.sourceKey,
         releasedSourceKeys,
     });
-    const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
+    const accountEncryptionCurrentness = await readAccountEncryptionCurrentnessForRead({
         credentials: credentials, token: credentials.token,
         ...(request.signal ? { signal: request.signal } : {}),
     }).catch(() => null);

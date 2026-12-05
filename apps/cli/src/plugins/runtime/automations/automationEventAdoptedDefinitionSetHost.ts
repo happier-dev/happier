@@ -277,12 +277,12 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     signal?: AbortSignal,
   ) => {
     if (params.resolveAccountEncryptionCurrentness) return await params.resolveAccountEncryptionCurrentness(signal);
-    const scope = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+    if (mode !== 'plain') return await resolveAccountEncryptionCurrentness(signal);
+    // Refresh through the active owner so its next read sees the exact Plain admission.
+    const request = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
       ...(signal ? { signal } : {}) };
-    // Sealed requests use the held identity that the server fences on admission.
-    // Plaintext requires a new request even while the observation still reports Plain.
-    const observed = readObservedAccountEncryptionCurrentnessWitness(scope, mode === 'plain' ? { refresh: true } : undefined);
-    if (observed === null) return await fetchAccountEncryptionCurrentness({ ...scope, credentials: params.credentials });
+    const observed = readObservedAccountEncryptionCurrentnessWitness(request, { refresh: true });
+    if (!observed) return await fetchAccountEncryptionCurrentness({ ...request, credentials: params.credentials });
     const witness = await observed;
     await admitCliReportedAccountMode(witness.mode, params.credentials);
     return witness;

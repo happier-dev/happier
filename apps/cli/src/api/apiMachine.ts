@@ -136,7 +136,7 @@ import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommitted
 import { sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -7183,6 +7183,17 @@ export class ApiMachineClient {
     /** The Profile-verified Account id this Machine connection admitted; one read per lifetime. */
     async resolveAuthenticatedAccountId(signal?: AbortSignal): Promise<string | null> {
         return await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, () => this.getAccountId(signal));
+    }
+
+    readSessionHostAccountCurrentnessSource(account: { accountId: string; credentialEpoch: number }) {
+        const observation = this.accountEncryptionCurrentness;
+        if (!observation || configuration.activeServerId !== this.machineRuntimeServerId
+            || readAccountIdFromToken(this.token) !== account.accountId
+            || readCredentialEpochFromToken(this.token) !== account.credentialEpoch) return undefined;
+        return {
+            scope: { accountId: account.accountId, credentialEpoch: account.credentialEpoch, serverId: this.machineRuntimeServerId },
+            subscribe: observation.subscribeWitness,
+        };
     }
 
     private async getAccountId(signal?: AbortSignal): Promise<string | null> {

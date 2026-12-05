@@ -175,7 +175,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     const observation = createAccountEncryptionCurrentnessObservation({
         accountId: parseToken(options.credentials.token),
         accountE2eeCustody: () => readAccountE2eeCustody(options.credentials),
-        readFresh: signal => readAccountEncryptionCurrentness(options.credentials, { request: options.request, signal }),
+        readFresh: signal => readAccountEncryptionCurrentness(options.credentials, { request: options.request, signal }, 'identity'),
         unavailable,
     });
     const home = readAccountEncryptionHomeBinding(options.serverId);
@@ -328,7 +328,7 @@ export async function fetchAccountEncryptionCurrentness(
     throwIfAborted(options.signal);
     // Exact witnesses have a fresh server observation point per invocation.
     // They cannot join an identity bootstrap begun before a committed change.
-    return await readAccountEncryptionCurrentness(credentials, options);
+    return await readAccountEncryptionCurrentness(credentials, options, 'fresh-authority');
 }
 
 type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOptions & Readonly<{
@@ -346,7 +346,7 @@ async function readPendingAccountEncryptionCurrentness(
         const home = readAccountEncryptionHomeBinding(target.serverId);
         return await accountEncryptionIdentityReads.run(
             JSON.stringify(['ambient', getAccountEncryptionModeScopeKey(credentials, target), revision]),
-            physicalSignal => fetchAccountEncryptionCurrentness(credentials, { signal: physicalSignal }),
+            physicalSignal => readAccountEncryptionCurrentness(credentials, { signal: physicalSignal }, 'identity'),
             { scope: home?.profileId ?? target.serverId, signal },
         );
     }
@@ -362,7 +362,7 @@ async function readPendingAccountEncryptionCurrentness(
         : request;
     return await accountEncryptionIdentityReads.run(
         JSON.stringify([transportKey, resolveAuthCredentialsScopeKey(credentials), revision]),
-        physicalSignal => fetchAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }),
+        physicalSignal => readAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }, 'identity'),
         { scope: readTransport?.scope ?? transportKey ?? request, signal },
     );
 }
@@ -396,15 +396,16 @@ export async function fetchAccountEncryptionIdentity(
  */
 export async function fetchOperationAccountEncryptionIdentity(
     credentials: AuthCredentials,
-    options: AccountEncryptionCurrentnessReadOptions,
+    options: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionIdentity> {
     throwIfAborted(options.signal);
-    const binding = options.request ? readAccountEncryptionObservationBinding(options.request, credentials) : null;
+    const binding = options.request ? readAccountEncryptionObservationBinding(options.request, credentials)
+        : sync?.getAccountEncryptionObservationBinding(credentials) ?? null;
     const settled = binding && (binding.peek() ?? await binding.read(options.signal).catch(() => {
         throwIfAborted(options.signal);
         return null;
     }));
-    if (!settled) return projectAccountEncryptionIdentity(await fetchAccountEncryptionCurrentness(credentials, options));
+    if (!settled) return projectAccountEncryptionIdentity(await readPendingAccountEncryptionCurrentness(credentials, options));
     admitReportedAccountMode({ reported: settled.mode, custody: readAccountE2eeCustody(credentials) });
     return settled;
 }
@@ -434,8 +435,9 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
 async function readAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     options: AccountEncryptionCurrentnessReadOptions,
+    usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    const currentness = await readReportedAccountEncryptionCurrentness(credentials, options);
+    const currentness = await readReportedAccountEncryptionCurrentness(credentials, options, usage);
     admitReportedAccountMode({ reported: currentness.mode, custody: readAccountE2eeCustody(credentials) });
     return currentness;
 }
@@ -443,9 +445,9 @@ async function readAccountEncryptionCurrentness(
 async function readReportedAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     options: AccountEncryptionCurrentnessReadOptions,
+    usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    const request: NonNullable<AccountEncryptionCurrentnessReadOptions['request']> = options.request ?? ((path: string, init?: RequestInit) =>
-        serverFetch(path, init, { includeAuth: false }));
+    const request = options.request ?? serverFetch;
     const readCurrentness = async () => {
         let response: Response;
         try {
@@ -456,7 +458,15 @@ async function readReportedAccountEncryptionCurrentness(
                     'Content-Type': 'application/json',
                 },
                 signal: options.signal,
-            }, { includeAuth: false, retry: 'none' });
+            }, {
+                includeAuth: false,
+                retry: 'none',
+                requestOrigin: {
+                    owner: 'account-encryption',
+                    purpose: usage === 'identity' ? 'read-identity' : 'fresh-authority',
+                    callSite: 'sync/api/account/apiAccountEncryptionMode.ts#readReportedAccountEncryptionCurrentness',
+                },
+            });
         } catch (error) {
             const name = error && typeof error === 'object' && 'name' in error ? error.name : null;
             recordAccountEncryptionCurrentnessObservation({ event: 'http_rejected',

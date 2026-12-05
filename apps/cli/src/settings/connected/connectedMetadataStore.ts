@@ -100,7 +100,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     else commitActiveAccountSettingsSnapshot(snapshot);
   };
   const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+    const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -160,8 +160,8 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
   const readCatalog = async (onReady?: (catalog: ConnectedMetadataCatalogV1) => void, transferSource = true,
     admittedStorage?: Awaited<ReturnType<typeof readStorageContext>>) => {
     const context = admittedStorage ?? await readStorageContext('identity');
-    const assertMode = async () => {
-      const current = await readStorageContext();
+    const assertMode = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
+      const current = await readStorageContext(usage);
       if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
       return current;
     };
@@ -185,7 +185,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
       readAcknowledgementsRow: async () => ConnectedAcknowledgementsRowReadResponseV1Schema.parse(await request(acknowledgementsPath)),
       ...(onReady ? { onReadyBeforeCleanup: async (ready: ConnectedMetadataCatalogV1) => { await assertMode(); onReady(ready); } } : {}),
       ...(transferSource ? { transfer } : {}) });
-    await assertMode();
+    await assertMode(onReady ? 'identity' : 'fresh-authority');
     return catalog;
   };
   const requirePresentation = (catalog: ConnectedMetadataCatalogV1) => {

@@ -6,7 +6,7 @@ import type { openSessionEventSource } from '@/session/transport/socket/sessionS
 import { projectSessionActivityCompatibilityV1, SESSION_LIST_AWARENESS_VIEW_V1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { buildCliSessionAwarenessInputV1 } from '@/cli/output/session/sessionAwareness';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSessionRecap } from '@/session/services/readSessionRecap';
@@ -74,7 +74,7 @@ export function createCliAwarenessActionDeps(
       signal?.throwIfAborted();
       const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
       signal?.throwIfAborted();
-      const [{ fetchSessionByIdCompat }, { fetchAccountEncryptionCurrentness }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([import("@/session/transport/http/sessionsHttp"), import("@/api/client/connectedServiceCredentialApi"), import("@/cli/output/session/sessionAwareness")]);
+      const [{ fetchSessionByIdCompat }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/sessionAwareness")]);
       const session = await fetchSessionByIdCompat({
         reason: 'session-action',
         token: params.credentials.token,
@@ -86,7 +86,7 @@ export function createCliAwarenessActionDeps(
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found', sessionId };
       }
-      const currentness = await fetchAccountEncryptionCurrentness({
+      const currentness = await readAccountEncryptionCurrentnessForRead({
         credentials: params.credentials, token: params.credentials.token,
         authorizationHeaders: currentnessAuthorizationHeaders,
         signal,

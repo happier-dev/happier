@@ -2,9 +2,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import type { AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol';
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
 import type { StoredCredentials } from '@/persistence';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 export { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -45,12 +43,11 @@ export async function resolveAutomationWorkerAccountEncryption(params: Readonly<
   return await resolveValidatedAutomationAccountEncryptionV1({
     signal,
     resolveAccountEncryptionCurrentness: async (currentnessSignal) =>
-      await (readObservedAccountEncryptionCurrentnessWitness({ token: params.token,
-        serverBaseUrl: resolveServerHttpBaseUrl(), ...(currentnessSignal ? { signal: currentnessSignal } : {}) })
-        ?? fetchAccountEncryptionCurrentness({ token: params.token,
-          ...(params.credentials ? { credentials: params.credentials } : {}),
-          ...(currentnessSignal ? { signal: currentnessSignal } : {}),
-        })),
+      await readAccountEncryptionCurrentnessForRead({
+        token: params.token,
+        credentials: params.credentials,
+        signal: currentnessSignal,
+      }),
     resolveAccountEncryptionMaterial: async () => (
       params.credentials
         ? createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials)

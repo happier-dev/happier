@@ -12,6 +12,23 @@ const update = (fact: unknown, id = 'account') => ({ id: 'update', seq: 2, creat
 const unavailable = () => new Error('currentness unavailable');
 
 describe('portable Account encryption observation', () => {
+    it('sends a host the held fact, its replacement and synchronous retirement without a second HTTP read', async () => {
+        const readFresh = vi.fn(async () => plain);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
+        const delivered: Array<AccountEncryptionCurrentnessResponse | null> = [];
+        const release = observation.subscribeWitness(witness => { delivered.push(witness); });
+        try {
+            observation.connected({ refresh: false });
+            await observation.readWitness();
+            observation.update(update({ ...plain }));
+            observation.update(update(encrypted, 'other-account'));
+            observation.update(update(encrypted));
+            observation.disconnected();
+            expect(delivered).toEqual([null, plain, encrypted, null]);
+            expect(readFresh).toHaveBeenCalledTimes(1);
+        } finally { release(); observation.dispose(); }
+    });
+
     it('shares one fresh admission witness with retained identity readers', async () => {
         let settingsVersion = 1;
         const readFresh = vi.fn(async () => ({ ...plain, settingsVersion }));

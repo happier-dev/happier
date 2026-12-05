@@ -10,7 +10,7 @@ import type { CommandHandler } from '../commandRegistry';
 export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   if (context.args.length !== 1) throw new Error('session-host takes no arguments');
   const [
-    { startSessionHost, SESSION_HOST_READY_LINE, runWithRunnerHomeTransport, readPublishedDaemonProcessBirth, createSessionHostCredentialHold, logger },
+    { startSessionHost, SESSION_HOST_READY_LINE, runWithRunnerHomeTransport, readPublishedDaemonProcessBirth, createSessionHostCredentialHold, createSessionHostAccountCurrentness, logger },
     { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup },
   ] = await Promise.all([
     import('./sessionHostReadiness'),
@@ -18,11 +18,13 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   ]);
   // Account credentials read once per (Home, Account) for this host, checked against each add.
   const credentialHold = createSessionHostCredentialHold();
+  const accountCurrentness = createSessionHostAccountCurrentness();
   // The host leaves the daemon service cgroup once, as a runner does.
   await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
   let stopFreezeWatch: (() => void) | undefined;
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
+      holdAccountCurrentness: accountCurrentness.hold,
       runSessionCommand: async (argv, launch) => {
         // An unbound host parks without the Session's diagnostic sampling timer.
         stopFreezeWatch ??= startEventLoopFreezeWatch('session-host', (fields) => {
@@ -51,8 +53,13 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           ? { credentials, machineId: launch.account.machineId,
               ...(launch.account.settingsVersion === undefined ? {} : { accountSettingsVersionFloor: launch.account.settingsVersion }) }
           : undefined;
-        await dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
-          ...(sessionStart ? { sessionStart } : {}) });
+        const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
+        try {
+          await dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
+            ...(sessionStart ? { sessionStart } : {}) });
+        } finally {
+          release?.();
+        }
       },
       // The daemon that launched (or later adopts) this host publishes its process birth in its own state.
       readTrustedCaller: readPublishedDaemonProcessBirth,

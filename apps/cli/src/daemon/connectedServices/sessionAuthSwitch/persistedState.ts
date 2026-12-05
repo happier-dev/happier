@@ -7,7 +7,7 @@ import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSession
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { readConnectedServiceBindingsOrEmpty } from "@/daemon/connectedServices/sessionAuthSwitch/credentialApplicationState";
 import { readConnectedServiceMaterializationIdentityFromMetadata } from "@/daemon/connectedServices/materialization/identity";
@@ -52,7 +52,7 @@ export async function resolvePersistedConnectedServiceSwitchSessionState(
       sessionId: input.sessionId,
       signal: input.signal,
     }),
-    fetchAccountEncryptionCurrentness({ token, signal: input.signal }),
+    readAccountEncryptionCurrentnessForRead({ token, signal: input.signal }),
   ]);
   if (!rawSession) return { metadata: null, archivedAt: undefined };
   const metadata = tryReadSessionMetadataRecord({
@@ -101,7 +101,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
       sessionId: input.sessionId,
       signal: input.signal,
     }),
-    fetchAccountEncryptionCurrentness({ token: input.token, signal: input.signal }),
+    readAccountEncryptionCurrentnessForRead({ token: input.token, signal: input.signal }),
   ]);
   const metadata = rawSession
     ? tryReadSessionMetadataRecord({

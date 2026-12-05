@@ -21,7 +21,7 @@ import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMeta
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readPendingExecutionRunIds } from '@/api/session/pendingQueueState';
 import { isSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -398,7 +398,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
           marks.detailRead = performance.now();
         }
       }),
-      fetchAccountEncryptionCurrentness({ token }).finally(() => { marks.currentness = performance.now(); }),
+      readAccountEncryptionCurrentnessForRead({ token }).finally(() => { marks.currentness = performance.now(); }),
     ]);
     if (!raw) return { ok: false, reason: 'sessionNotFound' };
 

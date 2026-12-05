@@ -12,7 +12,7 @@ import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/crea
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
@@ -94,7 +94,7 @@ export async function continueSessionWithReplay(
         try {
             const [sourceSession, currentness] = await Promise.all([
                 fetchSessionByIdCompat({ reason: 'session-replay', token: credentials.token, sessionId: replay.previousSessionId }),
-                fetchAccountEncryptionCurrentness({ credentials, token: credentials.token }),
+                readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
             ]);
             const metadata = sourceSession && tryDecryptSessionOwnerMetadataView({
                 credentials, rawSession: sourceSession, accountEncryptionMode: currentness.mode,

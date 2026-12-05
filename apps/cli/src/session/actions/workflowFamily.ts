@@ -63,7 +63,7 @@ import type { admitWorkflowProjectWorkspace, restoreRecordedWorkflowWorkspace } 
 import { createAutomationAccountEncryptionMaterialSnapshotV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { fetchChangesAccountId } from '@/api/changes';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
-import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import type { resolveWorkflowDiscussionOrigin } from '@/daemon/workflows/workflowDiscussion';
@@ -358,8 +358,7 @@ export function createCliWorkflowFamily(
         }
         const scope = { token: credentials.token, serverBaseUrl: workflowRunServerHttpBaseUrl,
           ...(currentnessSignal ? { signal: currentnessSignal } : {}) };
-        return readObservedAccountEncryptionCurrentnessWitness(scope)
-          ?? fetchAccountEncryptionCurrentness({ ...scope, credentials });
+        return readAccountEncryptionCurrentnessForRead({ ...scope, credentials });
       },
       resolveAccountEncryptionMaterial: async () => requesterHttp
         ? readRequesterAccountEncryptionMaterialSnapshot(authorization)

@@ -24,9 +24,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
 import { buildAttachSessionMetadata } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
-import {
-  fetchAccountEncryptionCurrentness,
-} from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import {
   readTerminalAttachmentInfo,
@@ -282,7 +280,7 @@ async function resolveAttachContext(
     deps.tryDecryptSessionOwnerMetadataViewFn ?? tryDecryptSessionOwnerMetadataView;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
-      await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }));
+      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
 
   let rawSession = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
   if (!rawSession) {
@@ -388,7 +386,7 @@ export async function handleAttachCommand(
   const selectAttachableSessionIdFn = deps.selectAttachableSessionIdFn ?? selectAttachableSessionId;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
     ?? (async (credentials: StoredCredentials) =>
-      await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }));
+      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
   let commandAccountEncryptionCurrentnessPromise:
     Promise<AccountEncryptionCurrentnessResponse> | null = null;
   const getCommandAccountEncryptionCurrentness = (

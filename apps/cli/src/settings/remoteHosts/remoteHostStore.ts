@@ -88,10 +88,10 @@ function createCapturedStore(input: Readonly<{
     }
     return response.data;
   };
-  const readStorageContext = async () => {
+  const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     const context = await resolveCliAccountStorageContext({ credentials: input.credentials, serverBaseUrl: base,
-      authorizationHeaders: headers, signal: input.signal, shouldContinue: () => { assertCurrent(); return true; } });
+      authorizationHeaders: headers, usage, signal: input.signal, shouldContinue: () => { assertCurrent(); return true; } });
     await verifyCurrent();
     admittedStorage = context;
     return context;
@@ -237,7 +237,7 @@ function createCapturedStore(input: Readonly<{
       readRow, readSource, prepareSource, mutateCatalog, verifySource, cleanupSource });
   };
   const readCatalogForOperation = async (): Promise<RemoteHostCatalogSnapshotV1> => {
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     const destination = await loadRemoteHostCatalogV1({ ...admitted, signal: input.signal, readRow });
     const catalog = destination.status === 'ready' && destination.revision === 'absent' ? await readCatalog() : destination;
     const current = await readStorageContext();

@@ -27,7 +27,7 @@ import {
     subscribeActiveAccountSettingsKeys,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import type {
@@ -105,7 +105,7 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
         ?? resolveExternalSessionObservationLinkInput;
     const [rows, currentness] = await Promise.all([
         fetchExact({ token: credentials.token, sessionIds: candidates.sessionIds, signal: params.signal }),
-        params.getAccountEncryptionCurrentness?.() ?? fetchAccountEncryptionCurrentness({
+        params.getAccountEncryptionCurrentness?.() ?? readAccountEncryptionCurrentnessForRead({
             credentials,
             token: credentials.token,
             signal: params.signal,

@@ -7,6 +7,8 @@ import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/p
 import { createServer, request as httpRequest, type Agent, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { z } from 'zod/mini';
 import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -268,6 +270,7 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
 async function handleIngressRequest(current: Ingress, request: IncomingMessage, response: ServerResponse): Promise<void> {
   if (request.method === 'POST' && (request.url === HOST_ADD_PATH || request.url === HOST_END_PATH || request.url === HOST_WATCH_PATH
     || request.url === HOST_HANDOVER_PATH || request.url === HOST_HOLD_PATH || request.url === HOST_LIVE_WORK_PATH
+    || request.url === HOST_ACCOUNT_CURRENTNESS_PATH
     || request.url === HOST_IDLE_PATH || request.url === HOST_STOP_IF_IDLE_PATH)) {
     await handleSessionHostRequest(current, request, response);
     return;
@@ -668,6 +671,15 @@ const HOST_HANDOVER_PATH = '/v1/session-host/handover';
 const HOST_HOLD_PATH = '/v1/session-host/hold';
 /** A re-attached daemon reads a running Session's current live work once (it holds no earlier report). */
 const HOST_LIVE_WORK_PATH = '/v1/session-host/live-work';
+const HOST_ACCOUNT_CURRENTNESS_PATH = '/v1/session-host/account-currentness';
+
+const SessionHostAccountCurrentnessScopeSchema = z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  credentialEpoch: z.int().check(z.gte(0)),
+  serverId: z.string().check(z.minLength(1)),
+});
+export type SessionHostAccountCurrentnessScope = z.infer<typeof SessionHostAccountCurrentnessScopeSchema>;
+type AccountCurrentnessListener = (witness: AccountEncryptionCurrentnessResponse | null) => void;
 const SESSION_HOST_CLOSING = 'session_host_closing';
 const SESSION_NOT_HOSTED = 'session_not_hosted';
 /**
@@ -751,6 +763,7 @@ export type LocalSessionHostAdmission = Readonly<{
    * admits; otherwise resolves with the Session's exit code when that Session ends.
    */
   addSession(request: SessionHostAddRequest): Promise<SessionHostCommandEnd>;
+  holdAccountCurrentness?(scope: SessionHostAccountCurrentnessScope, signal: AbortSignal): AccountCurrentnessListener;
   /** Ask one hosted Session to end, distinguishing absence from unavailable termination. */
   endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason): LocalSessionHostEndResult;
   /** This running Session's end (same result as its add), or null when this host does not run it. */
@@ -812,6 +825,58 @@ async function parseSessionHostAddRequest(body: unknown): Promise<SessionHostAdd
     ...(launch === undefined ? {} : { launch: parsedLaunch }) };
 }
 
+async function receiveSessionHostAccountCurrentness(host: LocalSessionHostAdmission, request: IncomingMessage, response: ServerResponse) {
+  if (!await isTrustedCaller(host, request)) {
+    reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+    return;
+  }
+  if (!host.holdAccountCurrentness) {
+    reply(response, 404, { error: 'Session host Account handoff unavailable' });
+    return;
+  }
+  if (response.destroyed) return;
+  const retirement = new AbortController();
+  const retire = () => retirement.abort();
+  response.once('close', retire);
+  try {
+    let publish: AccountCurrentnessListener | undefined;
+    let pending = Buffer.alloc(0);
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      for (let start = 0; start < bytes.length;) {
+        const newline = bytes.indexOf(10, start);
+        const end = newline === -1 ? bytes.length : newline;
+        const part = bytes.subarray(start, end);
+        if (pending.length + part.length > EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2) throw new Error('Account witness frame too large');
+        pending = Buffer.concat([pending, part]);
+        start = end + 1;
+        if (newline === -1) continue;
+        const value: unknown = JSON.parse(pending.toString('utf8'));
+        pending = Buffer.alloc(0);
+        if (!publish) {
+          const scope = SessionHostAccountCurrentnessScopeSchema.parse(value);
+          publish = host.holdAccountCurrentness(scope, retirement.signal);
+        } else {
+          const witness = z.nullable(AccountEncryptionCurrentnessResponseSchema).parse(value);
+          publish(witness);
+          if (!response.headersSent) {
+            response.writeHead(200);
+            response.flushHeaders();
+          }
+        }
+      }
+    }
+    if (!response.headersSent && !response.destroyed) reply(response, 400, { error: 'Missing Account currentness witness' });
+    else if (!response.destroyed) response.end();
+  } catch {
+    if (!response.headersSent && !response.destroyed) reply(response, 400, { error: 'Invalid Account currentness handoff' });
+    else response.destroy();
+  } finally {
+    response.removeListener('close', retire);
+    retire();
+  }
+}
+
 async function handleSessionHostRequest(current: Ingress, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const host = current.host;
   if (!host) {
@@ -834,6 +899,10 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
       reply(response, 503, { error: error.message, errorCode: SESSION_HOST_CLOSING });
       return;
     }
+  }
+  if (request.url === HOST_ACCOUNT_CURRENTNESS_PATH) {
+    await receiveSessionHostAccountCurrentness(host, request, response);
+    return;
   }
   let body: unknown;
   try { body = JSON.parse(await readBody(request)); } catch {
@@ -982,6 +1051,46 @@ export type LocalSessionHostSession = Readonly<{
   /** The Session's end: its exit code, or null when the host connection broke (the host is gone). */
   ended: Promise<LocalSessionHostSessionEnd>;
 }>;
+
+/**
+ * Streams the daemon's authenticated observation over the existing local host endpoint.
+ * EOF withdraws the borrowed fact even if the host and its Sessions outlive this daemon.
+ */
+export function publishLocalSessionHostAccountCurrentness(input: Readonly<{
+  hostPid: number;
+  scope: SessionHostAccountCurrentnessScope;
+  subscribe(listener: AccountCurrentnessListener, retire: () => void): () => void;
+}>): Readonly<{ admitted: Promise<boolean>; closed: Promise<void>; release(): void }> {
+  const descriptor = readHostDescriptor(input.hostPid);
+  if (!descriptor) return { admitted: Promise.resolve(false), closed: Promise.resolve(), release() {} };
+  const admitted = Promise.withResolvers<boolean>();
+  const closed = Promise.withResolvers<void>();
+  let detach: (() => void) | undefined;
+  const outgoing = httpRequest({
+    socketPath: descriptor.endpoint.path, path: HOST_ACCOUNT_CURRENTNESS_PATH, method: 'POST',
+    agent: process.platform === 'win32' ? createLocalSessionRpcAgent(descriptor.endpoint.path, 'win32', false) : false,
+    headers: { 'content-type': 'application/x-ndjson' },
+  }, response => {
+    admitted.resolve(response.statusCode === 200);
+    response.resume();
+    response.once('end', release);
+    response.once('error', release);
+  });
+  const release = () => { outgoing.destroy(); };
+  outgoing.once('close', () => {
+    detach?.();
+    admitted.resolve(false);
+    closed.resolve();
+  });
+  outgoing.once('error', release);
+  outgoing.write(JSON.stringify(input.scope) + '\n');
+  try {
+    detach = input.subscribe(witness => outgoing.write(JSON.stringify(witness) + '\n'), release);
+  } catch {
+    release();
+  }
+  return { admitted: admitted.promise, closed: closed.promise, release };
+}
 
 /** Add one Session to the session host `hostPid` (this daemon launched it). */
 export function addLocalSessionHostSession(input: Readonly<{ hostPid: number; request: SessionHostAddRequest }>): LocalSessionHostSession {

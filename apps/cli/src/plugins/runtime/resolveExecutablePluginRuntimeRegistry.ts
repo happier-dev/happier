@@ -37,7 +37,7 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { DaemonPluginStoredImageReadRequest } from '@happier-dev/protocol';
 import { projectPluginSessionAccessIdentity } from '@happier-dev/protocol/sessions/pluginAccess';
 import type { PluginUiReadStoredImageResultV1 } from '@happier-dev/protocol/plugins/ui';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
@@ -8484,7 +8484,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!credentials) throw new PluginError({ code: 'plugin_sessions_not_authenticated', message: 'Session image read requires an Account' });
             const [raw, account] = await Promise.all([
                 fetchSessionById({ reason: 'session-content', token: credentials.token, sessionId: imageParams.media.file.sessionId }),
-                fetchAccountEncryptionCurrentness({ credentials, token: credentials.token }),
+                readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token, signal: imageParams.signal }),
             ]);
             assertCurrent();
             if (!raw || (raw.encryptionMode !== 'plain' && raw.encryptionMode !== 'e2ee') || raw.encryptionMode !== account.mode) {

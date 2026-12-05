@@ -938,9 +938,14 @@ describe('SavedSecret material-demand legacy import', () => {
       notificationChannels: { revision: activeReferenceCatalogs || deletedReferenceCatalogs ? 9 : 'absent', resourceRefs: activeReferenceCatalogs ? [inheritedRef] : [] },
     });
     if (deletedReferenceCatalogs) {
+      const currentnessReads = () => vi.mocked(axios.get).mock.calls
+        .filter(([url]) => new URL(String(url)).pathname === '/v1/account/encryption/currentness').length;
+      const before = currentnessReads();
       const captured = await savedSecretOperations.captureSavedSecretReferenceCatalogsForOperation({ credentials, operationContext });
       expect(captured.catalogs.remoteHostRecords).toBeNull();
       expect(captured.catalogs.notificationChannels).toBeNull();
+      // One identity read in the absence of a connection and one fresh admission before mutation.
+      expect(currentnessReads() - before).toBe(2);
     }
     const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: 'import-account',
       source: inference ? { kind: 'legacy-inference-openai-key' } : { kind: 'personal-saved-secret', secretId: legacy.id } });

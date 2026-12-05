@@ -162,12 +162,15 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         accountEncryptionMode: 'plain', currentAccount: true });
     let currentness = createPlainAccountEncryptionCurrentnessFixture();
     let reads = 0;
+    const origins: (string | null)[] = [];
+    vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', serverUrl);
     let modeReads = 0;
     let denied = false;
     setRuntimeFetch(async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') {
             reads++;
+            origins.push(new Headers(init?.headers).get('x-happier-request-origin'));
             return denied ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json(currentness);
         }
         if (path === '/v1/account/encryption') modeReads++;
@@ -219,8 +222,9 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         await Promise.all(Array.from({ length: 171 }, () => fetchAccountEncryptionMode(
             context.credentials, { request: context.request, usage: 'identity' })));
         expect(await resolveAccountPetReadAdmission(context.credentials, { request: context.request }))
-            .toEqual({ status: 'ready' });
+            .toMatchObject({ status: 'ready' });
         expect(reads).toBe(1);
+        expect.soft(origins).toEqual([expect.stringMatching(/^1;ui;account-encryption;read-identity;/u)]);
         expect(modeReads).toBe(0);
         vi.useFakeTimers();
         const beforeIdle = reads;
@@ -242,6 +246,7 @@ it('shares 171 Machine RPCs per scope and Account identity admissions, refreshes
         // Exact Account/Settings cursor witnesses remain independent fresh reads.
         await fetchAccountEncryptionCurrentness(context.credentials, { request: context.request });
         expect(reads).toBe(3);
+        expect.soft(origins[2]).toEqual(expect.stringMatching(/^1;ui;account-encryption;fresh-authority;/u));
         const cancelled = new AbortController();
         cancelled.abort();
         await expect(fetchAccountEncryptionMode(context.credentials, {
