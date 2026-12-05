@@ -73,6 +73,8 @@ export type DaemonSessionHost = Readonly<{
    * Resolves when `signal` aborts or the host is gone.
    */
   prestart(signal: AbortSignal, options?: Readonly<{ preloadRunner: false }>): Promise<void>;
+  /** After daemon readiness, keep one unused host with its runner modules loaded. */
+  setIdleWarmth(enabled: boolean, canAllocate?: () => boolean): Promise<void>;
   /** Read the current host through its own admission owner for automatic memory reclaim. */
   readIdleHost(signal: AbortSignal): Promise<Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }> | undefined>;
   /** Daemon shutdown retires an idle host. Live Sessions keep their host for reattachment. */
@@ -164,6 +166,13 @@ export function createDaemonSessionHost(params: Readonly<{
   logDebug: (message: string, payload?: unknown) => void;
 }>): DaemonSessionHost {
   let currentHost: HostLaunch | null = null;
+  const usedHosts = new WeakSet<RunningHost>();
+  let standby: RunningHost | null = null;
+  let warmEnabled = false;
+  let canAllocateWarmHost = () => true;
+  let warmthWork = Promise.resolve();
+  let releaseWarmHold: (() => void) | null = null;
+  let descriptorReconciliation = Promise.resolve();
 
   const launchHost = async (): Promise<HostLaunchResult> => {
     const launched = await launchDetachedHappierProcess({
@@ -213,6 +222,65 @@ export function createDaemonSessionHost(params: Readonly<{
     return outcome;
   };
 
+  const retireIdleHost = async (host: RunningHost): Promise<boolean> => {
+    if (currentHost?.host !== host || !host.isRunning() || !await stopIdleLocalSessionHost(host.pid)) return false;
+    await host.exited;
+    if (currentHost?.host === host) currentHost = null;
+    if (standby === host) standby = null;
+    return true;
+  };
+
+  const reconcileIdleWarmth = async (): Promise<void> => {
+    await descriptorReconciliation;
+    const existing = await currentHost?.outcome;
+    if (existing && !('type' in existing) && existing.isRunning()) {
+      if (existing === standby) {
+        if (warmEnabled && !usedHosts.has(existing)) return;
+        // A used standby can hold Account credentials. Retire it when its
+        // last Session and hold end, even if warming was turned off.
+        if (!await retireIdleHost(existing)) return;
+      } else if (usedHosts.has(existing)) {
+        if (!warmEnabled || !canAllocateWarmHost() || !await retireIdleHost(existing)) return;
+      }
+    }
+    if (!warmEnabled || !canAllocateWarmHost()) return;
+    const host = await ensureHost();
+    if ('type' in host) {
+      logger.warnLocalFile('[DAEMON RUN] Idle Session host launch failed', { errorCode: host.errorCode });
+      return;
+    }
+    if (usedHosts.has(host)) return;
+    standby = host;
+    if (!warmEnabled) {
+      await retireIdleHost(host);
+      return;
+    }
+    // Use the same credential-free preload as New Session intent. The hold
+    // starts that preload and is released as soon as the host acknowledges it.
+    const hold = holdLocalSessionHost({ hostPid: host.pid });
+    releaseWarmHold = hold.release;
+    const held = await hold.held;
+    releaseWarmHold = null;
+    hold.release();
+    await hold.closed;
+    if (warmEnabled && !held) {
+      logger.warnLocalFile('[DAEMON RUN] Idle Session host preload was not admitted', { pid: host.pid });
+      await retireIdleHost(host);
+    }
+  };
+
+  const requestWarmth = (): Promise<void> => {
+    warmthWork = warmthWork.then(reconcileIdleWarmth).catch((error: unknown) => {
+      logger.warnLocalFile('[DAEMON RUN] Idle Session host reconciliation failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return warmthWork;
+  };
+  const hostUseEnded = (host: RunningHost): void => {
+    if (currentHost?.host === host && (warmEnabled || standby === host)) void requestWarmth();
+  };
+
   type AddResult = Awaited<ReturnType<DaemonSessionHost['addSession']>>
     | Readonly<{ status: 'closing'; result: SpawnSessionResult }>;
   const addToHost = async (request: SessionHostAddRequest): Promise<AddResult> => {
@@ -224,11 +292,15 @@ export function createDaemonSessionHost(params: Readonly<{
         errorMessage: `Session host PID ${host.pid} exited before it was ready`,
       } };
     }
+    usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
     if (await session.admitted) {
-      return { status: 'added' as const, session: createHostedSessionHandle(host, request.trackingKey, session) };
+      const handle = createHostedSessionHandle(host, request.trackingKey, session);
+      void handle.ended.then(() => hostUseEnded(host));
+      return { status: 'added' as const, session: handle };
     }
     const { closing, admissionFailure } = await session.ended;
+    if (!closing) hostUseEnded(host);
     if (closing) {
       // Only forget the host that refused this Add. A concurrent Add may
       // already have started its replacement.
@@ -252,6 +324,13 @@ export function createDaemonSessionHost(params: Readonly<{
       signal.addEventListener('abort', release, { once: true });
       await hold.closed;
       signal.removeEventListener('abort', release);
+      if (usedHosts.has(host)) hostUseEnded(host);
+    },
+    setIdleWarmth: (enabled, canAllocate = () => true) => {
+      warmEnabled = enabled;
+      canAllocateWarmHost = canAllocate;
+      if (!enabled) releaseWarmHold?.();
+      return enabled || standby ? requestWarmth() : warmthWork;
     },
     readIdleHost: async (signal) => {
       const host = currentHost?.host;
@@ -266,10 +345,12 @@ export function createDaemonSessionHost(params: Readonly<{
       } };
     },
     stopIdleHost: async () => {
+      warmEnabled = false;
+      releaseWarmHold?.();
+      await warmthWork;
       // An intent may have launched a host just before daemon shutdown canceled it.
       const host = await currentHost?.outcome;
-      if (!host || 'type' in host || !host.isRunning()) return;
-      if (await stopIdleLocalSessionHost(host.pid)) await host.exited;
+      if (host && !('type' in host)) await retireIdleHost(host);
     },
     addSession: async (request) => {
       const first = await addToHost(request);
@@ -293,6 +374,7 @@ export function createDaemonSessionHost(params: Readonly<{
           isRunning: () => !lost && isPidPresent(pid),
           exited: null,
         };
+        usedHosts.add(host);
         const adoptedHost = { host, markLost: () => { lost = true; }, current, reconciled: [] };
         adoptedHosts.set(pid, adoptedHost);
         // A live host of the current runtime takes new Sessions (no second host is started).
@@ -360,7 +442,10 @@ export function createDaemonSessionHost(params: Readonly<{
           logger.warn('[DAEMON RUN] Reattached hosted Session exit observation failed', {
             trackingKey: tracked.trackingKey, error: error instanceof Error ? error.message : String(error),
           });
-        }).finally(resolveObserved);
+        }).finally(() => {
+          resolveObserved();
+          hostUseEnded(host);
+        });
       }
       for (const { host, current, reconciled } of adoptedHosts.values()) {
         void Promise.all(reconciled).then(async (admitted) => {
@@ -380,7 +465,7 @@ export function createDaemonSessionHost(params: Readonly<{
         });
       }
       // A detached host publishes its own descriptor before any Session can write its marker.
-      void listLocalSessionHostPids().then(async (pids) => {
+      descriptorReconciliation = listLocalSessionHostPids().then(async (pids) => {
         await Promise.all(pids.filter(pid => !adoptedHosts.has(pid) && pid !== currentHost?.host?.pid).map(stopIdleLocalSessionHost));
       }).catch((error: unknown) => {
         logger.warn('[DAEMON RUN] Session host descriptor reconciliation failed', {
@@ -405,6 +490,7 @@ export function createSessionHostPlacement(params: Readonly<{
   /** New Session intent: prestart the host where Sessions are hosted (see `DaemonSessionHost.prestart`). */
   prestart: (signal: AbortSignal) => Promise<void>;
   adoptReattachedSessions: DaemonSessionHost['adoptReattachedSessions'];
+  setIdleWarmth: DaemonSessionHost['setIdleWarmth'];
   readIdleHost: DaemonSessionHost['readIdleHost'];
   stopIdleHost: DaemonSessionHost['stopIdleHost'];
 }> {
@@ -415,6 +501,10 @@ export function createSessionHostPlacement(params: Readonly<{
     place,
     prestart: async (signal) => { await place().prestart(signal); },
     adoptReattachedSessions: (input) => place().adoptReattachedSessions(input),
+    setIdleWarmth: async (enabled, canAllocate) => {
+      if (enabled) await place().setIdleWarmth(true, canAllocate);
+      else await host?.setIdleWarmth(false);
+    },
     readIdleHost: async signal => await host?.readIdleHost(signal),
     stopIdleHost: async () => { await host?.stopIdleHost(); },
   };

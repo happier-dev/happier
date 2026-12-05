@@ -1933,6 +1933,8 @@ export const english = {
             idleHelp: "Applies to new sessions. Tool settings from your environment or project take priority.",
             browserTitle: "Concurrent agent browsers",
             browserHelp: "Automatic uses the machine’s memory. A custom limit applies to the next browser launch.",
+            warmSessionHostTitle: "Keep a session host ready",
+            warmSessionHostHelp: ({ amount }: { amount: string }) => `Starts sessions sooner and uses about ${amount} of RAM while idle. Automatic checks available memory.`,
             automatic: "Automatic",
             milliseconds: ({ milliseconds }: { milliseconds: number }) => `${milliseconds} ms`,
             customIdle: {

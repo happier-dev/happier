@@ -11438,6 +11438,8 @@ const machineDetailPageTranslations = { pl: translated({
                 idleHelp: "Dotyczy nowych sesji. Ustawienia narzędzi z Twojego środowiska lub projektu mają pierwszeństwo.",
                 browserTitle: "Równoczesne przeglądarki agentów",
                 browserHelp: "Automatyczny limit zależy od pamięci maszyny. Własny limit obowiązuje od następnego uruchomienia przeglądarki.",
+                warmSessionHostTitle: "Utrzymuj hosta sesji w gotowości",
+                warmSessionHostHelp: ({ amount }) => `Przyspiesza start sesji i zajmuje około ${amount} RAM w spoczynku. Tryb automatyczny sprawdza dostępną pamięć.`,
                 automatic: "Automatycznie",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

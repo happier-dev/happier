@@ -11404,6 +11404,8 @@ const machineDetailPageTranslations = { ca: translated({
                 idleHelp: "S’aplica a les sessions noves. Els ajustos de les eines del teu entorn o projecte tenen prioritat.",
                 browserTitle: "Navegadors d’agents simultanis",
                 browserHelp: "Automàtic fa servir la memòria de la màquina. Un límit personalitzat s’aplica al següent inici de navegador.",
+                warmSessionHostTitle: "Mantén preparat un amfitrió de sessions",
+                warmSessionHostHelp: ({ amount }) => `Inicia les sessions abans i fa servir uns ${amount} de RAM quan no hi ha activitat. El mode automàtic comprova la memòria disponible.`,
                 automatic: "Automàtic",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

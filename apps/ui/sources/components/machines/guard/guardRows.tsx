@@ -49,7 +49,7 @@ export function ReadOnlyValue(props: Readonly<{ text: string; quiet?: boolean }>
 
 export type GuardChoice<T> = Readonly<{ value: T; title: string }>;
 
-export function GuardSelectRow<T extends string | number | null>(props: Readonly<{
+export function GuardSelectRow<T extends string | number | boolean | null>(props: Readonly<{
     testID: string;
     title: string;
     subtitle: string;

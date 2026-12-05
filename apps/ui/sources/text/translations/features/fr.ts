@@ -11420,6 +11420,8 @@ const machineDetailPageTranslations = { fr: translated({
                 idleHelp: "S’applique aux nouvelles sessions. Les réglages des outils de ton environnement ou projet sont prioritaires.",
                 browserTitle: "Navigateurs d’agents simultanés",
                 browserHelp: "Automatique utilise la mémoire de la machine. Une limite personnalisée s’applique au prochain lancement de navigateur.",
+                warmSessionHostTitle: "Garder un hôte de session prêt",
+                warmSessionHostHelp: ({ amount }) => `Démarre les sessions plus vite et utilise environ ${amount} de RAM au repos. Le mode automatique vérifie la mémoire disponible.`,
                 automatic: "Automatique",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

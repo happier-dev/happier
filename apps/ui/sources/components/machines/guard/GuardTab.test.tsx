@@ -229,6 +229,22 @@ describe('GuardTab', () => {
         await act(async () => { await vi.waitFor(() => expect(writes).toHaveLength(3)); });
         expect(writes[2]).toEqual({ processes: { browserMaxConcurrent: null } });
     });
+    it('configures warm Session hosts on the Machine through the resources Action', async () => {
+        const writes: unknown[] = [];
+        const { screen } = await mount({ rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            writes.push(payload.patch);
+            return { status: 'applied', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, ...payload.patch as object }), revision: writes.length + 1 };
+        } });
+        const select = () => policyControl(screen, 'machine-guard-warm-session-host-select');
+        await act(async () => { await vi.waitFor(() => expect(select().props.selectedId).toBe('null')); });
+        expect(screen.getTextContent()).toContain('224');
+        for (const [choice, saved] of [['true', true], ['false', false], ['null', null]] as const) {
+            await act(async () => { select().props.onSelect(choice); });
+            await act(async () => { await vi.waitFor(() => expect(select().props.selectedId).toBe(choice)); });
+            expect(writes.at(-1)).toEqual({ processes: { warmSessionHost: saved } });
+        }
+    });
     it('keeps feedback on both rows when two queued local saves encounter genuine external conflicts', async () => {
         let writes = 0;
         const { screen } = await mount({ rpc: method => {

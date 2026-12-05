@@ -11358,6 +11358,8 @@ const machineDetailPageTranslations = { ja: translated({
                 idleHelp: "新しいセッションに適用されます。環境やプロジェクトのツール設定が優先されます。",
                 browserTitle: "エージェントブラウザの同時実行数",
                 browserHelp: "自動ではマシンのメモリに応じて設定されます。カスタム上限は次のブラウザ起動から適用されます。",
+                warmSessionHostTitle: "セッションホストを待機させる",
+                warmSessionHostHelp: ({ amount }) => `セッションをすばやく開始できます。待機中は約 ${amount} のメモリを使用します。自動では空きメモリを確認します。`,
                 automatic: "自動",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

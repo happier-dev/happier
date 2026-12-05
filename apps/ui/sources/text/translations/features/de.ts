@@ -11415,6 +11415,8 @@ const machineDetailPageTranslations = { de: translated({
                 idleHelp: "Gilt für neue Sitzungen. Werkzeugeinstellungen aus deiner Umgebung oder deinem Projekt haben Vorrang.",
                 browserTitle: "Gleichzeitige Agent-Browser",
                 browserHelp: "Automatisch richtet sich nach dem Arbeitsspeicher des Rechners. Ein eigenes Limit gilt ab dem nächsten Browserstart.",
+                warmSessionHostTitle: "Sitzungshost bereithalten",
+                warmSessionHostHelp: ({ amount }) => `Startet Sitzungen schneller und nutzt im Leerlauf etwa ${amount} RAM. Automatisch prüft den verfügbaren Arbeitsspeicher.`,
                 automatic: "Automatisch",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

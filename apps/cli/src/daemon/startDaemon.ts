@@ -50,7 +50,8 @@ import { projectStorageProcessUse } from './resources/projectStorageProcessUse';
 import { createDaemonGuard } from './guard/createDaemonGuard';
 import { createGuardSessionRestoration } from './guard/sessionRestoration';
 import { createGuardSessionAccess } from './guard/sessionAccess';
-import type { GuardPolicyWorkPlan } from './guard/guardRuntime';
+import { isGuardMemoryScarce, type GuardPolicyWorkPlan } from './guard/guardRuntime';
+import { WARM_SESSION_HOST_IDLE_RSS_BYTES } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { createLeftBehindActuator, readLeftBehindRestoration } from './guard/actuators/leftBehind';
 import { createIdleTerminalPolicy } from './guard/idleTerminalPolicy';
 import { createGuardNotifications } from './guard/notifications';
@@ -2754,6 +2755,7 @@ export async function startDaemon(
       reconcileConnectedServicesProjection,
       awaitAgentSessionOpen,
       prestartSessionHost,
+      setSessionHostIdleWarmth,
       installExternalSessionHostOperations,
       readMaterializedStateObservationBinding,
       resolveExecutionRunLiveBrokerAuthority,
@@ -5146,6 +5148,41 @@ export async function startDaemon(
 
     // Reattach and restart dependencies are ready. The pass contains and logs its failures.
     void restartStaleSessionRunnersAfterDaemonStart();
+
+    // The host is optional after-ready work. Machine metadata and the
+    // existing memory sampler own its policy and allocation facts.
+    const hasSessionHostHeadroom = () => {
+      const policy = machineResourcesPolicy?.read();
+      const memory = machineVitals?.latest()?.memory;
+      if (policy?.status !== 'ready' || policy.policy.monitoring.mode !== 'always'
+        || machineVitals?.state().state !== 'reporting' || !memory?.reported || memory.totalBytes <= 0) return false;
+      return !isGuardMemoryScarce({
+        totalBytes: memory.totalBytes,
+        availableBytes: memory.availableBytes - WARM_SESSION_HOST_IDLE_RSS_BYTES,
+      });
+    };
+    let warmHostMode: boolean | null = false;
+    let warmHostHeadroom = false;
+    const updateSessionHostWarmth = () => {
+      const snapshot = machineResourcesPolicy?.read();
+      const mode = snapshot?.status === 'ready' ? snapshot.policy.processes.warmSessionHost ?? null : false;
+      const headroom = mode === null && hasSessionHostHeadroom();
+      const shouldReconcile = mode !== warmHostMode || (headroom && !warmHostHeadroom);
+      warmHostMode = mode;
+      warmHostHeadroom = headroom;
+      if (shouldReconcile) void setSessionHostIdleWarmth(mode !== false, mode === true ? () => true : hasSessionHostHeadroom);
+    };
+    if (!daemonWorkSignal.aborted && machineResourcesPolicy) {
+      const releaseSessionHostWarmth = machineResourcesPolicy.subscribeKey('processes', updateSessionHostWarmth);
+      const releaseMonitoringWarmth = machineResourcesPolicy.subscribeKey('monitoring', updateSessionHostWarmth);
+      const releaseWarmthMemorySample = machineVitals?.subscribeLive(updateSessionHostWarmth);
+      daemonWorkSignal.addEventListener('abort', () => {
+        releaseSessionHostWarmth();
+        releaseMonitoringWarmth();
+        releaseWarmthMemorySample?.();
+      }, { once: true });
+      updateSessionHostWarmth();
+    }
 
     // Wait for shutdown request
     const shutdownRequest = await resolvesWhenShutdownRequested;

@@ -20,12 +20,14 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   const credentialHold = createSessionHostCredentialHold();
   // The host leaves the daemon service cgroup once, as a runner does.
   await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
-  const stopFreezeWatch = startEventLoopFreezeWatch('session-host', (fields) => {
-    logger.warnLocalFile('[Event loop] Freeze detected', fields);
-  });
+  let stopFreezeWatch: (() => void) | undefined;
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
       runSessionCommand: async (argv, launch) => {
+        // An unbound host parks without the Session's diagnostic sampling timer.
+        stopFreezeWatch ??= startEventLoopFreezeWatch('session-host', (fields) => {
+          logger.warnLocalFile('[Event loop] Freeze detected', fields);
+        });
         const [{ dispatchCli }, { parseCliArgs }] = await observeEventLoopOperation('runner_entry_load', () => Promise.all([
           import('@/cli/dispatch'),
           import('@/cli/parseArgs'),
@@ -63,5 +65,5 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);
     await host.whenEnded;
-  }, context.signal).finally(stopFreezeWatch);
+  }, context.signal).finally(() => stopFreezeWatch?.());
 };

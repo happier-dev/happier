@@ -11298,6 +11298,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 idleHelp: "适用于新会话。环境或项目中的工具设置优先。",
                 browserTitle: "代理浏览器并发数",
                 browserHelp: "自动模式根据机器内存设置。自定义上限从下次启动浏览器时生效。",
+                warmSessionHostTitle: "让会话主机保持就绪",
+                warmSessionHostHelp: ({ amount }) => `可更快启动会话，空闲时约占用 ${amount} 内存。自动模式会检查可用内存。`,
                 automatic: "自动",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

@@ -11440,6 +11440,8 @@ const machineDetailPageTranslations = { ru: translated({
                 idleHelp: "Применяется к новым сессиям. Настройки инструментов из вашего окружения или проекта имеют приоритет.",
                 browserTitle: "Одновременные браузеры агентов",
                 browserHelp: "Автоматический режим учитывает память машины. Пользовательский лимит действует со следующего запуска браузера.",
+                warmSessionHostTitle: "Держать хост сеансов наготове",
+                warmSessionHostHelp: ({ amount }) => `Ускоряет запуск сеансов и использует около ${amount} ОЗУ в режиме ожидания. Автоматический режим проверяет доступную память.`,
                 automatic: "Автоматически",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

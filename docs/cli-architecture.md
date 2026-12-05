@@ -8815,8 +8815,7 @@ A daemon spawn of a headless Session does not start a runner process. The
 spawn owner (`spawnRegularProcessAndWaitForWebhook.ts`) asks the daemon's one
 session host
 ([`daemonSessionHost.ts`](../apps/cli/src/daemon/sessionHost/daemonSessionHost.ts))
-to add the Session; the host is started on first use through the same launch owner
-as runners (`launchDetachedHappierProcess.ts`: binary-safe command, Linux user scope,
+to add the Session. The host starts through the same launch owner as runners (`launchDetachedHappierProcess.ts`: binary-safe command, Linux user scope,
 OOM score, sanitized stderr) as `happier session-host`. Headless Sessions on Windows
 use the shared host too. Launches bound to tmux, a Windows terminal or an adapter
 host use a dedicated runner. Windows local RPC clients verify the connected pipe
@@ -8837,9 +8836,8 @@ Account carrier for all of them. A Session's command failure or termination ends
 only that Session (`endSessionCommand` and the termination owner report the end
 through the scope instead of exiting the process); the host holds its own
 termination registration, so signals still reach every Session and the process
-ends with its last registration. After the last Session and hold end, the host
-stays warm so a subsequent Start can reuse its loaded runner. A process signal
-or runtime handover can end the host. On daemon shutdown, the daemon asks the
+ends with its last registration. An on-demand host can be reused after its last
+Session and hold end. A process signal or runtime handover can also end the host. On daemon shutdown, the daemon asks the
 idle host to exit. Sessions that continue across daemon shutdown keep their host
 for reattachment. The warm Session host has an idle budget of about 320 MiB
 PSS. When its last Session ends, it requests one in-process Node Inspector
@@ -8849,6 +8847,21 @@ The 2026-11-28 P03 owner decision accepts the roughly 300 ms delay for an Add
 that lands during collection. In six paired Linux SEA measurements, median Add
 admission was 89 ms without reclaim and 389 ms during reclaim. The Linux spike
 used 305.7 MiB PSS after one Open and 322.7 MiB after ten.
+
+Machine Guard’s **Keep a session host ready** setting uses the existing
+`resourcesPolicyV1.processes.warmSessionHost` policy. On and Off are explicit
+choices. Automatic reserves about 224 MiB of RSS only when the Machine’s
+available RAM after that reservation stays above the existing Guard scarcity
+line. A Machine without a current memory reading defaults to Off. The daemon
+uses its normal host launch owner after readiness and requests the same
+credential-free module preload as New Session intent. It releases the hold
+immediately after the host acknowledges it and the standby remains idle.
+The daemon’s usual peer-checked Add is the first point that binds a Session and
+resolves its Account credentials. While Sessions run, they share that host. When
+a used standby is empty, the daemon retires it and can warm a fresh process.
+Turning the setting off retires the idle standby and lets active Sessions finish.
+The policy uses the existing Machine readings and events instead of an idle
+lifetime timer.
 
 When Memory Guard is enabled, its existing sustained-scarcity planner can reclaim
 a measured idle host before acting on user resources. The daemon observes

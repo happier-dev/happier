@@ -11298,6 +11298,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 idleHelp: "適用於新工作階段。環境或專案中的工具設定優先。",
                 browserTitle: "代理瀏覽器並行數",
                 browserHelp: "自動模式依據機器記憶體設定。自訂上限從下次啟動瀏覽器時生效。",
+                warmSessionHostTitle: "讓工作階段主機保持就緒",
+                warmSessionHostHelp: ({ amount }) => `可更快啟動工作階段，閒置時約占用 ${amount} 記憶體。自動模式會檢查可用記憶體。`,
                 automatic: "自動",
                 milliseconds: ({ milliseconds }) => `${milliseconds} ms`,
                 customIdle: {

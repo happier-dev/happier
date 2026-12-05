@@ -16642,6 +16642,11 @@ export async function startDaemonSessionControlRuntime(
         ...input,
         readStartupFailure: trackedSession => readStartupFailure({ sessionId: input.sessionId, trackedSession }),
       }),
+    setSessionHostIdleWarmth: async (enabled: boolean, canAllocate: () => boolean) => {
+      if (!shutdownCancellationDomains.daemonWorkSignal.aborted) {
+        await sessionHostPlacement.setIdleWarmth(enabled, canAllocate);
+      }
+    },
     // Daemon shutdown ends every intent hold, so it never waits on an open New Session.
     prestartSessionHost: async (signal) => {
       // The first spawn's engine resolution imports this; load it now (it stays loaded either way).

@@ -989,6 +989,45 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(census.hostLaunches - launchesAtStart).toBe(0);
   });
 
+  it('warms a single idle host, replaces it after the last Session ends, and retires it when disabled', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const preloads = census.runnerPreloads;
+    await harness.sessionHost.setIdleWarmth(true, () => false);
+    expect(harness.hosts).toHaveLength(0);
+    await harness.sessionHost.setIdleWarmth(true);
+    await vi.waitFor(() => expect(census.runnerPreloads - preloads).toBe(1));
+    const first = harness.hosts[0]!;
+    await vi.waitFor(async () => {
+      expect(await harness.sessionHost.readIdleHost(new AbortController().signal)).toBeDefined();
+    });
+    const add = (trackingKey: string) => harness.sessionHost.addSession({
+      trackingKey, argv: ['codex'], env: {}, cwd: testHome,
+    });
+    const a = await add('warm-a');
+    const b = await add('warm-b');
+    if (a.status !== 'added' || b.status !== 'added') throw new Error('Expected both Sessions to be admitted');
+    expect(harness.hosts).toEqual([first]);
+    expect(await a.session.end()).toBe(true);
+    await a.session.ended;
+    expect(first.host.watchSession('warm-b')).not.toBeNull();
+    expect(first.exit).not.toHaveBeenCalled();
+
+    await harness.sessionHost.setIdleWarmth(false);
+    expect(first.host.watchSession('warm-b')).not.toBeNull();
+    await harness.sessionHost.setIdleWarmth(true);
+    await b.session.end();
+    await b.session.ended;
+    await vi.waitFor(() => {
+      expect(harness.hosts).toHaveLength(2);
+      expect(census.runnerPreloads - preloads).toBe(2);
+    }, { timeout: 60_000 });
+    expect(first.exit).toHaveBeenCalledExactlyOnceWith(0);
+
+    await harness.sessionHost.setIdleWarmth(false);
+    expect(harness.hosts[1]!.exit).toHaveBeenCalledExactlyOnceWith(0);
+    expect(harness.hosts).toHaveLength(2);
+  });
+
   it('rechecks Guard retirement against an active New Session hold and a newly admitted Session', { timeout: 120_000 }, async () => {
     const harness = await createHarness();
     const intent = new AbortController();

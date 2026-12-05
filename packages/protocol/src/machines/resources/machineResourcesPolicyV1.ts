@@ -8,18 +8,24 @@ import { MachineGuardPolicyV1Schema, MachineGuardPolicyPatchV1Schema, mergeMachi
 import { getMachineMetadataFieldV1, readMachineMetadataFieldV1, readMachineMetadataSnapshotV1, mutateMachineMetadataFieldV1,
   type MachineMetadataFieldPortV1 } from '../machineMetadataFieldV1.js';
 
+/** Approximate resident cost of one unused host with the runner modules loaded. */
+export const WARM_SESSION_HOST_IDLE_RSS_BYTES = 224 * 1024 * 1024;
+
 export const MachineProcessesPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   allProcessesVisible: z._default(z.boolean(), false),
   toolIdleCloseMs: z._default(z.nullable(z.number().check(z.int(), z.minimum(1_000), z.maximum(Number.MAX_SAFE_INTEGER))), 300_000),
   // null uses the launch owner's RAM-derived admission; custom counts have only
   // the numeric representation boundary, not Auto's four-engine maximum.
   browserMaxConcurrent: z._default(z.nullable(z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER))), null),
+  // Omitted and null both use the daemon's memory-derived admission.
+  warmSessionHost: z.optional(z.nullable(z.boolean())),
 }));
 export type MachineProcessesPolicyV1 = z.infer<typeof MachineProcessesPolicyV1Schema>;
 export const MachineProcessesPolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({
   allProcessesVisible: z.optional(MachineProcessesPolicyV1Schema.shape.allProcessesVisible._zod.def.innerType),
   toolIdleCloseMs: z.optional(MachineProcessesPolicyV1Schema.shape.toolIdleCloseMs._zod.def.innerType),
   browserMaxConcurrent: z.optional(MachineProcessesPolicyV1Schema.shape.browserMaxConcurrent._zod.def.innerType),
+  warmSessionHost: MachineProcessesPolicyV1Schema.shape.warmSessionHost,
 }));
 
 export const MachineMonitoringPolicyV1Schema = lazyZodSchema(() => z.strictObject({

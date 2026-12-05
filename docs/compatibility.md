@@ -7731,6 +7731,14 @@ predecessor `fd3f03529d96e899e95c8b384f5843340a1339c6` have no corresponding
 vitals/history or resources-policy paths. This is an unreleased-source
 contraction, not a released rollback adapter or loaded mixed-version claim.
 
+The unreleased Machine Resources V1 document accepts optional
+`processes.warmSessionHost`. Omission and explicit null both select Automatic.
+Booleans explicitly enable or disable proactive warming. The existing
+`machines.resources.policy.set` Action admits the field through its closed patch
+schema and saves it through Machine metadata revision checks. Existing 0.3
+documents read without migration. This setting adds no Account field, wire
+version or persistence envelope.
+
 Visible Machine Vitals readers use the existing Machine live stream with the
 `machine.vitals` family and `vitals.summary` or `vitals.overview` source. Its
 version 1 metadata sends a snapshot followed by individual samples at the
