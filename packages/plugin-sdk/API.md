@@ -2539,6 +2539,7 @@
 | `./machine-provisioners` | `MachineProvisionerSnapshotResultV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerSnapshotResultV1Schema` | value | any |
 | `./machine-provisioners` | `MachineProvisionerStoredReaderV1` | type | any |
+| `./machine-provisioners` | `MachineSetupNonAccountPresetSourceEntryV1` | type | any |
 | `./machine-provisioners` | `ManagedGuestCliBuildInputV1` | type | any |
 | `./machine-provisioners` | `ManagedGuestCliBuildInputV1Schema` | value | any |
 | `./machine-provisioners` | `ManagedMachineAllocationPresentationV1` | type | any |
