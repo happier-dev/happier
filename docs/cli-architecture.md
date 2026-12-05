@@ -11577,6 +11577,14 @@ without changing a published inode. Windows retains private copies because its
 read-only-file removal semantics differ. Stack selections point to the shared
 bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibility.
 
+Development installs use one pnpm content store per host user under the canonical
+Stack home (`pnpm-store`); auxiliary caches and provisioning tools remain scoped
+to their existing Stack or worker home. The pnpm launcher gives POSIX child
+processes a `022` umask so regular and executable files retain hardlink-compatible
+read/execute bits. Legacy store permission repair is explicit and previewable with
+`package_manager_cache.mjs --store-dir=<path>`; `--apply` changes modes without
+removing content or following symlinks.
+
 The CLI daemon is one component of the named-stack runtime format; it is not a
 second runtime owner. In current 0.3 development, source validation and default
 source QA resolve first-party source through `happier-source`. Repository CLI

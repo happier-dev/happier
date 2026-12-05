@@ -18,6 +18,18 @@ import {
 } from '../../../../cli/scripts/buildSharedDeps.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
+
+test.beforeEach(async t => {
+  const hostHome = await mkdtemp(join(tmpdir(), 'hs-pm-host-store-'));
+  const previous = process.env.HAPPIER_STACK_CANONICAL_HOME_DIR;
+  process.env.HAPPIER_STACK_CANONICAL_HOME_DIR = hostHome;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.HAPPIER_STACK_CANONICAL_HOME_DIR;
+    else process.env.HAPPIER_STACK_CANONICAL_HOME_DIR = previous;
+    await rm(hostHome, { recursive: true, force: true });
+  });
+});
 
 const CLI_DIST_BUILD_MANIFEST_MODULE_PATH = fileURLToPath(
   new URL('../../../../../packages/cli-common/cliDistBuildManifest.cjs', import.meta.url),
@@ -775,7 +787,7 @@ function expectedCacheEnv({ envPath }) {
   const base = join(dirname(envPath), 'cache');
   return {
     xdg: join(base, 'xdg'),
-    pnpm: join(base, 'pnpm', 'store'),
+    pnpm: resolvePackageManagerCachePaths().pnpm_config_store_dir,
     pnpmCache: join(base, 'pnpm', 'cache'),
     npm: join(base, 'npm'),
   };
@@ -1062,7 +1074,7 @@ test('ensureDepsInstalled honors HAPPIER_STACK_PM_CACHE_BASE_DIR when no stack e
   await ensureDepsInstalled(componentDir, 'test-component', { quiet: true });
   const parsed = JSON.parse(await readFile(outputPath, 'utf-8'));
   assert.equal(parsed.XDG_CACHE_HOME, join(cacheBase, 'xdg'));
-  assert.equal(parsed.pnpm_config_store_dir, join(cacheBase, 'pnpm', 'store'));
+  assert.equal(parsed.pnpm_config_store_dir, resolvePackageManagerCachePaths().pnpm_config_store_dir);
   assert.equal(parsed.pnpm_config_cache_dir, join(cacheBase, 'pnpm', 'cache'));
   assert.equal(parsed.npm_config_cache, join(cacheBase, 'npm'));
   assert.equal(parsed.HOME, join(cacheBase, 'home'));

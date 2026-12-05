@@ -10,7 +10,7 @@ import { readJsonIfExists } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
-import { resolvePackageManagerCachePaths } from '../proc/package_manager_cache.mjs';
+import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from '../proc/package_manager_cache.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 
 export const REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS = [
@@ -29,23 +29,21 @@ function resolveInitialInstallEnv(env) {
     NPM_CONFIG_PRODUCTION: 'false',
   };
   const cacheBaseDir = String(resolved.HAPPIER_STACK_PM_CACHE_BASE_DIR ?? '').trim();
-  if (cacheBaseDir) {
-    for (const [key, path] of Object.entries(resolvePackageManagerCachePaths(cacheBaseDir))) resolved[key] ||= path;
-  }
+  applyPackageManagerCachePaths(resolved, cacheBaseDir);
   return resolved;
 }
 
 async function installInitialDependencies({ repoDir, env, stdio = 'inherit' }) {
   const installEnv = resolveInitialInstallEnv(env);
+  await ensurePackageManagerStore(installEnv);
   for (const path of [
     installEnv.XDG_CACHE_HOME,
-    installEnv.pnpm_config_store_dir,
     installEnv.pnpm_config_cache_dir,
     installEnv.npm_config_cache,
   ]) {
     if (path) await mkdir(path, { recursive: true });
   }
-  const invocation = resolvePnpmCommandInvocation(REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS, { preferPath: true });
+  const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS, { preferPath: true }));
   await run(invocation.command, invocation.args, {
     cwd: repoDir,
     env: installEnv,
@@ -59,7 +57,7 @@ async function prepareInitialUiOutputs({ repoDir, env, force, stdio = 'inherit',
   await import(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
   const installEnv = resolveInitialInstallEnv(env);
   const runPnpm = async (args, postinstallEnv = installEnv, cwd = repoDir) => {
-    const invocation = resolvePnpmCommandInvocation(args, { preferPath: true });
+    const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }));
     await run(invocation.command, invocation.args, {
       cwd, env: postinstallEnv, stdio, captureFailureDiagnostic: true,
     });

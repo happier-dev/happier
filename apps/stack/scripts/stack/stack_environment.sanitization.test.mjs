@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { withStackEnv } from './stack_environment.mjs';
 import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
 import { applyStackCacheEnv } from '../utils/proc/pm.mjs';
+import { resolvePackageManagerCachePaths } from '../utils/proc/package_manager_cache.mjs';
 import { resolveCommandPath } from '../utils/proc/commands.mjs';
 import { spawnProc } from '../utils/proc/proc.mjs';
 import { ensureMinimalMonorepoLayout } from '../testkit/core/minimal_monorepo_layout.mjs';
@@ -608,7 +609,7 @@ test('withStackEnv preserves an explicit package cache root while scrubbing unre
           assert.equal(env.HAPPIER_STACK_UNRELATED_CALLER_VALUE, undefined);
 
           const packageManagerEnv = await applyStackCacheEnv(env);
-          assert.equal(packageManagerEnv.pnpm_config_store_dir, join(cacheBaseDir, 'pnpm', 'store'));
+          assert.equal(packageManagerEnv.pnpm_config_store_dir, resolvePackageManagerCachePaths(undefined, { env }).pnpm_config_store_dir);
           assert.equal(packageManagerEnv.pnpm_config_cache_dir, join(cacheBaseDir, 'pnpm', 'cache'));
         },
       });

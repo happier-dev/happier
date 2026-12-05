@@ -18,7 +18,7 @@ export { resolveDependencyInstallRoot } from './dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs as prepareUiPostinstallOutputs, inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { resolveWorkspaceToolBinDirs } from './workspace_tool_bins.mjs';
-import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
+import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from './package_manager_cache.mjs';
 import { probeCliDistRuntimeImport, readCliDistIntegrity } from '../cli/cliDistIntegrity.mjs';
 export { isCliDistBuildLockActive } from './cliDistBuildLock.mjs';
 
@@ -206,11 +206,15 @@ function resolvePmArgs(pm, args) {
 }
 
 function runPm(pm, args, options) {
-  return run(pm.cmd, resolvePmArgs(pm, args), options);
+  const invocation = { command: pm.cmd, args: resolvePmArgs(pm, args) };
+  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation) : invocation;
+  return run(prepared.command, prepared.args, options);
 }
 
 function spawnPm(label, pm, args, env, options) {
-  return spawnProc(label, pm.cmd, resolvePmArgs(pm, args), env, options);
+  const invocation = { command: pm.cmd, args: resolvePmArgs(pm, args) };
+  const prepared = pm.name === 'pnpm' ? resolvePnpmStoreInvocation(invocation) : invocation;
+  return spawnProc(label, prepared.command, prepared.args, env, options);
 }
 
 function formatPmCommand(pm, args) {
@@ -631,6 +635,8 @@ export async function applyStackCacheEnv(baseEnv) {
 
   const envFile = (env.HAPPIER_STACK_ENV_FILE ?? '').toString().trim();
   const stackCacheBase = resolveStackCacheBaseDirFromEnv(env);
+  applyPackageManagerCachePaths(env, stackCacheBase);
+  await ensurePackageManagerStore(env);
   if (!stackCacheBase) return env;
 
   // Prisma engines currently default to ~/.cache/prisma (via os.homedir()).
@@ -651,13 +657,9 @@ export async function applyStackCacheEnv(baseEnv) {
     }
   }
 
-  // Keep the pnpm store/cache and npm's provisioning cache stack-owned.
-  for (const [key, path] of Object.entries(resolvePackageManagerCachePaths(stackCacheBase))) {
-    if (!(env[key] ?? '').toString().trim()) env[key] = path;
-  }
+  // Auxiliary caches stay stack-owned; pnpm content is shared by this host user.
   try {
     await mkdir(env.XDG_CACHE_HOME, { recursive: true });
-    await mkdir(env.pnpm_config_store_dir, { recursive: true });
     await mkdir(env.pnpm_config_cache_dir, { recursive: true });
     await mkdir(env.npm_config_cache, { recursive: true });
   } catch {
