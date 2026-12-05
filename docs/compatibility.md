@@ -11648,6 +11648,14 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a trusted plugin Session send can carry an exact turn
+and original input for guarded recovery. Home checks both through machine
+admission. An empty-reply continuation requires read-only permission and turns
+approvals off. The originating caller can receive a completion witness on its
+own shareable transcript row when a turn with one input has no final reply and
+tool execution is known. Omitted recovery fields retain ordinary send
+behavior. Guarded recovery requires matching SDK, daemon and Home builds.
+
 In unreleased 0.3, the daemon's exact Provider source model projection carries
 the connection security fingerprint for both custom and contributed Team
 sources. Contributed sources also carry their Provider identity. Home matches
