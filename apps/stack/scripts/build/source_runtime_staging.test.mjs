@@ -29,4 +29,20 @@ test('shared staging is removed on success, failure, and explicit worker exit', 
   `], { encoding: 'utf8' });
   assert.equal(result.status, 23, result.stderr);
   assert.deepEqual(await readdir(fixture.root), []);
+  if (process.platform !== 'win32') {
+    for (const existingHandler of [false, true]) {
+      const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { withSourceRuntimeStaging } from ${JSON.stringify(new URL('./build_source_runtime.mjs', import.meta.url).href)};
+      if (${existingHandler}) process.once('SIGTERM', () => process.exit(27));
+      await withSourceRuntimeStaging(${JSON.stringify(fixture.root)}, async allocate => {
+        await allocate('shared-inputs-');
+        process.kill(process.pid, 'SIGTERM');
+        await new Promise(() => setInterval(() => {}, 1000));
+      });
+      `], { encoding: 'utf8' });
+      if (existingHandler) assert.equal(interrupted.status, 27, interrupted.stderr);
+      else assert.equal(interrupted.signal, 'SIGTERM', interrupted.stderr);
+      assert.deepEqual(await readdir(fixture.root), [], 'signal exit also releases staging');
+    }
+  }
 });

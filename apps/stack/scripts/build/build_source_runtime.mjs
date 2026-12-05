@@ -63,6 +63,18 @@ export async function withSourceRuntimeStaging(sourceRoot, prepare) {
       catch (error) { console.error(`[source-runtime] staging cleanup failed (${error.code ?? error.message})`); }
     }
   };
+  // Existing worker interrupt handlers own graceful shutdown. In phases with
+  // no handler, preserve the default signal exit after releasing our staging.
+  const interrupts = ['SIGINT', 'SIGTERM'].map(signal => {
+    const interrupt = () => {
+      if (process.listenerCount(signal) !== 1) return;
+      process.off(signal, interrupt);
+      cleanup();
+      process.kill(process.pid, signal);
+    };
+    process.on(signal, interrupt);
+    return [signal, interrupt];
+  });
   process.once('exit', cleanup);
   try {
     return await prepare(async prefix => {
@@ -71,6 +83,7 @@ export async function withSourceRuntimeStaging(sourceRoot, prepare) {
       return directory;
     });
   } finally {
+    for (const [signal, interrupt] of interrupts) process.off(signal, interrupt);
     process.off('exit', cleanup);
     cleanup();
   }
