@@ -15,7 +15,7 @@ type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; n
 
 export type VerifiedPluginWebhookSenderV1 =
     | (Readonly<{ kind: 'telegramSenderAllowListV1' }> & NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'])
-    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1' | 'emailSenderAllowListV1'; senderId: string }>;
+    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1' | 'emailSenderAllowListV1' | 'linearActorAllowListV1'; senderId: string }>;
 export type VerifiedWebhookBody =
     | Readonly<{
         providerDeliveryId: string;
@@ -38,11 +38,12 @@ export type VerifiedBodyInstallationV1 = Readonly<{
 export type PluginWebhookSignedVerifierV1 = Readonly<{
     kind: PluginWebhookSignedVerifierKindV1;
     signatureHeader: string;
-    eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key";
+    eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key" | "linear-event";
     createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
-}> & (Readonly<{ deliveryIdHeader: string }> | Readonly<{
-    readVerifiedBody(rawBody: Uint8Array): VerifiedWebhookBody | null;
-}>);
+}> & Readonly<{
+    deliveryIdHeader?: string;
+    readVerifiedBody?(rawBody: Uint8Array, deliveryId?: string): VerifiedWebhookBody | null;
+}>;
 
 /**
  * HMAC-SHA256 over the exact raw body, compared in constant time against the
@@ -193,6 +194,22 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         deliveryIdHeader: "request-id",
         eventHeader: "sentry-hook-resource",
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
+    },
+    linear_hmac_sha256_v1: {
+        kind: 'linear_hmac_sha256_v1',
+        signatureHeader: 'linear-signature',
+        deliveryIdHeader: 'linear-delivery',
+        eventHeader: 'linear-event',
+        createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
+        readVerifiedBody(rawBody, deliveryId) {
+            if (!deliveryId) return null;
+            const parsed = z.object({
+                type: z.enum(['Issue', 'Comment']),
+                actor: z.object({ type: z.literal('user'), id: z.uuid() }),
+            }).safeParse(parseVerifiedJson(rawBody));
+            return parsed.success ? { providerDeliveryId: deliveryId,
+                sender: { kind: 'linearActorAllowListV1', senderId: parsed.data.actor.id } } : null;
+        },
     },
     gitlab_token_v1: {
         kind: 'gitlab_token_v1',

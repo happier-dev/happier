@@ -12,6 +12,37 @@ const BODY = Uint8Array.from(Buffer.from('{"installation":{"id":123}}', "utf8"))
 const signature = (body = BODY) => `sha256=${createHmac("sha256", "secret").update(body).digest("hex")}`;
 
 describe("plugin webhook durable ingress owner", () => {
+    it('admits only a signed Linear delivery from an explicitly allowed user', async () => {
+        const base = accountEndpointDependencies();
+        const resolveEndpoint = vi.fn(async (params: Parameters<NonNullable<typeof base.resolveEndpoint>>[0]) => {
+            const endpoint = await base.resolveEndpoint(params);
+            return endpoint && { ...endpoint, routingPolicy: {
+                kind: 'linearActorAllowListV1' as const, allowedSenderIds: ['b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba'],
+            } };
+        });
+        const deps = { ...base,
+            findRoute: vi.fn(async () => ({ routeId: 'route-1', verifierKind: 'linear_hmac_sha256_v1' as const,
+                routingKind: 'accountEndpoint' as const, policyVersion: 1 as const })),
+            resolveEndpoint,
+        };
+        const body = Buffer.from(JSON.stringify({ type: 'Comment', action: 'create', actor: {
+            id: 'b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: Date.now() }));
+        const ingest = (rawBody: Uint8Array, signature: string) => ingestPluginWebhookV1({
+            opaqueRouteId: 'opaque-1', rawBody,
+            headers: { 'linear-delivery': 'delivery-1', 'linear-event': 'Comment', 'linear-signature': signature },
+            dependencies: deps,
+        });
+        const sign = (rawBody: Uint8Array) => createHmac('sha256', 'secret').update(rawBody).digest('hex');
+        await expect(ingest(body, sign(body))).resolves.toMatchObject({ kind: 'accepted' });
+        expect(deps.admitDelivery).toHaveBeenCalledTimes(1);
+        vi.mocked(deps.admitDelivery).mockClear();
+        await expect(ingest(body, sign(Buffer.from('tampered')))).resolves.toMatchObject({ statusCode: 401 });
+        expect(deps.admitDelivery).not.toHaveBeenCalled();
+        const unlisted = Buffer.from(JSON.stringify({ type: 'Comment', action: 'create', actor: {
+            id: 'aacdca22-6266-4c0a-ab3c-8fa70a26765c', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: Date.now() }));
+        await expect(ingest(unlisted, sign(unlisted))).resolves.toMatchObject({ statusCode: 401 });
+        expect(deps.admitDelivery).not.toHaveBeenCalled();
+    });
     it.each([
         ["without an event", {}],
         ["with an unknown event", { event: { type: "unknown_event" } }],
@@ -459,7 +490,7 @@ describe("plugin webhook durable ingress owner", () => {
             rawBody: BODY,
             headers: { "x-hub-signature-256": signature(), "x-github-delivery": "delivery-guid-1" },
             dependencies: unavailable,
-        })).resolves.toEqual({ kind: "rejected", statusCode: 429, code: "quotaExceeded" });
+        })).resolves.toEqual({ kind: "rejected", statusCode: 503, code: "unavailable" });
     });
 });
 

@@ -10,6 +10,7 @@ export const PluginWebhookSignedVerifierKindV1Schema = lazyZodSchema(() => z.enu
   'github_hmac_sha256_v1', 'sentry_hmac_sha256_v1', 'gitlab_token_v1', 'bitbucket_hmac_sha256_v1',
   'telegram_secret_token_v1',
   'slack_events_hmac_v1', 'inbound_email_webhook_v1',
+  'linear_hmac_sha256_v1',
 ]));
 export type PluginWebhookSignedVerifierKindV1 = z.infer<typeof PluginWebhookSignedVerifierKindV1Schema>;
 

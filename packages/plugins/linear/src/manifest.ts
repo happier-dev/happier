@@ -1,10 +1,17 @@
 import { LINEAR_ACCOUNT_ACTIONS } from './accountActions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import { TriageSourceEntryLocalRefV1Schema, TriageSourcesContributionProtocolV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { linearConnectedAccountRuntime, linearPortableAccountRuntime } from './account.js';
 import { LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_SORT_COLUMNS, LINEAR_SERVICE_ID, LINEAR_PURPOSE, LINEAR_ORIGIN, LINEAR_ACTIONS, LINEAR_DETAIL_SECTIONS, LINEAR_DETAIL_TITLES, LINEAR_PERSONAL_KEY, LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS } from './contracts.js';
+import { LINEAR_AUTOMATION_EVENT_CATALOG, LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+  LINEAR_AUTOMATION_WEBHOOK_ID, LinearAutomationSetupInputSchema, LinearAutomationSourceConfigSchema,
+  LinearWebhookIssueReadInputSchema, LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA } from './automationEvents.js';
+import { setupLinearAutomationSource, readLinearWebhookIssue } from './automationActions.js';
+import { receiveLinearAutomationWebhook } from './webhook.js';
 
 const sources = TriageSourcesContributionProtocolV1;
 
@@ -13,6 +20,7 @@ export const LINEAR_PLUGIN = definePlugin({
   description: 'Live Linear team issues in PRs, Issues & Tasks.',
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+  activation: { events: [], configuration: { automationEventSources: true } },
   hostAccess: { required: [
     { id: 'linear-graphql', capability: 'network', reason: 'Read and edit Linear issues in the included teams.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: LINEAR_ORIGIN }], methods: ['POST'] } },
@@ -46,7 +54,47 @@ export const LINEAR_PLUGIN = definePlugin({
   },
   actions: {
         ...LINEAR_ACCOUNT_ACTIONS,
+        [LINEAR_ACTIONS.automationSetup]: {
+          title: 'Watch a Linear team', description: 'Trigger on an issue assignment or a comment mention in one team.',
+          surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true,
+          inputSchema: LinearAutomationSetupInputSchema.jsonSchema,
+          resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(
+            LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION, LinearAutomationSourceConfigSchema.jsonSchema),
+          hostAccess: [LINEAR_PURPOSE, 'linear-graphql'],
+          connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
+          run: setupLinearAutomationSource,
+        },
+        [LINEAR_ACTIONS.automationIssueRead]: {
+          title: 'Read an issue for a Linear webhook', surfaces: ['plugin'], readOnly: true, dangerLevel: 'safe',
+          inputSchema: LinearWebhookIssueReadInputSchema.jsonSchema,
+          resultSchema: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA,
+          hostAccess: [LINEAR_PURPOSE, 'linear-graphql'],
+          connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
+          run: readLinearWebhookIssue,
+        },
+        [LINEAR_ACTIONS.automationWebhook]: {
+          title: 'Receive a verified Linear webhook', surfaces: ['plugin'], execution: { target: 'daemon' },
+          inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+          resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+          run: receiveLinearAutomationWebhook,
+        },
     },
+  webhooks: { [LINEAR_AUTOMATION_WEBHOOK_ID]: {
+    title: 'Linear issue and comment delivery', description: 'Receives signed Linear issue and comment changes.',
+    verifier: { kind: 'linear_hmac_sha256_v1', routing: 'accountEndpoint' },
+    handlerAction: { localId: LINEAR_ACTIONS.automationWebhook },
+  } },
+  events: Object.fromEntries(LINEAR_AUTOMATION_EVENT_CATALOG.map(event => [event.localId, { declaration: {
+    kind: 'event', title: event.title, description: event.description, payloadSchema: event.payloadSchema,
+    automation: { v: 1, eligible: true, source: {
+      sourceContractVersion: LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+      supportedObservationTransports: ['durablePush'],
+      webhookContributionRef: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_AUTOMATION_WEBHOOK_ID },
+      sourceConfigSchema: LinearAutomationSourceConfigSchema.jsonSchema,
+      setupActionRef: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_ACTIONS.automationSetup },
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: LINEAR_PURPOSE }],
+    } },
+  } }])),
   subjectKinds: {
     issue: { label: 'Linear issue', identitySchema: TriageSourceEntryLocalRefV1Schema.jsonSchema, listAction: LINEAR_ACTIONS.listIssueSubjects },
   },

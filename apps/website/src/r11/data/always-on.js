@@ -500,7 +500,7 @@ export default {
       id: 'receive',
       eyebrow: 'WHILE YOU SLEEP',
       title: 'Receive messages and triggers while your computer is closed',
-      lede: 'Connect your chat channels and repository triggers once. When a Telegram message, Slack mention, GitHub webhook, or scheduled automation arrives, Happier verifies the signature, deduplicates retries, and queues the work reliably. Run this listener on your own home server or VPS, or let Happier Cloud catch every event for you with nothing to keep online and no port forwarding to configure.',
+      lede: 'Connect your chat channels and repository triggers once. When a Telegram message, Slack mention, GitHub webhook, Linear issue assignment or comment mention, or scheduled automation arrives, Happier verifies the signature, deduplicates retries, and queues the work reliably. Run this listener on your own home server or VPS, or let Happier Cloud catch every event for you with nothing to keep online and no port forwarding to configure.',
       html: FLOW_HTML,
       mount: mountFlow,
     },

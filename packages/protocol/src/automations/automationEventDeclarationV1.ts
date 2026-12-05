@@ -127,7 +127,8 @@ return z.strictObject({
     });
   }
   const purposeBindings = value.source.connectedAccountPurposeBindings ?? [];
-  if (purposeBindings.length > 0 && value.source.historyGapResetActionRef === undefined) {
+  if (purposeBindings.length > 0 && value.source.supportedObservationTransports.includes('checkpointedPull')
+    && value.source.historyGapResetActionRef === undefined) {
     context.addIssue({
       code: "custom",
       path: ['source', 'historyGapResetActionRef'],

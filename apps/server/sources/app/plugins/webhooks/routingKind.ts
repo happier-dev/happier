@@ -17,17 +17,13 @@ import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
-/** Shared-app installs require Always-On. Git relays have separate eligibility. */
-export function isHostedSharedAppWebhookSetupV1(setupKind: string | null): boolean {
-    return setupKind === "slackSharedInstallationV1" || setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1;
-}
-
 export function readPluginWebhookSenderPolicyKindV1(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
     switch (verifierKind) {
         case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return 'telegramSenderAllowListV1';
         case 'slack_events_hmac_v1': return 'slackSenderAllowListV1';
         case DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1: return 'discordSenderAllowListV1';
         case 'inbound_email_webhook_v1': return 'emailSenderAllowListV1';
+        case 'linear_hmac_sha256_v1': return 'linearActorAllowListV1';
         default: return undefined;
     }
 }
@@ -38,7 +34,8 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
 }>): boolean {
     const policy = params.routingPolicy?.kind;
     // Keep existing bindings readable so they can be managed and reconfigured.
-    if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER) return true;
+    if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER
+        && params.verifierKind !== 'linear_hmac_sha256_v1') return true;
     return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
 }
 

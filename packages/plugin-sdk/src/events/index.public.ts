@@ -46,6 +46,7 @@ export type {
 } from '../eventAutomation.js';
 export {
     admitDurablePushPluginEventObservationV1,
+    admitDurablePushPluginEventObservationForSourcesV1,
     admitCheckpointedPluginEventObservationForSourcesV1,
     admitCheckpointedPluginEventObservationV1,
     admitSessionSocketPluginEventObservationV1,

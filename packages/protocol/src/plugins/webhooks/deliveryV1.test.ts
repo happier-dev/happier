@@ -212,6 +212,14 @@ describe('Sentry-verified webhook content and Action input', () => {
     expect(PluginWebhookDeliveryContentV1Schema.parse(sentryContent)).toEqual(sentryContent);
     expect(PluginWebhookActionInputV1Schema.parse(sentryActionInput)).toEqual(sentryActionInput);
   });
+  it('carries the signed Linear event header into its webhook Action', () => {
+    const linearInput = {
+      ...sentryActionInput,
+      request: { ...sentryActionInput.request, headers: [{ name: 'linear-event', value: 'Comment' }] },
+      verified: { verifier: 'linear_hmac_sha256_v1', eventType: 'Comment' },
+    };
+    expect(PluginWebhookActionInputV1Schema.parse(linearInput)).toEqual(linearInput);
+  });
 
   it('accepts GitLab spaced Action events but refuses them under other verifiers or without the matching header', () => {
     const input = { ...sentryActionInput,

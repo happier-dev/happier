@@ -82,7 +82,9 @@ export type PluginEventMultiSourceObservationV1 = Readonly<{
     eventRef: PluginContributionRef;
     sourceInstanceIds: readonly string[];
     sourceContractVersion: number;
-    buildObservation: () => PluginEventObservationEvidenceV1 | Promise<PluginEventObservationEvidenceV1>;
+    /** Provider selection uses the current definition's own source configuration. */
+    selectDefinition?: (definition: SourceDefinition) => boolean;
+    buildObservation: (definitions: readonly SourceDefinition[]) => PluginEventObservationEvidenceV1 | Promise<PluginEventObservationEvidenceV1>;
 }>;
 
 export type PluginEventDispositionV1 = Readonly<{
@@ -387,6 +389,15 @@ export function admitDurablePushPluginEventObservationV1(
     return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
 }
 
+/** One current source scan and admission for a provider delivery whose match depends on source configuration. */
+export function admitDurablePushPluginEventObservationForSourcesV1(
+    observation: PluginEventMultiSourceObservationV1,
+    context: PluginInvocationContext,
+    webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
+): Promise<PluginEventDispositionV1> {
+    return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
+}
+
 async function admitPluginEventObservationForSourcesUnderScopeV1(
     input: PluginEventMultiSourceObservationV1,
     context: PluginInvocationContext,
@@ -427,7 +438,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
     }
     const sourceInstanceIdSet = new Set(sourceInstanceIds);
     // A supplied discovery snapshot needs selection; the source query already selected at its owner.
-    const matchingDefinitions = selectedDefinitions === undefined ? definitions : definitions.filter((definition) => (
+    const scopedDefinitions = selectedDefinitions === undefined ? definitions : definitions.filter((definition) => (
         definition.eventRef.pluginId === input.eventRef.pluginId
         && definition.eventRef.localId === input.eventRef.localId
         && sourceInstanceIdSet.has(definition.sourceInstanceId)
@@ -436,9 +447,11 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         && (scope.kind !== 'durablePush' || (definition.observationTransport.kind === 'durablePush'
             && definition.observationTransport.webhookEndpointId === scope.webhookEndpointId))
     ));
+    const matchingDefinitions = input.selectDefinition
+        ? scopedDefinitions.filter(input.selectDefinition) : scopedDefinitions;
     if (matchingDefinitions.length === 0) return { kind: 'checkpointSafe' };
 
-    const evidence = await input.buildObservation();
+    const evidence = await input.buildObservation(matchingDefinitions);
     context.signal.throwIfAborted();
 
     const admission: PluginActionInputById['automation.event.admit'] = {

@@ -104,9 +104,7 @@ export type PluginWebhookIngestResultV1 =
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean; hostedStatusNotice?: Promise<void> }>
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "receiptAccepted" }>
-    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>
-    | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
-    | Readonly<{ kind: "rejected"; statusCode: 403; code: "always_on_required" }>;
+    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>;
 
 export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
@@ -168,11 +166,11 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     if (params.method === "GET") return { kind: "rejected", statusCode: 405, code: "method_not_allowed" };
     const signed = readPluginWebhookSignedVerifierV1(route.verifierKind);
     if (!signed) return { kind: "rejected", statusCode: 401, code: "unauthorized" };
-    const headerDeliveryId = 'deliveryIdHeader' in signed
+    const headerDeliveryId = signed.deliveryIdHeader
         ? readSingleHeader(params.headers, signed.deliveryIdHeader)
         : undefined;
     const signatureHeader = readSingleHeader(params.headers, signed.signatureHeader);
-    if ('deliveryIdHeader' in signed && (!headerDeliveryId || !PROVIDER_DELIVERY_ID_PATTERN_V1.test(headerDeliveryId))) {
+    if (signed.deliveryIdHeader && (!headerDeliveryId || !PROVIDER_DELIVERY_ID_PATTERN_V1.test(headerDeliveryId))) {
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
     const credentials = await dependencies.readCredentials({ routeId: route.routeId, now });
@@ -196,7 +194,8 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 finalized = true;
                 for (const candidate of verifiers) {
                     if (candidate.verifier.verify(signatureHeader)) {
-                        const body = 'readVerifiedBody' in signed ? signed.readVerifiedBody(rawBody) : null;
+                        const body = signed.readVerifiedBody?.(rawBody, headerDeliveryId) ?? null;
+                        if (signed.readVerifiedBody && body === null) return null;
                         if (body !== null) {
                             if ('challenge' in body) return { kind: "challenge", challenge: body.challenge };
                             if (!PROVIDER_DELIVERY_ID_PATTERN_V1.test(body.providerDeliveryId)) return null;
@@ -359,8 +358,6 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(notice ? { hostedStatusNotice: notice } : {}),
             };
         }
-        if (admitted.kind === "alwaysOnRequired") return { kind: "rejected", statusCode: 403, code: "always_on_required" };
-        if (admitted.kind === "quotaExceeded") return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
         return admitted.kind === "endpointUnavailable"
             ? { kind: "rejected", statusCode: 404, code: "not_found" }
             : { kind: "rejected", statusCode: 503, code: "unavailable" };

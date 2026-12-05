@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHmac } from 'node:crypto';
 
 import { readPluginWebhookSignedVerifierV1 } from './catalog';
 
@@ -27,6 +28,23 @@ function verifySentry(params: {
 }
 
 describe('plugin webhook signed verifier catalog', () => {
+  it('authenticates Linear raw bytes and exposes its delivery and event headers', () => {
+    const body = Buffer.from('{"type":"Comment","actor":{"id":"actor-1"}}');
+    const entry = readPluginWebhookSignedVerifierV1('linear_hmac_sha256_v1');
+    expect(entry).toMatchObject({ signatureHeader: 'linear-signature', deliveryIdHeader: 'linear-delivery', eventHeader: 'linear-event' });
+    if (!entry) throw new Error('Linear verifier missing');
+    const signature = createHmac('sha256', 'secret').update(body).digest('hex');
+    const verify = (bytes: Uint8Array, header: unknown) => {
+      const verifier = entry.createVerifier('secret');
+      verifier.update(bytes);
+      return verifier.verify(header);
+    };
+    expect(verify(body, signature)).toBe(true);
+    expect(verify(Buffer.from('{"type":"Issue"}'), signature)).toBe(false);
+    expect(verify(body, signature.toUpperCase())).toBe(false);
+    expect(verify(body, ['bad', signature])).toBe(false);
+    expect(verify(body, undefined)).toBe(false);
+  });
   it("names Sentry's documented headers and accepts a Sentry-signed body", () => {
     expect(
       readPluginWebhookSignedVerifierV1('sentry_hmac_sha256_v1'),

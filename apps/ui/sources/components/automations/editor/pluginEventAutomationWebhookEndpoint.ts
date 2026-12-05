@@ -1,4 +1,4 @@
-import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -77,6 +77,7 @@ export type PluginEventAutomationWebhookEndpointBinding = Readonly<{
         pluginId: string;
     }>;
     sourceInstanceId: string;
+    webhookRoutingPolicy?: PluginWebhookRoutingPolicyV1;
 }>;
 
 export type PluginEventAutomationWebhookEndpointBindingResult =
@@ -114,13 +115,16 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     eligibleEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
     origin: FreshPluginMachineExecutionOriginV1;
     sourceInstanceId: string;
+    webhookRoutingPolicy?: PluginWebhookRoutingPolicyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal?: AbortSignal;
     executeAction?: PluginWebhookEndpointUiActionExecutor;
 }>): Promise<PluginEventAutomationWebhookEndpointResult> {
     const webhookContribution = params.eligibleEvent.event.automation.source.webhookContributionRef;
     const materializationRef = resolvePluginEventAutomationObserverMaterialization(params.eligibleEvent, params.origin.origin);
-    const setup = resolvePluginWebhookEndpointAuthoringSetupV1(params.eligibleEvent.webhookEndpointSetup, params.sourceInstanceId);
+    const declaredSetup = resolvePluginWebhookEndpointAuthoringSetupV1(params.eligibleEvent.webhookEndpointSetup, params.sourceInstanceId);
+    const setup = declaredSetup?.kind === 'accountEndpointV1' && params.webhookRoutingPolicy
+        ? { ...declaredSetup, routingPolicy: params.webhookRoutingPolicy } : declaredSetup;
     if (!materializationRef || !setup) return { kind: 'unavailable' };
     // Read through a call so the post-await recheck below observes the live
     // signal instead of the state narrowed by this first guard.

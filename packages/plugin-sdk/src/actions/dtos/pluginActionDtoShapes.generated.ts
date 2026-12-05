@@ -1949,14 +1949,6 @@ export type ActionDtoShape_08f1c7ee35874ce1 = [
         identity: ActionDtoShape_3094d50ef13459e0;
     }
 ][0];
-export type ActionDtoShape_08f224a845c8bd55 = [
-    {
-        telegramStatusNoticeBinding?: ActionDtoShape_2399d548bf9f7757;
-        routingPolicy?: ActionDtoShape_f7d316aed1c0b932;
-        kind: 'accountEndpointV1';
-        credential: 'serverGenerated';
-    }
-][0];
 export type ActionDtoShape_08fe70695b67dd4e = [
     {
         toolchain?: ActionDtoShape_88a9ec7f23fbf3f2;
@@ -3438,6 +3430,9 @@ export type ActionDtoShape_10733930ba01cbe8 = [
         workKinds: ActionDtoShape_80ab573e7f5f5855;
         agentNativeSandboxEnabled?: boolean | undefined;
     }
+][0];
+export type ActionDtoShape_1078840083c2d0fc = [
+    ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_4c44c8bfa81012bf
 ][0];
 export type ActionDtoShape_107987b54ce4c274 = [
     {
@@ -7040,6 +7035,12 @@ export type ActionDtoShape_22377cd0360231b0 = [
 export type ActionDtoShape_223d60ebe0bded5f = [
     undefined | ActionDtoShape_3cc0cc2a05912ef2
 ][0];
+export type ActionDtoShape_224ecc09295e441a = [
+    {
+        kind: 'linearActorAllowListV1';
+        allowedSenderIds: readonly string[];
+    }
+][0];
 export type ActionDtoShape_224fd6cbbcaf8888 = [
     {
         status: 'cleanup-pending';
@@ -8337,9 +8338,6 @@ export type ActionDtoShape_291263056e0c0a7d = [
         reviewedEffect: JsonValue;
         reviewedEffectDigest: string;
     }
-][0];
-export type ActionDtoShape_291d5e1d026a6957 = [
-    undefined | ActionDtoShape_25cf4cfbd7d048a4 | ActionDtoShape_f24787ac80c5a326 | ActionDtoShape_e5f1ed98586ccb99 | ActionDtoShape_ea38c3219864e703 | ActionDtoShape_08f224a845c8bd55
 ][0];
 export type ActionDtoShape_291f3fbaeaecee97 = [
     undefined | ActionDtoShape_6be412e7bbb1f2c8
@@ -10681,6 +10679,14 @@ export type ActionDtoShape_355c69ddaa612bff = [
         machineId: string;
         rootPath: string;
         kind?: undefined;
+    }
+][0];
+export type ActionDtoShape_3566268c8569b37b = [
+    {
+        telegramStatusNoticeBinding?: ActionDtoShape_2399d548bf9f7757;
+        routingPolicy?: ActionDtoShape_1078840083c2d0fc;
+        kind: 'accountEndpointV1';
+        credential: 'serverGenerated';
     }
 ][0];
 export type ActionDtoShape_35693e0100483c46 = [
@@ -42615,6 +42621,9 @@ export type ActionDtoShape_ddf2b9ad8b2f2e15 = [
         tokensFromParts?: true | undefined;
     }
 ][0];
+export type ActionDtoShape_ddf971790c68f27d = [
+    undefined | ActionDtoShape_25cf4cfbd7d048a4 | ActionDtoShape_f24787ac80c5a326 | ActionDtoShape_e5f1ed98586ccb99 | ActionDtoShape_ea38c3219864e703 | ActionDtoShape_3566268c8569b37b
+][0];
 export type ActionDtoShape_ddfc568124ecfc08 = [
     {
         secret: false;
@@ -47424,9 +47433,6 @@ export type ActionDtoShape_f7cfb980da12d05e = [
         value: PluginJsonValueV2;
         presentation: ActionDtoShape_50005f60b9e7f9ce;
     }
-][0];
-export type ActionDtoShape_f7d316aed1c0b932 = [
-    ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_4c44c8bfa81012bf
 ][0];
 export type ActionDtoShape_f7dca6371eba0fb7 = [
     {

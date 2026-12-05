@@ -2247,6 +2247,7 @@
 | `./events` | `WorktreeRemovedEventV1ProtocolSchema` | value | any |
 | `./events` | `admitCheckpointedPluginEventObservationForSourcesV1` | value | any |
 | `./events` | `admitCheckpointedPluginEventObservationV1` | value | any |
+| `./events` | `admitDurablePushPluginEventObservationForSourcesV1` | value | any |
 | `./events` | `admitDurablePushPluginEventObservationV1` | value | any |
 | `./events` | `admitSessionSocketPluginEventObservationV1` | value | any |
 | `./events` | `automationSubjectKeyV1` | value | any |

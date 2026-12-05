@@ -441,6 +441,16 @@ describe('Automation event V1 contracts', () => {
       eligible: true,
       source: {
         ...source,
+        supportedObservationTransports: ['durablePush'],
+        webhookContributionRef: { pluginId: 'com.acme.github', localId: 'issue-webhook' },
+        historyGapResetActionRef: undefined,
+      },
+    }).success).toBe(true);
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse({
+      v: 1,
+      eligible: true,
+      source: {
+        ...source,
         connectedAccountPurposeBindings: [{
           path: 'missing',
           purpose: 'github-connected-account',

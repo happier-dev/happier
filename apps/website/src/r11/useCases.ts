@@ -638,7 +638,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'issue',
                 time: '08:30 AM',
                 title: 'Label three backlog bugs agent-ok into the Ready queue',
-                detail: 'Triage GitHub, Linear, or native Happier Issues with clear acceptance criteria. The moment a ticket gets the agent-ok label, it enters the prioritized Ready queue with collision-free claiming.',
+                detail: 'Triage GitHub, Linear, or native Happier Issues with clear acceptance criteria. The moment a ticket gets the agent-ok label, it enters the prioritized Ready queue with collision-free claiming. A configured Linear assignment or comment @mention can also start a Workflow for allowed senders.',
                 featureSlug: '/features/issues',
                 featureLabel: 'Issues & triage',
                 shot: {

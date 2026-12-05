@@ -12,6 +12,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { MutableRefObject } from 'react';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PluginWebhookRoutingPolicyV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type {
     DaemonMergedProjectionInputs,
@@ -569,11 +570,17 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             result: outcome.result,
         });
         if (source.kind !== 'available') return { kind: 'unavailable' };
+        const sourceConfig = isSetupSurfaceObjectInput(source.result.sourceConfig) ? source.result.sourceConfig : {};
+        const rawRoutingPolicy = sourceConfig.webhookRoutingPolicy;
+        const parsedRoutingPolicy = rawRoutingPolicy === undefined ? null
+            : PluginWebhookRoutingPolicyV1Schema.safeParse(rawRoutingPolicy);
+        if (parsedRoutingPolicy && !parsedRoutingPolicy.success) return { kind: 'unavailable' };
         const webhookEndpointResult = params.observationTransport === 'durablePush' || source.result.webhookDelivery !== undefined
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,
                 origin: current.origin,
                 sourceInstanceId: source.result.sourceInstanceId,
+                webhookRoutingPolicy: parsedRoutingPolicy?.success ? parsedRoutingPolicy.data : undefined,
                 accountLifetime: params.accountLifetime,
                 signal: operationScope.signal,
             })

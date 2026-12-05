@@ -74,6 +74,7 @@ export { WorktreeRemovedEventV1ProtocolSchema } from './machineServices.js';
 export { admitCheckpointedPluginEventObservationForSourcesV1 } from '../eventAutomation.js';
 export { admitCheckpointedPluginEventObservationV1 } from '../eventAutomation.js';
 export { admitDurablePushPluginEventObservationV1 } from '../eventAutomation.js';
+export { admitDurablePushPluginEventObservationForSourcesV1 } from '../eventAutomation.js';
 export { admitSessionSocketPluginEventObservationV1 } from '../eventAutomation.js';
 export { automationSubjectKeyV1 } from './databaseSubjects.js';
 export { buildTaskResourceChangeEntityIdV1 } from './accountFacts.js';

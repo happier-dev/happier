@@ -835,6 +835,35 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(buildPluginEventAutomationTriggerInput({ eligibleEvents: [event], draft: result.draft.draft,
             watcherOrigin: watcher.origin })?.observationTransport).toMatchObject({ kind: 'durablePush', setup: expectedSetup });
     });
+    it('passes the setup Action sender policy into endpoint admission', async () => {
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base, event: { ...base.event, automation: { ...base.event.automation,
+                source: { ...base.event.automation.source,
+                    sourceConfigSchema: { ...base.event.automation.source.sourceConfigSchema, additionalProperties: true },
+                },
+            } },
+        });
+        const allowed = 'b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba';
+        const ensured: unknown[] = [];
+        const result = await configurePluginEventAutomationSetup({ ...durablePushSetupParams(event), observationTransport: 'durablePush',
+            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
+                sourceContractVersion: 3, sourceConfig: { repositoryId: '42',
+                    webhookRoutingPolicy: { kind: 'linearActorAllowListV1', allowedSenderIds: [allowed] } },
+                displayLabel: 'acme/widgets' } }),
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input,
+                executeAction: async (_action, request) => {
+                    ensured.push(request);
+                    return { webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,
+                        publicUrl: 'https://home.example/webhook', readiness: 'ready' };
+                } }),
+        });
+        expect(result.kind).toBe('configured');
+        expect(ensured).toEqual([expect.objectContaining({ setup: {
+            kind: 'accountEndpointV1', credential: 'serverGenerated',
+            routingPolicy: { kind: 'linearActorAllowListV1', allowedSenderIds: [allowed] },
+        } })]);
+    });
     it('leaves an unsupported webhook setup unavailable without invoking endpoint creation', async () => {
         const event = { ...durablePushEligibleEvent(), webhookEndpointSetup: undefined };
         const executeAction = vi.fn(async () => ({ webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,

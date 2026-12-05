@@ -130,15 +130,19 @@ const emailRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('emailSenderAllowListV1'),
   allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[^\\s<>@]+@[^\\s<>@]+$(?![\\s\\S])' }), { minItems: 1 }),
 }, { policy: 'closed' }));
+const linearRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: defineProtocolLiteral('linearActorAllowListV1'),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$(?![\\s\\S])' }), { minItems: 1 }),
+}, { policy: 'closed' }));
 export const PluginWebhookRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
-  telegramRoutingPolicyV1, slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1,
+  telegramRoutingPolicyV1, slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
 ])));
 export type PluginWebhookRoutingPolicyV1 = z.infer<typeof PluginWebhookRoutingPolicyV1Schema>;
 
 const accountEndpointBindingFieldsV1 = lazyDefinition(() => ({
   ...accountEndpointSetupFieldsV1,
   telegramStatusNoticeBinding: telegramStatusNoticeBindingV1.optional(),
-  routingPolicy: defineProtocolUnion([telegramRoutingPolicyV1, emailRoutingPolicyV1]).optional(),
+  routingPolicy: defineProtocolUnion([telegramRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1]).optional(),
 }));
 const accountEndpointBindingV1 = lazyDefinition(() => defineProtocolObject(accountEndpointBindingFieldsV1, { policy: 'closed' }));
 

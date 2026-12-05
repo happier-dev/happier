@@ -44,6 +44,7 @@ const SELECTED_EVENT_HEADER_BY_VERIFIER_V1 = {
   telegram_secret_token_v1: undefined,
   slack_events_hmac_v1: undefined,
   inbound_email_webhook_v1: undefined,
+  linear_hmac_sha256_v1: 'linear-event',
 } as const satisfies Record<z.infer<typeof SIGNED_WEBHOOK_VERIFIER_SCHEMA>, string | undefined>;
 const CONTENT_TYPE_SCHEMA = z.string().check(z.maxLength(128), z.regex(/^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u));
 const DIAGNOSTIC_CODE_SCHEMA = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));
@@ -66,7 +67,7 @@ function isCanonicalPaddedBase64(value: string, expectedBytes?: number): boolean
 }
 
 export const PluginWebhookSelectedHeaderV1Schema = lazyZodSchema(() => z.readonly(z.union([z.strictObject({
-  name: z.enum(['x-github-event', 'sentry-hook-resource']),
+  name: z.enum(['x-github-event', 'sentry-hook-resource', 'linear-event']),
   value: WEBHOOK_EVENT_SCHEMA,
 }), z.strictObject({
   name: z.literal('x-gitlab-event'),

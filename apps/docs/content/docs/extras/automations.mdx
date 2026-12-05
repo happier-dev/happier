@@ -481,6 +481,12 @@ request activity. In unreleased 0.3 development source, **GitHub issue labeled**
 also fires when a label is added to an issue. Both repository polling and
 webhook delivery use the same event definitions.
 
+In unreleased 0.3 development source, Linear can start a Workflow when an
+issue is assigned to the configured user or a comment contains the configured
+mention phrase (default `@happier`). Select a team and Linear account, then
+allow the actor IDs whose assignments or comments may start work. The comment
+trigger includes the issue identifier, title, URL, team, actor, and comment body.
+
 Issue and pull request payloads include `labels` and `assignees` when GitHub
 supplies them. These arrays contain label names and GitHub logins. To match
 an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
@@ -553,6 +559,10 @@ statistics read Action. Replaying the same observation does not start another
 Run.
 
 #### Setting up durable push
+
+For Linear, create a webhook in Linear for Issue and Comment events using the
+endpoint URL and signing secret shown by Happier during Event setup. Happier
+verifies each delivery and the configured actor allow list before admitting it.
 
 For **Deploy on push or merge**, Happier can register a repository webhook
 when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account

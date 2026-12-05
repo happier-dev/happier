@@ -29,6 +29,9 @@ export const LINEAR_ACTIONS = {
   detail: 'linear/detail', create: 'linear/create', edit: 'linear/edit',
   transition: 'linear/transition', comment: 'linear/comment',
   listScopeUnits: 'linear/list-scope-units',
+  automationSetup: 'linear/automation-setup',
+  automationIssueRead: 'linear/automation-issue-read',
+  automationWebhook: 'linear/automation-webhook',
 } as const;
 
 const text = defineProtocolString();
