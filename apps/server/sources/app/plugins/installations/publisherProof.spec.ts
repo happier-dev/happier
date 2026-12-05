@@ -162,6 +162,29 @@ describe("plugin installation publisher proof", () => {
         await expect(verify({ ...original, other: true })).rejects.toMatchObject({ code: "invalid" });
     });
 
+    it("only reuses the signed exact claim digest when it matches the admitted manifest", async () => {
+        const keyPair = tweetnacl.sign.keyPair();
+        trustPublisher(keyPair);
+        const path = "/v1/plugins/availability/collection-writers/claim";
+        const manifest = { contributes: { actions: [{ id: "first" }, { id: "second" }] }, id: "com.acme.tools" };
+        const body = { manifest, prepare: true };
+        const header = createSignedPublisherHeader({ keyPair, body, path });
+        const verify = (claim: unknown) => verifyPluginInstallationPublisherHeader({
+            accountId: ACCOUNT_ID,
+            request: { method: "POST", headers: { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header }, body: claim },
+            path,
+            required: true,
+            cooperativeBodyBinding: "decoded-collection-claims",
+        });
+
+        const expected = `sha256:${createHash("sha256").update(stringifyPluginInstallationManifestCanonicalJsonV1(manifest)).digest("hex")}`;
+        const publisher = await verify(body);
+        expect(publisher?.readClaimManifestDigest?.(manifest, structuredClone(manifest))).toBe(expected);
+        const reverified = await verify(body);
+        expect(reverified?.readClaimManifestDigest?.(manifest, { ...manifest, id: "com.acme.changed" })).toBeUndefined();
+        await expect(verify({ ...body, manifest: { ...manifest, id: "com.acme.changed" } })).rejects.toMatchObject({ code: "invalid" });
+    });
+
     it("rejects a signature from a different publisher during the pre-body phase", async () => {
         const trustedKeyPair = tweetnacl.sign.keyPair();
         trustPublisher(trustedKeyPair);

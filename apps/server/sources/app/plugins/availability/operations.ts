@@ -11,6 +11,7 @@ import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx
 import { type ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { normalizePluginProjectScopeV1, PluginAccountPluginIntentV1Schema, PluginAccountPluginPackageAssetLinkV1Schema, PluginAccountPluginUiArtifactLinkV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, isExactPluginMachineMaterializationReleaseCorrespondenceV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, PluginAvailabilityPortableReleaseSourceClassV1Schema, PluginMachineMaterializationV1Schema, PluginUiArtifactHostingCapabilityV1Schema, PluginUiReleaseSlotV1Schema, normalizePluginMachineMaterializationSnapshotV1, projectPluginMachineMaterializationReportFactsV1, snapshotPluginReleaseFactsV1, mergePluginReleaseUiSlotsV1, type PluginAccountPluginUiArtifactLinkV1, type PluginAccountPluginPackageAssetLinkV1, type PluginMachineMaterializationV1, type PluginMachineMaterializationSnapshotV1, type PluginReleaseFactsV1, type PluginUiArtifactHostingCapabilityV1, type PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import {
+    parseDecodedPluginAvailabilityCollectionWritersClaimV1,
     parsePluginAvailabilityCollectionWritersClaimBatchV1,
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
     type PluginAvailabilityCollectionWritersClaimBatchOutputV1,
@@ -1876,6 +1877,7 @@ export type PluginAvailabilityOperations = Readonly<{
         accountId: string;
         input: unknown;
         publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
     claimCollectionWritersBatch(input: Readonly<{
         accountId: string;
@@ -2619,9 +2621,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         accountId: string;
         input: unknown;
         publisher?: VerifiedPluginInstallationPublisher;
+        decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
-        const input = parseOperationInput(PluginAvailabilityCollectionWritersClaimActionInputV1Schema, params.input);
-        return claimAdmittedCollectionWriters({ ...params, input });
+        const readClaimManifestDigest = params.decodedJson ? params.publisher?.readClaimManifestDigest : undefined;
+        if (!readClaimManifestDigest) {
+            const input = parseOperationInput(PluginAvailabilityCollectionWritersClaimActionInputV1Schema, params.input);
+            return claimAdmittedCollectionWriters({ ...params, input });
+        }
+        const input = await parseDecodedPluginAvailabilityCollectionWritersClaimV1(params.input, yieldToEventLoop);
+        if (!input) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
+        let digest: PluginUiArtifactDigestV1 | undefined;
+        if ("manifest" in input && params.input !== null && typeof params.input === "object" && "manifest" in params.input) {
+            await yieldToEventLoop();
+            digest = readClaimManifestDigest(params.input.manifest, input.manifest);
+        }
+        return claimAdmittedCollectionWriters({ ...params, input }, digest);
     }
 
     async function claimCollectionWritersBatch(params: Readonly<{
@@ -2770,11 +2784,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
 
     async function claimAdmittedCollectionWriters(params: CollectionWriterClaimAccount & Readonly<{
         input: PluginAvailabilityCollectionWritersClaimActionInputV1;
-    }>): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+    }>, digest?: PluginUiArtifactDigestV1): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
         const carriesBody = "manifest" in params.input;
         if (carriesBody) manifestClaimsInFlight += 1;
         try {
-            return await runCollectionWritersClaim(params, admitCollectionWriterClaim(params.input));
+            return await runCollectionWritersClaim(params, admitCollectionWriterClaim(params.input, digest));
         } finally {
             if (carriesBody && --manifestClaimsInFlight === 0) trimNativeHeap();
         }

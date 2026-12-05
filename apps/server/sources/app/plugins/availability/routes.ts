@@ -231,14 +231,13 @@ export function registerPluginAvailabilityRoutes(
         app.post(path, { preHandler: app.authenticate }, async (request, reply) => {
             try {
                 const accountId = requestUserId(request);
-                const batch = path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
                 const publisher = await verifyPluginInstallationPublisherHeader({
                     accountId, request, path,
-                    ...(batch ? { cooperativeBodyBinding: 'decoded-collection-claims' } : {}),
+                    cooperativeBodyBinding: 'decoded-collection-claims',
                 });
                 return await claim({
                     accountId, input: request.body, ...(publisher ? { publisher } : {}),
-                    ...(batch ? { decodedJson: true as const } : {}),
+                    decodedJson: true,
                 });
             } catch (error) {
                 await sendOperationError(reply, error);

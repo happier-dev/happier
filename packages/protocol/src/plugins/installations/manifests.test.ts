@@ -67,12 +67,40 @@ describe('plugin installation manifest contracts', () => {
     const chunks: string[] = [];
     await writePluginInstallationManifestCanonicalJsonV1(
       envelope, (chunk) => chunks.push(chunk), async () => {},
-      (wireManifest, _normalizedManifest, canonicalJson) => observed.push({ manifest: wireManifest, canonicalJson }),
+      wireManifest => {
+        const parts: string[] = [];
+        return {
+          write: part => parts.push(part),
+          finish: snapshot => {
+            expect(snapshot).toEqual(manifest);
+            observed.push({ manifest: wireManifest, canonicalJson: parts.join('') });
+          },
+        };
+      },
     );
     expect(chunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(envelope));
     expect(observed).toEqual([{ manifest, canonicalJson: stringifyPluginInstallationManifestCanonicalJsonV1(manifest) }]);
     expect(observed[0]?.manifest).toBe(manifest);
-    expect(chunks).toContain(observed[0]?.canonicalJson);
+  });
+
+  it('yields during an exact Collection claim and supplies the same bytes to both digests', async () => {
+    const manifest = JSON.parse('{"id":"com.acme.tools","contributes":{"actions":[{"id":"a","schema":{"2":1,"10":2}},{"id":"b"}],"__proto__":{"ignored":true}},"version":"1.0.0"}');
+    const claim = { prepare: true, manifest };
+    for (const body of [claim, { claims: [claim] }]) {
+      const bodyChunks: string[] = [];
+      const manifestChunks: string[] = [];
+      let yieldedWhileWriting = false;
+      await writePluginInstallationManifestCanonicalJsonV1(body, chunk => bodyChunks.push(chunk), async () => {
+        yieldedWhileWriting ||= manifestChunks.length > 0
+          && manifestChunks.join('') !== stringifyPluginInstallationManifestCanonicalJsonV1(manifest);
+      }, wireManifest => {
+        expect(wireManifest).toBe(manifest);
+        return { write: (chunk: string) => manifestChunks.push(chunk), finish: () => {} };
+      });
+      expect(bodyChunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(body));
+      expect(manifestChunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(manifest));
+      expect(yieldedWhileWriting).toBe(true);
+    }
   });
 
   it('admits an exact GET publisher proof for bodyless machine-owned reads', () => {

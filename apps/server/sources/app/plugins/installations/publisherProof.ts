@@ -273,11 +273,14 @@ async function bindPublisherBodyCooperatively(
         ? new WeakMap<object, { normalizedManifest: unknown; digest: PluginUiArtifactDigestV1 }>()
         : undefined;
     await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop,
-        bindings ? (manifest, normalizedManifest, canonicalJson) => {
-            bindings.set(manifest, {
-                normalizedManifest,
-                digest: `sha256:${createHash("sha256").update(canonicalJson).digest("hex")}`,
-            });
+        bindings ? manifest => {
+            const manifestHash = createHash("sha256");
+            return {
+                write(chunk) { manifestHash.update(chunk); },
+                finish(normalizedManifest) {
+                    bindings.set(manifest, { normalizedManifest, digest: `sha256:${manifestHash.digest("hex")}` });
+                },
+            };
         } : undefined);
     const publisher = bindPublisherBodyDigest(proof, hash.digest("base64url"));
     if (!bindings) return publisher;

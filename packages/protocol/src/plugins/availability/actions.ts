@@ -186,6 +186,18 @@ export const PluginAvailabilityCollectionWritersClaimActionInputV1Schema = lazyZ
 export type PluginAvailabilityCollectionWritersClaimActionInputV1 =
   z.infer<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema>;
 
+/** Admit a signed exact claim from decoded JSON with the same scheduler as batch claims. */
+export async function parseDecodedPluginAvailabilityCollectionWritersClaimV1(
+  input: unknown,
+  yieldToHost: () => Promise<void>,
+): Promise<PluginAvailabilityCollectionWritersClaimActionInputV1 | null> {
+  await yieldToHost();
+  const parsed = await PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParseAsync(
+    input, createDecodedPluginJsonSchemaAdmissionContext(yieldToHost),
+  );
+  return parsed.success ? parsed.data : null;
+}
+
 export const PluginAvailabilityCollectionWritersClaimActionOutputV1Schema =
   lazyZodSchema(() => z.extend(PluginAvailabilityIntentSetActionOutputV1Schema, {
     preparation: z.optional(z.array(z.strictObject({
