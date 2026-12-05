@@ -1,6 +1,6 @@
 import type { WorkspaceSyncRelationshipV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type MachineWorkspaceRefV1, type WorkspaceRefV1 } from './workspaceRefV1.js';
-import { resolveWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from './workspaceRefResolutionV1.js';
+import { createWorkspaceRefResolverV1, resolveWorkspaceRefV1, type WorkspaceRefResolutionContextV1 } from './workspaceRefResolutionV1.js';
 import { isManagedDevcontainerChildProjectionCurrentV1,
   type DevcontainerChildProjectionV1 } from '../machines/managed/devcontainerV1.js';
 import type { ManagedMachineV1 } from '../machines/managed/managedMachineV1.js';
@@ -206,16 +206,19 @@ function componentRelationships(
     }
   }
   const visited = new Set<string>();
+  const visitedRefs = new Set<string>();
   const components: WorkspaceSyncRelationshipV1[][] = [];
   for (const relationship of relationships) {
     if (visited.has(relationship.relationshipId)) continue;
     const component: WorkspaceSyncRelationshipV1[] = [];
     const pending = [relationship];
     visited.add(relationship.relationshipId);
-    while (pending.length > 0) {
-      const current = pending.shift()!;
+    for (let index = 0; index < pending.length; index += 1) {
+      const current = pending[index]!;
       component.push(current);
       for (const refId of [current.alphaWorkspaceRefId, current.betaWorkspaceRefId]) {
+        if (visitedRefs.has(refId)) continue;
+        visitedRefs.add(refId);
         for (const adjacent of byRef.get(refId) ?? []) {
           if (visited.has(adjacent.relationshipId)) continue;
           visited.add(adjacent.relationshipId);
@@ -239,23 +242,24 @@ export function resolveWorkspaceSyncReadControllerV1(input: Readonly<{
   context?: WorkspaceRefResolutionContextV1;
 }>): string {
   const fail = (code: string): never => { throw Object.assign(new RpcError(code, code), { code }); };
-  const hasRef = (id: string) => resolveWorkspaceRefV1(input.workspaceRefs,
-    { id, serverId: input.serverId }, input.context).kind === 'resolved';
+  const resolveMany = input.workspaceRefId ? createWorkspaceRefResolverV1(input.workspaceRefs, input.context) : undefined;
+  const resolveRef = (id: string) => {
+    const target = { id, serverId: input.serverId };
+    return resolveMany?.(target) ?? resolveWorkspaceRefV1(input.workspaceRefs, target, input.context);
+  };
+  const hasRef = (id: string) => resolveRef(id).kind === 'resolved';
   let resolvedController: string | undefined;
   if (input.workspaceRefId) {
     const memberId = input.workspaceRefId;
-    const member = resolveWorkspaceRefV1(input.workspaceRefs, { id: memberId, serverId: input.serverId }, input.context);
+    const member = resolveRef(memberId);
     if (member.kind !== 'resolved') return fail('workspace_ref_not_ready');
-    const topology = deriveWorkspaceSyncTopology(input);
+    const topology = deriveWorkspaceSyncTopology(input, resolveMany);
     const matching = topology.sets.filter(set => set.relationships.some(relationship =>
       relationship.alphaWorkspaceRefId === memberId || relationship.betaWorkspaceRefId === memberId));
     if (matching.length > 1 || topology.issues.some(issue => issue.workspaceRefIds.includes(memberId))) {
       return fail('workspace_sync_topology_invalid');
     }
     const set = matching[0];
-    if (set?.relationships.some(relationship => !hasRef(relationship.alphaWorkspaceRefId) || !hasRef(relationship.betaWorkspaceRefId))) {
-      return fail('workspace_ref_not_ready');
-    }
     // An enrolled checkout with no links still has a valid empty list. Its
     // Machine answers membership; it does not create a relationship or route.
     resolvedController = set?.controllerMachineId ?? resolveWorkspaceSyncExecutionMachineIdV1(member.ref);
@@ -279,14 +283,16 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
   context?: WorkspaceRefResolutionContextV1;
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
-}>): WorkspaceSyncTopology {
+}>, resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTopology {
+  if (input.relationships.length === 0) return { sets: [], issues: [] };
+  const lookup = resolveRef ?? createWorkspaceRefResolverV1(input.workspaceRefs, input.context);
   const refs = new Map<string, WorkspaceRefV1>();
   const unresolvedRefs = new Map<string, 'missing' | 'ambiguous' | 'invalid'>();
   const endpointIds = new Set(input.relationships.flatMap((relationship) => [
     relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId,
   ]));
   for (const id of endpointIds) {
-    const resolution = resolveWorkspaceRefV1(input.workspaceRefs, { id, serverId: input.serverId }, input.context);
+    const resolution = lookup({ id, serverId: input.serverId });
     if (resolution.kind === 'resolved') refs.set(id, resolution.ref);
     else unresolvedRefs.set(id, resolution.kind);
   }

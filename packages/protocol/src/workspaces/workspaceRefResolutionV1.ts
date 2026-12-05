@@ -324,9 +324,13 @@ export function resolveWorkspaceRefV1<T extends WorkspaceRefV1>(
       ? context.rootsEqual(normalizeRoot(ref.rootPath, ref) ?? ref.rootPath, rootPath!)
       : normalizeRoot(ref.rootPath, ref) === rootPath;
   });
-  return candidates.length === 0 ? { kind: 'missing' }
-    : candidates.length === 1 ? { kind: 'resolved', ref: candidates[0]! }
-      : { kind: 'ambiguous', candidates };
+  return resolveWorkspaceRefCandidatesV1(candidates);
+}
+
+function resolveWorkspaceRefCandidatesV1<T extends WorkspaceRefV1>(candidates: readonly T[]): WorkspaceRefResolutionV1<T> {
+  const first = candidates[0];
+  if (!first) return { kind: 'missing' };
+  return candidates.length === 1 ? { kind: 'resolved', ref: first } : { kind: 'ambiguous', candidates };
 }
 
 export function projectWorkspaceRefV1(ref: WorkspaceRefV1): QualifiedProjectKeyV1 {
@@ -385,39 +389,55 @@ export function resolveSessionProjectKeyV1<T extends WorkspaceRefV1>(
 }
 
 export type SessionProjectCheckoutTargetV1 =
-  | Readonly<{ serverId: string; id: string }>
+  | Extract<ProjectKeyV1, { id: string }>
   | Readonly<{ serverId: string; machineId: string; rootPath: string }>
-  | WorkspaceAddressV2;
+  | WorkspaceAddressV2
+  | ManagedWorkspaceLocatorV2;
 
-/**
- * `resolveWorkspaceRefV1` for many lookups over one census: each ref is normalized once and a
- * lookup resolves only among its exact-key bucket, so N lookups cost N + refs, not N × refs.
- */
+/** Exact ID lookups share an operation's qualified and unqualified buckets, including ambiguous IDs. */
 export function createWorkspaceRefResolverV1<T extends WorkspaceRefV1>(
   refs: readonly T[] | undefined,
   context: WorkspaceRefResolutionContextV1 = {},
 ): (target: SessionProjectCheckoutTargetV1) => WorkspaceRefResolutionV1<T> {
-  const home = context.normalizeServerId ?? ((value: string) => value.trim());
+  const home = (value: string) => context.normalizeServerId?.(value.trim()) ?? value.trim();
   const normalizeRoot = context.normalizeRootPath ?? ((value: string) => normalizeWorkspaceRootPathV1(value));
-  const byId = new Map<string, T[]>();
-  const byRoot = new Map<string, T[]>();
+  const qualified = new Map<string, T[]>();
+  const unqualified = new Map<string, T[]>();
   const append = (index: Map<string, T[]>, key: string, ref: T) => {
     const previous = index.get(key);
     if (previous) previous.push(ref); else index.set(key, [ref]);
   };
   for (const ref of refs ?? []) {
-    const identity: WorkspaceRefV1 = ref;
-    append(byId, JSON.stringify([home(ref.serverId.trim()), ref.id.trim()]), ref);
-    if (!isManagedWorkspaceRefV2(identity)) {
-      append(byRoot, JSON.stringify([home(ref.serverId.trim()), identity.machineId.trim(), normalizeRoot(ref.rootPath, ref)]), ref);
-    }
+    const id = ref.id.trim();
+    append(qualified, JSON.stringify([home(ref.serverId), id]), ref);
+    append(unqualified, id, ref);
   }
+  const rootKey = (locator: Extract<SessionProjectCheckoutTargetV1, { rootPath: string }> | WorkspaceRefV1, rootPath: string | null) =>
+    JSON.stringify(isManagedWorkspaceRefV2(locator)
+      ? [home(locator.serverId), locator.managedId.trim(), locator.controller.machineId.trim(), locator.controller.installationId.trim(), rootPath]
+      : [home(locator.serverId), locator.machineId.trim(), rootPath]);
+  let byRoot: Map<string, T[]> | undefined;
   return (target) => {
-    const candidates = 'workspaceId' in target || 'id' in target
-      ? byId.get(JSON.stringify([home(target.serverId.trim()), ('workspaceId' in target ? target.workspaceId : target.id).trim()])) ?? []
-      : context.rootsEqual ? refs ?? []
-        : byRoot.get(JSON.stringify([home(target.serverId.trim()), target.machineId.trim(), normalizeRoot(target.rootPath)])) ?? [];
-    return resolveWorkspaceRefV1(candidates, target, context);
+    if ('id' in target) {
+      const id = target.id.trim();
+      const serverId = target.serverId === undefined ? undefined : home(target.serverId);
+      if (!id || serverId === '') return { kind: 'invalid', reason: 'Workspace address is incomplete' };
+      const candidates = serverId === undefined ? unqualified.get(id) : qualified.get(JSON.stringify([serverId, id]));
+      return resolveWorkspaceRefCandidatesV1(candidates ?? []);
+    }
+    if ('workspaceId' in target) {
+      const candidates = qualified.get(JSON.stringify([home(target.serverId), target.workspaceId.trim()]));
+      return resolveWorkspaceRefV1(candidates ?? [], target, context);
+    }
+    if (context.rootsEqual) return resolveWorkspaceRefV1(refs ?? [], target, context);
+    if (!byRoot) {
+      byRoot = new Map();
+      for (const ref of refs ?? []) {
+        append(byRoot, rootKey(ref, normalizeRoot(ref.rootPath, ref)), ref);
+      }
+    }
+    const candidates = byRoot.get(rootKey(target, normalizeRoot(target.rootPath)));
+    return resolveWorkspaceRefV1(candidates ?? [], target, context);
   };
 }
 

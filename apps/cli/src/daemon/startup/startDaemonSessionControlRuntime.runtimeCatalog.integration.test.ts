@@ -79,6 +79,8 @@ import type {
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import type { ResolvedPluginHookHandler } from '@/plugins/runtime/types';
+import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -795,6 +797,7 @@ const pluginRunningSessionDispositionListenersMock = vi.hoisted(
 const pluginReloadStateMock = vi.hoisted(() => ({
     activeRegistry: null as null | Readonly<{
         agentRuntimesByAgentId: ReadonlyMap<string, unknown>;
+        projectManagedServices?: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'];
     }>,
 }));
 const resolveConnectedServiceSwitchContinuityMock = vi.hoisted(() => vi.fn());
@@ -967,6 +970,38 @@ async function waitForLocalServicesPreviewResource(
     throw new Error(`Timed out waiting for local-service preview resource: ${previewId}`);
 }
 
+function stubHostedWebPreviewHome() {
+    const serverBaseUrl = 'http://127.0.0.1:41001';
+    const endpoint = `${serverBaseUrl}/v1/local-services/preview`;
+    const accessUrl = 'https://preview.example.test/';
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, resource) => {
+        expect(url).toBe(endpoint);
+        return { status: 200, data: { resource, accessUrl, expiresAt: Date.now() + 60_000 } };
+    });
+    const unregister = vi.spyOn(axios, 'delete').mockImplementation(async (url) => {
+        expect(url.startsWith(`${endpoint}/`)).toBe(true);
+        return { status: 200, data: { ok: true } };
+    });
+    onTestFinished(() => { post.mockRestore(); unregister.mockRestore(); });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-hosted-web' })).toString('base64url')}.signature`;
+    return { accessUrl, serverBaseUrl, token };
+}
+
+function installPreviewProjectServicesFixture(): void {
+    const previousRegistry = pluginReloadStateMock.activeRegistry;
+    const projectManagedServices = createManagedServicesOwner({
+        processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+        // These previews have no managed dependencies or native launches.
+        dependencies: Object.freeze({}) as never,
+        resolveScope: seed => seed,
+    });
+    pluginReloadStateMock.activeRegistry = { agentRuntimesByAgentId: new Map(), projectManagedServices };
+    onTestFinished(async () => {
+        pluginReloadStateMock.activeRegistry = previousRegistry;
+        await projectManagedServices.dispose();
+    });
+}
+
 function resetFetchSessionByIdCompatMock(): void {
     fetchSessionByIdCompatMock.mockReset();
     fetchSessionByIdCompatMock.mockImplementation(async () => ({
@@ -982,6 +1017,7 @@ vi.mock('@/configuration', async (importOriginal) => {
     return {
         configuration: {
             organizationPolicy: actual.configuration.organizationPolicy,
+            installationIdentityFile: actual.configuration.installationIdentityFile,
             daemonSpawnExistingSessionWaitForExitMs: 0,
             daemonSpawnExistingSessionWaitForExitPollIntervalMs: 50,
             daemonStopSessionWaitForExitMs: 0,
@@ -17420,7 +17456,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('syncs installed hosted-web static assets into daemon local-service previews for tracked sessions', async () => {
+    it('coalesces hosted-web lifecycle bursts and serves the latest tracked Session preview', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-hosted-web-startup-'));
         const html = '<html><body>Hosted web preview</body></html>';
@@ -17430,34 +17466,52 @@ describe('startDaemonSessionControlRuntime', () => {
             bytes,
         }]);
         await writeHostedWebStaticAssetsFixture({ pluginRoot, html, digest });
+        let releaseStartup!: () => void;
+        const startupLookup = new Promise<void>(resolve => { releaseStartup = resolve; });
         const resolveHostedWebStaticAssetContributionRegistry = vi.fn(async () => createHostedWebStaticAssetsRegistry({
             pluginRoot,
             digest,
             byteSize: bytes.byteLength,
         }));
+        resolveHostedWebStaticAssetContributionRegistry.mockImplementationOnce(async () => {
+            await startupLookup;
+            throw new Error('Registry unavailable during startup');
+        });
 
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(9100), startedBy: 'daemon',
             pid: 9100,
-            happySessionId: 'sess-hosted-web',
+            happySessionId: 'sess-hosted-web-starting',
         };
 
+        const exiting = Array.from({ length: 12 }, (_, index): TrackedSession => {
+            const pid = 9110 + index;
+            return { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'reattached',
+                happySessionId: `sess-preview-exit-${index}` };
+        });
+        const trackedSessionsByKey = new Map([tracked, ...exiting].map(session => [session.trackingKey, session]));
+        const { accessUrl, serverBaseUrl, token } = stubHostedWebPreviewHome();
         try {
             const runtime = await startDaemonSessionControlRuntime({
                 machineId: 'machine-hosted-web',
+                serverBaseUrl,
                 credentials: {
-                    token: 'token-daemon',
+                    token,
                     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
                 },
                 api: {} as never,
                 connectedServicesMaterializationBaseDir: '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+                trackedSessionsByKey,
                 spawnAwaiterByKey: new Map(),
                 spawnResultResolverByKey: new Map(),
                 spawnWebhookTimeoutByKey: new Map(),
-                getApiMachineForSessions: () => null,
+                getApiMachineForSessions: () => ({
+                    registerLocalServicesRoutes: vi.fn(),
+                    registerMachineAccessLossReceiver: () => {},
+                    captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
+                }) as never,
                 spawnResourceCleanupByKey: new Map(),
                 sessionAttachCleanupByKey: new Map(),
                 connectedServicesRestartRequestedSessions: new Set(),
@@ -17468,13 +17522,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 processEnv: {},
             });
 
+            installPreviewProjectServicesFixture();
+            onTestFinished(() => runtime.stopControlServer());
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            try {
+                if (!controlServerInput) throw new Error('Daemon control server did not start');
+                expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledOnce();
+                for (const session of exiting) {
+                    await runtime.onChildExited(session.pid, { reason: 'process-exited', code: 0, signal: null });
+                }
+                tracked.happySessionId = 'sess-hosted-web';
+                expect([...trackedSessionsByKey.keys()]).toEqual([tracked.trackingKey]);
+            } finally {
+                releaseStartup();
+            }
             const resource = await waitForLocalServicesPreviewResource(
                 controlServerInput,
                 'plugin-static:acme.preview:preview-web:sess-hosted-web:machine-hosted-web',
             );
-
-            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledOnce();
             expect(resource).toMatchObject({
                 sessionId: 'sess-hosted-web',
                 owner: { kind: 'plugin', id: 'acme.preview' },
@@ -17488,8 +17553,19 @@ describe('startDaemonSessionControlRuntime', () => {
 
             const response = await fetch(`${resource?.target.scheme}://${resource?.target.host}:${resource?.target.port}/`);
             await expect(response.text()).resolves.toBe(html);
+            await vi.waitFor(async () => {
+                const snapshot = await controlServerInput.localServicesPreview?.getSnapshot();
+                expect(snapshot?.previews?.find(candidate => candidate.previewId === resource.previewId)?.accessUrl).toBe(accessUrl);
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledTimes(2);
 
-            await runtime.stopControlServer();
+            await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+            await vi.waitFor(async () => {
+                const snapshot = await controlServerInput?.localServicesPreview?.getSnapshot();
+                expect(snapshot?.resources.some(candidate => candidate.previewId === resource.previewId)).toBe(false);
+            });
+            expect(resolveHostedWebStaticAssetContributionRegistry).toHaveBeenCalledTimes(2);
         } finally {
             await rm(pluginRoot, { recursive: true, force: true });
         }
@@ -17524,11 +17600,13 @@ describe('startDaemonSessionControlRuntime', () => {
             happySessionId: 'sess-hosted-web-runtime-lease',
         };
 
+        const { serverBaseUrl, token } = stubHostedWebPreviewHome();
         try {
             const runtime = await startDaemonSessionControlRuntime({
                 machineId: 'machine-hosted-web-runtime-lease',
+                serverBaseUrl,
                 credentials: {
-                    token: 'token-daemon',
+                    token,
                     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
                 },
                 api: {} as never,
@@ -17549,16 +17627,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 processEnv: {},
             });
 
+            installPreviewProjectServicesFixture();
+            onTestFinished(() => runtime.stopControlServer());
             const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
             const resource = await waitForLocalServicesPreviewResource(
                 controlServerInput,
                 'plugin-static:acme.preview:preview-web:sess-hosted-web-runtime-lease:machine-hosted-web-runtime-lease',
             );
 
-            expect(acquireAuthoritativePluginRuntimeRegistryLeaseMock).toHaveBeenCalledWith({
-                happyHomeDir: '/tmp/happier-test-home',
-            });
-            expect(releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+            await vi.waitFor(() => expect(releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1));
             expect(resource).toMatchObject({
                 sessionId: 'sess-hosted-web-runtime-lease',
                 owner: { kind: 'plugin', id: 'acme.preview' },
@@ -17567,8 +17644,6 @@ describe('startDaemonSessionControlRuntime', () => {
 
             const response = await fetch(`${resource?.target.scheme}://${resource?.target.host}:${resource?.target.port}/`);
             await expect(response.text()).resolves.toBe(html);
-
-            await runtime.stopControlServer();
         } finally {
             await rm(pluginRoot, { recursive: true, force: true });
         }

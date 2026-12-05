@@ -1023,6 +1023,39 @@ describe('Project Account row transport', () => {
     expect(transport.mock.calls.every(([url]) => !url.includes('/account/settings'))).toBe(true);
   });
 
+  it.each([100, 1000])('diffs an actual ref edit in linear work and ignores its equal replay at %i refs', async refCount => {
+    const workspaceRefs = Array.from({ length: refCount }, (_, index) => ({
+      ...ref, id: `cost-ref-${index}`, rootPath: `/workspace-${index}`,
+    }));
+    const first = workspaceRefs[0]!;
+    const transport = boundary(workspaceRefs.map(value => createPlainProjectAccountRefRow(value, 3)));
+    const mutate = createProjectAccountSnapshotMutation(credentials);
+    const rename: Parameters<typeof mutate>[0] = snapshot => ({ ...snapshot,
+      workspaceRefs: snapshot.workspaceRefs.map(value => value.id === first.id ? { ...value, label: 'Renamed' } : value),
+    });
+
+    let refIdReads = 0;
+    const trim = String.prototype.trim;
+    const instrument = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      if (this.startsWith('cost-ref-')) refIdReads += 1;
+      return trim.call(this);
+    });
+    let applied: Awaited<ReturnType<typeof mutate>>;
+    try {
+      applied = await mutate(rename);
+    } finally {
+      instrument.mockRestore();
+    }
+    expect(applied).toMatchObject({ status: 'applied' });
+    expect(refIdReads).toBeLessThanOrEqual(64 * refCount);
+    expect(await mutate(rename)).toMatchObject({ status: 'unchanged' });
+    const writes = transport.mock.calls.filter(([url]) => url.endsWith('/mutate'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[1]).toMatchObject({ topologyChange: false, expectedRefs: [], mutations: [
+      { key: { ...key, id: first.id }, expectedRevision: 3 },
+    ] });
+  });
+
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {
     const secret = new Uint8Array(32).fill(7);
     const c = sealAccountScopedBlobCiphertext({ kind: 'project_account_row', material: { type: 'legacy', secret },
@@ -1041,16 +1074,27 @@ describe('Project Account row transport', () => {
     const relationship = { v: 1 as const, relationshipId: 'rel-ab', controllerMachineId: ref.machineId,
       alphaWorkspaceRefId: ref.id, betaWorkspaceRefId: target.id, mode: 'keep_both_in_sync' as const, enabled: true,
       createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
-    const transport = boundary([...[ref, target, unrelated].map(value => {
+    const rows: unknown[] = [...[ref, target, unrelated].map(value => {
       const rowKey = { kind: 'workspace-ref' as const, serverId: value.serverId, id: value.id };
       return { key: rowKey, revision: 2, content: { t: 'plain', v: { key: rowKey, value } } };
-    }), { key: graphKey, revision: 3, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);
-    expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot,
+    }), { key: graphKey, revision: 3, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }];
+    let changeTargetRevision = false;
+    const transport = boundary(rows, { beforeMutation: () => {
+      if (changeTargetRevision) rows[1] = createPlainProjectAccountRefRow({ ...target, label: 'Concurrent rename' }, 3);
+    } });
+    const mutate = createProjectAccountSnapshotMutation(credentials);
+    expect(await mutate(snapshot => ({ ...snapshot,
       relationships: snapshot.relationships.map(value => ({ ...value, enabled: false, updatedAtMs: 2 })),
     }))).toMatchObject({ status: 'applied', version: 4 });
     const request = transport.mock.calls.find(([url]) => url.endsWith('/mutate'))?.[1] as ProjectAccountRowMutationRequestV1;
     expect(request.expectedRefs).toEqual([{ key, expectedRevision: 2 }, { key: { ...key, id: target.id }, expectedRevision: 2 }]);
     expect(request.mutations).toHaveLength(1);
+
+    changeTargetRevision = true;
+    expect(await mutate(snapshot => ({ ...snapshot,
+      relationships: snapshot.relationships.map(value => ({ ...value, enabled: true, updatedAtMs: 3 })),
+    }))).toEqual({ status: 'conflict' });
+    expect(rows[3]).toMatchObject({ revision: 4, content: { v: { value: { relationships: [{ enabled: false }] } } } });
   });
 
   it('returns a graph conflict without publishing or reporting partial ref success', async () => {

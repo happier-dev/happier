@@ -225,7 +225,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'project', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot, targetRoot: hostRoot }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, registry: createScmBackendRegistry([]) } });
+            projectFiles: { activeServerDir: root, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
         expect(launch.workspace?.targetRoot).toMatch(new RegExp(`^${home}/.happier/workspaces/`));
         expect(await readFile(join(launch.workspace!.targetRoot, 'uncommitted.txt'), 'utf8')).toBe('host sentinel');
     });
@@ -248,7 +248,7 @@ describe('Session placement on a managed target at spawn', () => {
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot, targetRoot: hostRoot }, onSessionEnd: () => undefined,
             projectFiles: { selection: { kind: 'sync', mode: 'keep_both_in_sync' }, activeServerDir: root,
-                registry: createScmBackendRegistry([]),
+                resolveScmRegistry: async () => createScmBackendRegistry([]),
                 // The admitted endpoint transport is the boundary; real finite export runs above it.
                 prepareSync: async (input: Readonly<{ sourceRootPath: string; targetRootPath: string }>) => {
                     expect(input.sourceRootPath).toBe(hostRoot);

@@ -249,6 +249,8 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
   return {
     directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload,
     runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, guestAgents, openTarget, ensureRuntime,
+    countProjectCensusReads: () => post.mock.calls.filter(([url, body]) => url.endsWith('/list')
+      && Array.isArray(body?.kinds) && body.kinds.includes('workspace-ref') && body.kinds.includes('relationship-graph')).length,
     buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
   };
 }
@@ -358,6 +360,9 @@ describe('same-Machine managed Session project files through reviewed session.sp
       : basePolicy;
     const requestId = `spawn-copy-once-${contentOnly ? 'co' : 'def'}-1`;
     const ctx = f.buildSessionSpawnContext(requestId);
+    const before = f.countProjectCensusReads();
+    let preChildCensusReads: number | undefined;
+    const child = f.openThroughProjectOpen(ctx);
 
     const seeded = await runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
       sourceRootPath: f.sourceRootPath,
@@ -367,9 +372,13 @@ describe('same-Machine managed Session project files through reviewed session.sp
       credentials: f.credentials,
       contentPolicy,
       actionContext: { actionRequestId: requestId },
-      openProject: f.openThroughProjectOpen(ctx),
+      openProject: request => {
+        preChildCensusReads = f.countProjectCensusReads() - before;
+        return child(request);
+      },
     }));
 
+    expect(preChildCensusReads).toBe(1);
     expect(f.remoteSourceCalls).not.toHaveBeenCalled();
     expect(f.seedExportCalls).not.toHaveBeenCalled();
     expect(seeded.targetWorkspace).toMatchObject({ v: 2, kind: 'managed', managedId: 'sandbox', rootPath: f.targetRootPath });

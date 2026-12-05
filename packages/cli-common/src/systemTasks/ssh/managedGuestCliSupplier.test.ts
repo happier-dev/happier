@@ -194,6 +194,126 @@ describe('managed guest CLI source supplier', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it.each([
+    { outcome: 'warm', curlStatus: 0 },
+    { outcome: 'DNS fallback', curlStatus: 6 },
+    { outcome: 'missing curl fallback', curlStatus: 127 },
+    { outcome: 'exclusive stage refused', curlStatus: 0 },
+    { outcome: 'TLS refusal', curlStatus: 60 },
+    { outcome: 'digest refusal', curlStatus: 0 },
+    { outcome: 'cancelled without an exec reply', curlStatus: 0 },
+  ])('stages and downloads the pinned archive in one native command ($outcome)', async ({ outcome, curlStatus }) => {
+    if (process.platform === 'win32') return;
+    const root = await mkdtemp(join(tmpdir(), 'happier-guest-direct-'));
+    const fixture = await createCliPayloadFixture();
+    try {
+      const tools = join(root, 'tools');
+      const home = join(root, 'guest home');
+      const archive = join(root, 'source.tar.gz');
+      const requests = join(root, 'curl-requests');
+      await mkdir(tools);
+      await mkdir(home);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), '{"name":"@happier-dev/cli","version":"0.3.0"}');
+      await exec('tar', ['-czf', archive, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
+      const bytes = await readFile(archive);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const url = 'https://home.example.test/payload.tar.gz';
+      await writeFile(join(tools, 'curl'), [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> ${safeBashSingleQuote(requests)}`,
+        ...(curlStatus ? [`exit ${curlStatus}`] : [`cat ${safeBashSingleQuote(archive)}`]),
+        ...(outcome === 'digest refusal' ? ['printf corrupted'] : []),
+      ].join('\n'), { mode: 0o755 });
+      if (outcome === 'exclusive stage refused') {
+        const mkdirPath = (await exec('/bin/sh', ['-c', 'command -v mkdir'])).stdout.trim();
+        await writeFile(join(tools, 'mkdir'), [
+          '#!/bin/sh',
+          'case "$1" in',
+          `*/bootstrap-upload.*) ${safeBashSingleQuote(mkdirPath)} "$1" && printf incumbent > "$1/owned-by-other"; exit 1 ;;`,
+          'esac',
+          `exec ${safeBashSingleQuote(mkdirPath)} "$@"`,
+        ].join('\n'), { mode: 0o755 });
+      }
+      const cancellation = new AbortController();
+      const commands: string[] = [];
+      const runShell = async (command: string) => {
+        try {
+          return { status: 0, ...await exec('/bin/sh', ['-c', command], {
+            env: { ...process.env, HOME: home, PATH: `${tools}:${process.env.PATH}` },
+          }) };
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'number'
+            || !('stdout' in error) || !('stderr' in error)) throw error;
+          return { status: error.code, stdout: String(error.stdout), stderr: String(error.stderr) };
+        }
+      };
+      const fetchArchive = vi.fn(async () => new Response(new Uint8Array(bytes)));
+      const transferArchive = vi.fn(async ({ path, chunks }: { path: string; chunks: AsyncIterable<Uint8Array> }) => {
+        const buffers = [];
+        for await (const chunk of chunks) buffers.push(chunk);
+        await writeFile(path, Buffer.concat(buffers));
+      });
+      const uploadRoot = join(home, '.happier');
+      const uploadStages = async () => (await readdir(uploadRoot)).filter(name => name.startsWith('bootstrap-upload.'));
+      const runRemoteText = async (command: string) => {
+        commands.push(command);
+        const result = await runShell(command);
+        if (command.includes('curl -q') && outcome === 'cancelled without an exec reply') {
+          const stages = await uploadStages();
+          expect(stages).toHaveLength(1);
+          expect((await stat(join(uploadRoot, stages[0]!))).mode & 0o777).toBe(0o700);
+          cancellation.abort();
+          cancellation.signal.throwIfAborted();
+        }
+        return result;
+      };
+      const install = () => installManagedGuestCliViaRemoteDownload({
+        homeUrl: 'https://home.example.test', channel: 'stable', os: 'linux', arch: 'x64',
+        signal: cancellation.signal, preferGuestHomeArchiveDownload: true,
+        guestCli: GuestCliIdentityV1Schema.parse({ source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
+          { target: { os: 'linux', arch: 'x64' }, sha256: digest, url },
+        ] }),
+        runRemoteText, cleanupRemoteText: runShell, fetchImpl: fetchArchive, transferArchive,
+      });
+      if (outcome === 'warm') {
+        await install();
+        commands.length = 0;
+        await writeFile(requests, '');
+      }
+      if (outcome === 'cancelled without an exec reply') {
+        await expect(install()).rejects.toMatchObject({ name: 'AbortError' });
+        expect(commands).toHaveLength(1);
+      } else if (outcome === 'exclusive stage refused') {
+        await expect(install()).rejects.toMatchObject({ code: 'remote_command_failed' });
+        const stages = await uploadStages();
+        expect(stages).toHaveLength(1);
+        await expect(readFile(join(uploadRoot, stages[0]!, 'owned-by-other'), 'utf8')).resolves.toBe('incumbent');
+        await expect(access(requests)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(fetchArchive).not.toHaveBeenCalled();
+        expect(transferArchive).not.toHaveBeenCalled();
+        return;
+      } else if (outcome === 'TLS refusal') {
+        await expect(install()).rejects.toMatchObject({ code: 'guest_payload_missing' });
+      } else if (outcome === 'digest refusal') {
+        await expect(install()).rejects.toMatchObject({ code: 'remote_command_failed' });
+        await expect(access(join(uploadRoot, 'cli/current'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        await expect(install()).resolves.toMatchObject({ versionId: `local-${digest}` });
+        expect(commands).toHaveLength(4);
+      }
+      const fallbackDownloads = curlStatus === 6 || curlStatus === 127 ? 1 : 0;
+      expect(fetchArchive).toHaveBeenCalledTimes(fallbackDownloads);
+      expect(transferArchive).toHaveBeenCalledTimes(fallbackDownloads);
+      const guestRequests = (await readFile(requests, 'utf8')).trim().split('\n');
+      expect(guestRequests).toHaveLength(1);
+      expect(guestRequests[0]).toContain(`--proto =https -- ${url}`);
+      expect(await uploadStages()).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('sends compressed bytes once per verified digest and discards a corrupt guest cache hit before extraction', async () => {
     if (process.platform === 'win32') return;
     const root = await mkdtemp(join(tmpdir(), 'happier-home-archive-cache-'));

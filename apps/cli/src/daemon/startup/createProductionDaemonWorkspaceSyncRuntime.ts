@@ -218,7 +218,7 @@ export type ProductionDaemonWorkspaceSyncFactories = Readonly<{
   callMachineRpc: typeof callMachineRpc;
   inspectLegacyState: typeof inspectRetiredWorkspaceReplicationState;
   prepareGitTarget: typeof prepareWorkspaceSyncGitTarget;
-  createRelationshipOwner: typeof createWorkspaceSyncRelationshipOwner;
+  createRelationshipOwner(options: WorkspaceSyncRelationshipOwnerOptions<ActiveProjectAccountRowsSnapshot>): WorkspaceSyncRelationshipOwner<ActiveProjectAccountRowsSnapshot>;
   createRelationshipForProject: typeof createWorkspaceSyncRelationshipForProject;
   refreshProjectRows: typeof readProjectAccountRows;
   prepareSourceSeedExport: typeof createWorkspaceSyncSeedExport;
@@ -2111,10 +2111,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   /** Canonical relationship owner for installed and requester-owned Sync links. */
   const createCanonicalRelationshipOwner = (options: Readonly<{
     retained?: RetainedWorkspaceSyncPrivateExecution;
+    requesterRows?: Readonly<{ credentials: StoredCredentials; accountRowsCustody: ProjectAccountSessionCustody }>;
     retirementContext?: RpcHandlerContext;
-  }> = {}): WorkspaceSyncRelationshipOwner => {
-    const { retained, retirementContext } = options;
+  }> = {}): WorkspaceSyncRelationshipOwner<ActiveProjectAccountRowsSnapshot> => {
+    const { retained, requesterRows, retirementContext } = options;
     const capture = retained?.execution;
+    const requester = capture ?? requesterRows;
     const readSnapshot = capture
       ? async (signal?: AbortSignal) => {
           signal?.throwIfAborted();
@@ -2122,9 +2124,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           if (!snapshot) throw compositionError('project_requester_authority_unavailable', 'Requester Sync projection is unavailable');
           return snapshot;
         }
-      : refreshInstalledProjectRows;
-    const baseMutate = createProjectAccountSnapshotMutation(capture
-      ? { credentials: capture.credentials, sessionCustody: capture.accountRowsCustody, serverId: semanticServerId }
+      : requesterRows
+        ? (signal?: AbortSignal) => refreshRows({ credentials: requesterRows.credentials,
+          sessionCustody: requesterRows.accountRowsCustody, serverId: semanticServerId, ...(signal ? { signal } : {}) })
+        : refreshInstalledProjectRows;
+    const baseMutate = createProjectAccountSnapshotMutation(requester
+      ? { credentials: requester.credentials, sessionCustody: requester.accountRowsCustody, serverId: semanticServerId }
       : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' });
     const releaseTarget = async (
       relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
@@ -2152,16 +2157,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             .observeCommittedTarget({ relationship, target }),
       } : {}),
       readProjectSnapshot: readSnapshot,
-      mutateProjectSnapshot: capture
+      mutateProjectSnapshot: requester
         ? async (request, signal) => {
             const result = await baseMutate(request, signal);
             if (result.status === 'applied' || result.status === 'unchanged') {
-              await capture.replaceSnapshot?.({ ...await readSnapshot(), ...result.snapshot, graphRevision: result.version });
+              await capture?.replaceSnapshot?.({ ...await readSnapshot(), ...result.snapshot, graphRevision: result.version });
               for (const other of executionRegistry()?.list() ?? []) {
                 const previous = other.execution.getSnapshot?.();
                 if (other.execution === capture || !previous
-                  || other.execution.accountRowsCustody.accountId !== capture.accountRowsCustody.accountId
-                  || other.execution.accountRowsCustody.serverId !== capture.accountRowsCustody.serverId
+                  || other.execution.accountRowsCustody.accountId !== requester.accountRowsCustody.accountId
+                  || other.execution.accountRowsCustody.serverId !== requester.accountRowsCustody.serverId
                   || previous.graphRevision !== 'absent' && previous.graphRevision >= result.version) continue;
                 await other.execution.replaceSnapshot?.({ ...previous, ...result.snapshot, graphRevision: result.version });
                 if (other.relationshipId) siblingCaptureChanged = true;
@@ -2170,7 +2175,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             return result;
           }
         : baseMutate,
-      readRelationshipDependencies: relationshipDependencyReader(capture?.credentials ?? input.credentials, retirementContext),
+      readRelationshipDependencies: relationshipDependencyReader(requester?.credentials ?? input.credentials, retirementContext),
       removeCommittedRelationshipTarget: (relationship, approval, retire, signal) =>
         removeCommittedCopy(relationship, approval, retire, signal, retirementContext),
       ensureRelationship: async (relationship, signal, preparation) => {
@@ -2227,15 +2232,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         }
         await releaseTarget(relationship, 'abort', undefined, requesterTarget);
       },
-      waitForProjectReconciliation: retained && capture
+      waitForProjectReconciliation: requester
         ? async (_revision, signal) => {
-            await readSnapshot(signal);
-            const currentCapture = executionRegistry()?.getByOperationId(retained.input.operationId);
+            signal?.throwIfAborted();
+            if (retained) await readSnapshot(signal);
+            const currentCapture = retained ? executionRegistry()?.getByOperationId(retained.input.operationId) : undefined;
             if (currentCapture?.relationshipId || siblingCaptureChanged) {
               siblingCaptureChanged = false;
               await runtime!.reconcilePrivateRelationships();
             }
-            if (capture.managedTarget && currentCapture?.phase === 'relationship') {
+            if (capture?.managedTarget && currentCapture?.phase === 'relationship') {
               const current = capture.getSnapshot?.()?.relationships.find(value => value.relationshipId === currentCapture.relationshipId);
               if (!current?.enabled) await capture.managedTarget.close();
             }
@@ -3860,6 +3866,36 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const missingActivity: import('@/daemon/lifecycle/managedActivity').LiveWorkProducerV1 = {
     read: () => ({ items: [], coverage: 'unknown' }), subscribe: () => () => {},
   };
+  const openManagedProjectFiles = async (request: Readonly<{
+    source: WorkspaceRefV1;
+    target: ManagedWorkspaceRefV2;
+    action: NonNullable<Extract<OpenProjectInputV1['materialization'], { kind: 'sync' }>['workspaceAction']>;
+    openProject: NonNullable<PrepareManagedProjectFilesSyncInput['openProject']>;
+    withdrawTarget(cause: unknown): Promise<never>;
+  }>) => {
+    const { source, target } = request;
+    const opened = await request.openProject({ serverId: semanticServerId,
+      machineId: target.controller.machineId,
+      source: { kind: 'workspace', workspaceId: source.id,
+        checkout: { serverId: semanticServerId, workspaceId: source.id,
+          machineId: resolveWorkspaceSyncExecutionMachineIdV1(source), rootPath: source.rootPath } },
+      materialization: { kind: 'sync', targetPath: target.rootPath, targetManaged: { managedId: target.managedId, controller: target.controller },
+        workspaceAction: request.action },
+    }).catch(async (error: unknown) => {
+      if (error instanceof Error && 'effectAttempted' in error && error.effectAttempted === false) {
+        return await request.withdrawTarget(error);
+      }
+      throw error;
+    });
+    if (opened.kind === 'refused') {
+      const refusal = compositionError(opened.code, 'Project target Open refused');
+      if (opened.failureCause) Object.assign(refusal, { failureCause: opened.failureCause });
+      return await request.withdrawTarget(refusal);
+    }
+    if (opened.kind !== 'opened') throw compositionError('indeterminate', 'Project target Open did not settle');
+    return opened;
+  };
+
   const prepareManagedProjectFiles = async (request: Omit<PrepareManagedProjectFilesSyncInput, 'mode'> & Readonly<{
     mode: PrepareManagedProjectFilesSyncInput['mode'] | 'copy_once';
   }>): Promise<Readonly<{ relationshipId: string; targetWorkspace: WorkspaceAddressV2; baseline?: WorkspaceManifest;
@@ -3885,6 +3921,40 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!input.openManagedWorkspaceTarget || !controller || controller.machineId !== input.localMachineId) {
         throw compositionError('workspace_sync_unavailable', 'Managed Workspace Sync transport is unavailable');
       }
+      const operationId = request.actionContext?.actionRequestId ?? randomUUID();
+      if (request.mode === 'copy_once') {
+        if (!request.openProject) throw compositionError('workspace_sync_update_required', 'The reviewed Project child is unavailable');
+        const contentPolicy = request.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
+        const action = { kind: 'copy_once', contentPolicy } as const;
+        const endpoints = await createCanonicalRelationshipOwner({ requesterRows: { credentials, accountRowsCustody: custody } })
+          .materializeEndpoints({ serverId: semanticServerId, purpose: 'project_files_copy_once',
+            sourceMachineId: request.sourceWorkspace?.machineId ?? input.localMachineId,
+            sourceRootPath: request.sourceRootPath,
+            ...(request.sourceWorkspace ? { sourceAddress: request.sourceWorkspace } : {}),
+            targetManaged: { managedId: request.targetManaged.managedId, controller },
+            targetRootPath: request.targetRootPath, ...(request.signal ? { signal: request.signal } : {}) });
+        const { source, target, snapshot } = endpoints;
+        if (!isManagedWorkspaceRefV2(target)) {
+          return await endpoints.withdrawTarget(compositionError('workspace_ref_not_ready', 'The admitted managed target is unavailable'));
+        }
+        try {
+          retainManagedExecution({ operationId, source, target, snapshot, credentials, custody, phase: 'open', action,
+            ...(request.sourceExecutionIdentity && resolveWorkspaceSyncExecutionMachineIdV1(source) === input.localMachineId
+              ? { sourceExecutionIdentity: request.sourceExecutionIdentity } : {}),
+            ...(request.releaseCustody ? { releaseCustody: request.releaseCustody } : {}) });
+          custodyCaptured = true;
+        } catch (error) {
+          return await endpoints.withdrawTarget(error);
+        }
+        try {
+          const opened = await openManagedProjectFiles({ source, target, action,
+            openProject: request.openProject, withdrawTarget: endpoints.withdrawTarget });
+          return { relationshipId: operationId, targetWorkspace: workspaceAddressFromRefV2(target),
+            contentPolicyDigest: contentPolicy.policyDigest, ...(opened.copyOnceBaseline ? { baseline: opened.copyOnceBaseline } : {}) };
+        } finally {
+          await executionRegistry()?.release(operationId).catch(reportCleanupFailure);
+        }
+      }
       let snapshot = await refreshRows({ credentials, sessionCustody: custody, serverId: semanticServerId,
         ...(request.signal ? { signal: request.signal } : {}) });
       const selectedSource = request.sourceWorkspace ? resolveWorkspaceRefById(snapshot.workspaceRefs,
@@ -3903,20 +3973,17 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           machineId: resolveWorkspaceSyncExecutionMachineIdV1(source.workspaceRef),
           rootPath: source.workspaceRef.rootPath } });
       const sourceMachineId = resolveWorkspaceSyncExecutionMachineIdV1(source.workspaceRef);
-      const copyOnce = request.mode === 'copy_once';
-      const existing = !copyOnce ? snapshot.relationships.find(value => value.alphaWorkspaceRefId === source.workspaceRef.id
-        && value.betaWorkspaceRefId === target.workspaceRef.id) : undefined;
+      const existing = snapshot.relationships.find(value => value.alphaWorkspaceRefId === source.workspaceRef.id
+        && value.betaWorkspaceRefId === target.workspaceRef.id);
       const contentPolicy = existing?.contentPolicy ?? request.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
       if (existing && (existing.mode !== request.mode || existing.controllerMachineId !== sourceMachineId)) {
         throw compositionError('relationship_replacement_required', 'The existing managed Workspace relationship has a different mode');
       }
-      const operationId = request.actionContext?.actionRequestId ?? randomUUID();
-      const relationshipId = existing?.relationshipId ?? (copyOnce ? operationId : deriveWorkspaceSyncRelationshipId(operationId));
+      const relationshipId = existing?.relationshipId ?? deriveWorkspaceSyncRelationshipId(operationId);
       const known = executionRegistry()?.findByRelationshipId(relationshipId);
       snapshot = { ...snapshot, workspaceRefs: target.workspaceRefs };
       const retained = known ?? retainManagedExecution({ operationId: relationshipId, source: source.workspaceRef,
         target: target.workspaceRef, snapshot, credentials, custody, phase: 'open',
-        ...(copyOnce ? { action: { kind: 'copy_once', contentPolicy } } as const : {}),
         ...(request.sourceExecutionIdentity && resolveWorkspaceSyncExecutionMachineIdV1(source.workspaceRef) === input.localMachineId
           ? { sourceExecutionIdentity: request.sourceExecutionIdentity } : {}),
         ...(request.releaseCustody ? { releaseCustody: request.releaseCustody } : {}),
@@ -3924,42 +3991,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       custodyCaptured = !known;
       try {
         await retained.execution.replaceSnapshot?.(snapshot);
-        if (!copyOnce && !request.openProject) await executionRegistry()?.bindRelationship(retained.input.operationId, relationshipId);
-        if (request.sourceWorkspace || sourceMachineId !== input.localMachineId || copyOnce) {
+        if (!request.openProject) await executionRegistry()?.bindRelationship(retained.input.operationId, relationshipId);
+        if (request.sourceWorkspace || sourceMachineId !== input.localMachineId) {
           if (!request.openProject) throw compositionError('workspace_sync_update_required', 'The reviewed Project child is unavailable');
           const endpoints = await createCanonicalRelationshipOwner({ retained }).materializeEndpoints({ serverId: semanticServerId, purpose: 'project_files',
             sourceMachineId, sourceWorkspaceRefId: source.workspaceRef.id, sourceRootPath: source.workspaceRef.rootPath,
             targetManaged: { managedId: target.workspaceRef.managedId, controller }, targetWorkspaceRefId: target.workspaceRef.id,
             targetRootPath: target.workspaceRef.rootPath, ...(request.signal ? { signal: request.signal } : {}) });
-          const projectRequest: OpenProjectInputV1 = { serverId: semanticServerId,
-              machineId: controller.machineId, source: { kind: 'workspace', workspaceId: source.workspaceRef.id,
-                checkout: { serverId: semanticServerId, workspaceId: source.workspaceRef.id, machineId: sourceMachineId,
-                  rootPath: source.workspaceRef.rootPath } },
-              materialization: { kind: 'sync', targetPath: target.workspaceRef.rootPath,
-                targetManaged: { managedId: target.workspaceRef.managedId, controller }, workspaceAction: copyOnce
-                  ? { kind: 'copy_once', contentPolicy }
-                  : existing ? { kind: 'relationship', relationshipId, flushBeforeCommit: true }
-                    : { kind: 'create_relationship', mode: request.mode,
-                      contentPolicy,
-                      flushBeforeCommit: true } } };
-          const opened = await request.openProject(projectRequest).catch(async (error: unknown) => {
-            if (error instanceof Error && 'effectAttempted' in error && error.effectAttempted === false) {
-              return await endpoints.withdrawTarget(error);
-            }
-            throw error;
-          });
-          if (opened.kind === 'refused') {
-            const refusal = compositionError(opened.code, 'Project target Open refused');
-            if (opened.failureCause) Object.assign(refusal, { failureCause: opened.failureCause });
-            return await endpoints.withdrawTarget(refusal);
-          }
-          if (opened.kind !== 'opened') throw compositionError('indeterminate', 'Project target Open did not settle');
+          const opened = await openManagedProjectFiles({ source: source.workspaceRef, target: target.workspaceRef,
+            action: existing ? { kind: 'relationship', relationshipId, flushBeforeCommit: true }
+              : { kind: 'create_relationship', mode: request.mode, contentPolicy, flushBeforeCommit: true },
+            openProject: request.openProject, withdrawTarget: endpoints.withdrawTarget });
           const settledRelationshipId = executionRegistry()?.getByOperationId(retained.input.operationId)?.relationshipId ?? relationshipId;
-          if (copyOnce) await executionRegistry()?.release(retained.input.operationId).catch(reportCleanupFailure);
-          else {
-            await refreshPrivateRows(retained.execution, request.signal);
-            await executionRegistry()?.bindRelationship(retained.input.operationId, settledRelationshipId, 'relationship');
-          }
+          await refreshPrivateRows(retained.execution, request.signal);
+          await executionRegistry()?.bindRelationship(retained.input.operationId, settledRelationshipId, 'relationship');
           return { relationshipId: settledRelationshipId, targetWorkspace: workspaceAddressFromRefV2(target.workspaceRef),
             contentPolicyDigest: contentPolicy.policyDigest, ...(opened.copyOnceBaseline ? { baseline: opened.copyOnceBaseline } : {}) };
         }

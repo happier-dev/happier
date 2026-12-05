@@ -659,7 +659,6 @@ export type MachinePublicationOutcome = 'published' | 'unchanged' | 'suppressed'
 
 /** Host-local classification; Machine activity is not a new policy scheduling fact. */
 export type ManagedMachinePolicyInvalidation = Readonly<{ kind: 'currentness' }>
-    | Readonly<{ kind: 'wake'; managedId: string }>
     | Readonly<{ kind: 'machines'; machineIds: readonly string[]; currentness?: true }>
     | Readonly<{ kind: 'managed'; managedIds: readonly string[]; machineIds?: readonly string[]; currentness?: true }>;
 
@@ -2948,13 +2947,10 @@ export class ApiMachineClient {
         const activity = this.lifecycleDependencies.managedActivity.activity;
         // Busy/idle flips several times per turn and is not Machine content: each real change
         // rides the content-free beat. Readers fetch exact activity (signed RPC, work summary) on demand.
-        const emitAlive = (change: Readonly<{ workSummaryChanged: true } | { managedActivityChanged: true }>) => {
+        this.managedActivityPublicationCleanup = activity.subscribeChanges(change => {
             if (this.projectionSchedulingClosed || !this.socket?.connected) return;
             this.socket.emit('machine-alive', { machineId: this.machine.id, time: Date.now(), ...change });
-        };
-        const stopDecision = activity.subscribe(() => emitAlive({ managedActivityChanged: true }));
-        const stopFacts = activity.subscribeFacts(() => emitAlive({ workSummaryChanged: true }));
-        this.managedActivityPublicationCleanup = () => { stopFacts(); stopDecision(); };
+        });
     }
 
     /** Effect dependency consumed only after the daemon's full Action admission. */
@@ -5502,11 +5498,6 @@ export class ApiMachineClient {
                     message: error instanceof Error ? error.message : String(error),
                 });
             }
-        }
-        if (managedWakeId) {
-            void this.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'wake', managedId: managedWakeId }).catch(() => {
-                logger.warn('[API MACHINE] Managed policy wake listener failed');
-            });
         }
         return handled;
     }

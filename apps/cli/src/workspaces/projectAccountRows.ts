@@ -17,7 +17,7 @@ import {
   type ProjectAccountRowListRequestV1, type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
-  assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1,
+  assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
   type ProjectAccountSnapshotV1,
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -30,7 +30,7 @@ import type { StoredCredentials } from '@/persistence';
 import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial, requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
-import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { createWorkspaceRefResolverV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { isPromptStackSystemAppendPlacementV1 } from '@happier-dev/protocol/prompts/library/promptPlacementV1';
@@ -433,8 +433,8 @@ async function fetchChangedSnapshot(input: ProjectAccountRowsReadInput, mode: 'p
   if (active?.scopeKey !== scopeKey(input)) throw rowError('project_requester_authority_unavailable');
   return projectSnapshotFromRows(batches.flat(), scopeKey(input), mode);
 }
-function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string,
-  accountMode: ActiveProjectAccountRowsSnapshot['accountMode'], previous?: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot {
+function openedProjectFactsFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string,
+  accountMode: ActiveProjectAccountRowsSnapshot['accountMode']): ActiveProjectAccountRowsSnapshot {
   const workspaceRefs: ProjectAccountSnapshotV1['workspaceRefs'][number][] = [];
   const relationships: ProjectAccountSnapshotV1['relationships'][number][] = [];
   const organizations: ActiveProjectAccountRowsSnapshot['organizations'][number][] = [];
@@ -459,10 +459,14 @@ function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scope
       if (payloadHasKind(payload, 'project-organization')) organizations.push({ key: row.key, revision: row.revision, value: payload.value });
     }
   }
-  const snapshot: ActiveProjectAccountRowsSnapshot = { workspaceRefs, relationships, source: 'network', accountMode, organizations, rows, graphRevision,
+  return { workspaceRefs, relationships, source: 'network', accountMode, organizations, rows, graphRevision,
     loadedAtMs: Date.now(), scopeKey };
+}
+function projectSnapshotFromRows(rows: readonly OpenedProjectAccountRow[], scopeKey: string,
+  accountMode: ActiveProjectAccountRowsSnapshot['accountMode'], previous?: ActiveProjectAccountRowsSnapshot): ActiveProjectAccountRowsSnapshot {
+  const snapshot = openedProjectFactsFromRows(rows, scopeKey, accountMode);
   return previous ? mergeProjectSnapshots(previous, snapshot)
-    : { ...snapshot, ...parseProjectAccountSnapshotV1({ workspaceRefs, relationships }) };
+    : { ...snapshot, ...parseProjectAccountSnapshotV1(snapshot) };
 }
 function applyAcknowledgedRows(snapshot: ActiveProjectAccountRowsSnapshot, rows: readonly OpenedProjectAccountRow[]): ActiveProjectAccountRowsSnapshot {
   return projectSnapshotFromRows(rows, snapshot.scopeKey, snapshot.accountMode, snapshot);
@@ -794,18 +798,18 @@ export type ProjectAccountSnapshotMutationOptions = Readonly<{
   /** Best-effort Project listing piggybacked onto the same `/mutate` batch when opening a Project. */
   ensureProjectListed?: (snapshot: ProjectAccountSnapshotV1) => Readonly<{ serverId: string; projectKey: string }> | null | undefined;
 }>;
-export type ProjectAccountSnapshotMutationResult =
-  | Readonly<{ status: 'applied' | 'unchanged'; version: number; snapshot: ProjectAccountSnapshotV1; projectListed?: boolean }>
+export type ProjectAccountSnapshotMutationResult<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> =
+  | Readonly<{ status: 'applied' | 'unchanged'; version: number; snapshot: T; projectListed?: boolean }>
   | Readonly<{ status: 'conflict' | 'cancelled' | 'unavailable' }>
   | Readonly<{ status: 'outcomeUnknown'; lastKnownVersion: number }>;
-export type ProjectAccountSnapshotMutation = (
+export type ProjectAccountSnapshotMutation<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> = (
   mutate: (snapshot: ProjectAccountSnapshotV1) => ProjectAccountSnapshotV1 | Promise<ProjectAccountSnapshotV1>,
   signal?: AbortSignal,
   options?: ProjectAccountSnapshotMutationOptions,
-) => Promise<ProjectAccountSnapshotMutationResult>;
+) => Promise<ProjectAccountSnapshotMutationResult<T>>;
 
 /** The existing semantic owner re-admits on each fresh graph/ref census; the server commits its complete CAS atomically. */
-export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation {
+export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation<ActiveProjectAccountRowsSnapshot> {
   return async (mutate, signal, options) => runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const input: ReadInput = { ...('token' in authority ? { credentials: authority } : authority),
       serverId: 'token' in authority ? configuration.activeServerId : authority.serverId
@@ -815,10 +819,12 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
     const mode = await readMode(input);
     const kinds: ProjectAccountRowListRequestV1['kinds'] = options?.ensureProjectListed
       ? ['workspace-ref', 'relationship-graph', 'project-organization'] : ['workspace-ref', 'relationship-graph'];
-    const before = await fetchSnapshot(input, mode, { kinds });
-    const base = parseProjectAccountSnapshotV1(before);
-    const next = parseProjectAccountSnapshotV1(await mutate(base));
-    assertProjectAccountSnapshotTransition(base, next);
+    const opened = openedProjectFactsFromRows(await fetchRows(input, mode, { kinds }), scopeKey(input), mode);
+    const base = parseIndexedProjectAccountSnapshotV1(opened);
+    const before = { ...opened, ...base.snapshot };
+    const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(base.snapshot));
+    const { snapshot: next } = proposal;
+    assertIndexedProjectAccountSnapshotTransition(base, proposal);
     const byKey = new Map(before.rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row]));
     const mutations: OpenedProjectAccountRowMutationRequest['mutations'][number][] = [];
     const visited = new Set<string>();
@@ -828,8 +834,10 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
       const identity = buildProjectAccountRowPhysicalKeyV1(key);
       if (visited.has(identity)) continue;
       visited.add(identity);
-      const prior = resolveWorkspaceRefById(before.workspaceRefs, ref.id, ref.serverId) ?? undefined;
-      const value = resolveWorkspaceRefById(next.workspaceRefs, ref.id, ref.serverId) ?? undefined;
+      const previousResolution = base.resolveRef(key);
+      const nextResolution = proposal.resolveRef(key);
+      const prior = previousResolution.kind === 'resolved' ? previousResolution.ref : undefined;
+      const value = nextResolution.kind === 'resolved' ? nextResolution.ref : undefined;
       if (isDeepStrictEqual(prior, value)) continue;
       if (!prior || !value || !isDeepStrictEqual(workspaceAddressFromRefV2(prior), workspaceAddressFromRefV2(value))) topologyChange = true;
       mutations.push({ key, expectedRevision: byKey.get(identity)?.revision ?? 'absent', payload: value ? { key, value } : null });
@@ -840,10 +848,11 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
     const homeId = input.serverId ? await resolveServerProfileHomeIdentityId(input.serverId) : null;
     if (homeId && homeId !== input.serverId) {
       const retained = before.workspaceRefs.filter(ref => ref.serverId === input.serverId).map(ref => ({ ...ref, serverId: homeId }));
+      const resolveRetainedRef = createWorkspaceRefResolverV1(retained);
       for (const ref of next.workspaceRefs) {
-        if (ref.serverId !== homeId || resolveWorkspaceRefById(before.workspaceRefs, ref.id, homeId)) continue;
+        if (ref.serverId !== homeId || base.resolveRef({ serverId: homeId, id: ref.id }).kind === 'resolved') continue;
         const { workspaceId: _id, ...locator } = workspaceAddressFromRefV2(ref);
-        const resolution = resolveWorkspaceRefV1(retained, locator);
+        const resolution = resolveRetainedRef(locator);
         if (resolution.kind !== 'missing') throw rowError('project_home_reconciliation_required');
       }
     }
@@ -888,15 +897,16 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
         ...(listing ? { projectListed: alreadyListed } : {}) };
     }
     const reached = new Map<string, Extract<ProjectAccountRowKeyV1, { kind: 'workspace-ref' }>>();
-    const previousRelationships = new Map(base.relationships.map(relationship => [relationship.relationshipId, relationship]));
+    const previousRelationships = new Map(before.relationships.map(relationship => [relationship.relationshipId, relationship]));
     const nextRelationships = new Map(next.relationships.map(relationship => [relationship.relationshipId, relationship]));
     const mutatedKeys = new Set(mutations.map(mutation => buildProjectAccountRowPhysicalKeyV1(mutation.key)));
-    for (const relationship of [...base.relationships, ...next.relationships]) {
+    for (const relationship of [...before.relationships, ...next.relationships]) {
       if (isDeepStrictEqual(previousRelationships.get(relationship.relationshipId), nextRelationships.get(relationship.relationshipId))) continue;
       for (const id of [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]) {
-        const ref = resolveWorkspaceRefById(base.workspaceRefs, id) ?? resolveWorkspaceRefById(next.workspaceRefs, id);
-        if (!ref) throw rowError('project_account_relationship_ref_invalid');
-        const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+        const previous = base.resolveRef({ id });
+        const resolved = previous.kind === 'resolved' ? previous : proposal.resolveRef({ id });
+        if (resolved.kind !== 'resolved') throw rowError('project_account_relationship_ref_invalid');
+        const key = { kind: 'workspace-ref' as const, serverId: resolved.ref.serverId, id: resolved.ref.id };
         const identity = buildProjectAccountRowPhysicalKeyV1(key);
         // Touched ref mutations carry their own CAS; only separately reached endpoints need an assertion.
         if (!mutatedKeys.has(identity)) reached.set(identity, key);

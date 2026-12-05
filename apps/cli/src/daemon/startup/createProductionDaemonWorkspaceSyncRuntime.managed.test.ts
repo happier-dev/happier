@@ -9,7 +9,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { configuration } from '@/configuration';
-import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
@@ -49,11 +49,12 @@ it('refuses another Account before opening managed relationship channels', async
 
 it.each([
   { scenario: 'returned refusal', cleanupRefused: false, childOutcome: 'returned', retained: false },
+  { scenario: 'graph CAS conflict', cleanupRefused: false, childOutcome: 'returned', retained: false },
   { scenario: 'cleanup refused', cleanupRefused: true, childOutcome: 'returned', retained: false },
   { scenario: 'reviewed refusal before effect', cleanupRefused: false, childOutcome: 'refused', retained: false },
   { scenario: 'reviewed refusal after effect started', cleanupRefused: false, childOutcome: 'started', retained: true },
   { scenario: 'reviewed refusal without a port', cleanupRefused: false, childOutcome: 'missing', retained: false },
-] as const)('settles the published destination on Project Open failure ($scenario)', async ({ cleanupRefused, childOutcome, retained }) => {
+] as const)('settles the published destination on Project Open failure ($scenario)', async ({ scenario, cleanupRefused, childOutcome, retained }) => {
   const directory = await mkdtemp(join(tmpdir(), 'managed-sync-open-refusal-'));
   const targetRootPath = join(directory, 'target');
   await mkdir(targetRootPath);
@@ -64,7 +65,24 @@ it.each([
   const credentials = { token, encryption: null };
   const custody = { serverId, accountId: 'owner', serverHttpBaseUrl: serverUrl, isCurrent: async () => true };
   await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl });
-  const http = createProjectAccountRowsHttpBoundary([]);
+  const sourceRootPath = join(directory, 'source');
+  const source = { id: 'existing-source', serverId, machineId: 'host', rootPath: sourceRootPath, createdAtMs: 1 };
+  const existingTarget = { v: 2 as const, kind: 'managed' as const, id: 'concurrent-target', serverId,
+    managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' }, rootPath: targetRootPath,
+    createdAtMs: 1, projectKey: source.id };
+  const rows: unknown[] = [createPlainProjectAccountRefRow(source)];
+  if (scenario === 'returned refusal') rows.push(createPlainProjectAccountRefRow({ ...source, serverId: 'foreign-home' }));
+  let graphConflict = scenario === 'graph CAS conflict';
+  const http = createProjectAccountRowsHttpBoundary(rows, {
+    beforeMutation: request => {
+      if (!graphConflict) return;
+      graphConflict = false;
+      const key = { kind: 'relationship-graph' as const };
+      expect(request.mutations).toContainEqual(expect.objectContaining({ key, expectedRevision: 'absent' }));
+      rows.push(createPlainProjectAccountRefRow(existingTarget),
+        { key, revision: 1, content: { t: 'plain', v: { key, value: { relationships: [] } } } });
+    },
+  });
   const post = vi.spyOn(axios, 'post').mockImplementation(http);
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
     data: String(url).endsWith('/v1/account/profile') ? { id: 'owner' } : { mode: 'plain', updatedAt: 0 },
@@ -84,15 +102,28 @@ it.each([
     serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] } }));
   const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'workspace_root_in_use', httpStatus: 403 };
   let custodyReleased = false;
-  const outcome = runtime.prepareManagedProjectFilesSeed({ sourceRootPath: join(directory, 'source'), targetRootPath,
+  const sourceWorkspace = { serverId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath };
+  const address = { targetRootPath, sourceRootPath,
     targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
-    requesterAccountId: 'owner', credentials, accountRowsCustody: custody,
+    requesterAccountId: 'owner', credentials, accountRowsCustody: custody };
+  const countCensusReads = () => post.mock.calls.filter(([url, body]) => url.endsWith('/list')
+    && Array.isArray(body?.kinds) && body.kinds.includes('workspace-ref') && body.kinds.includes('relationship-graph')).length;
+  const before = countCensusReads();
+  let beforeChild: number | undefined;
+  const outcome = runtime.prepareManagedProjectFilesSeed({ ...address, sourceWorkspace,
     releaseCustody: async () => {
       if (custodyReleased) return;
       custodyReleased = true;
       if (cleanupRefused) throw new Error('Home refused requester custody release');
     },
     openProject: async request => {
+      beforeChild = countCensusReads() - before;
+      expect(request.source).toEqual({ kind: 'workspace', workspaceId: source.id, checkout: sourceWorkspace });
+      const execution = runtime.handoffAdapter.listPrivateExecutions?.().find(entry => entry.input.targetRootPath === targetRootPath);
+      expect(execution?.input).toMatchObject({ sourceWorkspaceRefId: source.id, targetWorkspaceRefId: expect.any(String) });
+      if (scenario === 'graph CAS conflict') {
+        expect(execution?.input.targetWorkspaceRefId).toBe(existingTarget.id);
+      }
       expect((await readRows()).workspaceRefs).toContainEqual(expect.objectContaining({ rootPath: targetRootPath }));
       const refusal = { kind: 'refused', code: 'workspace_root_in_use', failureCause } as const;
       if (childOutcome === 'returned') return refusal;
@@ -107,9 +138,23 @@ it.each([
   });
   await expect(outcome).rejects.toMatchObject(childOutcome === 'missing' ? { code: 'credential_scope_denied' }
     : { code: 'workspace_root_in_use', failureCause });
-  expect((await readRows()).workspaceRefs.some(ref => ref.rootPath === targetRootPath)).toBe(retained);
+  expect(beforeChild).toBe(scenario === 'graph CAS conflict' ? 2 : 1);
+  expect((await readRows()).workspaceRefs.some(ref => ref.rootPath === targetRootPath)).toBe(retained || scenario === 'graph CAS conflict');
   expect(custodyReleased).toBe(true);
   await expect(readFile(join(targetRootPath, 'keep'), 'utf8')).resolves.toBe('existing payload');
+  if (scenario === 'returned refusal') {
+    const openProject = vi.fn();
+    for (const invalid of [
+      { ...sourceWorkspace, serverId: 'foreign-home' },
+      { ...sourceWorkspace, rootPath: join(directory, 'different-source') },
+      { ...sourceWorkspace, rootPath: sourceWorkspace.rootPath + '/' },
+      { ...sourceWorkspace, machineId: 'other-machine' },
+    ]) {
+      await expect(runtime.prepareManagedProjectFilesSeed({ ...address, sourceWorkspace: invalid, openProject }))
+        .rejects.toMatchObject({ code: 'workspace_ref_not_ready' });
+    }
+    expect(openProject).not.toHaveBeenCalled();
+  }
 });
 
 it('persists a requester relationship, flushes native channels, and reopens without replacing guest files', async () => {

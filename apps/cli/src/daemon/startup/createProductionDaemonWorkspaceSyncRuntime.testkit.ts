@@ -100,12 +100,13 @@ export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
         if (options.acquireArtifact) throw new Error('Fixture artifact is not installed');
         return { currentPath: '/fixture-engine', resolvedCurrentPath: '/fixture-engine' };
       },
-      ensureInstalledComponent: async () => {
+      ensureInstalledComponent: async ({ validatePayload }) => {
         await options.acquireArtifact?.();
         return { installRoot: '/fixture-engine', currentPath: '/fixture-engine', previousPath: '/fixture-engine/previous',
           versionsDir: '/fixture-engine/versions', binaryPath: '/fixture-engine/manager', nodeEntrypointPath: null,
           shimPaths: [], resolvedCurrentPath: '/fixture-engine', resolvedBinaryPath: '/fixture-engine/manager',
-          resolvedNodeEntrypointPath: null };
+          resolvedNodeEntrypointPath: null,
+          validatedPayload: { root: '/fixture-engine', result: await validatePayload('/fixture-engine') } };
       },
       resolveArtifactPaths: () => ({ managerPath: '/fixture-engine/manager', agentPath: '/fixture-engine/agent' }),
       assertArtifactPayload: () => ({ engineVersion: '0.18.1', protocolEpoch: 'external-stream-v1' }),

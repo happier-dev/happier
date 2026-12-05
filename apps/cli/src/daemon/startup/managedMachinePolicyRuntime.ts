@@ -410,8 +410,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         subscriptions.push(params.apiMachine.onManagedMachinePolicyInvalidated(change => {
             if (!change) notifyChanged();
             else if (change.kind === 'currentness') notifyChanged({ managedIds: [], recheckIncumbents: true });
-            // Socket delivery combines the addressed wake and held origins below.
-            else if (change.kind !== 'wake') {
+            else {
                 const nativeManagedIds = change.kind === 'managed' ? change.managedIds : [];
                 notifyChanged({ managedIds: [...nativeManagedIds, ...readEnrolledManagedIds(change.machineIds ?? [])],
                     nativeManagedIds, recheckIncumbents: change.currentness });

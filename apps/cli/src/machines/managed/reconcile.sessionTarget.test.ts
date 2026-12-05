@@ -19,6 +19,7 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import type { ManagedMachineAcquisitionDriverInput } from './acquire';
 import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
+import { UpdateSchema, type Update } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createManagedNativeInvocation, reconcileManagedMachine } from './reconcile';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
@@ -1761,6 +1762,48 @@ describe('Session placement on a managed target (driver)', () => {
         await expect(driver.openSessionTarget({ managedId: machine.id, sessionId: 's1', requesterAccountId: 'owner',
             lifetime: new AbortController().signal, holder })).rejects.toMatchObject({ code: 'admission_unavailable' });
         expect(h.calls).toEqual([]);
+    });
+
+    it('delivers accepted work without reopening retained Session, Project and Sync targets', async () => {
+        const h = harness({ guest: true });
+        const client = new ApiMachineClient(h.input.token, { id: h.input.controller.machineId, encryptionMode: 'plain',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const feed = client as unknown as {
+            dispatchUpdate(update: Update): boolean;
+            notifyManagedMachinePolicyInvalidated(signal: undefined, change: ManagedMachinePolicyInvalidation): Promise<void>;
+        };
+        const lifetime = new AbortController();
+        onTestFinished(async () => { lifetime.abort(); await client.shutdown(); });
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
+        let reads = 0;
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+            subscribeManagedMachineChanges: listener => client.onManagedMachinePolicyInvalidated(listener),
+            readTargetCurrent: async () => { reads++; return { machine: row, admitted: true }; },
+        });
+        const request = { requesterAccountId: 'owner', lifetime: lifetime.signal, holder };
+        await driver.openSessionTarget({ ...request, managedId: row.id, sessionId: 'held-session' });
+        await driver.openProjectWorkspaceTarget({ ...request, workspace: syncWorkspace });
+        await driver.openWorkspaceSyncTarget({ ...request, managedId: row.id, workspace: syncWorkspace, relationshipId: 'held-sync' });
+        expect(reads).toBe(3);
+        reads = 0;
+
+        const wakes: string[] = [];
+        client.onUpdate((_update, managedWakeId) => { if (managedWakeId) wakes.push(managedWakeId); });
+        for (let seq = 1; seq <= 4; seq += 1) {
+            feed.dispatchUpdate(UpdateSchema.parse({ id: `wake-${seq}`, seq, createdAt: seq,
+                body: { t: 'pending-changed', sid: 'other-session', pendingVersion: seq, pendingCount: 1,
+                    managedWakeTargetV1: { homeId: h.input.homeId, managedId: 'other-target', enrolledMachineId: 'other-guest',
+                        expectedIntentRevision: 1, controller: h.input.controller, reason: 'admitted-work',
+                        origin: { kind: 'session-input', session: { homeId: h.input.homeId, sessionId: 'other-session' },
+                            pendingRequestId: 'pending', requestedAt: seq } } } }));
+        }
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(wakes).toEqual(Array(4).fill('other-target'));
+        expect(reads).toBe(0);
+        await feed.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'managed', managedIds: [row.id] });
+        expect(reads).toBe(3);
+        await feed.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'currentness' });
+        expect(reads).toBe(6);
     });
 
     it('revokes a running managed Session while an unrelated target policy read is pending', async () => {

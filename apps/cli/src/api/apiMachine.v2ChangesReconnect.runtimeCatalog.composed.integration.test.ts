@@ -627,7 +627,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         } finally { await client.shutdown(); }
     });
 
-    it('wakes managed policy for exact Pending and Run controller targets, ignoring raw domain traffic', async () => {
+    it('delivers addressed Pending and Run wakes without broadcasting policy invalidation', async () => {
         const machine: Machine = { id: 'accepted-policy-controller', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         mockAccountGet(async url => {
@@ -641,7 +641,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         const client = new ApiMachineClient('token', machine);
         client.onConnectedServicesProjection(async () => {});
         const notified = vi.fn();
+        const scheduled = vi.fn();
         client.onManagedMachinePolicyInvalidated(notified);
+        client.onUpdate((update, managedWakeId) => {
+            if (managedWakeId !== undefined) scheduled(update.body.t, managedWakeId);
+        });
         const target = ManagedWakeTargetV1Schema.parse({ homeId: 'home', managedId: 'managed', enrolledMachineId: 'guest',
             expectedIntentRevision: 1, controller: { machineId: machine.id, installationId: 'installation' }, reason: 'admitted-work',
             origin: { kind: 'session-input', session: { homeId: 'home', sessionId: 'session' }, pendingRequestId: 'pending', requestedAt: 1 } });
@@ -661,9 +665,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 expect(notified).not.toHaveBeenCalled();
                 await update({ ...body, managedWakeTargetV1: { ...target, controller: { ...target.controller, machineId: 'another-controller' } } });
                 expect(notified).not.toHaveBeenCalled();
+                expect(scheduled).not.toHaveBeenCalled();
                 await update({ ...body, managedWakeTargetV1: target });
-                expect(notified.mock.calls).toEqual([[{ kind: 'wake', managedId: target.managedId }]]);
-                notified.mockClear();
+                expect(scheduled.mock.calls).toEqual([[body.t, target.managedId]]);
+                expect(notified).not.toHaveBeenCalled();
+                scheduled.mockClear();
             }
         } finally { await client.shutdown(); }
     });

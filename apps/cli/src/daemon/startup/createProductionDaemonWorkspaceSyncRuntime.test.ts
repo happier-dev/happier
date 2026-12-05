@@ -5551,12 +5551,10 @@ describe('recovered requester cleanup target phase routing', () => {
           mutateProjectSnapshot: async mutate => {
             const current = parseProjectAccountSnapshotV1(await options.readProjectSnapshot());
             const next = await mutate(current);
-            if (current.relationships.some(r => r.relationshipId === custodianRelId)) {
-              custodianSnapshot = makeSnapshot('owner', next, 2);
-            } else {
-              guestSnapshot = makeSnapshot('guest', next, 2);
-            }
-            return { status: 'applied' as const, version: 2, snapshot: next };
+            const snapshot = current.relationships.some(r => r.relationshipId === custodianRelId)
+              ? (custodianSnapshot = makeSnapshot('owner', next, 2))
+              : (guestSnapshot = makeSnapshot('guest', next, 2));
+            return { status: 'applied' as const, version: 2, snapshot };
           },
         });
         return {

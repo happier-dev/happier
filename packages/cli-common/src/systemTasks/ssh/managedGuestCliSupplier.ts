@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
@@ -16,6 +17,7 @@ import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownl
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
 type RemoteText = (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+const REMOTE_STAGE_CREATION_REFUSED = 73; // EX_CANTCREAT
 export type ManagedGuestCliSourceRequest = Readonly<{
   homeUrl: string;
   /** Source captured by this install's admission, when supplied. */
@@ -285,47 +287,54 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       // attempt even if another admitted version replaces the slot.
       const archiveCacheDir = input.cacheHomeArchive ? `${layout.installRoot}/bootstrap-archive-cache` : undefined;
       const uploadRoot = archiveCacheDir ? layout.installRoot : layout.remoteHomeDir;
+      const url = new URL(guestCliPayload.url);
+      const downloadInGuest = input.preferGuestHomeArchiveDownload && url.protocol === 'https:'
+        && !url.username && !url.password && !url.search && !url.hash;
+      // Own the stage name before sending the command so an aborted transport
+      // can retire it even when the guest never returns its absolute path.
+      const directStage = downloadInGuest
+        ? quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.${randomUUID()}`) : undefined;
+      if (directStage) {
+        cleanupUpload = `if [ -e ${directStage} ]; then ${buildRemoteFirstPartyStagingCleanupCommand(directStage)}; fi`;
+      }
       const stageTemplate = quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.XXXXXXXX`);
       const staged = await input.runRemoteText([
         'set -eu',
         archiveCacheDir ? buildRemoteManagedGuestCliInstallRootCommand(layout) : `mkdir -p ${quoteRemotePathWithHomeExpansion(uploadRoot)}`,
-        `stage="$(mktemp -d ${stageTemplate})"`,
+        directStage ? `umask 077; stage=${directStage}; mkdir "$stage" || exit ${REMOTE_STAGE_CREATION_REFUSED}` : `stage="$(mktemp -d ${stageTemplate})"`,
         'printf "%s\\n" "$stage"',
         ...(archiveCacheDir ? [
           REMOTE_SHA256_FILE_FUNCTION,
           `cache=${quoteRemotePathWithHomeExpansion(`${archiveCacheDir}/current`)}`,
-          `if [ -f "$cache" ] && [ ! -L "$cache" ] && ln "$cache" "$stage/archive"; then if [ "$(sha256_file "$stage/archive")" = '${guestCliPayload.sha256}' ]; then printf '%s\\n' cached; else rm -f -- "$stage/archive"; fi; fi`,
+          `if [ -f "$cache" ] && [ ! -L "$cache" ] && ln "$cache" "$stage/archive"; then if [ "$(sha256_file "$stage/archive")" = '${guestCliPayload.sha256}' ]; then printf '%s\\n' cached; exit 0; else rm -f -- "$stage/archive"; fi; fi`,
+        ] : []),
+        // The shell opens the archive so cleanup can unlink it even if curl
+        // keeps running after the provider drops its response.
+        ...(directStage ? [
+          `curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > "$stage/archive" 2>/dev/null`,
         ] : []),
       ].join('; '));
-      if (staged.status !== 0 || !staged.stdout.trim()) throw new SystemTaskExecutionError('remote_command_failed', 'Guest CLI archive staging failed.');
       const [stage, cacheStatus] = staged.stdout.trim().split('\n');
+      if (!stage || (!directStage && staged.status !== 0)) {
+        // A refused exclusive mkdir can have found someone else's directory.
+        if (staged.status === REMOTE_STAGE_CREATION_REFUSED) cleanupUpload = undefined;
+        input.signal?.throwIfAborted();
+        throw new SystemTaskExecutionError('remote_command_failed', 'Guest CLI archive staging failed.');
+      }
       cleanupUpload = buildRemoteFirstPartyStagingCleanupCommand(safeBashSingleQuote(stage));
       const archivePath = `${stage}/archive`;
-      if (cacheStatus !== 'cached') {
-        const url = new URL(guestCliPayload.url);
-        let pulled = false;
-        if (input.preferGuestHomeArchiveDownload && url.protocol === 'https:'
-          && !url.username && !url.password && !url.search && !url.hash) {
-          // Open the file in the shell so cleanup can unlink it even if the
-          // provider leaves curl running after the request is cancelled.
-          const downloaded = await input.runRemoteText(
-            `umask 077; curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > ${safeBashSingleQuote(archivePath)} 2>/dev/null`,
-          );
-          input.signal?.throwIfAborted();
-          pulled = downloaded.status === 0;
-          // Curl 5/6/7 are proxy DNS, DNS and connect failures. Shell 127
-          // means curl is missing. Both cases can use the controller's route.
-          if (!pulled && ![5, 6, 7, 127].includes(downloaded.status)) {
-            throw new SystemTaskExecutionError('guest_payload_missing', `The guest could not download the admitted Home CLI archive (exit ${downloaded.status}).`);
-          }
+      input.signal?.throwIfAborted();
+      if (cacheStatus !== 'cached' && (!directStage || staged.status !== 0)) {
+        // Curl 5/6/7 are proxy DNS, DNS and connect failures. Shell 127
+        // means curl is missing. Both cases can use the controller's route.
+        if (directStage && ![5, 6, 7, 127].includes(staged.status)) {
+          throw new SystemTaskExecutionError('guest_payload_missing', `The guest could not download the admitted Home CLI archive (exit ${staged.status}).`);
         }
-        if (!pulled) {
-          const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
-            credentials: 'omit', redirect: 'error', signal: input.signal,
-          });
-          if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
-          await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
-        }
+        const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
+          credentials: 'omit', redirect: 'error', signal: input.signal,
+        });
+        if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
+        await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
       }
       input.signal?.throwIfAborted();
       plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload,

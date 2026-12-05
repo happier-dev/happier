@@ -347,15 +347,15 @@ describe('daemon state publication cost contract', () => {
     const client = new ApiMachineClient('token', machine, undefined,
       { managedActivity: { activity, admissionDrain: createDaemonAdmissionDrain() } });
     Reflect.set(client, 'socket', socket);
-    const activityHints = () => socket.emit.mock.calls.filter(([event, payload]) => event === 'machine-alive'
-      && (payload as { managedActivityChanged?: unknown }).managedActivityChanged === true).length;
+    const alivePackets = () => socket.emit.mock.calls.filter(([event]) => event === 'machine-alive')
+      .map(([, payload]) => payload);
     try {
       client.setRPCHandlers({ spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
         stopSession: async () => true, requestShutdown: () => {} });
       expect(await activity.readDecision()).toEqual({ kind: 'idle', since: now });
       await new Promise(resolve => setImmediate(resolve));
       const writesBefore = stateWrites.length;
-      const hintsBefore = activityHints();
+      const packetsBefore = alivePackets().length;
       for (let turn = 0; turn < 3; turn++) {
         now += 1000; phase = 'active'; source.notifyChanged();
         expect(await activity.readDecision()).toEqual({ kind: 'busy', reasons: ['session'] });
@@ -364,9 +364,26 @@ describe('daemon state publication cost contract', () => {
         expect(await activity.readDecision()).toEqual({ kind: 'idle', since: now });
         await new Promise(resolve => setImmediate(resolve));
       }
-      // Three turns: six real busy/idle edges, each one ~90 B content-free hint and no Machine document write.
-      expect({ machineDocumentWrites: stateWrites.length - writesBefore, activityHints: activityHints() - hintsBefore })
-        .toEqual({ machineDocumentWrites: 0, activityHints: 6 });
+      const packets = alivePackets().slice(packetsBefore);
+      expect(packets).toHaveLength(6);
+      for (const packet of packets) {
+        expect(packet).toMatchObject({ workSummaryChanged: true, managedActivityChanged: true });
+      }
+      expect(stateWrites.length - writesBefore).toBe(0);
+      // A settled Session leaving changes the inventory without changing the idle decision.
+      sessions.pop();
+      source.notifyChanged('observation');
+      await activity.read();
+      expect(alivePackets().slice(packetsBefore + 6)).toEqual([
+        { machineId: machine.id, time: expect.any(Number), workSummaryChanged: true },
+      ]);
+      // A material invalidation resets the retention anchor without changing the empty inventory.
+      now += 1;
+      source.notifyChanged();
+      expect(await activity.readDecision()).toEqual({ kind: 'idle', since: now });
+      expect(alivePackets().slice(packetsBefore + 7)).toEqual([
+        { machineId: machine.id, time: expect.any(Number), managedActivityChanged: true },
+      ]);
       expect(machine.daemonState).not.toHaveProperty('managedActivity');
     } finally { activity.dispose(); await client.shutdown(); }
   });

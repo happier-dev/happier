@@ -209,6 +209,7 @@ function projectSnapshot(
 ): ActiveProjectAccountRowsSnapshot {
   return {
     source: 'network',
+    accountMode: 'plain',
     ...snapshot,
     graphRevision,
     organizations: [], rows: [],
@@ -585,10 +586,10 @@ describe('production handoff -> Mutagen manager -> broker -> controller -> nativ
           const next = getProjectSnapshot();
           for (const listener of projectListeners) listener(previous, next);
         };
-        const mutateProjectSnapshot: ProjectAccountSnapshotMutation = async (mutate, signal) => {
+        const mutateProjectSnapshot: ProjectAccountSnapshotMutation<ActiveProjectAccountRowsSnapshot> = async (mutate, signal) => {
           signal?.throwIfAborted();
           publishProject(parseProjectAccountSnapshotV1(await mutate(currentProject)));
-          return { status: 'applied', version: currentProjectRevision, snapshot: currentProject };
+          return { status: 'applied', version: currentProjectRevision, snapshot: getProjectSnapshot() };
         };
         const productionCallMachineRpc: ProductionDaemonWorkspaceSyncFactories['callMachineRpc'] = async (request) => {
           if (request.machineId !== targetMachineId) throw new Error(`Unexpected workspace-sync RPC target ${request.machineId}`);

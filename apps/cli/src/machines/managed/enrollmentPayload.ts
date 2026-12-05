@@ -30,7 +30,8 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
     }),
     cleanupRemoteText: async command => {
       try {
-        const result = await cleanupExec({ command });
+        // The native invocation would otherwise inherit the cancelled enrollment.
+        const result = await cleanupExec({ command, signal: new AbortController().signal });
         if (result.status !== 0 || result.stderr) logger.warn('[managed] Guest CLI upload staging cleanup failed');
         return result;
       } catch (error) {

@@ -29,11 +29,11 @@ export async function resolveWorkspaceSyncNativeRuntime(input: Readonly<{
     const validatePayload = (payloadRoot: string) => (input.assertPayload ?? assertMutagenEngineArtifactPayload)({
       payloadRoot, targetTriple, engineVersion: MUTAGEN_ENGINE_VERSION,
     });
-    let installed: Readonly<{ currentPath: string; resolvedCurrentPath: string | null }>;
-    let manifest: Readonly<{ engineVersion: string; protocolEpoch: string }>;
+    let payload: Readonly<{ root: string; result: Awaited<ReturnType<typeof validatePayload>> }>;
     try {
-      installed = (input.resolveInstalled ?? resolveInstalledFirstPartyComponentPaths)({ componentId: 'mutagen-engine', channel: input.releaseChannel });
-      manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
+      const installed = (input.resolveInstalled ?? resolveInstalledFirstPartyComponentPaths)({ componentId: 'mutagen-engine', channel: input.releaseChannel });
+      const root = installed.resolvedCurrentPath ?? installed.currentPath;
+      payload = { root, result: await validatePayload(root) };
     } catch {
       // A prepared guest can read verified engines from the CLI installation.
       // Acquiring a missing engine takes a mutation lock and writes the payload,
@@ -44,14 +44,14 @@ export async function resolveWorkspaceSyncNativeRuntime(input: Readonly<{
         HAPPIER_HOME_DIR: join(input.managedGuestHome, '.happier'),
       };
       const ensureInstalled = input.ensureInstalled ?? (await import('@happier-dev/cli-common/firstPartyRuntime')).ensureInstalledFirstPartyComponent;
-      installed = await ensureInstalled({ componentId: 'mutagen-engine',
+      const installed = await ensureInstalled({ componentId: 'mutagen-engine',
         channel: input.releaseChannel, versionId: MUTAGEN_ENGINE_VERSION, validatePayload, processEnv });
       fallbackInstalled = true;
-      manifest = await validatePayload(installed.resolvedCurrentPath ?? installed.currentPath);
+      payload = installed.validatedPayload;
     }
-    const paths = (input.resolvePaths ?? resolveMutagenEngineArtifactPaths)(installed.resolvedCurrentPath ?? installed.currentPath, targetTriple);
+    const paths = (input.resolvePaths ?? resolveMutagenEngineArtifactPaths)(payload.root, targetTriple);
     finish?.('completed', { fallbackInstalled });
-    return { managerPath: paths.managerPath, agentPath: paths.agentPath, manifest };
+    return { managerPath: paths.managerPath, agentPath: paths.agentPath, manifest: payload.result };
   } catch (error) {
     finish?.('failed', { fallbackInstalled });
     throw error;

@@ -4,13 +4,13 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 
-import { parseProjectAccountSnapshotV1, assertProjectAccountSnapshotTransition, resolveProjectAccountWorkspaceRefRemovalV1, type ProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
+import { parseProjectAccountSnapshotV1, resolveProjectAccountWorkspaceRefRemovalV1, type ProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { areWorkspaceSyncRelationshipDefinitionsEqual, areWorkspaceSyncWorkerCopyProvenancesEqual, getWorkspaceSyncWorkerCopyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceContentPolicyV1, WorkspaceRefV1, WorkspaceSyncPersistentModeV1, WorkspaceSyncRelationshipV1, WorkspaceSyncStatusV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceSyncCommittedCopyTargetV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 
 import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot, resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
-import type { WorkspaceAddressV2, ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ProjectAccountSnapshotMutation, ProjectAccountSnapshotMutationResult } from '@/workspaces/projectAccountRows';
@@ -32,7 +32,7 @@ export type MaterializeWorkspaceSyncEndpointsInput = Readonly<{
   sourceWorkspaceRefId?: string;
   sourceAddress?: WorkspaceAddressV2;
   targetWorkspaceRefId?: string;
-  purpose?: 'worker_clean_copy' | 'project_files';
+  purpose?: 'worker_clean_copy' | 'project_files' | 'project_files_copy_once';
   signal?: AbortSignal;
 }> & (Readonly<{ targetMachineId: string; targetManaged?: never }>
   | Readonly<{ targetMachineId?: never; targetManaged: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>);
@@ -59,14 +59,15 @@ export type PreparedWorkspaceSyncRelationship = Readonly<{
   abort(): Promise<void>;
 }>;
 
-export type MaterializedWorkspaceSyncEndpoints = Readonly<{
+export type MaterializedWorkspaceSyncEndpoints<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> = Readonly<{
   source: WorkspaceRefV1;
   target: WorkspaceRefV1;
+  snapshot: T;
   withdrawTarget(cause: unknown): Promise<never>;
 }>;
 
-export type WorkspaceSyncRelationshipOwner = Readonly<{
-  materializeEndpoints(input: MaterializeWorkspaceSyncEndpointsInput): Promise<MaterializedWorkspaceSyncEndpoints>;
+export type WorkspaceSyncRelationshipOwner<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> = Readonly<{
+  materializeEndpoints(input: MaterializeWorkspaceSyncEndpointsInput): Promise<MaterializedWorkspaceSyncEndpoints<T>>;
   prepareCreate(input: PrepareWorkspaceSyncRelationshipInput): Promise<PreparedWorkspaceSyncRelationship>;
   observeCreation(input: WorkspaceSyncRelationshipCreateRpcRequestV1 & Readonly<{ serverId: string }>): Promise<WorkspaceSyncRelationshipCreationObservationV1>;
   setEnabled(relationshipId: string, enabled: boolean, signal?: AbortSignal): Promise<void>;
@@ -81,9 +82,10 @@ export type WorkspaceSyncRelationshipRetirement = Readonly<{
   approval?: WorkspaceSyncCommittedCopyTargetV1;
 }>;
 
-export type WorkspaceSyncRelationshipOwnerOptions = Readonly<{
+export type WorkspaceSyncRelationshipOwnerOptions<T extends ProjectAccountSnapshotV1 = ProjectAccountSnapshotV1> = Readonly<{
   localMachineId: string;
-  mutateProjectSnapshot: ProjectAccountSnapshotMutation;
+  /** Admits proposals against the opened basis before writing their full CAS. */
+  mutateProjectSnapshot: ProjectAccountSnapshotMutation<T>;
   /** Reads the latest opened graph and refs through the credentialed row channel. */
   readProjectSnapshot(): Promise<unknown>;
   ensureRelationship(
@@ -162,9 +164,9 @@ function withCleanupErrors(primary: unknown, cleanupErrors: readonly unknown[], 
   return failure;
 }
 
-function isSettledMutation(
-  result: ProjectAccountSnapshotMutationResult,
-): result is Extract<ProjectAccountSnapshotMutationResult, { status: 'applied' | 'unchanged' }> {
+function isSettledMutation<T extends ProjectAccountSnapshotV1>(
+  result: ProjectAccountSnapshotMutationResult<T>,
+): result is Extract<ProjectAccountSnapshotMutationResult<T>, { status: 'applied' | 'unchanged' }> {
   return result.status === 'applied' || result.status === 'unchanged';
 }
 
@@ -182,14 +184,6 @@ function parseRelationships(settings: unknown): readonly WorkspaceSyncRelationsh
   } catch (cause) {
     throw ownerError('workspace_sync_settings_invalid', cause instanceof Error ? cause.message : 'Workspace relationships are invalid');
   }
-}
-
-function admitProjectSnapshotTransition<T extends ProjectAccountSnapshotV1>(
-  previous: ProjectAccountSnapshotV1,
-  next: T,
-): T {
-  assertProjectAccountSnapshotTransition(previous, next);
-  return next;
 }
 
 function unorderedPairMatches(
@@ -278,13 +272,13 @@ function preparationRefusal(error: unknown, signal?: AbortSignal): unknown {
  */
 const defaultRelationshipId = deriveWorkspaceSyncRelationshipId;
 
-export function createWorkspaceSyncRelationshipOwner(
-  options: WorkspaceSyncRelationshipOwnerOptions,
-): WorkspaceSyncRelationshipOwner {
+export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSnapshotV1>(
+  options: WorkspaceSyncRelationshipOwnerOptions<T>,
+): WorkspaceSyncRelationshipOwner<T> {
   const createId = options.createId ?? randomUUID;
   const deriveRelationshipId = options.deriveRelationshipId ?? defaultRelationshipId;
   const nowMs = options.nowMs ?? Date.now;
-  const mutateProjectSnapshot: ProjectAccountSnapshotMutation = async (mutate, signal) => {
+  const mutateProjectSnapshot: ProjectAccountSnapshotMutation<T> = async (mutate, signal) => {
     for (;;) {
       signal?.throwIfAborted();
       const result = await options.mutateProjectSnapshot(mutate, signal);
@@ -298,13 +292,19 @@ export function createWorkspaceSyncRelationshipOwner(
     let sourceRef!: WorkspaceRefV1;
     let targetRef!: WorkspaceRefV1;
     let targetCreated = false;
+    const finiteCopy = input.purpose === 'project_files_copy_once';
     const result = await mutateProjectSnapshot((settings) => {
-      const refs = parseRefs(settings);
-      const first = input.sourceAddress
+      const refs = settings.workspaceRefs;
+      const sourceAddress = input.sourceAddress;
+      const first = sourceAddress
         ? (() => {
-            const source = resolveWorkspaceRefV1(refs, input.sourceAddress);
-            if (source.kind !== 'resolved') {
-              throw ownerError('workspace_ref_not_ready', 'Prepared managed source is no longer current');
+            const source = resolveWorkspaceRefV1(refs, sourceAddress);
+            if (source.kind !== 'resolved' || (finiteCopy
+              && (sourceAddress.serverId !== input.serverId || isManagedWorkspaceRefV2(sourceAddress)
+                || isManagedWorkspaceRefV2(source.ref) || source.ref.machineId !== sourceAddress.machineId
+                || source.ref.rootPath !== sourceAddress.rootPath))) {
+              throw ownerError('workspace_ref_not_ready', finiteCopy
+                ? 'The selected Project source is unavailable' : 'Prepared managed source is no longer current');
             }
             return { workspaceRef: source.ref, workspaceRefs: refs };
           })()
@@ -318,7 +318,7 @@ export function createWorkspaceSyncRelationshipOwner(
       const targetInput = {
         serverId: input.serverId,
         rootPath: input.targetRootPath,
-        ...(input.purpose === 'worker_clean_copy' || input.purpose === 'project_files' ? { parentWorkspace: workspaceAddressFromRefV2(first.workspaceRef) } : {}),
+        ...(input.purpose ? { parentWorkspace: workspaceAddressFromRefV2(first.workspaceRef) } : {}),
         nowMs: nowMs(),
         createId: () => input.targetWorkspaceRefId ?? createId(),
       };
@@ -332,17 +332,21 @@ export function createWorkspaceSyncRelationshipOwner(
       sourceRef = first.workspaceRef;
       targetRef = second.workspaceRef;
       targetCreated = second.created;
-      return admitProjectSnapshotTransition(settings, { ...settings, workspaceRefs: second.workspaceRefs });
+      return { ...settings, workspaceRefs: second.workspaceRefs };
     }, input.signal);
     if (!isSettledMutation(result)) throw mutationFailure(result);
     try {
+      if (finiteCopy) {
+        await options.waitForProjectReconciliation(result.version, input.signal);
+        return { endpoints: { source: sourceRef, target: targetRef }, targetCreated, snapshot: result.snapshot };
+      }
       const current = await options.readProjectSnapshot();
       await options.waitForProjectReconciliation(result.version, input.signal);
       const currentRefs = parseRefs(current);
       const source = resolveWorkspaceRefById(currentRefs, sourceRef.id, input.serverId);
       const target = resolveWorkspaceRefById(currentRefs, targetRef.id, input.serverId);
       if (!source || !target) throw ownerError('workspace_ref_not_ready', 'Materialized workspace endpoints are unavailable');
-      return { endpoints: { source, target }, targetCreated };
+      return { endpoints: { source, target }, targetCreated, snapshot: result.snapshot };
     } catch (error) {
       return withdrawUnstagedTarget(targetCreated ? targetRef : undefined, error);
     }
@@ -356,7 +360,7 @@ export function createWorkspaceSyncRelationshipOwner(
     const desiredRelationships: { value: readonly WorkspaceSyncRelationshipV1[] | null } = { value: null };
     let targetToWithdraw: WorkspaceRefV1 | undefined;
     const result = await mutateProjectSnapshot((settings) => {
-      desiredRelationships.value = mutate(parseRelationships(settings));
+      desiredRelationships.value = mutate(settings.relationships);
       const next = { ...settings, relationships: desiredRelationships.value };
       targetToWithdraw = undefined;
       if (createdTarget) {
@@ -369,7 +373,7 @@ export function createWorkspaceSyncRelationshipOwner(
           if (readFailureCode(error) !== 'workspace_ref_in_use') throw error;
         }
       }
-      return admitProjectSnapshotTransition(settings, next);
+      return next;
     });
     if (!isSettledMutation(result)) {
       if (result.status === 'outcomeUnknown') {
@@ -404,16 +408,16 @@ export function createWorkspaceSyncRelationshipOwner(
     signal?: AbortSignal,
   ): Promise<void> => {
     const result = await mutateProjectSnapshot((settings) => {
-      const relationships = parseRelationships(settings);
+      const relationships = settings.relationships;
       const matches = relationships.filter((relationship) => relationship.relationshipId === relationshipId);
       if (matches.length !== 1) throw ownerError('relationship_not_ready', 'Workspace relationship is unavailable');
       const projected = project(matches[0]!);
-      return admitProjectSnapshotTransition(settings, {
+      return {
         ...settings,
         relationships: projected === null
           ? relationships.filter((relationship) => relationship.relationshipId !== relationshipId)
           : relationships.map((relationship) => relationship.relationshipId === relationshipId ? projected : relationship),
-      });
+      };
     }, signal);
 
     let settingsVersion: number;
@@ -454,7 +458,7 @@ export function createWorkspaceSyncRelationshipOwner(
   const stop: WorkspaceSyncRelationshipOwner['stop'] = async (relationshipId, signal, retirement) => {
     const removal = retirement?.removeTargetCopy;
     const currentRelationship = (snapshot: ProjectAccountSnapshotV1) => {
-      const relationships = parseRelationships(snapshot);
+      const relationships = snapshot.relationships;
       const matches = relationships.filter(relationship => relationship.relationshipId === relationshipId);
       if (matches.length !== 1) throw ownerError('relationship_not_ready', 'Workspace relationship is unavailable');
       const current = matches[0]!;
@@ -476,9 +480,9 @@ export function createWorkspaceSyncRelationshipOwner(
       const result = await mutateProjectSnapshot(async settings => {
         const current = currentRelationship(settings);
         if (!removal) uncheckedMachineIds = await assertNoDependencies(current, settings, retirement);
-        return admitProjectSnapshotTransition(settings, { ...settings,
+        return { ...settings,
           relationships: settings.relationships.filter(relationship => relationship.relationshipId !== relationshipId),
-        });
+        };
       }, signal);
       if (!isSettledMutation(result)) throw mutationFailure(result);
       definitionRetired = true;
@@ -616,7 +620,7 @@ export function createWorkspaceSyncRelationshipOwner(
         if (!durableIntentStaged) {
           let stagedRelationship: WorkspaceSyncRelationshipV1 | null = null;
           const result = await mutateProjectSnapshot(async (settings) => {
-            let relationships = parseRelationships(settings);
+            let relationships = settings.relationships;
             if (replacedRelationship) {
               // A Replace is one graph transition: the predecessor leaves in the
               // same write that stages its successor, so topology admission sees
@@ -633,12 +637,12 @@ export function createWorkspaceSyncRelationshipOwner(
               ? { ...winner, enabled: false, updatedAtMs: nowMs() }
               : { ...relationship, enabled: false });
             stagedRelationship = staged;
-            return admitProjectSnapshotTransition(settings, {
+            return {
               ...settings,
               relationships: winner
                 ? relationships.map((value) => value.relationshipId === winner.relationshipId ? staged : value)
                 : [...relationships, staged],
-            });
+            };
           }, input.signal);
           if (!isSettledMutation(result)) {
             const observed = await options.readProjectSnapshot()
@@ -776,7 +780,7 @@ export function createWorkspaceSyncRelationshipOwner(
             }
             if (!published) {
               const result = await mutateProjectSnapshot((settings) => {
-                const relationships = parseRelationships(settings);
+                const relationships = settings.relationships;
                 const winner = resolveEndpointPair(relationships, relationship);
                 if (winner?.enabled && (!getWorkspaceSyncWorkerCopyV1(winner) || winner.committedAtMs !== null)) return settings;
                 if (!winner) {
@@ -786,12 +790,12 @@ export function createWorkspaceSyncRelationshipOwner(
                 const committed = { ...winner, enabled: true, updatedAtMs: timestamp,
                   ...(getWorkspaceSyncWorkerCopyV1(winner) ? { committedAtMs: winner.committedAtMs ?? timestamp } : {}),
                 };
-                return admitProjectSnapshotTransition(settings, {
+                return {
                   ...settings,
                   relationships: relationships.map((value) => (
                     value.relationshipId === winner.relationshipId ? committed : value
                   )),
-                });
+                };
               }, input.signal);
               if (!isSettledMutation(result)) {
                 outcomeUnknownThisAttempt = result.status === 'outcomeUnknown';
@@ -842,8 +846,8 @@ export function createWorkspaceSyncRelationshipOwner(
 
   return Object.freeze({
     async materializeEndpoints(input) {
-      const { endpoints, targetCreated } = await publishEndpoints(input);
-      return { ...endpoints, withdrawTarget: cause => withdrawUnstagedTarget(targetCreated ? endpoints.target : undefined, cause) };
+      const { endpoints, targetCreated, snapshot } = await publishEndpoints(input);
+      return { ...endpoints, snapshot, withdrawTarget: cause => withdrawUnstagedTarget(targetCreated ? endpoints.target : undefined, cause) };
     },
     async prepareCreate(input): Promise<PreparedWorkspaceSyncRelationship> {
       activeCreations.add(input.operationId);

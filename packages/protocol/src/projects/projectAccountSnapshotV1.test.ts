@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest, getWorkspaceSyncWorkerCopyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1, ProjectAccountSnapshotV1Schema } from './projectAccountSnapshotV1.js';
 
@@ -237,6 +237,34 @@ describe('ProjectAccountSnapshotV1', () => {
     expect(() => parseProjectAccountSnapshotV1({
       relationships: [{ relationshipId: 'malformed' }],
     })).toThrow();
+  });
+
+  it.each([100, 1000])('admits a changed edge with linear reference work at %i refs', refCount => {
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+    const workspaceRefs = Array.from({ length: refCount }, (_, index) => ({
+      id: `cost-ref-${index}`, serverId: 'home', machineId: `machine-${index}`, rootPath: `/workspace-${index}`, createdAtMs: 1,
+    }));
+    const relationships = Array.from({ length: refCount / 2 }, (_, index) => ({
+      v: 1 as const, relationshipId: `edge-${index}`, controllerMachineId: workspaceRefs[index * 2]!.machineId,
+      alphaWorkspaceRefId: workspaceRefs[index * 2]!.id, betaWorkspaceRefId: workspaceRefs[index * 2 + 1]!.id,
+      mode: 'keep_synced' as const, enabled: index !== 0, contentPolicy, createdAtMs: 1, updatedAtMs: 1,
+    }));
+    const base = { workspaceRefs, relationships };
+    const next = { workspaceRefs, relationships: [{ ...relationships[0]!, enabled: true, updatedAtMs: 2 }, ...relationships.slice(1)] };
+
+    let refIdReads = 0;
+    const trim = String.prototype.trim;
+    const instrument = vi.spyOn(String.prototype, 'trim').mockImplementation(function (this: string) {
+      if (this.startsWith('cost-ref-')) refIdReads += 1;
+      return trim.call(this);
+    });
+    try {
+      assertProjectAccountSnapshotTransition(base, next);
+    } finally {
+      instrument.mockRestore();
+    }
+    expect(refIdReads).toBeLessThanOrEqual(24 * (workspaceRefs.length + relationships.length));
   });
 
   it('validates workspace identity, scope, relationship references, and endpoint-pair ownership together', () => {

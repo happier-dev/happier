@@ -9416,11 +9416,16 @@ export async function startDaemonSessionControlRuntime(
     }
   };
   let hostedWebStaticAssetSyncPromise: Promise<void> = Promise.resolve();
+  let hostedWebStaticAssetSyncPending = false;
   queueHostedWebStaticAssetSync = (reason) => {
-    const previous = hostedWebStaticAssetSyncPromise;
-    hostedWebStaticAssetSyncPromise = previous
+    // All callers waiting for the next snapshot share its pass. An edge during
+    // that pass can still schedule one successor.
+    if (hostedWebStaticAssetSyncPending) return hostedWebStaticAssetSyncPromise;
+    hostedWebStaticAssetSyncPending = true;
+    hostedWebStaticAssetSyncPromise = hostedWebStaticAssetSyncPromise
       .catch(() => undefined)
       .then(async () => {
+        hostedWebStaticAssetSyncPending = false;
         await syncHostedWebStaticAssetsForTrackedSessions(reason);
       });
     return hostedWebStaticAssetSyncPromise;

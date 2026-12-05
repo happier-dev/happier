@@ -47,6 +47,11 @@ export type LiveWorkProducerV1 = Readonly<{
     subscribe(listener: LiveWorkListenerV1): () => void;
 }>;
 
+type ManagedActivityChanges = Readonly<{
+    workSummaryChanged?: true;
+    managedActivityChanged?: true;
+}>;
+
 export type ManagedActivityInventory = Readonly<{
     /**
      * Without a scope: a fresh all-owner confirmation. `changed`: a passive all-owner refresh in
@@ -60,6 +65,8 @@ export type ManagedActivityInventory = Readonly<{
     subscribe(listener: (decision: ActivityDecisionV1) => void): () => void;
     /** Per-item facts, excluding the aggregate Machine retention anchor. */
     subscribeFacts(listener: (facts: LiveWorkInventoryV1) => void): () => void;
+    /** Changed facts and decisions from the same observation. */
+    subscribeChanges(listener: (changes: ManagedActivityChanges) => void): () => void;
     dispose(): void;
 }>;
 
@@ -198,6 +205,10 @@ export function createManagedActivityInventory(params: Readonly<{
     const now = params.now ?? Date.now;
     const listeners = new Set<(decision: ActivityDecisionV1) => void>();
     const factListeners = new Set<(facts: LiveWorkInventoryV1) => void>();
+    const changeListeners = new Set<(changes: ManagedActivityChanges) => void>();
+    const forgetUnobservedFacts = () => {
+        if (!factListeners.size && !changeListeners.size) publishedFacts = undefined;
+    };
     let publishedFacts: Omit<LiveWorkInventoryV1, 'idleSince'> | undefined;
     let idleSince: number | undefined;
     let priorDecision: ActivityDecisionV1 | undefined;
@@ -264,7 +275,8 @@ export function createManagedActivityInventory(params: Readonly<{
             idleSince = settled ? idleSince ?? now() : undefined;
             const inventory: LiveWorkInventoryV1 = { items, coverage, ...(idleSince === undefined ? {} : { idleSince }) };
             const decision = projectManagedActivityDecision(inventory);
-            const factsChanged = factListeners.size > 0 && (!publishedFacts || publishedFacts.coverage !== coverage
+            const factsChanged = (factListeners.size > 0 || changeListeners.size > 0)
+                && (!publishedFacts || publishedFacts.coverage !== coverage
                 || publishedFacts.items.length !== items.length
                 || items.some((item, index) => {
                     const previous = publishedFacts!.items[index];
@@ -283,10 +295,20 @@ export function createManagedActivityInventory(params: Readonly<{
                     try { listener(inventory); } catch { /* Observation cannot change work custody. */ }
                 }
             }
-            if (JSON.stringify(decision) !== JSON.stringify(priorDecision)) {
+            const decisionChanged = JSON.stringify(decision) !== JSON.stringify(priorDecision);
+            if (decisionChanged) {
                 priorDecision = decision;
                 if (!disposed) for (const listener of listeners) {
                     try { listener(decision); } catch { /* Observation cannot change work custody. */ }
+                }
+            }
+            if (!disposed && changeListeners.size > 0 && (factsChanged || decisionChanged)) {
+                const changes: ManagedActivityChanges = {
+                    ...(factsChanged ? { workSummaryChanged: true } : {}),
+                    ...(decisionChanged ? { managedActivityChanged: true } : {}),
+                };
+                for (const listener of changeListeners) {
+                    try { listener(changes); } catch { /* Observation cannot change work custody. */ }
                 }
             }
             return inventory;
@@ -304,8 +326,21 @@ export function createManagedActivityInventory(params: Readonly<{
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeFacts(listener) {
             factListeners.add(listener);
-            return () => { factListeners.delete(listener); if (!factListeners.size) publishedFacts = undefined; };
+            return () => { factListeners.delete(listener); forgetUnobservedFacts(); };
         },
-        dispose() { disposed = true; for (const cleanup of unsubscribe ?? []) cleanup(); listeners.clear(); factListeners.clear(); publishedFacts = undefined; producerObservations.clear(); inFlight = null; },
+        subscribeChanges(listener) {
+            changeListeners.add(listener);
+            return () => { changeListeners.delete(listener); forgetUnobservedFacts(); };
+        },
+        dispose() {
+            disposed = true;
+            for (const cleanup of unsubscribe ?? []) cleanup();
+            listeners.clear();
+            factListeners.clear();
+            changeListeners.clear();
+            forgetUnobservedFacts();
+            producerObservations.clear();
+            inFlight = null;
+        },
     };
 }

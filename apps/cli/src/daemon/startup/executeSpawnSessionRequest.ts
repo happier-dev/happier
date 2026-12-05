@@ -1728,14 +1728,20 @@ export async function executeSpawnSessionRequest(
                                         ...(contentPolicyDigest ? { contentPolicyDigest } : {}) };
                                 }
                             },
-                            registry: await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: cloneAccountSelection
-                                ? {
-                                    ...appliedPluginRuntimeLease.registry,
-                                    resolveConnectedAccountPurposeBindingOwner: () =>
-                                        cloneAccountSelection.owner,
-                                }
-                                : appliedPluginRuntimeLease.registry,
-                                includeHostingProviders: projectFiles?.kind === 'git_clone' }) } }),
+                            resolveScmRegistry: async signal => {
+                                signal.throwIfAborted();
+                                const registry = await resolveDefaultScmBackendRegistry({
+                                    pluginRuntimeRegistry: cloneAccountSelection
+                                        ? {
+                                            ...appliedPluginRuntimeLease.registry,
+                                            resolveConnectedAccountPurposeBindingOwner: () => cloneAccountSelection.owner,
+                                        }
+                                        : appliedPluginRuntimeLease.registry,
+                                    includeHostingProviders: projectFiles?.kind === 'git_clone',
+                                });
+                                signal.throwIfAborted();
+                                return registry;
+                            } } }),
                         agentCliInstall: { env: params.processEnv ?? process.env },
                         signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;

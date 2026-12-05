@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 
 import {
+  ScmBackendContributionSchema,
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
   ConnectedServiceBindingsV2IngressSchema,
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -24,6 +25,7 @@ import {
   GITHUB_SCM_HOSTING_PROVIDER_ID,
   PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST,
 } from '@happier-dev/plugins-scm-github';
+import { manifest as GIT_PLUGIN_MANIFEST } from '@happier-dev/plugins-scm-git';
 import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
@@ -43,6 +45,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -436,7 +439,7 @@ function createAdmittedRuntimeRegistry(
         new Set(['agents' as const, 'sessionHooks' as const]),
       ]),
     ),
-    activateContributionsOnDemand: vi.fn(async () => []),
+    activateContributionsOnDemand: vi.fn<ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand']>(async () => []),
   };
 }
 
@@ -3170,7 +3173,14 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
-  it.each(['enrolled', 'enrolled without the selected account', 'managed', 'missing managed owner', 'foreign managed requester'] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
+  it.each([
+    'enrolled', 'enrolled without the selected account', 'managed', 'managed existing clone',
+    'managed local seed', 'managed explicit Copy once', 'managed explicit Sync',
+    'missing managed owner', 'foreign managed requester',
+  ] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
+    const existingClone = placement === 'managed existing clone';
+    const localSeed = placement === 'managed local seed';
+    const explicitSource = placement === 'managed explicit Copy once' || placement === 'managed explicit Sync';
     const hostingProvider = (GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders ?? [])[0]!;
     const gitAccount = {
       service: {
@@ -3232,6 +3242,13 @@ describe('executeSpawnSessionRequest', () => {
     });
     const contributes = {
       ...createRegistryWithBackendOwners({ codex: 'happier.agent.codex' }),
+      scmBackends: (GIT_PLUGIN_MANIFEST.contributes.scmBackends ?? []).map(backend => ({
+        id: backend.id,
+        provenance: 'first_party' as const,
+        source: { kind: 'bundled' as const },
+        pluginId: GIT_PLUGIN_MANIFEST.id,
+        definition: ScmBackendContributionSchema.parse(backend),
+      })),
       scmHostingProviders: [{
         id: hostingProvider.id,
         provenance: 'first_party' as const,
@@ -3294,11 +3311,9 @@ describe('executeSpawnSessionRequest', () => {
       ok: true,
       directoryCreated: false,
     });
+    const registry = createAdmittedRuntimeRegistry({ codex: 'happier.agent.codex' }, contributes);
     hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
-      registry: createAdmittedRuntimeRegistry(
-        { codex: 'happier.agent.codex' },
-        contributes,
-      ),
+      registry,
       source: 'active',
       release: vi.fn(async () => undefined),
     });
@@ -3319,6 +3334,7 @@ describe('executeSpawnSessionRequest', () => {
       extraEnvForChild: {},
     });
     vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async () => {
+      if (existingClone || localSeed) return { type: 'success', sessionId: 'enrolled-session-1' };
       const signal = new AbortController().signal;
       expect(await purposeBindingOwner.getBinding({
         purpose,
@@ -3356,12 +3372,14 @@ describe('executeSpawnSessionRequest', () => {
     // A new guest workspace needs a clone. Stop at the native clone-parent
     // boundary, after the production spawn and SCM dispatch select its account.
     const nativeExec: ManagedSessionTarget['exec'] = vi.fn(async command => {
-      if (command.startsWith('if [ -L ')) return { status: 0, stdout: 'copy', stderr: '' };
+      if (command.startsWith('if [ -L ')) return { status: 0, stdout: existingClone || localSeed ? 'reused' : 'copy', stderr: '' };
+      if (existingClone || localSeed) return { status: 0, stdout: '', stderr: '' };
       expect(command).toContain('mkdir -p');
       return { status: 1, stdout: '', stderr: '' };
     });
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      organizationPolicy: { status: 'absent' },
       ...(managed ? {
         credentials: { ...createParams().credentials, token: hostToken },
         openManagedSessionTarget: async ({ lifetime }: ManagedSessionTargetRequest): Promise<ManagedSessionTarget> => ({
@@ -3385,7 +3403,14 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         existingSessionId: 'enrolled-session-1',
         resume: undefined,
-        ...(managed ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project' } } : {}),
+        ...(localSeed ? { directory: tmpdir() } : {}),
+        ...(managed ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project',
+          ...(localSeed || explicitSource ? { projectFiles: placement === 'managed explicit Sync'
+            ? { kind: 'sync' as const, mode: 'keep_synced' as const } : { kind: 'copy_once' as const } } : {}),
+          ...(explicitSource ? { projectFilesSourceWorkspace: {
+            serverId: 'fixture-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source/project',
+          } } : {}),
+        } } : {}),
         ...(placement === 'foreign managed requester' ? { requesterWorkAttributionV1: {
           serverId: 'fixture-home', machineId: 'fixture-machine', installationId: 'fixture-installation',
           accountId: 'other-account',
@@ -3408,6 +3433,18 @@ describe('executeSpawnSessionRequest', () => {
       return;
     }
     if (managed) {
+      const scmActivations = registry.activateContributionsOnDemand.mock.calls.flatMap(([demands]) =>
+        demands.filter(({ family }) => family === 'scmHostingProviders' || family === 'scmBackends').map(({ family }) => family));
+      expect(scmActivations).toEqual(placement === 'managed' ? ['scmHostingProviders', 'scmBackends'] : localSeed ? ['scmBackends'] : []);
+      if (existingClone || localSeed) {
+        expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1' });
+        expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledOnce();
+        return;
+      }
+      if (explicitSource) {
+        expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error', code: 'workspace_sync_unavailable' } });
+        return;
+      }
       expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
         code: placement === 'managed' ? 'workspace_source_operation_unavailable'
           : 'project_files_connected_account_selection_unavailable',

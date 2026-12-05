@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
+import { assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import { createWorkspaceSyncTargetAuthority } from './workspaceSyncTargetAuthority';
 import { computeWorkspaceSyncRootFingerprint } from './workspaceSyncTargetBootstrap';
@@ -71,7 +71,10 @@ function createHarness(
       settings = beforeNextMutation(settings);
       beforeNextMutation = undefined;
     }
-    settings = await mutate(settings as never);
+    const basis = parseIndexedProjectAccountSnapshotV1(settings);
+    const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(basis.snapshot));
+    assertIndexedProjectAccountSnapshotTransition(basis, proposal);
+    settings = proposal.snapshot;
     if (returnOutcomeUnknownAfterApplying) {
       returnOutcomeUnknownAfterApplying = false;
       return { status: 'outcomeUnknown', lastKnownVersion: 1 } satisfies ProjectAccountSnapshotMutationResult;
@@ -921,7 +924,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     harness.waitForProjectReconciliation.mockClear();
 
     await expect(harness.owner.setEnabled('relationship_1', false))
-      .rejects.toMatchObject({ code: 'workspace_sync_settings_invalid' });
+      .rejects.toMatchObject({ issues: expect.arrayContaining([expect.objectContaining({ path: ['relationships', 0, 'relationshipId'] })]) });
     expect(current.relationships).toEqual([{ malformed: true }]);
     expect(harness.waitForProjectReconciliation).not.toHaveBeenCalled();
   });

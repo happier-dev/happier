@@ -370,7 +370,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     agent: Readonly<{ id: string; catalog: SessionTargetAgentCatalog }> | null;
     workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
     /** The admitted Project files choice; absent selection means Copy once. */
-    projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string; registry?: ScmBackendRegistry;
+    projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
+        resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
         onProgress?(progress: ActionOperationProgressUpdate): void;
         projectFilesSource?: SessionProjectFilesSourceV1;
         projectFilesSourceWorkspace?: WorkspaceAddressV1;
@@ -563,7 +564,7 @@ async function prepareSessionTargetWorkspace(
                 const { materializeManagedProjectClone } = await import('@/scm/rpc/repositoryProvisioningDispatch');
                 const materialized = await materializeManagedProjectClone({ target: input.target,
                     selection: input.projectFiles.selection, destinationParentPath: posix.dirname(targetPath),
-                    destinationDirectoryName: posix.basename(targetPath), registry: input.projectFiles.registry, signal });
+                    destinationDirectoryName: posix.basename(targetPath), registry: await input.projectFiles.resolveScmRegistry?.(signal), signal });
                 workspace = { hostRoot: input.workspace.hostRoot, targetRoot: materialized.targetRoot };
                 if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
             }
@@ -588,7 +589,7 @@ async function prepareSessionTargetWorkspace(
             const { materializeManagedWorkspaceSyncSeed } = await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed');
             const materialized = await materializeManagedWorkspaceSyncSeed({ target: input.target,
                 sourcePath, targetPath: targetPathForRoot, activeServerDir: input.projectFiles.activeServerDir,
-                registry: input.projectFiles.registry, signal, onProgress: input.projectFiles.onProgress,
+                registry: await input.projectFiles.resolveScmRegistry?.(signal), signal, onProgress: input.projectFiles.onProgress,
                 ...(input.projectFiles.selection?.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
             workspace = materialized.workspace;
             if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);

@@ -61,12 +61,20 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
         await mkdir(join(payloadRoot, 'bin'), { recursive: true });
         await writeFile(payload.managerPath, 'manager', { mode: 0o755 });
         await writeFile(payload.agentPath, 'agent', { mode: 0o755 });
+        const stagedRoot = await realpath(payloadRoot);
         const priorInstallHome = process.env[FIRST_PARTY_INSTALL_HOME_ENV_KEY];
         const priorStateHome = process.env.HAPPIER_HOME_DIR;
         vi.stubEnv(FIRST_PARTY_INSTALL_HOME_ENV_KEY, processEnv[FIRST_PARTY_INSTALL_HOME_ENV_KEY]);
         vi.stubEnv('HAPPIER_HOME_DIR', join(home, '.happier'));
         const timing = vi.spyOn(logger, 'infoFile');
         const guestTiming = { managedId: 'sandbox', operationId: 'copy' };
+        const verifiedRoots: string[] = [];
+        const assertPayload: NonNullable<Parameters<typeof resolveWorkspaceSyncNativeRuntime>[0]['assertPayload']> = async ({ payloadRoot }) => {
+            const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
+            expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
+            verifiedRoots.push(await realpath(payloadRoot));
+            return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
+        };
         try {
             const runtime = await resolveWorkspaceSyncNativeRuntime({
                 ...{ guestTiming },
@@ -77,20 +85,28 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
                         componentId, channel, payloadRoot, versionId: MUTAGEN_ENGINE_VERSION, source: null, cleanup: async () => {},
                     }),
                 }),
-                assertPayload: async ({ payloadRoot }) => {
-                    const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
-                    expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
-                    return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
-                },
+                assertPayload,
             });
             // The builder installs into the baked CLI tree. Only the clone's worker
             // sets managedGuestHome, for the case where that tree has no engine.
             if (placement === 'baked') await chmod(installHome, 0o555);
             const guestEngine = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel,
                 processEnv: placement === 'baked' ? processEnv : { HAPPIER_HOME_DIR: join(home, '.happier') } });
-            expect(await realpath(runtime.agentPath)).toBe(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION, 'bin', 'happier-mutagen-agent'));
+            const selectedRoot = await realpath(join(guestEngine.versionsDir, MUTAGEN_ENGINE_VERSION));
+            expect(await realpath(runtime.agentPath)).toBe(join(selectedRoot, 'bin', 'happier-mutagen-agent'));
+            expect.soft(verifiedRoots.splice(0)).toEqual([stagedRoot, selectedRoot]);
             const controllerRing = 'stable';
             const fallbackDownload = vi.fn(async () => { throw new Error('An already verified engine needs no install'); });
+            const winner = await resolveWorkspaceSyncNativeRuntime({
+                releaseChannel: channel,
+                ...(placement === 'baked' ? {} : { managedGuestHome: home }),
+                // Force acquisition to observe the already installed winner in its own install home.
+                resolveInstalled: () => ({ currentPath: join(scratch, 'missing-controller-install'), resolvedCurrentPath: null }),
+                ensureInstalled: input => ensureInstalledFirstPartyComponent(input, { preparePayload: fallbackDownload }),
+                assertPayload,
+            });
+            expect(winner).toEqual(runtime);
+            expect.soft(verifiedRoots.splice(0)).toEqual([selectedRoot]);
             const installed = await resolveWorkspaceSyncNativeRuntime({
                 releaseChannel: launch.releaseChannel ?? controllerRing,
                 managedGuestHome: home,
@@ -98,15 +114,12 @@ it.skipIf(process.platform === 'win32').each(['prepared', 'cold', 'baked'] as co
                 ...(placement === 'baked' ? {} : {
                     resolveInstalled: () => ({ currentPath: guestEngine.currentPath, resolvedCurrentPath: null }),
                 }),
-                assertPayload: async ({ payloadRoot }) => {
-                    const paths = resolveMutagenEngineArtifactPaths(payloadRoot, resolveMutagenEngineArtifactTarget());
-                    expect(await readFile(paths.agentPath, 'utf8')).toBe('agent');
-                    return { engineVersion: MUTAGEN_ENGINE_VERSION, protocolEpoch: MUTAGEN_ENGINE_PROTOCOL_EPOCH };
-                },
+                assertPayload,
                 ensureInstalled: fallbackDownload,
             });
             expect(fallbackDownload).not.toHaveBeenCalled();
             expect(await realpath(installed.agentPath)).toBe(await realpath(runtime.agentPath));
+            expect(verifiedRoots).toEqual([selectedRoot]);
             expect(timing.mock.calls.flatMap(([label, fields]) =>
                 label === '[Session launch] Phase timing' && (fields as { phase?: string })?.phase === 'guest_mutagen_validate' ? [fields] : [],
             )).toEqual([true, false].map(fallbackInstalled => ({
