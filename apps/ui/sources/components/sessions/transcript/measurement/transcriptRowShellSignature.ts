@@ -1,3 +1,4 @@
+import { resolvePendingMessageDisplayText } from '@/components/sessions/pending/pendingMessageDisplayText';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
@@ -468,7 +469,7 @@ function buildTextExtentPresentationKey(rendered: string, maxLines: number | nul
 }
 
 /**
- * Reads `displayText ?? text` — the same string `PendingMessagesTranscriptBlock` renders.
+ * Reads `resolvePendingMessageDisplayText` — the same string `PendingMessagesTranscriptBlock` renders.
  *
  * Keyed as UNBOUNDED. Observed 2026-08-11 and deliberately left alone this round: the block paints
  * that text through `numberOfLines={collapsedLines}` while the message is COLLAPSED, so this is an
@@ -477,8 +478,8 @@ function buildTextExtentPresentationKey(rendered: string, maxLines: number | nul
  * own local state, neither of which reaches this module. Fixing it needs that state threaded in, not
  * a hardcoded clamp here, which would UNDER-key the expanded message.
  */
-function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 'displayText'>): string {
-    return buildTextExtentPresentationKey((message.displayText ?? message.text) ?? '', null);
+function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 'displayText' | 'rawRecord'>): string {
+    return buildTextExtentPresentationKey(resolvePendingMessageDisplayText(message), null);
 }
 
 function buildPendingMessagePresentationKey(
