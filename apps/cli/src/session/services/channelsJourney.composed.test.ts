@@ -90,17 +90,25 @@ describe('registered Channels composed journeys through real CLI Session admissi
       const checkpointBefore = [...fixture.state.rows.values()].find(row => row.value['record-kind'] === 'checkpoint');
       expect(checkpointBefore).toBeDefined();
       fixture.pending.push(second);
-      await expect(fixture.poll()).resolves.toEqual({ kind: 'blocked' });
-      expect(record(fixture.state.rows.get('connection-1')?.value.payload).pollFailure).toMatchObject({
-        phase: 'blocked', evidence: { kind: 'action', code: 'spawn_failed' },
+      await expect(fixture.poll()).resolves.toEqual({ kind: 'retry' });
+      const failure = record(record(fixture.state.rows.get('connection-1')?.value.payload).pollFailure);
+      expect(failure).toMatchObject({
+        phase: 'retryDue', evidence: { kind: 'action', code: 'spawn_failed' },
       });
       expect(fixture.creations.size).toBe(1);
       expect([...fixture.state.rows.values()].find(row => row.rowId === checkpointBefore!.rowId)).toEqual(checkpointBefore);
-      // Recovering the blocked poll via the registered Action preserves the checkpoint.
-      await fixture.invoke('connection/poll-retry-v1', { connectionId: 'connection-1' });
-      // A checkpointed provider redelivers the retained batch after refusal.
-      fixture.pending.push(first, second);
-      await fixture.poll();
+      const retryNotBeforeMs = failure.retryNotBeforeMs;
+      if (typeof retryNotBeforeMs !== 'number') throw new Error('Expected the retained poll retry time');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(retryNotBeforeMs - 1);
+      try {
+        await expect(fixture.poll()).resolves.toEqual({ kind: 'ineligible' });
+        clock.mockReturnValue(retryNotBeforeMs);
+        // The provider redelivers its retained batch on the next eligible poll.
+        fixture.pending.push(first, second);
+        await expect(fixture.poll()).resolves.toMatchObject({ kind: 'committed' });
+      } finally {
+        clock.mockRestore();
+      }
       fixture.pending.push(ConversationObservationV1Schema.parse({ ...observation('follow-up', 'Original thread follow-up', true) }));
       await fixture.poll();
       const secondTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'plugin:happier.channels',
