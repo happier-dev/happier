@@ -724,12 +724,17 @@ export function createPluginPageDestinationHandler(
 export function usePluginPageDestinationHandler(input: Readonly<{
     pages: readonly PluginPage[];
 }>): PluginSurfaceDestinationContainerHandler {
+    const host = usePluginPageDestinationHost();
+    const { pages } = input;
+    return React.useMemo(() => createPluginPageDestinationHandler({ ...host, pages }), [host, pages]);
+}
+
+/** Route and launch custody shared by mounted pages and addressed page opens. */
+export function usePluginPageDestinationHost(): Omit<CreatePluginPageDestinationHandlerInput, 'pages'> {
     const router = useRouter();
     const stageLaunchInput = usePluginPageLaunchInputStaging();
     const openWindow = usePluginSurfaceWindowPresentation();
-    const { pages } = input;
-    return React.useMemo(() => createPluginPageDestinationHandler({
-        pages,
+    return React.useMemo(() => ({
         stageLaunchInput,
         openWindow,
         // This owner also mounts above WorkspaceProvider. Its existing bridge
@@ -737,5 +742,5 @@ export function usePluginPageDestinationHandler(input: Readonly<{
         navigate: (routePath) => openWorkspaceHrefOrElse(routePath, () => {
             router.push(routePath as Parameters<typeof router.push>[0]);
         }),
-    }), [openWindow, pages, router, stageLaunchInput]);
+    }), [openWindow, router, stageLaunchInput]);
 }

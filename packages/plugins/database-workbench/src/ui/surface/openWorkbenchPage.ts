@@ -1,17 +1,25 @@
 import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { encodeWorkbenchPageSubPath, type WorkbenchPlace } from './subPath.js';
+import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 
-/** Open from the Environment's scoped navigation binding using the selected Data descriptor. */
+/** Read the Environment address carried by a Workbench route intent. */
+export function readEnvironmentWorkbenchAddress(view: string, subPath: string) {
+    if (view !== ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID) return null;
+    const { target } = decodeWorkbenchSubPath(subPath);
+    return target && 'environment' in target ? target.environment : null;
+}
+
+/** Open the selected database through the Environment destination. */
 export async function openEnvironmentWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,
     descriptor: DatabaseDescriptorV1,
-    place: WorkbenchPlace,
+    place?: WorkbenchPlace,
+    signal?: AbortSignal,
 ): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
-    if (!('environment' in descriptor.target)) return { status: 'unavailable' };
+    if (signal?.aborted || !('environment' in descriptor.target)) return { status: 'unavailable' };
     const subPath = encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment');
-    await ui.openSurface(ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, undefined, { subPath });
+    await ui.openSurface(ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, undefined, { subPath, ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath };
 }
 

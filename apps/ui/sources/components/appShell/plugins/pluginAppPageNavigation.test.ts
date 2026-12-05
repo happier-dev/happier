@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { openEnvironmentWorkbenchPage } from '@happier-dev/plugins-database-workbench/navigation';
+import { createDeploymentDatabaseWorkbenchDestinationHandler } from '@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation';
 
 import {
     createPluginSurfaceLaunchAuthority,
@@ -340,6 +344,55 @@ describe('plugin app page host navigation (EU-5b)', () => {
         unregister();
         await expect(host(request)).resolves.toMatchObject({ code: 'unavailable' });
         expect(routes).toHaveLength(1);
+    });
+
+    it('opens the selected Environment database from a Session with only its Home page projection', async () => {
+        const pluginId = DATABASE_PLUGIN_ID_V1;
+        const localId = 'database-environment-workbench';
+        const accountLifetime: ActiveServerAccountScopeLifetime = {
+            scope: { serverId: 'server-1', accountId: 'link-guest' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId, destinationId: localId, rendererId: 'workbench', container: 'appPage',
+            target: { kind: 'deploymentEnvironment' },
+        });
+        if (!binding) throw new Error('Environment page binding must be admitted');
+        const placement = createPagePlacement({
+            pluginId, descriptorId: localId, binding, hostOrigin: null,
+            hostAccountOrigin: { ...accountLifetime.scope, custodyId: 'bundle', sourceCustody: {
+                kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'fixture' },
+            } },
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [placement.id]: placement } };
+        const navigate = vi.fn();
+        const app = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements: [placement], accountLifetime,
+            enclosingOpenSurface: createDeploymentDatabaseWorkbenchDestinationHandler({
+                projection, accountLifetime, host: { navigate, stageLaunchInput: () => false },
+            }),
+        });
+        const session = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'session', placements: [placement],
+            accountLifetime, enclosingOpenSurface: app.openSurface });
+        const environment = { ...accountLifetime.scope, projectSourceId: 'project/one', environmentId: 'environment-1' };
+        const descriptor = { ...createDatabaseDescriptorV1Fixture(), access: { canRead: true, canWrite: false },
+            target: { kind: 'deployment_service', environment: { serverId: environment.serverId, projectSourceId: environment.projectSourceId,
+                environmentId: environment.environmentId },
+                deploymentId: 'deployment-1', targetLinkId: 'visible-link', serviceId: 'postgres', database: 'selected',
+            } } as const;
+        const opened = await openEnvironmentWorkbenchPage({ async openSurface(view, _input, options) {
+            if (typeof view !== 'string') throw new Error('Expected the Workbench’s local destination id');
+            expect(await session.openSurface({ destination: { pluginId, localId: view }, subPath: options?.subPath }))
+                .toEqual({ ok: true });
+        } }, descriptor, { mode: 'console' });
+        if (opened.status !== 'opened') throw new Error('Expected the Environment database to open');
+        expect(navigate).toHaveBeenCalledOnce();
+        const route = new URL(navigate.mock.calls[0]![0], 'https://example.invalid');
+        expect(route.pathname).toBe('/deployments/project%2Fone');
+        expect(Object.fromEntries(route.searchParams)).toMatchObject({
+            serverId: 'server-1', deploymentEnvironment: 'environment-1', deploymentPlugin: pluginId,
+            deploymentPluginPage: localId, deploymentPluginPath: opened.subPath,
+        });
     });
     it('pushes the generated route for the exact qualified destination', async () => {
         const { navigate, open } = createHandler();

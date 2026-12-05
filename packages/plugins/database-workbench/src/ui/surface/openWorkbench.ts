@@ -5,7 +5,7 @@ import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseF
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { WorkbenchInstance } from '../workbench.js';
-import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { openEnvironmentWorkbenchPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { WorkbenchModeSchema } from './subPath.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID } from './views.js';
 
@@ -167,7 +167,11 @@ export function invokeOpenWorkbench(input: unknown, { signal, ui }: Readonly<{
     ui: Pick<PluginUiHostApi, 'openSurface'>;
 }>) {
     const operand = inputSchema.parse(input);
-    if ('descriptor' in operand) return openWorkbenchPage(ui, operand.descriptor, operand.place, signal);
+    if ('descriptor' in operand) {
+        return 'environment' in operand.descriptor.target
+            ? openEnvironmentWorkbenchPage(ui, operand.descriptor, operand.place, signal)
+            : openWorkbenchPage(ui, operand.descriptor, operand.place, signal);
+    }
     const { target } = operand;
     if (target.source.kind !== 'sqlite_file') return Promise.resolve(unavailable);
     return openWorkbenchPage(ui, { ...target, source: { ...target.source, readOnly: true } }, operand.place, signal);

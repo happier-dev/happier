@@ -77,7 +77,8 @@ import {
     usePluginPages,
     selectPluginPagePlacements,
 } from '@/components/plugins/pages/pluginPages';
-import { usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
+import { usePluginPageDestinationHandler, usePluginPageDestinationHost } from '@/components/plugins/pages/pluginPageNavigation';
+import { createDeploymentDatabaseWorkbenchDestinationHandler } from '@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation';
 import { usePluginSettingsPageDestinationHandler } from '@/components/settings/plugins/pluginSettingsPageNavigation';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -859,6 +860,10 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
             releaseAvailability?.();
         }
     }, [accountLifetime, projectionPublication]);
+    const pageDestinationHost = usePluginPageDestinationHost();
+    const openEnvironmentDatabase = React.useMemo(() => createDeploymentDatabaseWorkbenchDestinationHandler({
+        projection: pluginUiProjection, accountLifetime, host: pageDestinationHost,
+    }), [pluginUiProjection, accountLifetime, pageDestinationHost]);
     const appNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: pluginUiProjection,
         placements: destinationSurfacePlacements,
@@ -866,6 +871,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         prepareExecutionOrigin,
         targetKind: 'app',
         accountLifetime,
+        enclosingOpenSurface: openEnvironmentDatabase,
     });
     const appNavigationBindingRef = React.useRef(appNavigationBinding);
     appNavigationBindingRef.current = appNavigationBinding;

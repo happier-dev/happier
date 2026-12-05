@@ -7,7 +7,7 @@ import { useLocalSearchParams } from '@/components/appShell/workspace/destinatio
 import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { usePluginPageCatalogActivationHandler, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
 import { buildPluginPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import { resolvePluginPageForRoute, selectPluginPagePlacements, usePluginPages } from '@/components/plugins/pages/pluginPages';
+import { resolvePluginPageForRoute, usePluginPages } from '@/components/plugins/pages/pluginPages';
 import {
     PluginSurfaceDestinationNavigationBindingProvider,
     usePluginSurfaceDestinationNavigationBindingForScope,
@@ -23,6 +23,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { selectDeploymentEnvironmentPluginPagePlacements } from './deploymentEnvironmentPluginPageNavigation';
 
 type EnvironmentTarget = Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
 
@@ -42,9 +43,7 @@ export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPl
         && areServerProfileIdentifiersEquivalent(account.scope.serverId, target.serverId);
     const placements = React.useMemo(() => {
         if (!sameAccount) return [];
-        const linked = new Set(targetPluginIdsKey.split('\n'));
-        return selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'deploymentEnvironment' })
-            .filter(placement => isBundledEnvironmentDatabasePlacement(placement.pluginId, placement) || linked.has(placement.pluginId));
+        return selectDeploymentEnvironmentPluginPagePlacements(projection.pluginUiProjection, new Set(targetPluginIdsKey.split('\n')));
     }, [sameAccount, targetPluginIdsKey, projection.pluginUiProjection]);
     const pages = usePluginPages({ target, placements, localize });
     const handler = usePluginPageDestinationHandler({ pages });

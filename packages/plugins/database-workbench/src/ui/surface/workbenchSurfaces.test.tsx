@@ -21,6 +21,7 @@ import {
     UI_DATABASE_DRAFT_READ_ACTION_ID_V1,
     UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1,
     UI_DATABASE_NAVIGATE_ACTION_ID_V1,
+    UI_DATABASE_OPEN_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
@@ -185,6 +186,12 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
   const connected: DatabaseDescriptorV1 = { ...descriptor, target, access: viewer === 'owner'
     ? { canRead: true, canWrite: true }
     : { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
+  const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+    target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+  const actionId = databaseActionLocalIdV1(UI_DATABASE_OPEN_ACTION_ID_V1);
+  const open = registration.registration('actions', actionId);
+  if (!open) throw new Error('Workbench open Action was not registered');
+  let navigation: { view: unknown; subPath: string | undefined } | undefined;
   const daemon = daemonAnswers([connected]);
   const executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async request => {
     if (request.action === databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1)) {
@@ -208,11 +215,25 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
       target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: { ...connectionResourceHandlers(), executeAction, watchResource, actionControl: control.handler,
+      openSurface: ({ view, subPath }) => { navigation = { view, subPath }; },
       deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
         ? { sql, history: [] } : null }),
     },
   });
   try {
+    const { hostApi, plugin, signal } = page.context;
+    const place = { mode: 'console' } as const;
+    const outcome = await open({ descriptor: connected, place }, {
+      plugin, signal, invocationSurface: 'agent', ephemeralSharedScope: null,
+      contribution: { id: actionId, qualifiedId: `${plugin.id}/${actionId}` },
+      ui: { ...hostApi, context: async options => {
+        const scope = await hostApi.context(options);
+        return { accountScope: scope.accountScope, targetedContributions: scope.targetedContributions ?? null };
+      } },
+    });
+    expect(outcome).toMatchObject({ status: 'opened' });
+    expect(navigation).toMatchObject({ view: { localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID },
+      subPath: expect.stringMatching(/^target\//u) });
     await settle(20);
     expect(await page.queryByRole('radio', { name: 'Read' })).toBeTruthy();
     expect(watchResource).not.toHaveBeenCalled();
