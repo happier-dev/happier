@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol';
 import type { ProviderSpawnAuthorization } from '../spawn/resolve';
 import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '@happier-dev/plugins-claude';
+import { PLUGIN_MANIFEST as ohMyPiManifest } from '@happier-dev/plugins-ohmypi/manifest';
 import { projectProviderRuntimeBindingBasis } from '../spawn/runtimeBindingBasis';
 
 import {
@@ -40,6 +41,16 @@ function resolveApplyPolicyForObservedAuthorization(input: Readonly<{
     next: input.next,
   });
 }
+
+it('requires a new Oh My Pi conversation for a different custom Responses model', () => {
+  const support = ohMyPiManifest.contributes.agents[0].providerRequirements!;
+  const current = authorization('qr12-native-old');
+  const next = authorization('qr12-native-next');
+  expect(resolveApplyPolicyForObservedAuthorization({
+    current: { ...current, support },
+    next: { ...next, support },
+  })).toBe('unsupported');
+});
 
 it.each([
   { pins: {}, expected: 'restart_session' },

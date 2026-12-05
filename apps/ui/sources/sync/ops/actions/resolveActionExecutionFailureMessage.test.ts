@@ -14,6 +14,31 @@ import { presentActionExecutionFailure, resolveActionExecutionErrorMessage, reso
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('guides a refused in-session model change to a new session', () => {
+        const activeSelection = {
+            agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',
+            providerConnectionId: 'pc_work',
+            modelId: 'old',
+        };
+        const refusal = {
+            ok: false as const,
+            errorCode: 'unsupported',
+            error: 'unsupported',
+            details: {
+                ok: false,
+                status: 'unsupported',
+                activeSelection,
+                requestedSelection: { ...activeSelection, modelId: 'next' },
+            },
+        };
+        expect(resolveActionExecutionFailureMessage(refusal, 'fallback'))
+            .toBe(t('session.modelTransitionFailure.cause.unsupported'));
+        expect(resolveActionExecutionFailureMessage({
+            ...refusal,
+            details: { ...refusal.details, reason: 'model_not_granted' },
+        }, 'fallback')).toBe('fallback');
+    });
+
     it('presents a distinct recovery message for each code-only database setup refusal', () => {
         const codes = [
             'read_role_invalid', 'target_mismatch', 'database_connection_unavailable',

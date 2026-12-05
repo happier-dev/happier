@@ -3,6 +3,7 @@ import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnava
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { Modal } from '@/modal';
 import type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -192,6 +193,13 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
+    if (code === 'unsupported') {
+        const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
+        if (transition.success && transition.data.status === 'unsupported'
+            && !transition.data.reason && !transition.data.failureCause) {
+            return t('session.modelTransitionFailure.cause.unsupported');
+        }
+    }
     // A runtime family's refusal is read by its typed reason, not by the family-wide wrapper code. A bare reason
     // code (a Service flow's own refusal) keeps its caller's named copy.
     const runtimeRefusal = readRuntimeActionDisabledReason(record);

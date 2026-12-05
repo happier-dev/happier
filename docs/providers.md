@@ -1507,6 +1507,9 @@ prose into the diagnostic.
 Pi and Oh My Pi register only the selected model in a private native home;
 undeclared model metadata uses the native owner's defaults. Oh My Pi refuses an
 empty public-header value because its native configuration would omit it.
+In 0.3 development, choosing another model on the same custom Responses
+connection in a running Oh My Pi Session requires starting a new Session.
+Native resume restores the stored model.
 A Chat-only gateway
 cannot drive Gemini CLI. Protocol mismatch remains the typed
 `no_compatible_protocol` refusal; capability and credential requirements apply

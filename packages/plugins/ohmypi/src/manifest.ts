@@ -117,7 +117,8 @@ export const OH_MY_PI_PLUGIN = definePlugin({
             ownedEnvKeys: [...OH_MY_PI_PROVIDER_OWNED_ENV_KEYS],
           },
           materialization: 'configFile',
-          applyPolicy: 'restart_session',
+          // ACP Resume restores the stored model, and the Provider launch registers only its selected model.
+          applyPolicy: 'unsupported',
           supportsFreeformModelIds: true,
         },
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
