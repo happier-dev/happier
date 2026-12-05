@@ -2201,12 +2201,15 @@ do not acquire publication locks or create directories. Emitted code remains unc
 server can also serve a finite source web export with `--ui=export`. Explicit
 `--ui=export` starts and reloads in 0.3 development require a named cut before
 preparation. Systemic runs
-`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [repoDir]` to append
+`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [--replaces <old-revision>] [repoDir]` to append
 `NAMED rev=<full revision>` to the existing repository qa-green `checks.log`.
+An explicit replacement appends `REPLACED rev=<old> by=<new>` under the same lock;
+ancestry alone does not replace a cut.
 Shared source-bundle retention preserves compiled runtimes (`runtime-*`), authored
-source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two distinct
-named cuts, even when no Stack selects them. Proving an older cut does not change
-that order. Older named cuts and unnamed products follow ordinary retention.
+source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two live
+named cuts, excluding explicitly replaced cuts, plus the proven green-pointer
+cut until a newer cut is proven, even when no Stack selects them. Proving an older
+cut does not change naming order. Other products follow ordinary retention.
 Remote commands carry the controller's retained-cut result through the existing
 command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`

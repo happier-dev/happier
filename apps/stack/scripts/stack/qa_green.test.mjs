@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { checkRevisionOnBed, readQaGreen, resolveQaGreenStateDir, runQaGreenPass, runQaGreenRolling } from './qa_green.mjs';
+import { checkRevisionOnBed, nameQaCut, readQaGreen, readRetainedNamedQaCuts, resolveQaGreenStateDir, runQaGreenPass, runQaGreenRolling } from './qa_green.mjs';
 import { BOARD_PATH, postBoardEntry } from '../../../../scripts/board/postBoardEntry.mjs';
 import { selectReloadSourceRevision } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 
@@ -25,6 +25,41 @@ async function gitRepo(t) {
     return await git('rev-parse', 'HEAD');
   };
   return { repoDir, stateDir: fixture.path('qa-green'), commit };
+}
+
+for (const replaces of [null, 'A', 'B']) {
+  test(`retention keeps the proven cut and latest two live names (replacement=${replaces})`, async t => {
+    const { repoDir, commit } = await gitRepo(t);
+    const stacksRoot = join(repoDir, '..', 'stacks');
+    const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: stacksRoot, HAPPIER_STACK_RETAINED_QA_CUTS: '' };
+    const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+    const a = await commit('A proven baseline');
+    await nameQaCut({ repoDir, stateDir, ref: a });
+    await runQaGreenPass({ repoDir, stateDir, check: async () => ({ status: 'READY' }) });
+    const b = await commit('B broken export');
+    await nameQaCut({ repoDir, stateDir, ref: b });
+    const c = await commit('C successor');
+    const replaced = replaces === 'A' ? a : replaces === 'B' ? b : undefined;
+    const retained = () => readRetainedNamedQaCuts({ stacksRoot, env });
+    // Exercise the real CLI with repository-local scratch state, never the controller state.
+    const cli = join(process.cwd(), 'apps/stack/scripts/stack/qa_green.mjs');
+    const args = [cli, '--name', c, ...(replaced ? ['--replaces', replaced] : []), repoDir];
+    await promisify(execFile)(process.execPath, args, { env });
+    assert.deepEqual(await retained(), new Set(replaces === 'B' ? [a, c] : [a, b, c]));
+    const log = await readFile(join(stateDir, 'checks.log'), 'utf8');
+    if (replaced) assert.match(log, new RegExp(` REPLACED rev=${replaced} by=${c}\\n`));
+    await nameQaCut({ repoDir, stateDir, ref: c, replaces: replaced });
+    assert.equal(await readFile(join(stateDir, 'checks.log'), 'utf8'), log);
+    await assert.rejects(nameQaCut({ repoDir, stateDir, ref: c, replaces: c }), /cannot replace itself/);
+    const d = await commit('D later candidate');
+    await assert.rejects(nameQaCut({ repoDir, stateDir, ref: c, replaces: d }), /must already be named/);
+    assert.equal(await readFile(join(stateDir, 'checks.log'), 'utf8'), log);
+    await nameQaCut({ repoDir, stateDir, ref: d });
+    assert.deepEqual(await retained(), new Set([a, c, d]));
+    // A remains protected until another cut is actually proven.
+    await runQaGreenPass({ repoDir, stateDir, check: async () => ({ status: 'READY' }) });
+    assert.deepEqual(await retained(), new Set([c, d]));
+  });
 }
 
 test('a READY check of HEAD makes it green; the same HEAD is never checked twice', async t => {

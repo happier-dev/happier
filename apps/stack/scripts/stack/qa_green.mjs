@@ -42,19 +42,26 @@ export async function readQaGreen({ stateDir }) {
   return REVISION.test(record?.revision ?? '') ? record : null;
 }
 
-/** NAMED precedes proof. Historical Systemic READY records already establish named cuts. */
-export async function readNamedQaCuts({ stateDir }) {
+async function readQaCutRecords({ stateDir }) {
   const content = await readFile(join(stateDir, 'checks.log'), 'utf8').catch(error => {
     if (error.code === 'ENOENT') return '';
     throw error;
   });
   const revisions = new Set();
+  const replacements = new Map();
   for (const line of content.split('\n')) {
     const revision = / (?:NAMED rev=([0-9a-f]+)|READY rev=([0-9a-f]+) phase=systemic_ruling)$/.exec(line);
     const value = revision?.[1] ?? revision?.[2];
     if (REVISION.test(value ?? '')) revisions.add(value);
+    const replaced = / REPLACED rev=([0-9a-f]+) by=([0-9a-f]+)$/.exec(line);
+    if (replaced && REVISION.test(replaced[1]) && REVISION.test(replaced[2])) replacements.set(replaced[1], replaced[2]);
   }
-  return [...revisions];
+  return { revisions, replacements };
+}
+
+/** NAMED precedes proof. Replaced cuts remain named; only retention excludes them. */
+export async function readNamedQaCuts({ stateDir }) {
+  return [...(await readQaCutRecords({ stateDir })).revisions];
 }
 
 export async function isNamedQaCut({ stateDir, revision }) {
@@ -72,21 +79,30 @@ export async function readRetainedNamedQaCuts({ stacksRoot, env = process.env })
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const cuts = await Promise.all(stacks.filter(entry => entry.isDirectory())
-    .map(entry => readNamedQaCuts({ stateDir: join(stacksRoot, entry.name, 'qa-green') })));
-  // The latest two distinct names survive proof and failed adoption alike.
-  return new Set(cuts.flatMap(revisions => revisions.slice(-2)));
+  const cuts = await Promise.all(stacks.filter(entry => entry.isDirectory()).map(async entry => {
+    const stateDir = join(stacksRoot, entry.name, 'qa-green');
+    const [{ revisions, replacements }, green] = await Promise.all([readQaCutRecords({ stateDir }), readQaGreen({ stateDir })]);
+    const live = [...revisions].filter(revision => !replacements.has(revision));
+    return [...live.slice(-2), ...(green ? [green.revision] : [])];
+  }));
+  return new Set(cuts.flat());
 }
 
 /** Systemic's naming command uses the existing cut log and lock, never the proven pointer. */
-export async function nameQaCut({ repoDir, stateDir, ref }) {
+export async function nameQaCut({ repoDir, stateDir, ref, replaces }) {
   const revision = await resolveCutCommit(repoDir, ref);
   if (!revision) throw new Error('cut naming requires a resolvable commit SHA');
+  const replaced = replaces === undefined ? null : await resolveCutCommit(repoDir, replaces);
+  if (replaces !== undefined && !replaced) throw new Error('cut replacement requires a resolvable commit SHA');
+  if (replaced === revision) throw new Error('a cut cannot replace itself');
   await mkdir(stateDir, { recursive: true });
   await withWorkspaceBundleLock(async () => {
-    if (!await isNamedQaCut({ stateDir, revision })) {
-      await appendFile(join(stateDir, 'checks.log'), `${new Date().toISOString()} NAMED rev=${revision}\n`);
-    }
+    const { revisions, replacements } = await readQaCutRecords({ stateDir });
+    if (replaced && !revisions.has(replaced)) throw new Error('the replaced cut must already be named');
+    const at = new Date().toISOString();
+    let records = revisions.has(revision) ? '' : `${at} NAMED rev=${revision}\n`;
+    if (replaced && replacements.get(replaced) !== revision) records += `${at} REPLACED rev=${replaced} by=${revision}\n`;
+    if (records) await appendFile(join(stateDir, 'checks.log'), records);
   }, { lockPath: join(stateDir, 'check.lock') });
   return { revision };
 }
@@ -294,12 +310,18 @@ export async function kickQaGreenCheck({ repoDir, env = process.env }) {
 }
 
 if (process.argv[1] === self) {
-  const [command, firstArg, secondArg] = process.argv.slice(2);
-  const repoArg = command === '--name' ? secondArg : firstArg;
-  const repoDir = resolve(repoArg ?? process.cwd());
+  const [command, ...args] = process.argv.slice(2);
   try {
+    let replaces;
+    if (command === '--name' && args.includes('--replaces')) {
+      const index = args.indexOf('--replaces');
+      if (!args[index + 1]) throw new Error('--replaces requires a commit SHA');
+      [, replaces] = args.splice(index, 2);
+    }
+    const [firstArg, secondArg] = args;
+    const repoDir = resolve((command === '--name' ? secondArg : firstArg) ?? process.cwd());
     if (command === '--name') console.log(JSON.stringify(await nameQaCut({ repoDir,
-      stateDir: await resolveQaGreenStateDir({ repoDir }), ref: firstArg })));
+      stateDir: await resolveQaGreenStateDir({ repoDir }), ref: firstArg, replaces })));
     else if (command === '--rolling') process.exitCode = await runQaGreenRolling({ repoDir });
     else if (command === '--legacy-bed') {
       // Stopping the checker (TERM/INT) cancels its check: the reload stops, nothing is proven, the lock is released.
@@ -309,7 +331,7 @@ if (process.argv[1] === self) {
     }
     else if (command === '--kick') console.log(await kickQaGreenCheck({ repoDir }));
     else if (command === '--show') console.log(JSON.stringify(await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir }) })));
-    else { console.error('usage: qa_green.mjs --name <revision> [repoDir] | --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
+    else { console.error('usage: qa_green.mjs --name <revision> [--replaces <old-revision>] [repoDir] | --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
   } catch (error) {
     console.error(`[qa-green] ${error?.message ?? error}`);
     process.exitCode = 2;
