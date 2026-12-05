@@ -19,6 +19,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient } from "./revenueCatClient";
+import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
@@ -270,7 +271,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders };
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders, orders };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -320,7 +321,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, addOns, backupVault, voicePackOrders } of freshEntries) {
+            for (const { id, facts, addOns, backupVault, voicePackOrders, orders } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -333,6 +334,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 });
                 changed ||= supporter.changed;
                 if (!account) continue;
+                await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
                 const backupVaultChanged = backupVault !== undefined
                     && await writeVerifiedAccountBackupVaultInTx(tx, account.id, backupVault);

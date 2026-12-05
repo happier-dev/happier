@@ -47,6 +47,7 @@ import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDe
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
 import { registerBackupVaultRoutes } from "@/app/backupVault/routes";
+import { registerHomeEconomicsRoutes } from '@/app/economics/homeEconomicsRoutes';
 import { registerHostedAnalyticsRoutes } from "./routes/deployments/hostedAnalyticsRoutes";
 import { accessKeysRoutes } from "./routes/accessKeys/accessKeysRoutes";
 import { enableMonitoring } from "./utils/enableMonitoring";
@@ -257,6 +258,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerHomeSettingsRoutes(typed, { authEmailDelivery: authEmail.delivery });
     registerHomeRetentionRoutes(typed);
     registerHomeReachabilityRoutes(typed);
+    registerHomeEconomicsRoutes(typed);
     changesRoutes(typed);
     connectRoutes(typed);
     machinesRoutes(typed);

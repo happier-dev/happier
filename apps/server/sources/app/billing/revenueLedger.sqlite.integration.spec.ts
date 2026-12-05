@@ -1,0 +1,118 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { billingRoutes } from './registerBillingRoutes';
+
+const signingKey = Buffer.from('revenue-ledger-polar-fixture-key');
+
+describe('verified revenue movements on SQLite', () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    beforeAll(async () => {
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-revenue-ledger-', initAuth: false, initEncrypt: true });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it('records each verified refund once in its own period and retains anonymized amounts after erasure', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const order = {
+            id: randomUUID(), status: 'paid', paid: true, product_id: randomUUID(),
+            net_amount: 1200, applied_balance_amount: 0, refunded_amount: 0, currency: 'usd',
+            created_at: '2026-01-05T12:00:00.000Z', subscription_id: randomUUID(), billing_reason: 'subscription_cycle',
+            metadata: { reference_id: account.id }, customer: { external_id: account.id },
+        };
+        const secondOrder = { ...order, id: randomUUID(), net_amount: 1400,
+            created_at: '2026-02-05T12:00:00.000Z' };
+        const fetchImpl: typeof fetch = async input => {
+            const url = new URL(String(input));
+            if (url.pathname === `/v1/orders/${order.id}`) return Response.json(order);
+            const items = url.pathname === '/v1/orders/' ? [order, secondOrder] : [];
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env: {
+            HAPPIER_PLANS__CONFIG: 'cloud', POLAR_ACCESS_TOKEN: 'fixture',
+            POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString('base64')}`,
+        }, fetchImpl });
+        await app.ready();
+        const deliver = async (type: string, data: object) => {
+            const body = JSON.stringify({ type, data });
+            const id = randomUUID();
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const signature = createHmac('sha256', signingKey).update(`${id}.${timestamp}.${body}`).digest('base64');
+            return app.inject({ method: 'POST', url: '/v1/billing/polar', payload: body, headers: {
+                'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp,
+                'webhook-signature': `v1,${signature}`,
+            } });
+        };
+        try {
+            expect((await deliver('order.paid', { id: order.id, metadata: order.metadata })).statusCode).toBe(200);
+            for (const [id, amount, createdAt] of [
+                ['refund-jan', 300, '2026-01-15T12:00:00.000Z'],
+                ['refund-feb', 200, '2026-02-02T12:00:00.000Z'],
+            ] as const) {
+                const refund = { id, order_id: order.id, status: 'succeeded', amount, currency: 'usd', created_at: createdAt,
+                    ...(id === 'refund-jan' ? { dispute: { id: 'dispute-jan' },
+                        modified_at: '2026-01-16T12:00:00.000Z' } : {}) };
+                expect((await deliver('refund.created', refund)).statusCode).toBe(200);
+                expect((await deliver('refund.updated', refund)).statusCode).toBe(200);
+            }
+            expect((await deliver('dispute.updated', { id: 'dispute-jan', order_id: order.id, status: 'lost',
+                amount: 300, currency: 'usd', modified_at: '2026-01-16T12:00:00.000Z' })).statusCode).toBe(200);
+            const entries = await db.billingRevenueEntry.findMany({ where: { accountId: account.id }, orderBy: { occurredAt: 'asc' } });
+            expect(entries.map(entry => [entry.id, entry.grossCents, entry.occurredAt.toISOString(), entry.relatedEntryId])).toEqual([
+                [`polar:order:${order.id}`, 1200, order.created_at, null],
+                ['polar:refund:refund-jan', -300, '2026-01-15T12:00:00.000Z', `polar:order:${order.id}`],
+                ['polar:refund:refund-feb', -200, '2026-02-02T12:00:00.000Z', `polar:order:${order.id}`],
+                [`polar:order:${secondOrder.id}`, 1400, secondOrder.created_at, null],
+            ]);
+            await db.account.delete({ where: { id: account.id } });
+            expect(await db.billingRevenueEntry.findMany({ orderBy: { occurredAt: 'asc' }, select: { accountId: true, grossCents: true } }))
+                .toEqual([{ accountId: null, grossCents: 1200 }, { accountId: null, grossCents: -300 },
+                    { accountId: null, grossCents: -200 }, { accountId: null, grossCents: 1400 }]);
+        } finally { await app.close(); }
+    });
+
+    it('keeps charged RevenueCat renewals sharing a transaction distinct and links a refund by purchase time', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const env = { HAPPIER_PLANS__CONFIG: 'cloud', REVENUECAT_SECRET_KEY: 'fixture',
+            REVENUECAT_WEBHOOK_AUTH: 'Bearer revenue-ledger-fixture' };
+        const fetchImpl: typeof fetch = async () => Response.json({ subscriber: {
+            entitlements: {}, subscriptions: {}, non_subscriptions: {},
+        } });
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        await app.ready();
+        const send = async (event: object) => app.inject({ method: 'POST', url: '/v1/billing/revenuecat',
+            headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event } });
+        const firstAt = Date.parse('2026-01-05T12:00:00.000Z');
+        const secondAt = Date.parse('2026-02-05T12:00:00.000Z');
+        const base = { app_user_id: account.id, transaction_id: 'same-transaction',
+            original_transaction_id: 'original-series', currency: 'USD', environment: 'PRODUCTION' };
+        try {
+            expect((await send({ ...base, id: 'renewal-one', type: 'RENEWAL',
+                price_in_purchased_currency: 2.99, purchased_at_ms: firstAt, event_timestamp_ms: firstAt })).statusCode).toBe(200);
+            expect((await send({ ...base, id: 'renewal-two', type: 'RENEWAL',
+                price_in_purchased_currency: 3.99, purchased_at_ms: secondAt, event_timestamp_ms: secondAt })).statusCode).toBe(200);
+            expect((await send({ ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
+                price_in_purchased_currency: -3.99, purchased_at_ms: secondAt,
+                event_timestamp_ms: Date.parse('2026-02-10T12:00:00.000Z') })).statusCode).toBe(200);
+            expect((await send({ ...base, id: 'refund-two', type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
+                price_in_purchased_currency: -3.99, purchased_at_ms: secondAt,
+                event_timestamp_ms: Date.parse('2026-02-10T12:00:00.000Z') })).statusCode).toBe(200);
+            expect((await send({ ...base, id: 'refund-unlinked', transaction_id: 'missing-purchase',
+                type: 'CANCELLATION', cancel_reason: 'CUSTOMER_SUPPORT',
+                price_in_purchased_currency: -1.99, purchased_at_ms: firstAt,
+                event_timestamp_ms: Date.parse('2026-02-11T12:00:00.000Z') })).statusCode).toBe(200);
+            const entries = await db.billingRevenueEntry.findMany({ where: { accountId: account.id }, orderBy: { id: 'asc' } });
+            expect(entries.map(entry => [entry.id, entry.grossCents, entry.relatedEntryId])).toEqual([
+                ['revenuecat:event:refund-two', -399, 'revenuecat:event:renewal-two'],
+                ['revenuecat:event:refund-unlinked', -199, null],
+                ['revenuecat:event:renewal-one', 299, null],
+                ['revenuecat:event:renewal-two', 399, null],
+            ]);
+        } finally { await app.close(); }
+    });
+});

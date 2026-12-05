@@ -66,18 +66,33 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
             WHERE retained.${name("artifactId")} = a.${name("id")} AND retained.${name("blobId")} = b.${name("id")})
         THEN 1 ELSE 0 END` : sql.empty;
     return sql.sql`
-        SELECT a.${name("id")} AS ${name("artifactId")},
+        SELECT a.${name("id")} AS ${name("artifactId")}, a.${name("accountId")} AS ${name("accountId")},
             ${bytes("header")} + ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${name("contentBytes")}
             ${historyHead}
         FROM ${name("Artifact")} a WHERE ${scope}
         UNION ALL
-        SELECT r.${name("artifactId")}, ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) ${historyRevision}
+        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) ${historyRevision}
         FROM ${name("ArtifactRevision")} r INNER JOIN ${name("Artifact")} a ON r.${name("artifactId")} = a.${name("id")}
         WHERE ${scope}
         UNION ALL
-        SELECT b.${name("artifactId")}, b.${name("storedSizeBytes")} ${historyBlob}
+        SELECT b.${name("artifactId")}, a.${name("accountId")}, b.${name("storedSizeBytes")} ${historyBlob}
         FROM ${name("ArtifactBlob")} b INNER JOIN ${name("Artifact")} a ON b.${name("artifactId")} = a.${name("id")}
         WHERE ${scope}`;
+}
+
+/** Batch Account-scoped byte snapshot for the operator's daily background rollup. */
+export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, number>> {
+    if (accountIds?.length === 0) return new Map();
+    const dialect = storageSql();
+    const { sql, identifier, mysql } = dialect;
+    const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
+    const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
+    const accounts = accountIds ? sql.sql`a.${identifier("accountId")} IN (${sql.join(accountIds)}) AND ` : sql.empty;
+    const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
+    const rows = await tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
+        SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
+        FROM (${artifactByteRows(scope)}) content GROUP BY ${identifier("accountId")}`);
+    return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
 }
 
 function tableHasArtifactAccountLimit(table: ReturnType<typeof resolveLimitTable>): boolean {

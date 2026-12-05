@@ -91,10 +91,13 @@ describe("Team seats and checkout (SQLite integration)", () => {
             { teamId: team.id, accountId: first.id, role: "member" },
             { teamId: team.id, accountId: second.id, role: "member" },
         ] });
-        const listOrPatch = vi.fn<typeof fetch>(async (_url, init) => {
+        const listOrPatch = vi.fn<typeof fetch>(async (url, init) => {
             if (init?.method === "PATCH") {
                 expect(JSON.parse(String(init.body))).toEqual({ units: 5 });
                 return Response.json({ units: 5 });
+            }
+            if (new URL(String(url)).pathname === '/v1/orders/') {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             }
             return Response.json({
                 items: [{ id: "team-subscription", product_id: productId, status: "active", units: 4,
@@ -120,7 +123,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             await vi.waitFor(async () => {
                 await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 5 });
             });
-            expect(listOrPatch).toHaveBeenCalledTimes(2);
+            expect(listOrPatch).toHaveBeenCalledTimes(3);
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
@@ -171,6 +174,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
             if (url.pathname === "/v1/subscriptions/team-subscription" && init?.method === "PATCH") {
                 units = JSON.parse(String(init.body)).units;
                 return Response.json({ units });
+            }
+            if (url.pathname === '/v1/orders/') {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             }
             return new Response(null, { status: 404 });
         });

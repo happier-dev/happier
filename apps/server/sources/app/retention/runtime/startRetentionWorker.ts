@@ -5,6 +5,7 @@ import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetention
 import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
 import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
+import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
 
 import { runRetentionSweep } from './runRetentionSweep';
 import { logRetentionSweepCompleted, logRetentionSweepFailed } from './retentionRunLogging';
@@ -36,6 +37,11 @@ export function startRetentionWorker(params: Readonly<{
         let lock: Awaited<ReturnType<typeof acquireRetentionSweepLock>> = null;
         try {
             const env = await readEnv();
+            try {
+                await materializeDailyAccountCosts(env, new Date().toISOString().slice(0, 10));
+            } catch (error) {
+                logRetentionSweepFailed({ reason, error });
+            }
             const policy = readRetentionPolicyFromEnv(env);
             intervalMs = policy.intervalMs;
             if (!resolveEffectiveRetentionEnabled(policy) && !hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled()) return;

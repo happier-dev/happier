@@ -81,6 +81,7 @@ const PolarOrderSchema = z.object({
     net_amount: z.optional(z.int()),
     applied_balance_amount: z.optional(z.int()),
     refunded_amount: z.optional(z.int().check(z.minimum(0))),
+    currency: z.optional(z.string()),
     customer: z.optional(z.object({ external_id: z.nullish(z.string()) })),
     created_at: z.string(),
     subscription_id: z.nullish(z.string()),
@@ -90,11 +91,28 @@ const PolarOrderSchema = z.object({
 });
 export type PolarOrder = z.infer<typeof PolarOrderSchema>;
 
+export const PolarRefundSchema = z.object({
+    id: z.string(), order_id: z.string(),
+    status: z.enum(['pending', 'succeeded', 'failed', 'canceled']),
+    amount: z.int().check(z.minimum(0)), currency: z.string(),
+    created_at: z.iso.datetime({ offset: true }),
+    modified_at: z.optional(z.nullable(z.iso.datetime({ offset: true }))),
+    dispute: z.optional(z.nullable(z.object({ id: z.string() }))),
+});
+export type PolarRefund = z.infer<typeof PolarRefundSchema>;
+
 const PolarDisputeSchema = z.object({
     id: z.string(), order_id: z.string(),
     status: z.enum(["early_warning", "prevented", "needs_response", "under_review", "won", "lost"]),
 });
 export type PolarDispute = z.infer<typeof PolarDisputeSchema>;
+
+export const PolarDisputeWebhookSchema = z.extend(PolarDisputeSchema, {
+    amount: z.optional(z.int().check(z.minimum(0))),
+    currency: z.optional(z.string()),
+    modified_at: z.optional(z.nullable(z.iso.datetime({ offset: true }))),
+});
+export type PolarDisputeWebhook = z.infer<typeof PolarDisputeWebhookSchema>;
 
 function listPageSchema<T extends z.ZodMiniType>(item: T) {
     return z.object({
@@ -112,6 +130,7 @@ export type PolarClient = Readonly<{
 
 export type PolarTeamClient = Readonly<{
     listSubscriptionsForTeam(teamId: string): Promise<PolarUnitSubscription[]>;
+    listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
     createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string }>): Promise<{ url: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
 }>;
@@ -194,6 +213,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
         listOrdersForRef: async (ref) => await listAll("/v1/orders/", [["metadata[reference_id]", ref]], PolarOrderSchema),
+        listOrdersForTeam: async (teamId) => await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION),
         async getOrder(orderId: string): Promise<PolarOrder> {
             const parsed = PolarOrderSchema.safeParse(await request(`/v1/orders/${encodeURIComponent(orderId)}`, { version: POLAR_API_VERSION }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar order response", null);

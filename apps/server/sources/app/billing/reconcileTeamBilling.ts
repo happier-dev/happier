@@ -1,4 +1,5 @@
 import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -7,6 +8,7 @@ import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billin
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits } from "./teamSeats";
+import { recordVerifiedPolarTeamOrders } from './revenueLedger';
 
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
@@ -20,7 +22,11 @@ export async function reconcileTeamBilling(
     });
     if (!team || (input.membershipChanged && team.paidSeats === 0)) return;
 
-    const subscriptions = await input.polar.listSubscriptionsForTeam(teamId);
+    const [subscriptions, orders] = await Promise.all([
+        input.polar.listSubscriptionsForTeam(teamId),
+        isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
+    ]);
+    await recordVerifiedPolarTeamOrders(teamId, orders, input.env);
     const subscription = subscriptions.find(candidate =>
         candidate.metadata?.team_id === teamId
         && candidate.product_id === offer.polarProductId

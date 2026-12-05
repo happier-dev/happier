@@ -592,6 +592,27 @@ erDiagram
 - `UsageReport`: usage aggregation per session/key.
 - `UserRelationship` + `UserFeedItem`: social graph and feed.
 
+### Cloud operator economics (0.3 development)
+
+Cloud Plans enables a server-only revenue and cost source. Verified Polar orders,
+refunds and dispute transitions, plus authenticated RevenueCat events, write
+idempotent `BillingRevenueEntry` movements. RevenueCat event IDs distinguish charged
+renewals even when their transaction IDs match; transaction IDs remain correlation
+fields. Financial rows keep their amounts after Account erasure, while the Account
+foreign key is set to null.
+
+`OperatorCostRateVersion` is the persisted rate authority. Operator deployment
+configuration may seed version 1 once; changing that configuration does not
+rewrite a stored card. The existing retention worker cadence
+materializes `AccountDailyCostRollup` in the background from saved Voice usage,
+Artifact bytes and Account-prefix Backup Vault byte listings. The owner period
+read at `/v1/home/economics/period` uses indexed provider movements, fixed costs,
+saved byte snapshots and current Voice source rows, so an Account need not have
+an existing rollup to appear. Account erasure flushes saved Voice usage before
+the source rows cascade, removes the personal rollup key and retains period
+totals. The route requires an active Home owner and returns aggregates only;
+rate values and provider cost configuration stay on the server.
+
 ### Transactions and retries
 
 ```mermaid

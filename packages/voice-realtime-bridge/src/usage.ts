@@ -4,19 +4,14 @@ import {
   type HostedVoiceConversationStopCause,
   type HostedVoiceProviderUsage,
 } from '@happier-dev/protocol/voice/hostedVoice';
+import { calculateHostedVoiceProviderCost, type HostedVoiceProviderCostRates } from '@happier-dev/protocol/voice/hostedVoiceCost';
 
 export type VoiceProviderUsage = HostedVoiceProviderUsage;
 
 export type VoiceProviderBudget = {
   maxTokens?: number;
   maxDollars?: number;
-  prices?: {
-    inputPerMillionTokens: number;
-    outputPerMillionTokens: number;
-    cachedInputPerMillionTokens: number;
-    sttPerMinute: number;
-    ttsPerMillionCharacters: number;
-  };
+  prices?: HostedVoiceProviderCostRates;
 };
 
 export function createProviderUsage(initial?: VoiceProviderUsage): VoiceProviderUsage {
@@ -54,12 +49,7 @@ export function providerBudgetRefusal(
     return 'voice_provider_token_limit';
   }
   if (budget.maxDollars !== undefined && budget.prices) {
-    const prices = budget.prices;
-    const dollars = ((usage.inputTokens - usage.cachedInputTokens + (usage.interruptedInputTokens ?? 0)) * prices.inputPerMillionTokens +
-      usage.cachedInputTokens * prices.cachedInputPerMillionTokens +
-      (usage.outputTokens + (usage.interruptedOutputTokens ?? 0)) * prices.outputPerMillionTokens +
-      (usage.ttsCharacters + extraTtsCharacters) * prices.ttsPerMillionCharacters) / 1_000_000 +
-      usage.sttAudioBytes / (48_000 * 60) * prices.sttPerMinute;
+    const dollars = calculateHostedVoiceProviderCost(usage, budget.prices, extraTtsCharacters);
     if (dollars >= budget.maxDollars) return 'voice_provider_dollar_limit';
   }
 }

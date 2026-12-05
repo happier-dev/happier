@@ -24,6 +24,26 @@ const responseSchema = z.object({
 });
 
 export type RevenueCatSubscriber = z.infer<typeof responseSchema>["subscriber"];
+
+/** Authenticated webhook facts retained for provider-identified money movements. */
+export const RevenueCatWebhookEventSchema = z.object({
+    id: z.optional(z.string()),
+    type: z.string(),
+    app_user_id: z.optional(z.string()),
+    transferred_from: z.optional(z.array(z.string())),
+    transferred_to: z.optional(z.array(z.string())),
+    transaction_id: z.optional(z.string()),
+    original_transaction_id: z.optional(z.string()),
+    currency: z.nullish(z.string()),
+    price_in_purchased_currency: z.nullish(z.number()),
+    cancel_reason: z.nullish(z.string()),
+    purchased_at_ms: z.optional(z.number()),
+    event_timestamp_ms: z.optional(z.number()),
+    environment: z.optional(z.string()),
+    store: z.optional(z.string()),
+    product_id: z.optional(z.string()),
+});
+export type RevenueCatWebhookEvent = z.infer<typeof RevenueCatWebhookEventSchema>;
 export type RevenueCatClient = Readonly<{ readSubscriber(ref: string): Promise<RevenueCatSubscriber | null> }>;
 export class RevenueCatRequestError extends Error {
     override name = "RevenueCatRequestError";

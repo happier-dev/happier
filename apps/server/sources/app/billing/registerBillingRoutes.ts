@@ -10,16 +10,17 @@ import { registerSupporterPerkRoutes } from "@/app/supporter/supporterPerks";
 import { registerStarAskRoutes } from "@/app/supporter/starAsk";
 import { log } from "@/utils/logging/log";
 
-import { createPolarClient, PolarRequestError, type PolarOrder } from "./polarClient";
+import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarRequestError, type PolarOrder } from "./polarClient";
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
-import { createRevenueCatClient, RevenueCatRequestError } from "./revenueCatClient";
+import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
+import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
@@ -27,12 +28,7 @@ const PolarWebhookEnvelopeSchema = z.object({
 });
 
 const RevenueCatWebhookEnvelopeSchema = z.object({
-    event: z.object({
-        type: z.string(),
-        app_user_id: z.optional(z.string()),
-        transferred_from: z.optional(z.array(z.string())),
-        transferred_to: z.optional(z.array(z.string())),
-    }),
+    event: RevenueCatWebhookEventSchema,
 });
 
 function isProviderError(error: unknown): error is PolarRequestError | RevenueCatRequestError {
@@ -66,6 +62,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     if (polar && config.polar?.webhookSecret) {
         registerAlwaysOnAddOnRoutes(app, { env: deps.env, polar });
         registerPolarWebhookRoute(app as unknown as FastifyInstance, {
+            env: deps.env,
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,
             reconcile,
@@ -74,7 +71,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         });
     }
     if (config.revenueCat?.webhookAuth) {
-        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile);
+        registerRevenueCatWebhookRoute(app, config.revenueCat.webhookAuth, reconcile, deps.env);
     }
 
     // Check again on Cloud: the read-your-own-write after a purchase, and the only repair control.
@@ -101,7 +98,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
 type BillingReconcile = (ref: string, request: object, transferFrom?: readonly string[]) => Promise<unknown>;
 
 /** RevenueCat sends a configured Authorization header. Its events only identify records to re-read. */
-function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, reconcile: BillingReconcile): void {
+function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, reconcile: BillingReconcile, env?: NodeJS.ProcessEnv): void {
     const expected = createHash("sha256").update(authorization).digest();
     app.post("/v1/billing/revenuecat", async (request, reply) => {
         const received = readHeader(request.headers.authorization);
@@ -123,6 +120,7 @@ function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, rec
                 }
             } else if (type !== "TEST" && app_user_id) {
                 await reconcile(app_user_id, request);
+                await recordRevenueCatEvent(parsed.data.event, env ?? await readRequestHomeEnv(request));
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;
@@ -140,6 +138,7 @@ function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, rec
  * the `ref`; state comes from re-reading Polar. A failed read answers 502 so Polar redelivers.
  */
 function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
+    env?: NodeJS.ProcessEnv;
     secret: string;
     reconcile: BillingReconcile;
     reconcileTeam: BillingReconcile;
@@ -168,22 +167,34 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
             }
             const isSubscription = envelope.type.startsWith("subscription.");
             const isDispute = envelope.type === "dispute.created" || envelope.type === "dispute.updated";
-            const teamId = isSubscription ? envelope.data.metadata?.team_id : undefined;
-            const belongsToTeam = typeof teamId === "string";
-            let ref = belongsToTeam ? teamId : envelope.data.metadata?.reference_id;
-            const relevant = isSubscription || envelope.type.startsWith("order.");
-            if (!isDispute && (!relevant || typeof ref !== "string")) return reply.code(202).send({ ok: true });
+            const isRefund = envelope.type === 'refund.created' || envelope.type === 'refund.updated';
+            let teamId = envelope.data.metadata?.team_id;
+            let ref = typeof teamId === 'string' ? teamId : envelope.data.metadata?.reference_id;
+            const relevant = isSubscription || envelope.type.startsWith('order.') || isRefund;
+            if (!isDispute && !relevant) return reply.code(202).send({ ok: true });
+            const refund = isRefund ? PolarRefundSchema.safeParse(envelope.data) : null;
+            if (refund && !refund.success) return reply.code(400).send({ error: 'invalid_payload' });
+            const dispute = isDispute ? PolarDisputeWebhookSchema.safeParse(envelope.data) : null;
+            if (dispute && !dispute.success) return reply.code(400).send({ error: 'invalid_payload' });
 
             try {
-                if (isDispute) {
-                    if (typeof envelope.data.order_id !== "string") return reply.code(202).send({ ok: true });
+                let order: PolarOrder | null = null;
+                if (isDispute || isRefund) {
+                    const orderId = refund?.success ? refund.data.order_id : envelope.data.order_id;
+                    if (typeof orderId !== 'string') return reply.code(202).send({ ok: true });
                     // A dispute has no order metadata. Resolve its current order instead of trusting event claims.
-                    const order = await deps.readOrder(envelope.data.order_id);
+                    order = await deps.readOrder(orderId);
                     ref = order.metadata?.reference_id;
-                    if (typeof ref !== "string" || order.customer?.external_id !== ref) return reply.code(202).send({ ok: true });
+                    teamId = order.metadata?.team_id;
+                    if (typeof teamId === 'string') ref = teamId;
+                    else if (typeof ref !== 'string' || order.customer?.external_id !== ref) return reply.code(202).send({ ok: true });
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
-                await (belongsToTeam ? deps.reconcileTeam : deps.reconcile)(ref, request);
+                await (typeof teamId === 'string' ? deps.reconcileTeam : deps.reconcile)(ref, request);
+                if (refund?.success && order) await recordVerifiedPolarRefund(order, refund.data,
+                    deps.env ?? await readRequestHomeEnv(request));
+                if (dispute?.success && order) await recordVerifiedPolarDispute(order, dispute.data,
+                    deps.env ?? await readRequestHomeEnv(request));
             } catch (error) {
                 if (isProviderError(error)) {
                     log({ module: "billing", level: "warn" }, `Polar webhook reconcile deferred: ${error.message}`);

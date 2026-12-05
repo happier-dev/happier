@@ -12,6 +12,7 @@ import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWi
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
+import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readMachineAccessKeySessionBindingsByMachineInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
@@ -1063,6 +1064,7 @@ export async function deleteAccountForErasure(input: Readonly<{
             await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
             await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
+            await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

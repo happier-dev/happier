@@ -21,6 +21,7 @@ datasource db {
 
 model Account {
     signIns AccountSignIn[]
+    billingRevenueEntries BillingRevenueEntry[]
     usageAccountingProjections UsageAccountingProjection[]
     pluginCollectionRows BigInt @default(0)
     pluginCollectionEncodedBytes BigInt @default(0)
@@ -1437,6 +1438,80 @@ model HostedUsageBucket {
     @@index([period, metric])
 }
 
+/// Verified provider money movements. The Account link is removed on erasure while
+/// financial history remains available to operator period totals.
+model BillingRevenueEntry {
+    id             String   @id
+    accountId      String?
+    account        Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+    provider       String
+    kind           String
+    externalId     String
+    relatedEntryId String?
+    providerTransactionId String?
+    disputeId      String?
+    relatedEntry   BillingRevenueEntry?  @relation("BillingRevenueCorrection", fields: [relatedEntryId], references: [id], onDelete: SetNull)
+    corrections    BillingRevenueEntry[] @relation("BillingRevenueCorrection")
+    grossCents     Int
+    feeCents       Int      @default(0)
+    feeEstimated   Boolean @default(true)
+    netCents       Int
+    currency       String
+    featureKey     String?
+    occurredAt     DateTime
+    createdAt      DateTime @default(now())
+    updatedAt      DateTime @updatedAt
+
+    @@index([accountId, occurredAt])
+    @@index([occurredAt, currency])
+    @@index([relatedEntryId])
+    @@index([provider, providerTransactionId])
+    @@index([provider, disputeId])
+}
+
+/// Server-only rate card. The operator environment may seed version 1 once;
+/// all later reads and changes use this persisted authority.
+model OperatorCostRateVersion {
+    version   Int      @id
+    rates     Json
+    createdAt DateTime @default(now())
+}
+
+model OperatorFixedCostEntry {
+    id          String   @id @default(cuid())
+    monthKey    String
+    category    String
+    amountCents Int
+    currency    String   @default("usd")
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+
+    @@index([monthKey, currency])
+}
+
+/// Daily materialization and non-reconstructible storage byte snapshots. Erasure
+/// replaces accountId with a random unlinkable key and retains period totals.
+model AccountDailyCostRollup {
+    accountId             String
+    dayKey                String
+    voiceCents            Int      @default(0)
+    analyticsCents        Int      @default(0)
+    growthCents           Int      @default(0)
+    alwaysOnCents         Int      @default(0)
+    sandboxCents          Int      @default(0)
+    storageCents          Int      @default(0)
+    relayCents            Int      @default(0)
+    resetsEstimatedCents  Int      @default(0)
+    totalCents            Int      @default(0)
+    measuredMask          Int      @default(0)
+    vaultBytes            BigInt   @default(0)
+    artifactBytes         BigInt   @default(0)
+    updatedAt             DateTime @updatedAt
+
+    @@id([accountId, dayKey])
+    @@index([dayKey])
+}
+
 model VoiceConversation {
     id                    String   @id @default(cuid())
     accountId             String
@@ -1480,6 +1555,7 @@ model VoiceConversation {
     @@unique([providerId, providerConversationKey])
     @@index([accountId, createdAt])
     @@index([accountId, providerId, createdAt])
+    @@index([createdAt, id])
 }
 
 model AccountChange {
