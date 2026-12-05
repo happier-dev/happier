@@ -209,6 +209,70 @@ describe('SidebarMachinesPopoverContent', () => {
         await connection.dispose();
     });
 
+    it('projects fleet presence once per body render, including activity arrivals', async () => {
+        const collection = await import('@/components/settings/machines/collection/useMachineCollection');
+        const body = vi.spyOn(collection, 'useMachineCollection');
+        const projection = vi.spyOn(collection, 'useMachineCollectionPresenceRows');
+        try {
+            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+                machines: Array.from({ length: 40 }, (_, index) => machine(`presence-${index}`)) }];
+            state.managed = {}; state.pools = []; state.source = source([]);
+            await renderPopover();
+            expect(body.mock.calls.length).toBeGreaterThan(0);
+            expect(projection).toHaveBeenCalledTimes(body.mock.calls.length);
+            body.mockClear(); projection.mockClear();
+            await act(async () => publishMachineActivityForTest([state.groups[0]!.machines[0]!], { active: false, activeAt: 1 }));
+            expect(body.mock.calls.length).toBeGreaterThan(0);
+            expect(projection).toHaveBeenCalledTimes(body.mock.calls.length);
+        } finally { body.mockRestore(); projection.mockRestore(); }
+    });
+
+    it('builds zero condition facts per plain-search keystroke for online and offline candidates', async () => {
+        const adapter = await import('@/components/settings/machines/collection/machineColumnAdapter');
+        const facts = vi.spyOn(adapter, 'machineColumnFacts');
+        try {
+            state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+                machines: Array.from({ length: 40 }, (_, index) => machine(`search-${index}`, index < 30 ? {} : { active: false, activeAt: 1 })) }];
+            state.managed = {}; state.pools = []; state.source = source([]);
+            const screen = await renderPopover();
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            facts.mockClear();
+            for (const query of ['s', 'se', 'search-3']) {
+                await act(async () => typing(screen, 'sidebar-machines-search-header')(query));
+                expect(facts).toHaveBeenCalledTimes(0);
+            }
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-3`)).toBeTruthy();
+            expect(screen.findByTestId('sidebar-machines-search-offline')).toBeTruthy();
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            expect(facts.mock.calls.length).toBeGreaterThan(0);
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-3`)).toBeNull();
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.search-30`)).toBeTruthy();
+        } finally { facts.mockRestore(); }
+    });
+
+    it('does zero retained-query title matches while the offline fold is collapsed', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: Array.from({ length: 40 }, (_, index) => machine(`fold-${index}`, { active: false, activeAt: 1 + index })) }];
+        state.managed = {}; state.pools = []; state.source = source([]);
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+        await act(async () => typing(screen, 'sidebar-machines-offline.search')('fold-3'));
+        const lowercase = vi.spyOn(String.prototype, 'toLocaleLowerCase');
+        const titleMatches = () => lowercase.mock.contexts.filter(value => String(value).startsWith('fold-') && String(value) !== 'fold-3').length;
+        try {
+            await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+            expect(titleMatches()).toBe(0);
+            lowercase.mockClear();
+            await act(async () => publishMachineActivityForTest([state.groups[0]!.machines[0]!], { active: false, activeAt: 100 }));
+            expect(titleMatches()).toBe(0);
+            await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+            expect(titleMatches()).toBeGreaterThan(0);
+            expect(screen.findByTestId('sidebar-machines-offline.search')?.props.value).toBe('fold-3');
+            expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:fold-39`)).toBeTruthy();
+            expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:fold-0`)).toBeNull();
+        } finally { lowercase.mockRestore(); }
+    });
+
     it('lists the machine collection groups the list column shows, then pools', async () => {
         const screen = await renderPopover();
         // The column's own model decides the groups and their titles; the popover adds none and drops none.

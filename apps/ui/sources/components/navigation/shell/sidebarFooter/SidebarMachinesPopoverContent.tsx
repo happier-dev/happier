@@ -146,14 +146,14 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const filter = useCollectionConditionHeader({ testIDPrefix: 'sidebar-machines', registry: POPOVER_FILTER_REGISTRY,
         bindings: filterBindings, filters, setFilters, baseFilter: EMPTY_MACHINE_FILTER, readHeldFacts });
     const matchesConditions = React.useMemo(() => compileEntityListFilterV1(POPOVER_FILTER_REGISTRY, filters), [filters]);
-    const currentRows = React.useMemo(() => new Map(searching ? livePresenceRows.map(row => [machineCollectionRowKey(row), row]) : []), [livePresenceRows, searching]);
+    const currentRows = React.useMemo(() => new Map(searching && filter.activeCount > 0 ? livePresenceRows.map(row => [machineCollectionRowKey(row), row]) : []), [filter.activeCount, livePresenceRows, searching]);
     const normalizedQuery = (query ?? '').trim();
+    const needle = normalizedQuery.toLocaleLowerCase();
     const matches = React.useCallback((row: MachineCollectionRow) => {
-        if (matchesConditions(machineColumnFacts(currentRows.get(machineCollectionRowKey(row)) ?? row)) !== 'match') return false;
-        if (!normalizedQuery) return true;
-        const needle = normalizedQuery.toLocaleLowerCase();
+        if (filter.activeCount > 0 && matchesConditions(machineColumnFacts(currentRows.get(machineCollectionRowKey(row)) ?? row)) !== 'match') return false;
+        if (!needle) return true;
         return row.title.toLocaleLowerCase().includes(needle) || (row.host?.toLocaleLowerCase().includes(needle) ?? false);
-    }, [currentRows, matchesConditions, normalizedQuery]);
+    }, [currentRows, filter.activeCount, matchesConditions, needle]);
     // When the last Machine retires, keep its recovery row within reach. Needs you rows appear only once.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
         ...section,
@@ -278,7 +278,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             summary={(
                 <>
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
-                    <PopoverPresence rows={presenceRows} groups={model.visibleMachineGroups}
+                    <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
                         managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending} />
                     {refreshing ? <ActivitySpinner testID="sidebar-machines-refreshing" size="small" /> : null}
                     {machineCount > 1 ? (
@@ -440,7 +440,7 @@ const MachinesPopoverSection = React.memo(function MachinesPopoverSection(props:
 function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; groups: Parameters<typeof useMachineFleetPresence>[0];
     managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPending: boolean }>) {
     const { theme } = useUnistyles();
-    const rows = useMachineCollectionPresenceRows(props.rows);
+    const { rows } = props;
     const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPending);
     const machineKeys = React.useMemo(() => rows.flatMap(row => row.online && row.kind === 'machine'
         ? [{ serverId: row.serverId, machineId: row.machineId }] : []), [rows]);
@@ -546,9 +546,9 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
 }>) {
     const { theme } = useUnistyles();
     const { rows } = props;
-    const needle = props.query.trim().toLocaleLowerCase();
-    const found = needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows;
-    const shown = found.slice(0, OFFLINE_FOLD_WINDOW);
+    const needle = props.open ? props.query.trim().toLocaleLowerCase() : '';
+    const found = props.open ? (needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows) : [];
+    const shown = props.open ? found.slice(0, OFFLINE_FOLD_WINDOW) : [];
     const newest = lastSeenAt(rows[0]!);
     const oldest = lastSeenAt(rows[rows.length - 1]!);
     const range = newest === null ? null : oldest === null || formatLastSeen(oldest, false, props.nowMs) === formatLastSeen(newest, false, props.nowMs)
