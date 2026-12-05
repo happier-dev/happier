@@ -205,6 +205,16 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
         const viewport = sync.getSessionViewport(SESSION_ID);
         const targetWindow = sync.getSessionTargetWindowState(SESSION_ID);
+        storage.getState().applyMessages(SESSION_ID, [{
+            id: 'segment15', localId: 'segment15', createdAt: 15, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: 'partial live preview', uuid: 'mm15', parentUUID: null }],
+            meta: { happierStreamSegmentV1: {
+                v: 1, segmentKind: 'assistant', segmentLocalId: 'segment15',
+                segmentState: 'streaming', updatedAtMs: 40,
+            } },
+        }]);
+        expect(Object.values(storage.getState().sessionMessages[SESSION_ID].messagesById))
+            .toContainEqual(expect.objectContaining({ realID: 'mm15', seq: 15, text: 'partial live preview' }));
         const rows = [
             { id: 'mm5', seq: 5, localId: null, createdAt: 5, updatedAt: 31,
                 content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'mm5' } } } },
