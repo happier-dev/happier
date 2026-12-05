@@ -46,6 +46,7 @@ import type { ApiMachineClient } from "@/api/apiMachine";
 import { createProviderErrorV1 as createForegroundProviderError } from "@happier-dev/protocol/providers/errors";
 import { configuration } from "@/configuration";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
+import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { readRequesterDeploymentArtifactStore } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -1151,6 +1152,25 @@ resolveServerFeaturesSnapshot?: () =>
           acquireRuntimeRegistryLease:
             acquireDaemonPluginRuntimeRegistryLease,
         });
+      const resolveAuthenticatedAccountId = requesterAccountContext?.credentials.token === credentials.token
+        ? async (signal?: AbortSignal) => {
+            signal?.throwIfAborted();
+            if (!await requesterAccountContext.isCurrent()) throw new Error('requester_account_context_unavailable');
+            signal?.throwIfAborted();
+            return requesterAccountContext.authorization.binding.accountId;
+          }
+        : apiMachineForSessions && !requesterRuntime && !requesterAccountContext
+          && credentials.token === params.credentials.token
+          ? async (signal?: AbortSignal) => {
+              const accountId = await apiMachineForSessions.resolveAuthenticatedAccountIdForBearer({
+                token: credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl, signal,
+              });
+              if (accountId === null) throw new Error('requester_account_context_unavailable');
+              return accountId ?? await fetchChangesAccountId({
+                token: credentials.token, serverHttpBaseUrl: params.serverBaseUrl, signal,
+              });
+            }
+          : undefined;
       const executor: ReturnType<
         typeof createCliActionExecutorFromCredentials
       > = await trace('daemon.cli_factory', () => createCliActionExecutorFromCredentials({
@@ -1180,6 +1200,7 @@ resolveServerFeaturesSnapshot?: () =>
           composerAttachmentLease ??= pluginRuntimeController.tryAcquireRuntimeRegistry();
           return composerAttachmentLease?.registry.composerAttachments ?? null;
         },
+        ...(resolveAuthenticatedAccountId ? { resolveAuthenticatedAccountId } : {}),
         ...(requesterAccountContext ? { admittedAccountEncryptionMode: requesterAccountContext.accountEncryptionCurrentness?.mode ?? 'unknown' } : {}),
         ...(sessionStopEffect ? { sessionStop: sessionStopEffect } : {}),
         postWorkflowDiscussionMessage: createApprovedWorkflowDiscussionPublisher({

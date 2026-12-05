@@ -1730,6 +1730,13 @@ export class ApiClient {
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
     const transport = createAccountSessionClientTransport(this.credential.token);
+    const requesterScope = this.credential.requesterSessionCredentialScope;
+    const requester = requesterScope?.requesterSession;
+    const authenticatedAccountId = requester?.sessionId === session.id && requesterScope?.serverId === serverId
+      && requesterScope.serverHttpBaseUrl === serverHttpBaseUrl
+      && readAccountIdFromToken(this.credential.token) === requester.attribution.accountId
+      ? requester.attribution.accountId
+      : undefined;
     const { ApiSessionClient } = await import('./session/sessionClient');
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
@@ -1741,6 +1748,7 @@ export class ApiClient {
     });
     const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
       transport,
+      authenticatedAccountId,
       workingDirectory: sessionOptions.workingDirectory,
       metadataAuthority: sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },

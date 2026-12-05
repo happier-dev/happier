@@ -51,12 +51,14 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
     lastObservedSeq?: number;
     handleUpdate?: (update: Update) => void;
     accountChangesEnabled?: boolean;
+    authenticatedAccountId?: string;
     reconcilePendingExecutionRunTarget?: (runId: string) => Promise<void>;
   }> = {}) {
     return createSessionClientRecoveryRuntime({
       mode: 'plain',
       ctx: null,
       token: 'token',
+      ...(params.authenticatedAccountId ? { authenticatedAccountId: params.authenticatedAccountId } : {}),
       sessionId: 's1',
       accountChangesEnabled: params.accountChangesEnabled ?? true,
       getClosed: () => false,
@@ -68,6 +70,23 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
       reconcilePendingExecutionRunTarget: params.reconcilePendingExecutionRunTarget,
     });
   }
+
+  it('uses the admitted Account for changes recovery without reading Profile', async () => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
+    const routes: string[] = [];
+    axiosGetMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      routes.push(path);
+      return { status: 200, data: path === '/v1/account/profile'
+        ? { id: 'account-1' }
+        : { changes: [], nextCursor: 0 } };
+    });
+    const runtime = createRuntime({ authenticatedAccountId: 'account-1' });
+
+    await runtime.syncChangesOnConnect({ reason: 'connect' });
+    await expect(runtime.getAccountId()).resolves.toBe('account-1');
+    expect(routes).toEqual(['/v2/changes']);
+  });
 
   it('propagates terminal authentication failure without scheduling a startup retry', async () => {
     axiosGetMock.mockRejectedValue(new HttpStatusError(401, 'expired token'));

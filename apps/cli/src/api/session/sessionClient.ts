@@ -543,6 +543,8 @@ export type ApiSessionClientOptions = Readonly<{
     workingDirectory?: string;
     /** Stable execution Account from a verified restricted-runtime principal. */
     runtimePrincipalAccountId?: string;
+    /** Account already admitted for this Session client’s exact credential and Home. */
+    authenticatedAccountId?: string;
     actionsSettingsProvider?: import('@/settings/actionsSettingsProvider').RuntimeActionSettingsProvider;
     transport: SessionClientTransport;
     /** Writes and seals: the fresh witness carrying the Account cursor. */
@@ -1392,6 +1394,7 @@ export class ApiSessionClient extends EventEmitter {
             token: this.token,
             serverUrl: this.transport.serverUrl,
             accountChangesEnabled: this.hasOwnerMetadataAuthority(),
+            authenticatedAccountId: options.authenticatedAccountId,
             sessionId: this.sessionId,
             getClosed: () => this.closed,
             getSessionConnectionSupervisor: () => this.sessionConnectionSupervisor,

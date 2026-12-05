@@ -56,7 +56,8 @@ import { openSessionEventSource } from '@/session/transport/socket/sessionSocket
 import { logger } from '@/utils/logger';
 import { sendSessionMessage } from './sendSessionMessage';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
-import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { submitSpawnInitialInput } from './submitSpawnInitialInput';
 import { abandonSpawnedSessionBestEffort, awaitSpawnedSessionId, type SpawnSessionNonceResolver } from './awaitSpawnedSessionId';
 import { archiveSessionOnceInactive } from './archiveSessionOnceInactive';
@@ -128,6 +129,8 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
   credentials: StoredCredentials;
+  /** Private Account custody established by the receiving Action owner for this bearer and Home. */
+  admittedAccount?: Pick<RequesterAccountActionTransportContext, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
   /** Local launch log correlation, available before the Session ID is settled. */
   launchOperationId?: string;
   /** Host-admitted requester Account fact; never accepted from public spawn input. */
@@ -1128,7 +1131,17 @@ export async function createSpawnedSession(
   };
   const isProviderBound = spawnRequest.modelSelection !== undefined
     && readSessionModelSelectionProviderConnectionId(spawnRequest.modelSelection) !== null;
-  if (!params.authorizeRequest) await assertStoredAuthTokenValidForSpawn(params.credentials.token);
+  if (!params.authorizeRequest) {
+    const admittedAccount = params.admittedAccount;
+    if (admittedAccount?.credentials.token === params.credentials.token
+      && normalizeServerHttpBaseUrl(admittedAccount.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl())) {
+      if (!await admittedAccount.isCurrent()) {
+        throw createAuthenticationHttpStatusError(401, 'Requester Account admission retired before spawning session');
+      }
+    } else {
+      await assertStoredAuthTokenValidForSpawn(params.credentials.token);
+    }
+  }
   params.signal?.throwIfAborted();
   const rejoinExistingCreation = async (afterSpawnFailure = false, observeBirthOnly = false): Promise<Awaited<ReturnType<typeof createSpawnedSession>> | null> => {
     if (!params.sessionCreationTag || !params.sessionCreationCorrespondence) return null;

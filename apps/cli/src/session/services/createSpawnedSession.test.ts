@@ -1,3 +1,4 @@
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -1563,7 +1564,7 @@ describe('createSpawnedSession settlement', () => {
     expect(resolveDaemonSpawnSessionByNonce).not.toHaveBeenCalled();
   });
 
-  it('uses the supplied direct target lifecycle transport without looping through Socket RPC', async () => {
+  it.each([true, false])('uses the supplied direct target lifecycle transport without looping through Socket RPC', async (sameBearer) => {
     const controller = new AbortController();
     const directTransport = {
       spawn: vi.fn(async () => ({
@@ -1588,8 +1589,14 @@ describe('createSpawnedSession settlement', () => {
       metadata: { path: '/repo', host: 'host' },
     });
 
+    const admittedAccount = {
+      credentials: sameBearer ? credentials : { ...credentials, token: 'another-bearer' },
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      isCurrent: async () => true,
+    };
     await expect(createSpawnedSession({
       credentials,
+      admittedAccount,
       directory: '/repo',
       machineId: 'machine-exact',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
@@ -1597,6 +1604,7 @@ describe('createSpawnedSession settlement', () => {
       directTransport,
       signal: controller.signal,
     })).resolves.toMatchObject({ sessionId: 'session-direct-target' });
+    expect(validateStoredAuthTokenAgainstActiveServer).toHaveBeenCalledTimes(sameBearer ? 0 : 1);
 
     expect(directTransport.spawn).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -98,7 +98,7 @@ it('observes native presence and recovers retained facts at adoption and reconne
     expect(admissions).toHaveLength(2);
 });
 
-it('W3B-07: derives accountId from JWT credentials without issuing uncached GET /v1/account/profile calls', async () => {
+it.each([true, false])('uses Home-authenticated Account identity for native presence (owner already admitted: %s)', async (hasOwner) => {
     const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
         manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
     });
@@ -109,9 +109,9 @@ it('W3B-07: derives accountId from JWT credentials without issuing uncached GET 
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: caller.machineId,
         identity: { version: 1, installationId: 'installation', createdAt: 1,
             publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') } });
-    const jwt = `header.${Buffer.from(JSON.stringify({ sub: 'presence-owner' })).toString('base64url')}.signature`;
+    const jwt = `header.${Buffer.from(JSON.stringify({ sub: 'unverified-hint' })).toString('base64url')}.signature`;
     const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
-        if (String(url).endsWith('/v1/account/profile')) throw new Error('unexpected GET /v1/account/profile');
+        if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'presence-owner' } };
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
     });
     const binding = { v: 1 as const, automationId: 'presence', triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
@@ -138,6 +138,7 @@ it('W3B-07: derives accountId from JWT credentials without issuing uncached GET 
     });
     const assembly = assembleAutomationRuntime({
         credentials: { token: jwt, encryption: null },
+        ...(hasOwner ? { resolveAccountId: async () => 'presence-owner' } : {}),
         readNativePresence: async () => ({ kind: 'present', machineId: 'producer', transitions: null,
             occurrences: [{ v: 1, serverId: 'home', machineId: 'producer', transition: 'offline',
                 revision: 2, occurredAt: 1, definitions: [{ automationId: binding.automationId,
@@ -155,5 +156,5 @@ it('W3B-07: derives accountId from JWT credentials without issuing uncached GET 
     await assembly.refreshActivatedPlugin();
     expect(admissions).toHaveLength(1);
     const profileCalls = getSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'));
-    expect(profileCalls).toHaveLength(0);
+    expect(profileCalls.length > 0).toBe(!hasOwner);
 });

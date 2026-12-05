@@ -658,6 +658,13 @@ export function resetVerifiedRequesterAccountSettingsCacheForTests(): void {
 }
 
 export async function admitRequesterAccountActionContext(input: RequesterAccountActionAdmissionInput): Promise<RequesterAccountActionContext | null> {
+  return await admitRequesterAccountActionContextForAccount(input);
+}
+
+async function admitRequesterAccountActionContextForAccount(
+  input: RequesterAccountActionAdmissionInput,
+  resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>,
+): Promise<RequesterAccountActionContext | null> {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   const refuseAdmission = (phase: string, refusalBranch: string, error?: unknown, observedAccountEncryptionMode?: 'plain' | 'e2ee') => {
     refuseExternalActionPhase(phase, parsed.success ? parsed.data.binding.machineId : 'unavailable', error, parsed.success ? {
@@ -694,9 +701,12 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
       parsed.data.binding.actionId, parsed.data.binding.requestId, stage, operation);
     // Admit the requester identity before opening its observation. One witness
     // then supplies both encryption identity and this admission's Settings floor.
-    const profile = await trace('requester.profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
-      fetchAccountProfile({ token: input.credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })));
-    if (profile.id !== parsed.data.binding.accountId) return refused('profile_identity');
+    const authenticatedAccountId = await resolveAuthenticatedAccountId?.(input.signal);
+    const accountId = authenticatedAccountId === undefined
+      ? (await trace('requester.profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
+        fetchAccountProfile({ token: input.credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
+      : authenticatedAccountId;
+    if (accountId !== parsed.data.binding.accountId) return refused('profile_identity');
     if (input.signal?.aborted) return refused('cancelled');
     phase = 'requester_encryption_currentness';
     bindRequesterSessionCredentialScope(input.credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
@@ -832,7 +842,7 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
       ...(input.invocation ? { invocation: input.invocation } : {}),
       serverIdentityId: input.serverIdentityId, bootstrap: {
       credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: isProjectionCurrent,
-      attribution: { serverId: input.serverId, accountId: profile.id, machineId: wire.binding.machineId,
+      attribution: { serverId: input.serverId, accountId, machineId: wire.binding.machineId,
         installationId: wire.binding.installationId },
     }, ...(input.signal ? { signal: input.signal } : {}) }, () => live, sourcePreparation ? isCurrent : undefined, currentness));
     if (!authorization) return refused('null_projection');
@@ -944,6 +954,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   serverId: string;
   serverHttpBaseUrl: string;
   ownCredentials?: StoredCredentials;
+  /** Identity already authenticated by the installed Home owner for ownCredentials. */
+  resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
   /** Local host custody beyond finite ingress; never a signed root recheck. */
   isRetainedCustodyCurrent?: () => Promise<boolean>;
   /** Existing installed Session owner; never resolves custody by Account alone. */
@@ -1059,6 +1071,8 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   serverHttpBaseUrl: string;
   /** Host-owned custody only; never admitted from a public request or selected by Account id. */
   ownCredentials?: StoredCredentials;
+  /** Identity already authenticated by the installed Home owner for ownCredentials. */
+  resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
   requesterSessionBootstrap?: RequesterSessionInputCustody;
   isCurrent(): Promise<boolean>;
   isCustodyCurrent?: () => Promise<boolean>;
@@ -1138,10 +1152,15 @@ async function prepareRequesterAccountActionContextWithCustody(
         ? Object.defineProperties({ ...retainedCredentials }, Object.getOwnPropertyDescriptors(retainedCredentials))
         : null;
     if (!credentials) return refused('requester_credentials_open');
-    const admitted = await admitRequesterAccountActionContext({ ...input, credentials,
+    // Home verifies the signed root and the ordinary bearer independently.
+    // Only borrow identity from custody for the exact bearer opened above.
+    const resolveAuthenticatedAccountId = !hasBox && sessionCustody
+      ? async () => sessionCustody.attribution.accountId
+      : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
+    const admitted = await admitRequesterAccountActionContextForAccount({ ...input, credentials,
       ...(deploymentChild ? { deploymentChild } : {}),
       ...(custody ? { onRetire: () => custody.release() } : {}),
-      ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) });
+      ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId);
     if (!admitted) return refused('requester_account_admission');
     custodyTransferred = true;
     let phase = 'requester_http_projection';

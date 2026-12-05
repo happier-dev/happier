@@ -29,6 +29,8 @@ export function createSessionClientRecoveryRuntime(
         env?: NodeJS.ProcessEnv;
         serverUrl?: string;
         accountChangesEnabled?: boolean;
+        /** Account already authenticated for the same credential and Home. */
+        authenticatedAccountId?: string;
         sessionId: string;
         getClosed: () => boolean;
         getSessionConnectionSupervisor: () => ManagedConnectionSupervisor | null;
@@ -73,6 +75,7 @@ export function createSessionClientRecoveryRuntime(
 
     const getAccountId = async (): Promise<string | null> => {
         if (params.accountChangesEnabled === false) return null;
+        if (params.authenticatedAccountId) return params.authenticatedAccountId;
         if (accountIdPromise) {
             try {
                 return await accountIdPromise;

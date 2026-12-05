@@ -2717,6 +2717,7 @@ describe('requester Session lifecycle custody', () => {
     const recovered = await recover(input);
     expect(recovered?.getBoundSessionId()).toBe('session');
     expect(recovered?.credentials.token).toBe(credentials.token);
+    expect(host.requests.filter(request => request.path === '/v1/account/profile')).toHaveLength(1);
     expect(await recover({ ...input, sessionId: 'another-session' })).toBeNull();
     host.setAccess(false);
     expect(await recover(input)).toBeNull();
@@ -2947,8 +2948,10 @@ describe('requester Session lifecycle custody', () => {
       } } });
     expect(await admitted.isCurrent()).toBe(true);
     expect(host.requests.some(request => request.path.endsWith('/admission/verify'))).toBe(false);
+    const beforeBinding = host.requests.length;
     const bound = await result!.admitted.bindSession('session', host.correspondence.sessionCreationTag);
     expect(bound).not.toBeNull();
+    expect(host.requests.slice(beforeBinding).filter(request => request.path === '/v1/account/profile')).toHaveLength(0);
     expect(JSON.parse(await readFile(bound!.path, 'utf8'))).toMatchObject({
       attribution, homeServerIdentityId: 'srv_retained_birth_home',
     });

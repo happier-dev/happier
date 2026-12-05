@@ -1431,6 +1431,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(creationAuthorization ? { creationAuthorization } : {}),
           ...(callerInputConstraints ? { callerInputConstraints } : {}),
           credentials: requesterCredentials,
+          ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
           ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),

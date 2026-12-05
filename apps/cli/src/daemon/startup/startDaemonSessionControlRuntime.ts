@@ -12106,6 +12106,9 @@ export async function startDaemonSessionControlRuntime(
               machineId: params.machineId,
               serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
               ownCredentials: params.credentials,
+              resolveAuthenticatedOwnAccountId: async accountSignal => await params.getApiMachineForSessions()?.resolveAuthenticatedAccountIdForBearer({
+                token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl, signal: accountSignal,
+              }),
               resolveRequesterSessionBootstrap: async (sessionId, attribution) => {
                 const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);
                 if (runtime) return { ...runtime.bootstrap, isCurrent: () => runtime.isCurrent(signal),

@@ -342,6 +342,7 @@ import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_AC
 import { refreshDemandedActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
 import {
     captureServerHttpBaseUrl,
+    normalizeServerHttpBaseUrl,
     resolveServerHttpBaseUrl,
     resolveServerSocketIoTransports,
     runWithServerHttpBaseUrl,
@@ -7179,6 +7180,17 @@ export class ApiMachineClient {
             throughCursor: probe.throughCursor,
             status: probe.status,
         });
+    }
+
+    async resolveAuthenticatedAccountIdForBearer(input: Readonly<{
+        token: string; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
+    }>): Promise<string | null | undefined> {
+        const ownsBearer = () => !this.projectionSchedulingClosed && configuration.activeServerId === this.machineRuntimeServerId
+            && input.serverId === this.machineRuntimeServerId && input.token === this.token
+            && normalizeServerHttpBaseUrl(input.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl);
+        if (!ownsBearer()) return undefined;
+        const accountId = await this.resolveAuthenticatedAccountId(input.signal);
+        return ownsBearer() ? accountId : null;
     }
 
     /** The Profile-verified Account id this Machine connection admitted; one read per lifetime. */

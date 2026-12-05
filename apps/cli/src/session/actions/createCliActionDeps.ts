@@ -180,7 +180,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 
 import type { resolveAgentIdFromSessionMetadata, isBundledAgentId } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore,
@@ -654,10 +654,21 @@ export function createCliActionDeps(params: CliActionDepsParams,
       })
     : { sessionList: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }), sessionRead: undefined,
       sessionFollowPreview: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }) };
+  const automationSession = params.requesterSessionBootstrap;
+  const resolveAutomationAccountId = params.resolveAuthenticatedAccountId ?? (
+    automationSession && automationSession.credentials.token === params.credentials?.token
+      && automationSession.attribution.serverId === (params.serverId ?? configuration.activeServerId)
+      && normalizeServerHttpBaseUrl(automationSession.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(todoHomeBaseUrl)
+      ? async (signal?: AbortSignal) => {
+        if (!await automationSession.isCurrent(signal)) throw new Error('requester_account_context_unavailable');
+        return automationSession.attribution.accountId;
+      }
+      : undefined
+  );
   const automationConversationAction = params.credentials
     ? createAutomationConversationActionExecutor({
       credentials: params.credentials,
-      ...(params.resolveAuthenticatedAccountId ? { resolveAccountId: params.resolveAuthenticatedAccountId } : {}),
+      ...(resolveAutomationAccountId ? { resolveAccountId: resolveAutomationAccountId } : {}),
       ...(params.revalidatePluginActionCallerMaterialization
         ? { revalidateCallerMaterialization: params.revalidatePluginActionCallerMaterialization }
         : {}),
@@ -673,7 +684,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         publisherCredentials: params.automationEventPublisher.credentials,
         requesterOperation: params.automationEventPublisher.requesterOperation,
       } : {}),
-      ...(params.resolveAuthenticatedAccountId ? { resolveAccountId: params.resolveAuthenticatedAccountId } : {}),
+      ...(resolveAutomationAccountId ? { resolveAccountId: resolveAutomationAccountId } : {}),
       resolveAdoptedDefinitionSet: params.resolveAutomationEventAdoptedDefinitionSet,
       nativeCompletion: {
         get port() {

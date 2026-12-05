@@ -1696,6 +1696,7 @@ describe('admitted requester Action projection', () => {
     // are substituted, including the real split of root and local custody.
     const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
       purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      ownCredentials: { token: 'bob-ordinary', encryption: null }, resolveAuthenticatedOwnAccountId: async () => 'bob',
       resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
         serverUrl: 'https://requester-home.test', resolveCurrentMachineId: () => 'machine',
       }),
@@ -1705,6 +1706,7 @@ describe('admitted requester Action projection', () => {
     try {
       expect(prepared?.actionsSettings).toEqual(admitted.accountSettingsContext.settings.actionsSettingsV1);
       expect(prepared?.actionsSettings).toMatchObject(actionsSettingsV1);
+      expect(reads.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'))).toHaveLength(0);
       // One admission decision opens this operation's custody. Constructing
       // its HTTP ports must reuse that decision; native effects reverify below.
       expect(posts.mock.calls.filter(([url]) => String(url).endsWith('/verify'))).toHaveLength(1);
