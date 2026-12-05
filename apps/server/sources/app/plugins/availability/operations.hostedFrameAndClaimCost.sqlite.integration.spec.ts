@@ -334,6 +334,70 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         }
     });
 
+    it("commits independent startup publications in one SQLite write transaction", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
+        const claims = Array.from({ length: 8 }, (_, index) => ({
+            manifest: PluginManifestV2Schema.parse({
+                schemaVersion: 2,
+                id: `com.acme.startup-${index}`,
+                version: "1.0.0",
+                displayName: "Startup",
+                engines: { happier: "^1.0.0" },
+                runtime: { apiVersion: 1 },
+                contributes: { accountCollections: [makeCollection("items", 1)] },
+            }),
+        }));
+        const pluginIds = claims.map(({ manifest }) => manifest.id);
+        const transactions = vi.spyOn(inTxModule, "inTx");
+        try {
+            expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
+                .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
+            expect(transactions).toHaveBeenCalledTimes(1);
+
+            const readPublished = () => db.accountPluginIntent.findMany({
+                where: { accountId: account.id },
+                orderBy: { pluginId: "asc" },
+                select: { pluginId: true, revision: true, writableCollections: true },
+            });
+            const published = await readPublished();
+            expect(published.map((row) => row.pluginId)).toEqual(pluginIds);
+            expect(published.every((row) => Array.isArray(row.writableCollections) && row.writableCollections.length === 1)).toBe(true);
+            expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
+                .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
+            expect(await readPublished()).toEqual(published);
+        } finally {
+            transactions.mockRestore();
+        }
+    });
+
+    it("keeps successful publications when another plugin has no admitted declaration", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
+        const claims = ["com.acme.first", "com.acme.last"].map((id) => ({
+            manifest: PluginManifestV2Schema.parse({
+                schemaVersion: 2,
+                id,
+                version: "1.0.0",
+                displayName: id,
+                engines: { happier: "^1.0.0" },
+                runtime: { apiVersion: 1 },
+                contributes: { accountCollections: [makeCollection("items", 1)] },
+            }),
+        }));
+        const missing = { pluginId: "com.acme.missing", manifestDigestSha256: `sha256:${"1".repeat(64)}` };
+
+        expect(await ops.claimCollectionWritersBatch({
+            accountId: account.id,
+            input: { claims: [claims[0], missing, claims[1]] },
+        })).toEqual({ results: [
+            { pluginId: claims[0].manifest.id },
+            { pluginId: missing.pluginId, error: "plugin_declaration_not_found" },
+            { pluginId: claims[1].manifest.id },
+        ] });
+        expect(await db.accountPluginIntent.count({ where: { accountId: account.id } })).toBe(2);
+    });
+
     it("W8-LOCAL-7: batches pluginCollectionContract reads across K=5 collections during widening and preparation", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
