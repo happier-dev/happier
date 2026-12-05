@@ -16,7 +16,7 @@ describe('completeHomeQrRequest', () => {
       issuedAtMs: 1_000,
       expiresAtMs: 61_000,
     };
-    const material = { type: 'dataKey' as const, key: new Uint8Array(32).fill(7) };
+    const material = { type: 'dataKey' as const, key: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(91) };
     let payload = new Uint8Array();
     await expect(completeHomeQrRequest({
       target: {

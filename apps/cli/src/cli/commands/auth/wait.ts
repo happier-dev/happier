@@ -54,9 +54,6 @@ type PendingAuthState = Readonly<{
   createdAt: string;
 }>;
 
-const V3_REQUIRED_ERROR =
-  'Authenticated terminal pairing v3 is required. Update the Happier mobile app and scan a new QR code.';
-
 class AuthWaitError extends Error {
   constructor(readonly code: 'AUTH_WAIT_INVALID_ARGUMENT' | 'AUTH_WAIT_INVALID_STATE' | 'AUTH_WAIT_TRANSPORT_UNAVAILABLE'
     | 'AUTH_REQUEST_EXPIRED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
@@ -353,8 +350,8 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         nowMs: Date.now(),
         supportsTokenOnly: true,
       });
-      if (!opened) {
-        throw new AuthWaitError('AUTH_PAIRING_V3_REQUIRED', V3_REQUIRED_ERROR);
+      if (opened.type === 'failure') {
+        throw new AuthWaitError(opened.code, opened.message);
       }
 
       signal?.throwIfAborted();

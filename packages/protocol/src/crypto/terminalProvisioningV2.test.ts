@@ -42,9 +42,14 @@ describe('terminalProvisioningV3', () => {
     const payload = sealTerminalProvisioningV3Payload({
       ...context,
       contentPrivateKey,
+      contentRoot: new Uint8Array(32).fill(91),
       randomBytes: deterministicRandomBytesFactory(),
     });
 
+    // Generated independently with Python HMAC and libsodium secretbox.
+    expect(payload).toEqual(decodeBase64(
+      'SFBWNAECAwQFBgcICQoLDA0ODxAREhMUFRYXGJqcj2s4IqXOUeixqL06mIMItC0lcNs21qHK43+JAneANyrb8Bq+RcH/wz0cRVaVJmat4A2pZKwB5hbxdN8aDJ36p6f3bEFomiHuic9KON+23w==',
+    ));
     expect(openBoxBundle({
       bundle: payload.subarray(4, -32),
       recipientSecretKeyOrSeed: terminalSecretKey,
@@ -54,7 +59,7 @@ describe('terminalProvisioningV3', () => {
       payload,
       recipientSecretKey: terminalSecretKey,
       nowMs: 2_000,
-    })).toEqual({ type: 'dataKey', key: contentPrivateKey });
+    })).toEqual({ type: 'dataKey', key: contentPrivateKey, contentRoot: new Uint8Array(32).fill(91) });
   });
 
   it('rejects both variants of the retired box-and-MAC envelope', () => {
@@ -77,6 +82,7 @@ describe('terminalProvisioningV3', () => {
     const contentPrivateKey = new Uint8Array(32).fill(7);
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey,
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
     });
@@ -93,6 +99,7 @@ describe('terminalProvisioningV3', () => {
   it('fails closed for tampering or a different QR secret', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
     });
@@ -117,6 +124,7 @@ describe('terminalProvisioningV3', () => {
   it('rejects an expired authenticated response', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
     });
@@ -169,6 +177,7 @@ describe('terminalProvisioningV3', () => {
   it('rejects a dataKey response sealed for a different recipient key', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
     });
@@ -202,11 +211,13 @@ describe('terminalProvisioningV3', () => {
   it('refuses to seal data-key material of the wrong length or an inverted validity window', () => {
     expect(() => sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(31),
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
     })).toThrow();
     expect(() => sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       ...context,
       createdAtMs: 2_000,
       expiresAtMs: 1_000,
@@ -226,6 +237,7 @@ describe('terminalProvisioningV3 structural inspection', () => {
   it('reports the canonical v3 structure of both variants without authenticating', () => {
     const dataKeyPayload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       ...inspectorContext,
       randomBytes: deterministicRandomBytesFactory(),
     });

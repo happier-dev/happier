@@ -14,6 +14,7 @@ describe('terminalProvisioning', () => {
 
         const payload = buildTerminalResponseV3({
             contentPrivateKey,
+            contentRoot: new Uint8Array(32).fill(91),
             terminalEphemeralPublicKey: terminalPublicKey,
             pairingSecret,
             createdAtMs: 1_000,

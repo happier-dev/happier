@@ -14,9 +14,10 @@ import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
 import {
-  openPairingProvisioningResponse,
+  claimPairingProvisioningResponse,
   sealPairingProvisioningResponse,
   type PairingProvisioningResponse,
+  type PairingProvisioningClaim,
 } from './pairingProvisioning.js';
 
 /**
@@ -164,13 +165,22 @@ export function sealHomeQrProvisioningResponseV2(
   return sealPairingProvisioningResponse(homeQrProvisioningContext(context), material, randomBytes);
 }
 
+export function claimHomeQrProvisioningResponseV2(
+  context: HomeQrProvisioningContextV2,
+  payload: Uint8Array,
+  nowMs: number,
+): PairingProvisioningClaim {
+  if (!HOME_QR_INVITE_DIRECTIONS_V2.includes(context.direction)) return { ok: false, reason: 'wrong_pairing_transcript' };
+  return claimPairingProvisioningResponse(homeQrProvisioningContext(context), payload, nowMs);
+}
+
 export function openHomeQrProvisioningResponseV2(
   context: HomeQrProvisioningContextV2,
   payload: Uint8Array,
   nowMs: number,
 ): PairingProvisioningResponse | null {
-  if (!HOME_QR_INVITE_DIRECTIONS_V2.includes(context.direction)) return null;
-  return openPairingProvisioningResponse(homeQrProvisioningContext(context), payload, nowMs);
+  const claim = claimHomeQrProvisioningResponseV2(context, payload, nowMs);
+  return claim.ok ? claim.material : null;
 }
 
 const CanonicalHomeQrPairingExpiryV2Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {

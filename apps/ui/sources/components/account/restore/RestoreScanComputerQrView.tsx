@@ -231,6 +231,8 @@ const SCANNER_RESULT_HEADINGS: Readonly<Record<HomeEnrollmentScannerResult, Read
     already_requested: { titleKey: 'connect.pairingUsedTitle', iconName: 'qr-code' },
     rejected: { titleKey: 'connect.pairingRejectedTitle', iconName: 'hand' },
     wrong_target: { titleKey: 'connect.pairingWrongHomeTitle', iconName: 'house' },
+    unknown_pairing_envelope: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
+    wrong_pairing_transcript: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },
     malformed_response: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
     legacy_pairing: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
     update_required: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
@@ -1008,6 +1010,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         result.reason === 'rejected'
                         || result.reason === 'wrong_target'
                         || result.reason === 'malformed_response'
+                        || result.reason === 'unknown_pairing_envelope'
+                        || result.reason === 'wrong_pairing_transcript'
                         || result.reason === 'update_required'
                     ) {
                         publishTerminalResult(result.reason);

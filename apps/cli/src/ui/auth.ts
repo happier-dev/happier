@@ -740,8 +740,8 @@ async function waitForAuthentication(
                         nowMs: Date.now(),
                         supportsTokenOnly: true,
                     });
-                    if (!opened) {
-                        print('\n\nAuthenticated terminal pairing v3 is required. Update the Happier mobile app and scan a new QR code.');
+                    if (opened.type === 'failure') {
+                        print(`\n\n${opened.message}`);
                         return null;
                     }
 
@@ -779,9 +779,9 @@ async function waitForAuthentication(
                         return null;
                     }
                     const credentials: StoredCredentials = { token: persistedToken,
-                        encryption: { type: 'dataKey', publicKey, machineKey: opened.key } };
+                        encryption: { type: 'dataKey', publicKey, machineKey: opened.key, contentRoot: opened.contentRoot } };
                     const persist = async () => {
-                        await writeCredentialsDataKey({ publicKey, machineKey: opened.key, token: persistedToken });
+                        await writeCredentialsDataKey({ publicKey, machineKey: opened.key, contentRoot: opened.contentRoot, token: persistedToken });
                         return credentials;
                     };
                     return params.deferCredentialPersistence ? { credentials, persist } : { credentials: await persist() };

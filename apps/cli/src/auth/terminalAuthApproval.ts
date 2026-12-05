@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
@@ -214,7 +215,8 @@ function sealProvisioningMaterial(params: Readonly<{
   let material: TerminalProvisioningMaterial;
   try {
     material = resolveTerminalProvisioningMaterial(params.creds, params.currentness);
-  } catch {
+  } catch (error) {
+    if (error instanceof PairingContentRelinkRequiredError) throw error;
     throw new TerminalProvisioningMaterialInvalidError();
   }
 
@@ -234,7 +236,7 @@ function sealProvisioningMaterial(params: Readonly<{
   return {
     kind: 'dataKey',
     response: Buffer.from(
-      sealTerminalProvisioningV3Payload({ ...v3Context, contentPrivateKey: material.contentPrivateKey }),
+      sealTerminalProvisioningV3Payload({ ...v3Context, contentPrivateKey: material.contentPrivateKey, contentRoot: material.contentRoot }),
     ).toString('base64'),
   };
 }

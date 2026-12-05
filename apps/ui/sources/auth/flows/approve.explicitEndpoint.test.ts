@@ -31,7 +31,7 @@ describe('authApproveAtEndpoint explicit target', () => {
         const input = { terminalEphemeralPublicKey: publicKey, pairingSecret: new Uint8Array(32).fill(7),
             createdAtMs, expiresAtMs: createdAtMs + 60_000, randomBytes: tweetnacl.randomBytes };
         responses = { tokenOnly: sealTerminalProvisioningV3TokenOnlyPayload(input),
-            dataKey: sealTerminalProvisioningV3Payload({ ...input, contentPrivateKey: new Uint8Array(32).fill(9) }) };
+            dataKey: sealTerminalProvisioningV3Payload({ ...input, contentPrivateKey: new Uint8Array(32).fill(9), contentRoot: new Uint8Array(32).fill(91) }) };
     });
 
     afterEach(() => resetRuntimeFetch());

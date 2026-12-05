@@ -131,7 +131,7 @@ describe('managed remote terminal enrollment', () => {
             pairingSecret: Buffer.from(request.pairing.secretB64Url, 'base64url'), createdAtMs: request.pairing.createdAtMs,
             expiresAtMs: request.pairing.expiresAtMs, randomBytes: (length: number) => new Uint8Array(randomBytes(length)) };
           response = Buffer.from(mode === 'plain' ? sealTerminalProvisioningV3TokenOnlyPayload(context)
-            : sealTerminalProvisioningV3Payload({ ...context, contentPrivateKey: issuedKey })).toString('base64');
+            : sealTerminalProvisioningV3Payload({ ...context, contentPrivateKey: issuedKey, contentRoot: new Uint8Array(32).fill(91) })).toString('base64');
         },
       };
       if (retained) {
@@ -183,7 +183,7 @@ describe('managed remote terminal enrollment', () => {
         expect(raw).not.toContain(Buffer.from(custodianKey).toString('base64'));
         if (mode === 'plain') expect(credentials?.encryption).toBeNull();
         else expect(credentials?.encryption).toEqual({ type: 'dataKey', machineKey: requesterKey,
-          publicKey: tweetnacl.box.keyPair.fromSecretKey(requesterKey).publicKey });
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(requesterKey).publicKey, contentRoot: new Uint8Array(32).fill(91) });
       }
       expect(registrationAttempts).toBe(postClaimDescriptor ? 1 : 0);
     });

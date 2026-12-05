@@ -1,6 +1,7 @@
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 /**
  * Minimal persistence functions for Happier CLI
@@ -49,6 +50,7 @@ import { decodeJwtPayload } from './cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
 import { sameFileRevision } from './utils/fs/sameFileRevision';
+import { writeJsonAtomic } from './utils/fs/writeJsonAtomic';
 
 async function bestEffortChmod(path: string, mode: number): Promise<void> {
   if (process.platform === 'win32') return;
@@ -642,7 +644,8 @@ const credentialsSchema = lazyZodSchema(() => z.object({
   secret: z.nullish(z.string().check(z.base64())), // Legacy
   encryption: z.nullish(z.object({
     publicKey: z.string().check(z.base64()),
-    machineKey: z.string().check(z.base64())
+    machineKey: z.string().check(z.base64()),
+    contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
   })),
   /** This computer's own reclassification of its keys; absent means active. */
   custody: z.optional(z.literal('historical')),
@@ -653,7 +656,7 @@ export type AccountEncryptionCredentials =
     type: 'legacy', secret: Uint8Array
   }
   | {
-    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array
+    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
   };
 
 /**
@@ -752,7 +755,9 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
   const encryption: AccountEncryptionCredentials | null = credentials.secret
     ? { type: 'legacy', secret: decodeBase64(credentials.secret) }
     : credentials.encryption
-      ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey) }
+      ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey),
+          ...(credentials.encryption.contentRoot ? { contentRoot: decodeBase64(credentials.encryption.contentRoot) } : {}),
+        }
       : null;
   return encryption
     ? { token: credentials.token, encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
@@ -808,6 +813,7 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
     : credentials.encryption?.type === 'dataKey'
       ? { token: credentials.token, encryption: {
           publicKey: encodeBase64(credentials.encryption.publicKey), machineKey: encodeBase64(credentials.encryption.machineKey),
+          ...(credentials.encryption.contentRoot ? { contentRoot: encodeBase64(credentials.encryption.contentRoot) } : {}),
         }, ...custody }
       : { token: credentials.token };
 }
@@ -826,8 +832,10 @@ export function encodeRequesterCredentials(credentials: StoredCredentials): Pick
     const machineKey = resolveAccountContentSecretKey(contentKey);
     contentKey = { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey };
   }
-  const { token, encryption } = encodeStoredCredentials({ token: credentials.token, encryption: contentKey });
-  return encryption ? { token, encryption } : { token };
+  return contentKey?.type === 'dataKey' ? {
+    token: credentials.token,
+    encryption: { publicKey: encodeBase64(contentKey.publicKey), machineKey: encodeBase64(contentKey.machineKey) },
+  } : { token: credentials.token };
 }
 
 export class CliReloginRequiredError extends Error {
@@ -859,7 +867,10 @@ export function sameStoredCredentials(
   }
   if (left.encryption.type === 'dataKey' && right.encryption.type === 'dataKey') {
     return sameCredentialBytes(left.encryption.publicKey, right.encryption.publicKey)
-      && sameCredentialBytes(left.encryption.machineKey, right.encryption.machineKey);
+      && sameCredentialBytes(left.encryption.machineKey, right.encryption.machineKey)
+      && (left.encryption.contentRoot && right.encryption.contentRoot
+        ? sameCredentialBytes(left.encryption.contentRoot, right.encryption.contentRoot)
+        : left.encryption.contentRoot === right.encryption.contentRoot);
   }
   return false;
 }
@@ -1028,12 +1039,16 @@ export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, 
   }
 }
 
-export async function writeCredentialsDataKey(credentials: { publicKey: Uint8Array, machineKey: Uint8Array, token: string }): Promise<void> {
+export async function writeCredentialsDataKey(credentials: {
+  publicKey: Uint8Array;
+  machineKey: Uint8Array;
+  contentRoot?: Uint8Array;
+  token: string;
+}): Promise<void> {
+  const { token, ...material } = credentials;
+  if (material.contentRoot && material.contentRoot.length !== 32) throw new Error('Invalid Account content root length');
   await ensureHappyHomeDirExists();
-  await writeFile(configuration.privateKeyFile, JSON.stringify({
-    encryption: { publicKey: encodeBase64(credentials.publicKey), machineKey: encodeBase64(credentials.machineKey) },
-    token: credentials.token
-  }, null, 2), { mode: 0o600 });
+  await writeJsonAtomic(configuration.privateKeyFile, encodeStoredCredentials({ token, encryption: { ...material, type: 'dataKey' } }));
   await bestEffortChmod(configuration.privateKeyFile, 0o600)
 
   // Migrate legacy single-server credential file (cloud server only).

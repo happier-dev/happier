@@ -1,4 +1,6 @@
 import tweetnacl from 'tweetnacl';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -12,7 +14,7 @@ import type { StoredCredentials } from '@/persistence';
  */
 export type TerminalProvisioningMaterial =
   | Readonly<{ kind: 'tokenOnly' }>
-  | Readonly<{ kind: 'dataKey'; contentPrivateKey: Uint8Array }>;
+  | Readonly<{ kind: 'dataKey'; contentPrivateKey: Uint8Array; contentRoot: Uint8Array }>;
 
 function publicKeyMatchesMachineKey(publicKey: Uint8Array, machineKey: Uint8Array): boolean {
   const derived = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -59,5 +61,7 @@ export function resolveTerminalProvisioningMaterial(
   if (!currentness?.contentKeyFingerprint || currentness.contentKeyFingerprint !== fingerprint) {
     throw new Error('Account encryption material does not match the current Account content key');
   }
-  return { kind: 'dataKey', contentPrivateKey };
+  const contentRoot = encryption.type === 'legacy' ? deriveAccountContentRootV2(encryption.secret) : encryption.contentRoot;
+  if (!contentRoot || contentRoot.length !== 32) throw new PairingContentRelinkRequiredError();
+  return { kind: 'dataKey', contentPrivateKey, contentRoot };
 }

@@ -5,10 +5,11 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     HOME_QR_SECRET_V2_BYTES,
-    openHomeQrProvisioningResponseV2,
+    claimHomeQrProvisioningResponseV2,
     type HomeQrProvisioningContextV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import tweetnacl from 'tweetnacl';
+import type { PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
     ENROLLMENT_POLL_IDLE_DELAY_MS,
     enrollmentPollingBackoffMs,
@@ -21,7 +22,7 @@ export type { HomeQrEnrollmentTarget } from './qrStart';
 /** Terminal, user-actionable wait outcomes. Credentials never appear in failures. */
 export type AuthQrWaitTerminalReason =
     | 'cancelled'
-    | 'expired'
+    | PairingProvisioningFailure
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
@@ -228,12 +229,13 @@ export async function authQRWait(
 
                     const responseBytes = decodeBoundedBase64(record.response, RESPONSE_MAX_CHARS);
                     if (!responseBytes) return terminal('malformed_response');
-                    const material = openHomeQrProvisioningResponseV2(
+                    const claim = claimHomeQrProvisioningResponseV2(
                         { ...context, requesterPublicKey: keypair.publicKey },
                         responseBytes,
                         Date.now(),
                     );
-                    if (!material) return terminal('malformed_response');
+                    if (!claim.ok) return terminal(claim.reason);
+                    const { material } = claim;
 
                     const credentials: AuthCredentials = material.type === 'tokenOnly'
                         ? { token }
@@ -241,6 +243,7 @@ export async function authQRWait(
                             token,
                             encryption: {
                                 machineKey: encodeBase64(material.key),
+                                contentRoot: encodeBase64(material.contentRoot),
                                 publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.key).publicKey),
                             },
                         };

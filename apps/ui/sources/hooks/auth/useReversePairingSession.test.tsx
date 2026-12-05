@@ -311,6 +311,24 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
+    it('presents a wrong-format response as unsupported and leaves credentials untouched', async () => {
+        const hook = await mount();
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        const invite = readyInvite(hook);
+        const response = await authorized(invite, 'unclaimed-home-token').json();
+        await act(async () => heldResponses[0]!.resolve(json(200, { ...response, response: 'AA==' })));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({
+            phase: 'invalid', descriptor, reason: 'unknown_pairing_envelope',
+        }));
+        const outcome = hook.getCurrent().presentation;
+        if (outcome.phase !== 'invalid') throw new Error('Expected the invalid pairing outcome');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, failure: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody', recoveryAction: 'create_new_qr' });
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
+            .resolves.toBeNull();
+        await hook.unmount();
+    });
+
     it('uses one exact known HTTPS target through claim, polling, and non-focusing adoption', async () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());

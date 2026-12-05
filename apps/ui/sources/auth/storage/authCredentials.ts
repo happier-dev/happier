@@ -21,6 +21,7 @@ export type DataKeyAuthCredentials = Readonly<{
     encryption: Readonly<{
         publicKey: string;
         machineKey: string;
+        contentRoot?: string;
     }>;
 }> & AccountE2eeMaterialCustody;
 

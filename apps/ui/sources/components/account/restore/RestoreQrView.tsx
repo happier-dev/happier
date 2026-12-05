@@ -273,6 +273,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         kind: 'requester_display',
         phase: pairing.phase,
         ...(pairing.phase === 'retryable_error' ? { partialCommit: pairing.partialCommit !== null } : {}),
+        ...(pairing.phase === 'invalid' ? { failure: pairing.reason } : {}),
         canRetryRetainedHome: reversePairing.canRetryRetainedHome,
     });
     // Once adoption succeeds, leaving is safe: the Home is already retained. Keeping the

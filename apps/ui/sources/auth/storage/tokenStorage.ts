@@ -28,6 +28,7 @@ import { retireIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTrans
 import { withHomeMutationAuthority, type HomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
 import { digest } from '@/platform/digest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { Encryption } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
@@ -870,7 +871,11 @@ const CredentialStringSchema = z.string().check(z.minLength(1), z.refine((value)
 const AuthCredentialsSchema = z.pipe(z.strictObject({
     token: CredentialStringSchema,
     secret: z.optional(CredentialStringSchema),
-    encryption: z.optional(z.strictObject({ publicKey: CredentialStringSchema, machineKey: CredentialStringSchema })),
+    encryption: z.optional(z.strictObject({
+        publicKey: CredentialStringSchema,
+        machineKey: CredentialStringSchema,
+        contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
+    })),
     custody: z.optional(z.literal('historical')),
 }).check(z.superRefine((record, context) => {
     // Known material fields select the credential shape; dropping additive
@@ -1998,7 +2003,8 @@ export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCre
         return isDataKeyAuthCredentials(left)
             && isDataKeyAuthCredentials(right)
             && left.encryption.publicKey === right.encryption.publicKey
-            && left.encryption.machineKey === right.encryption.machineKey;
+            && left.encryption.machineKey === right.encryption.machineKey
+            && left.encryption.contentRoot === right.encryption.contentRoot;
     }
     return true;
 }
@@ -2950,9 +2956,14 @@ type HomeCredentialWriteOutcome = Readonly<{
 /** Select custody during refresh without giving credential shape authority over Account mode. */
 function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, incoming: AuthCredentials): AuthCredentials | null {
     if (!previous) return incoming;
-    const tokenOnly = isTokenOnlyAuthCredentials(incoming);
-    if (!tokenOnly && !(readAccountE2eeCustody(previous) === 'active'
-        && readAccountE2eeCustody(incoming) === 'historical')) return incoming;
+    const retainPrevious = isTokenOnlyAuthCredentials(incoming) || (readAccountE2eeCustody(previous) === 'active'
+        && readAccountE2eeCustody(incoming) === 'historical');
+    const retainedRoot = isDataKeyAuthCredentials(previous) && isDataKeyAuthCredentials(incoming)
+        && previous.encryption.publicKey === incoming.encryption.publicKey
+        && previous.encryption.machineKey === incoming.encryption.machineKey
+        && incoming.encryption.contentRoot === undefined
+        ? previous.encryption.contentRoot : undefined;
+    if (!retainedRoot && !retainPrevious) return incoming;
     // Only genuine predecessor material is eligible for historical custody.
     try {
         if (isLegacyAuthCredentials(previous)) {
@@ -2974,7 +2985,11 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
         // Refuse the write rather than silently discarding unassociated genuine material.
         return null;
     }
-    return previousAccountId === nextAccountId ? { ...previous, token: incoming.token } : incoming;
+    if (previousAccountId !== nextAccountId) return incoming;
+    if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
+        return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
+    }
+    return { ...previous, token: incoming.token };
 }
 
 /**

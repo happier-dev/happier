@@ -32,7 +32,7 @@ export async function persistTerminalEnrollmentCredential(params: Readonly<{
   const prepared = createTerminalEnrollmentCredential(params);
   const { encryption } = prepared.credentials;
   if (encryption?.type === 'dataKey') {
-    await writeCredentialsDataKey({ publicKey: encryption.publicKey, machineKey: encryption.machineKey, token: params.token });
+    await writeCredentialsDataKey({ ...encryption, token: params.token });
   } else {
     await writeCredentialsTokenOnly({ token: params.token }, { previousAccountId: params.previousAccountId });
   }
@@ -51,7 +51,7 @@ export function createTerminalEnrollmentCredential(params: Readonly<{
     return {
       credentials: {
         token: params.token,
-        encryption: { type: 'dataKey', publicKey, machineKey },
+        encryption: { type: 'dataKey', publicKey, machineKey, contentRoot: params.opened.contentRoot },
       },
       encryptionType: 'dataKey',
     };

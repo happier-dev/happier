@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -127,6 +128,7 @@ function keyedCredentials(account: string, byte = 7): AuthCredentials {
     const machineKey = new Uint8Array(32).fill(byte);
     return { token: createAccountTokenForTests(account, { currentAccount: true }), encryption: {
         machineKey: Buffer.from(machineKey).toString('base64'),
+        contentRoot: Buffer.from(new Uint8Array(32).fill(91)).toString('base64'),
         publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey).toString('base64'),
     } };
 }
@@ -526,7 +528,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const p = pairing();
         expect(await hook.approveLink(link(p))).toBe(true);
         const body = approval(home);
-        expect(open(body.response, p)).toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7) });
+        expect(open(body.response, p)).toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(91) });
         expect(open(body.response, p, new Uint8Array(32).fill(13))).toBeNull();
     });
 
@@ -597,7 +599,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const body = approval(target);
         expect(body.responseKind).toBe('dataKey');
         expect(open(body.response, p))
-            .toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(11) });
+            .toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(11), contentRoot: new Uint8Array(32).fill(91) });
         expect(await authority()).toEqual(before);
         // The focused Home keeps its own sync traffic; what carries the target's credential stays on the target.
         expect(boundary.requests.filter(request => request.token === target.credentials?.token)
@@ -625,7 +627,7 @@ describe('useConnectTerminal unauthenticated flow', () => {
         const body = approval(home);
         expect(body.responseKind).toBe('dataKey');
         const opened = open(body.response, p);
-        expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(6)) });
+        expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(6)), contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(6)) });
         expect(opened).not.toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(6) });
         expect(opened).not.toEqual({ type: 'dataKey', key: new Uint8Array(32).fill(7) });
     });

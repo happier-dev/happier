@@ -1,3 +1,4 @@
+import type { PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 export type HomeEnrollmentPresentationPhase =
@@ -25,6 +26,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.homeEnrollmentRetryBody'
         | 'connect.legacyPairingUpdateRequiredBody'
         | 'connect.pairingAlreadyRequestedBody'
+        | 'connect.pairingInvalidTitle'
         | 'connect.pairingRejectedBody'
         | 'connect.pairingQrExpired'
         | 'connect.requesterCodeUnavailableBody'
@@ -62,6 +64,7 @@ export type HomeEnrollmentScannerResult =
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
+    | Exclude<PairingProvisioningFailure, 'expired'>
     | 'legacy_pairing'
     | 'update_required';
 
@@ -74,6 +77,7 @@ type HomeEnrollmentPresentationSource =
         kind: 'requester_display';
         phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'succeeded';
         partialCommit?: boolean;
+        failure?: Exclude<PairingProvisioningFailure, 'expired'>;
         canRetryRetainedHome?: boolean;
     }>
     | Readonly<{
@@ -148,6 +152,22 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
     wrong_target: {
         phase: 'invalid_request',
         primaryTranslationKey: 'connect.wrongHomeBody',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    unknown_pairing_envelope: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    wrong_pairing_transcript: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.pairingInvalidTitle',
         contextualFacts: 'target',
         recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
@@ -291,6 +311,9 @@ export function resolveHomeEnrollmentPresentation(
             return { ...TERMINAL_SCANNER_PRESENTATIONS.rejected, recoveryAction: 'create_new_qr' };
         }
         if (source.phase === 'invalid') {
+            if (source.failure) {
+                return { ...TERMINAL_SCANNER_PRESENTATIONS[source.failure], recoveryAction: 'create_new_qr' };
+            }
             return {
                 phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'target',
                 recoveryAction: 'none', liveRegion: 'assertive', activity: false,

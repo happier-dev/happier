@@ -68,6 +68,7 @@ function createProvisioningResponse(params: Readonly<{
         })
         : sealTerminalProvisioningV3Payload({
             contentPrivateKey: tweetnacl.randomBytes(32),
+            contentRoot: new Uint8Array(32).fill(91),
             terminalEphemeralPublicKey: params.recipientPublicKey,
             pairingSecret,
             createdAtMs,

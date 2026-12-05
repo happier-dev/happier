@@ -69,6 +69,7 @@ export async function approveTerminalPairing(params: Readonly<{
     } else {
         sealedResponse = buildTerminalResponseV3({
             contentPrivateKey: material.key,
+            contentRoot: material.contentRoot,
             terminalEphemeralPublicKey: params.requesterPublicKey,
             pairingSecret: params.pairingContext.secret,
             createdAtMs: params.pairingContext.createdAtMs,

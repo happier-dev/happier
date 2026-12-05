@@ -274,8 +274,10 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         nowMs: Date.now(),
         supportsTokenOnly: true,
       });
-      if (!opened) {
-        throw enrollmentError('AUTH_ENROLL_REMOTE_PAIRING_REQUIRED', 'Authenticated terminal pairing v3 is required.');
+      if (opened.type === 'failure') {
+        const code = opened.code === 'AUTH_PAIRING_V3_REQUIRED' ? 'AUTH_ENROLL_REMOTE_PAIRING_REQUIRED'
+          : opened.code === 'AUTH_REQUEST_EXPIRED' ? 'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED' : 'AUTH_ENROLL_REMOTE_INVALID_RESPONSE';
+        throw enrollmentError(code, opened.message);
       }
       throwIfStopped(params.signal, deadlineMs);
       const complete = async () => {

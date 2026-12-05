@@ -58,6 +58,27 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(original);
     });
 
+    it('preserves a paired content root only during refresh of the same Account and content key', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const token = (sub: string, nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString('base64url')}.sig`;
+        const endpoint = 'https://content-root-storage.test';
+        const target = { serverId: 'srv_content_root_storage', preserveHistoricalEncryption: true };
+        const key = new Uint8Array(32).fill(17);
+        const encryption = { publicKey: encodeBase64(nacl.box.keyPair.fromSecretKey(key).publicKey), machineKey: encodeBase64(key) };
+        const contentRoot = encodeBase64(new Uint8Array(32).fill(91));
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, {
+            token: token('alice', 'original'), encryption: { ...encryption, contentRoot },
+        })).toBe(true);
+        const refreshed = { token: token('alice', 'refreshed'), encryption };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, refreshed)).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({
+            ...refreshed, encryption: { ...encryption, contentRoot },
+        });
+        const replacement = { token: token('bob', 'replacement'), encryption };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, replacement)).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual(replacement);
+    });
+
     it.each([['legacy', 'legacy'], ['dataKey', 'dataKey'], ['dataKey', 'legacy']] as const)('keeps an active %s pin on implicit %s restore while explicit custody changes still work', async (kind, incomingKind) => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const token = (sub: string, nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString('base64url')}.sig`;

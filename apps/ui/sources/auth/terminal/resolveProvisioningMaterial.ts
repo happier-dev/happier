@@ -3,6 +3,8 @@ import {
     type TerminalProvisioningV2Response,
 } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import tweetnacl from 'tweetnacl';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -54,5 +56,9 @@ export async function resolveProvisioningMaterial(
     if (!currentness.contentKeyFingerprint || fingerprint !== currentness.contentKeyFingerprint) {
         throw new Error('Account encryption material does not match the current Account content key');
     }
-    return { type: 'dataKey', key };
+    const contentRoot = isLegacyAuthCredentials(credentials)
+        ? deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url'))
+        : credentials.encryption.contentRoot && decodeBase64(credentials.encryption.contentRoot, 'base64');
+    if (!contentRoot || contentRoot.length !== 32) throw new PairingContentRelinkRequiredError();
+    return { type: 'dataKey', key, contentRoot };
 }

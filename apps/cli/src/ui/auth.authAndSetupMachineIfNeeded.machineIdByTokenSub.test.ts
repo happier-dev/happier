@@ -783,6 +783,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         homeBoundary.response = Buffer.from(sealTerminalProvisioningV3Payload({
           terminalEphemeralPublicKey: new Uint8Array(Buffer.from(envelope.publicKeyB64Url, 'base64url')),
           contentPrivateKey: freshMachineKey,
+          contentRoot: new Uint8Array(32).fill(91),
           pairingSecret: new Uint8Array(Buffer.from(envelope.pairing.secretB64Url, 'base64url')),
           createdAtMs: envelope.pairing.createdAtMs,
           expiresAtMs: envelope.pairing.expiresAtMs,

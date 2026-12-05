@@ -9,8 +9,23 @@ export const PAIRING_PROVISIONING_DATA_KEY_TAG = 0;
 export const PAIRING_PROVISIONING_TOKEN_ONLY_TAG = 1;
 
 export type PairingProvisioningResponse =
-  | Readonly<{ type: 'dataKey'; key: Uint8Array }>
+  | Readonly<{ type: 'dataKey'; key: Uint8Array; contentRoot: Uint8Array }>
   | Readonly<{ type: 'tokenOnly' }>;
+
+export type PairingProvisioningFailure = 'unknown_pairing_envelope' | 'wrong_pairing_transcript' | 'expired';
+
+export type PairingProvisioningClaim =
+  | Readonly<{ ok: true; material: PairingProvisioningResponse }>
+  | Readonly<{ ok: false; reason: PairingProvisioningFailure }>;
+
+export class PairingContentRelinkRequiredError extends Error {
+  readonly code = 're_link_required';
+
+  constructor() {
+    super('Re-link this device from a trusted device with the current Account content key.');
+    this.name = 'PairingContentRelinkRequiredError';
+  }
+}
 
 type PairingProvisioningContext = Readonly<{
   suite: 'terminal-v3' | 'home-qr-v2';
@@ -21,10 +36,11 @@ type PairingProvisioningContext = Readonly<{
   expiresAtMs: number;
 }>;
 
-const MAGIC = new Uint8Array([0x48, 0x50, 0x56, 0x33]); // HPV3
+const MAGIC = new Uint8Array([0x48, 0x50, 0x56, 0x34]); // HPV4
 const KEY_BYTES = 32;
 const TOKEN_ONLY_PLAINTEXT_BYTES = 1;
-const DATA_KEY_PLAINTEXT_BYTES = TOKEN_ONLY_PLAINTEXT_BYTES + KEY_BYTES;
+const CONTENT_ROOT_OFFSET = TOKEN_ONLY_PLAINTEXT_BYTES + KEY_BYTES;
+const DATA_KEY_PLAINTEXT_BYTES = CONTENT_ROOT_OFFSET + KEY_BYTES;
 const CIPHERTEXT_OFFSET = MAGIC.length + tweetnacl.secretbox.nonceLength;
 const ENVELOPE_OVERHEAD = CIPHERTEXT_OFFSET + tweetnacl.secretbox.overheadLength;
 
@@ -42,7 +58,7 @@ function derivePairingProvisioningKey(context: PairingProvisioningContext): Uint
   }
 
   return hmac(sha256, context.outOfBandSecret, encodeCanonicalLengthDelimited([
-    'happier/pairing/provisioning/xsalsa20-poly1305',
+    'happier/pairing/provisioning/xsalsa20-poly1305/v2',
     context.suite,
     ...context.transcript,
     context.recipientPublicKey,
@@ -71,9 +87,13 @@ export function sealPairingProvisioningResponse(
     if (material.key.length !== KEY_BYTES) {
       throw new Error(`Invalid content private key length: ${material.key.length}`);
     }
+    if (material.contentRoot.length !== KEY_BYTES) {
+      throw new Error(`Invalid Account content root length: ${material.contentRoot.length}`);
+    }
     plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES);
     plaintext[0] = PAIRING_PROVISIONING_DATA_KEY_TAG;
-    plaintext.set(material.key, 1);
+    plaintext.set(material.key, TOKEN_ONLY_PLAINTEXT_BYTES);
+    plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
   } else {
     plaintext = new Uint8Array([PAIRING_PROVISIONING_TOKEN_ONLY_TAG]);
   }
@@ -88,20 +108,21 @@ export function sealPairingProvisioningResponse(
   return payload;
 }
 
-export function openPairingProvisioningResponse(
+export function claimPairingProvisioningResponse(
   context: PairingProvisioningContext,
   payload: Uint8Array,
   nowMs: number,
-): PairingProvisioningResponse | null {
-  if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs || nowMs > context.expiresAtMs) return null;
+): PairingProvisioningClaim {
+  if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs) return { ok: false, reason: 'wrong_pairing_transcript' };
+  if (nowMs > context.expiresAtMs) return { ok: false, reason: 'expired' };
   const variant = inspectPairingProvisioningPayload(payload);
-  if (!variant) return null;
+  if (!variant) return { ok: false, reason: 'unknown_pairing_envelope' };
 
   let key: Uint8Array;
   try {
     key = derivePairingProvisioningKey(context);
   } catch {
-    return null;
+    return { ok: false, reason: 'wrong_pairing_transcript' };
   }
   const plaintext = tweetnacl.secretbox.open(
     payload.subarray(CIPHERTEXT_OFFSET),
@@ -109,10 +130,14 @@ export function openPairingProvisioningResponse(
     key,
   );
   if (variant.type === 'dataKey' && plaintext?.[0] === PAIRING_PROVISIONING_DATA_KEY_TAG) {
-    return { type: 'dataKey', key: plaintext.slice(1) };
+    return { ok: true, material: {
+      type: 'dataKey',
+      key: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
+      contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
+    } };
   }
   if (variant.type === 'tokenOnly' && plaintext?.[0] === PAIRING_PROVISIONING_TOKEN_ONLY_TAG) {
-    return { type: 'tokenOnly' };
+    return { ok: true, material: { type: 'tokenOnly' } };
   }
-  return null;
+  return { ok: false, reason: 'wrong_pairing_transcript' };
 }

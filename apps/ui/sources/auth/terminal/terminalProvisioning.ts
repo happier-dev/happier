@@ -7,6 +7,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 
 export function buildTerminalResponseV3(params: Readonly<{
     contentPrivateKey: Uint8Array;
+    contentRoot: Uint8Array;
     terminalEphemeralPublicKey: Uint8Array;
     pairingSecret: Uint8Array;
     createdAtMs: number;

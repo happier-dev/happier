@@ -1,3 +1,4 @@
+import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -57,7 +58,7 @@ function authorizedV2(params: Readonly<{
 }>) {
     const response = params.rawResponse ?? sealHomeQrProvisioningResponseV2(
         { ...params.context, requesterPublicKey: params.keypair.publicKey },
-        params.dataKey ? { type: 'dataKey', key: params.dataKey } : { type: 'tokenOnly' },
+        params.dataKey ? { type: 'dataKey', key: params.dataKey, contentRoot: new Uint8Array(32).fill(91) } : { type: 'tokenOnly' },
         tweetnacl.randomBytes,
     );
     return {
@@ -117,13 +118,13 @@ describe('authQRWait explicit-target enrollment', () => {
             ok: true,
             credentials: {
                 token: 'data-key-token',
-                encryption: { machineKey: encodeBase64(dataKey), publicKey: encodeBase64(publicKey) },
+                encryption: { machineKey: encodeBase64(dataKey), publicKey: encodeBase64(publicKey), contentRoot: encodeBase64(new Uint8Array(32).fill(91)) },
             },
             homeServerIdentityId: 'srv_home_b',
         });
     });
 
-    it('rejects raw legacy/custom JSON instead of opening a competing envelope', async () => {
+    it('reports an unknown pairing envelope to the requester', async () => {
         vi.useFakeTimers();
         const keypair = generateAuthKeyPair();
         const context = createV2Context();
@@ -135,13 +136,16 @@ describe('authQRWait explicit-target enrollment', () => {
         })));
 
         const result = await settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context }));
-        expect(result).toEqual({ ok: false, reason: 'malformed_response' });
+        expect(result).toEqual({ ok: false, reason: 'unknown_pairing_envelope' });
+        if (result.ok || result.reason !== 'unknown_pairing_envelope') throw new Error('Expected typed pairing failure');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid', failure: result.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.unsupportedEnrollmentResponseBody', recoveryAction: 'create_new_qr' });
         expect(JSON.stringify(result)).not.toContain('must-not-leak');
     });
 
     it.each([
         ['oversized', 'malformed_response'],
-        ['tampered', 'malformed_response'],
+        ['tampered', 'wrong_pairing_transcript'],
     ])('rejects %s response terminally', async (variant, expectedReason) => {
         vi.useFakeTimers();
         const keypair = generateAuthKeyPair();
@@ -149,7 +153,7 @@ describe('authQRWait explicit-target enrollment', () => {
         const valid = authorizedV2({ keypair, context, token: 't' });
         const payload = variant === 'oversized'
                 ? { ...valid, response: 'A'.repeat(20_000) }
-                : { ...valid, response: `${valid.response.startsWith('A') ? 'B' : 'A'}${valid.response.slice(1)}` };
+                : { ...valid, response: `${valid.response.slice(0, 40)}${valid.response[40] === 'A' ? 'B' : 'A'}${valid.response.slice(41)}` };
         endpointFetchMock.mockResolvedValueOnce(json(200, payload));
 
         await expect(settle(authQRWait(keypair, HOME_B_TARGET, { v2Context: context })))

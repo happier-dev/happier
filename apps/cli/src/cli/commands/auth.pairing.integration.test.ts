@@ -577,6 +577,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
       response = Buffer.from(sealTerminalProvisioningV3Payload({
         terminalEphemeralPublicKey: new Uint8Array(Buffer.from(requestJson.publicKey, 'base64')),
         contentPrivateKey: freshMachineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         pairingSecret: new Uint8Array(Buffer.from(requestJson.pairing.secretB64Url, 'base64url')),
         createdAtMs: requestJson.pairing.createdAtMs,
         expiresAtMs: requestJson.pairing.expiresAtMs,
@@ -610,6 +611,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
           type: 'dataKey',
           publicKey: tweetnacl.box.keyPair.fromSecretKey(freshMachineKey).publicKey,
           machineKey: freshMachineKey,
+          contentRoot: new Uint8Array(32).fill(91),
         },
         credentialProvenance: 'stored_session',
       });

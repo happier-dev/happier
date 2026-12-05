@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -567,6 +568,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -602,7 +604,7 @@ describe('approveTerminalAuthRequest', () => {
         expiresAtMs,
         nowMs: Date.now(),
       });
-      expect(opened).toEqual({ type: 'dataKey', key: machineKey });
+      expect(opened).toEqual({ type: 'dataKey', key: machineKey, contentRoot: new Uint8Array(32).fill(91) });
     });
   });
 
@@ -625,6 +627,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -690,7 +693,7 @@ describe('approveTerminalAuthRequest', () => {
         expiresAtMs: pairing.expiresAtMs,
         nowMs: Date.now(),
       });
-      expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(legacySecret) });
+      expect(opened).toEqual({ type: 'dataKey', key: deriveAccountMachineKeyFromRecoverySecret(legacySecret), contentRoot: deriveAccountContentRootV2(legacySecret) });
     });
   });
 
@@ -714,6 +717,7 @@ describe('approveTerminalAuthRequest', () => {
         // Deliberately unrelated public key: must not match the machine key.
         publicKey: tweetnacl.box.keyPair().publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -755,6 +759,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -800,6 +805,7 @@ describe('approveTerminalAuthRequest', () => {
       await persistence.writeCredentialsDataKey({
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
         machineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         token: 'token-1',
       });
 
@@ -854,6 +860,7 @@ describe('approveTerminalAuthRequest', () => {
           await persistence.writeCredentialsDataKey({
             publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
             machineKey,
+            contentRoot: new Uint8Array(32).fill(91),
             token: 'token-1',
           });
         },
@@ -945,7 +952,9 @@ describe('approveTerminalAuthRequest', () => {
           const expectedKey = encryption.type === 'legacy'
             ? deriveAccountMachineKeyFromRecoverySecret(encryption.secret)
             : encryption.machineKey;
-          expect(opened).toEqual({ type: 'dataKey', key: expectedKey });
+          expect(opened).toEqual({ type: 'dataKey', key: expectedKey, contentRoot: encryption.type === 'legacy'
+            ? deriveAccountContentRootV2(encryption.secret)
+            : new Uint8Array(32).fill(91) });
         }
         mockPost.mockReset();
         vi.resetModules();

@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -244,8 +245,9 @@ async function readCliHomeQrMaterial(
   }
   try {
     const material = resolveTerminalProvisioningMaterial(runtime.credentials, currentness);
-    return material.kind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: material.contentPrivateKey };
-  } catch {
+    return material.kind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: material.contentPrivateKey, contentRoot: material.contentRoot };
+  } catch (error) {
+    if (error instanceof PairingContentRelinkRequiredError) throw error;
     throw new TerminalProvisioningMaterialInvalidError();
   }
 }

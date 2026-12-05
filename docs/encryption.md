@@ -8676,9 +8676,14 @@ The transcript binds the suite, direction, receiver public key, and validity win
 pairing, the receiver public key also identifies the request at the relay. Home QR additionally binds
 the pair ID and Home identity. Each seal uses a fresh random nonce. A recorded response stays
 confidential if the receiver's X25519 private key is later recovered and the pairing secret stays
-private. Plain Accounts use the same authenticated envelope with a token-only marker.
+private. The envelope header identifies the root-bearing `HPV4` format. Its key derivation
+uses the `happier/pairing/provisioning/xsalsa20-poly1305/v2` domain. The encrypted content profile is a one-byte marker followed by the 32-byte legacy
+content scalar and the 32-byte Account content root. The requester stores the two keys together
+in the existing Home credential. Plain Accounts use a one-byte token-only marker. A content-only
+device whose credential predates the root must re-link from a trusted device with current custody.
 
-Current pairing clients reject expired, malformed, or unauthenticated provisioning responses.
+Current pairing clients distinguish unsupported envelope formats, failures to authenticate the
+pairing transcript, and expired provisioning responses.
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 

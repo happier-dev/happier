@@ -217,7 +217,7 @@ describe('requester-displayed Home QR role composition', () => {
             qrSecret,
             issuedAtMs: ready.invite.issuedAtMs,
             expiresAtMs: ready.invite.expiresAtMs,
-        }, materialKind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: dataKey }, tweetnacl.randomBytes);
+        }, materialKind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: dataKey, contentRoot: new Uint8Array(32).fill(91) }, tweetnacl.randomBytes);
         authorizedResponse = {
             state: 'authorized',
             tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), requesterPublicKey)),
@@ -238,6 +238,7 @@ describe('requester-displayed Home QR role composition', () => {
                 token,
                 encryption: {
                     machineKey: encodeBase64(dataKey),
+                    contentRoot: encodeBase64(new Uint8Array(32).fill(91)),
                     publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(dataKey).publicKey),
                 },
             });

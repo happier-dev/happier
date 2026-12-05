@@ -2,9 +2,10 @@ import tweetnacl from 'tweetnacl';
 
 import {
   inspectPairingProvisioningPayload,
-  openPairingProvisioningResponse,
+  claimPairingProvisioningResponse,
   sealPairingProvisioningResponse,
   type PairingProvisioningResponse,
+  type PairingProvisioningClaim,
 } from './pairingProvisioning.js';
 
 export type TerminalProvisioningV2Response = PairingProvisioningResponse;
@@ -45,11 +46,12 @@ export function resolveTerminalProvisioningVariantV2(input: Readonly<{
 
 export function sealTerminalProvisioningV3Payload(params: TerminalProvisioningV3Context & Readonly<{
   contentPrivateKey: Uint8Array;
+  contentRoot: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
 }>): Uint8Array {
   return sealPairingProvisioningResponse(
     terminalProvisioningContext(params),
-    { type: 'dataKey', key: params.contentPrivateKey },
+    { type: 'dataKey', key: params.contentPrivateKey, contentRoot: params.contentRoot },
     params.randomBytes,
   );
 }
@@ -66,14 +68,19 @@ type OpenTerminalProvisioningV3Params = TerminalProvisioningV3Context & Readonly
   nowMs: number;
 }>;
 
-export function openTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): TerminalProvisioningV2Response | null {
+export function claimTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): PairingProvisioningClaim {
   // Check that the local pending keypair matches the request being claimed.
-  if (params.recipientSecretKey.length !== tweetnacl.box.secretKeyLength) return null;
+  if (params.recipientSecretKey.length !== tweetnacl.box.secretKeyLength) return { ok: false, reason: 'wrong_pairing_transcript' };
   const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(params.recipientSecretKey);
   if (params.terminalEphemeralPublicKey.length !== publicKey.length || !tweetnacl.verify(publicKey, params.terminalEphemeralPublicKey)) {
-    return null;
+    return { ok: false, reason: 'wrong_pairing_transcript' };
   }
-  return openPairingProvisioningResponse(terminalProvisioningContext(params), params.payload, params.nowMs);
+  return claimPairingProvisioningResponse(terminalProvisioningContext(params), params.payload, params.nowMs);
+}
+
+export function openTerminalProvisioningV3Response(params: OpenTerminalProvisioningV3Params): TerminalProvisioningV2Response | null {
+  const claim = claimTerminalProvisioningV3Response(params);
+  return claim.ok ? claim.material : null;
 }
 
 export function openTerminalProvisioningV3Payload(params: OpenTerminalProvisioningV3Params): Uint8Array | null {
