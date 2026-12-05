@@ -2,7 +2,7 @@ import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plu
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
+import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
@@ -13,6 +13,9 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
     pluginId: string; localId: string; signal: AbortSignal; fetch: typeof fetch; materialize: Materialize;
 }>): PluginInvocationContext {
     const transport = createFetchPluginHttpRuntime(input.fetch);
+    const seed = { plugin: { id: input.pluginId }, signal: input.signal,
+        isOccurrenceCurrent: () => !input.signal.aborted };
+    const purposeHost = createConnectedAccountHttpPurposeHost({ bind: () => ({ materialize: input.materialize }) });
     const admit = (url: string, method: string) => {
         let parsed: URL;
         try { parsed = new URL(url); } catch { throw new PluginError({ code: 'provider_unavailable' }); }
@@ -24,12 +27,17 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
         }
     };
     const http: Pick<HttpService, 'request'> = { async request(request, options) {
-        admit(request.url, request.method ?? 'GET');
-        const result = await transport.request({ ...request, redirect: 'error' }, { signal: options?.signal ?? input.signal });
-        admit(result.finalUrl, request.method ?? 'GET');
-        if (result.finalUrl !== request.url || result.status >= 300 && result.status < 400)
-            throw new PluginError({ code: 'provider_unavailable' });
-        return result;
+        const signal = options?.signal ? AbortSignal.any([input.signal, options.signal]) : input.signal;
+        signal.throwIfAborted();
+        const method = request.method ?? 'GET';
+        admit(request.url, method);
+        return await purposeHost.request({ request, seed, serviceBinding: {}, signal, async execute(injection) {
+            const result = await transport.request({ ...request, redirect: 'error',
+                ...(injection ? { headers: { ...request.headers, ...injection.headers } } : {}) }, { signal });
+            if (result.finalUrl !== request.url || result.status >= 300 && result.status < 400)
+                throw new PluginError({ code: 'provider_unavailable' });
+            return result;
+        } });
     } };
     return {
         plugin: { id: input.pluginId, version: '0.0.0' },
@@ -41,16 +49,19 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string }>;
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 
 export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
-    plugin: Provider; pluginId: string; localId: string; materialize: Materialize;
+    plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
 }>) {
-    const context = createManagedMachineProviderEffectContext(input);
+    const context = createManagedMachineProviderEffectContext({
+        ...input, materialize: (...args) => materialize(...args),
+    });
+    const materialize = input.bindMaterializer(context);
     const provisioner = input.plugin.manifest.contributes.machineProvisioners?.find(item => item.id === input.localId);
     if (provisioner?.bootstrapTransport?.kind !== 'native') throw new PluginError({ code: 'provider_unavailable' });
     const handlers = new Map<string, (value: never, context: PluginInvocationContext) => unknown>();
@@ -66,9 +77,9 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
     };
     if (!provisioner.actions?.acquire) throw new PluginError({ code: 'provider_unavailable' });
     let result = await invoke(provisioner.actions.acquire, { managedId: input.managedId, launch: input.choices });
-    for (let attempt = 0; result.kind === 'pending' && attempt < 20; attempt++) {
-        await context.services.machineProvisioners.waitForNativeObservation();
+    while (result.kind === 'pending') {
         if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
+        await context.services.machineProvisioners.waitForNativeObservation();
         result = await invoke(provisioner.reconciliation.action,
             { nativeOperation: (result.nativeOperationRef as { value: unknown }).value });
     }

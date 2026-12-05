@@ -241,6 +241,7 @@ export async function mintManagedMachineSecretUseInTx(
         workerIdentity: string;
         expiresAt: Date;
         now?: Date;
+        hostedPreset?: true;
     }>,
 ): Promise<AdmittedSecretUseMintResult<'always_on', 'cloud_machine_wake'>> {
     const now = input.now ?? new Date();
@@ -249,12 +250,18 @@ export async function mintManagedMachineSecretUseInTx(
             id: input.managedMachineId,
             custodianAccountId: input.requesterAccountId,
             archivedAt: null,
+            ...(input.hostedPreset ? { creationState: 'active', controllerMachineId: null,
+                controllerInstallationId: null, admittedActionRequestId: input.jobId } : {}),
         },
         select: { id: true, bootstrapCredentialRef: true },
     });
     if (!machine) return { ok: false, error: 'binding_not_found' };
-    const ref = machine.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
-    if (ref && typeof ref === 'object') {
+    const ref = machine.bootstrapCredentialRef as { kind?: unknown; resourceId?: unknown; resourceRevision?: unknown } | null;
+    if (input.hostedPreset && (ref?.kind !== 'shared_resource' || ref.resourceId !== input.resourceId
+        || ref.resourceRevision !== input.expectedRevision)) {
+        return { ok: false, error: 'binding_secret_mismatch' };
+    }
+    if (!input.hostedPreset && ref && typeof ref === 'object') {
         if (typeof ref.resourceId === 'string' && ref.resourceId !== input.resourceId) {
             return { ok: false, error: 'binding_secret_mismatch' };
         }

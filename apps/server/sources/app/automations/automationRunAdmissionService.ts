@@ -16,6 +16,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
+import { projectAdmittedAutomationPresetPlacement } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
@@ -661,6 +662,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
+            admittedPresetPlacement: presetTarget
+                ? projectAdmittedAutomationPresetPlacement(presetTarget)
+                : { kind: 'none' },
             executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor
@@ -1086,9 +1090,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const presetPlacement = !presetTarget ? undefined
             : presetTarget.homeId !== currentHomeId ? { kind: "unavailable" as const }
             : presetTarget.controllerMachineId === undefined
-                ? { kind: "admitted" as const, target: { presetId: presetTarget.presetId, hostedAccountId: params.accountId } }
+                ? { kind: "admitted" as const, target: { homeId: presetTarget.homeId, presetId: presetTarget.presetId, hostedAccountId: params.accountId } }
                 : controllerAdmission?.kind === "admitted"
-                    ? { kind: "admitted" as const, target: { presetId: presetTarget.presetId, controller: controllerAdmission } }
+                    ? { kind: "admitted" as const, target: { homeId: presetTarget.homeId, presetId: presetTarget.presetId, controller: controllerAdmission } }
                     : { kind: "unavailable" as const };
         return prepareAutomationRunAdmission({
             request,

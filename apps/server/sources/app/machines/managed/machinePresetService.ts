@@ -1335,7 +1335,7 @@ export async function hasMachinePresetAcquireCapacityInTx(tx: Tx, input: Readonl
 
 /** C50 calls this inside its admission transaction, before inserting the resource row. */
 export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetContext & Readonly<{
-    homeId: string; id: string; revision: number;
+    homeId: string; id: string; revision?: number;
     /** Preflight/proof reads omit capacity; the inserting admission always enforces it. */
     checkCapacity?: boolean;
     /** Machine-policy admission may select the installed custodian's Account-owned preset. */
@@ -1353,7 +1353,7 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     const access = stored ? await resolvePresetAccessInTx(tx, params, ownerOf(stored), 'read') : null;
     if (!stored || !access) return { kind: "refused", code: "preset_not_found" };
     const row = inheritPresetOwnerArchive(stored, access.teamArchivedAt);
-    if (row.revision !== params.revision) return { kind: "conflict", currentRevision: row.revision };
+    if (params.revision !== undefined && row.revision !== params.revision) return { kind: "conflict", currentRevision: row.revision };
     if (row.archivedAt) return { kind: "refused", code: "preset_archived" };
     const preset = projectPreset(row);
     const presetContent = { content: preset.content, recipients: preset.recipients } as const;

@@ -1,7 +1,7 @@
 import tweetnacl from 'tweetnacl';
 import { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
@@ -24,6 +24,7 @@ import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleW
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
+    presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
 
@@ -33,43 +34,37 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
 }> = {}): HostedPresetSandboxProvisioner {
     const env = options.env ?? process.env;
     const request = options.fetch ?? fetch;
-    return async ({ job, managed, signal }) => {
+    return async ({ job, managed, presetContent, signal }) => {
         const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
         if (!baseUrl) {
-            const admitted = await inReadSnapshot(async tx => {
-                const row = await tx.managedMachine.findUnique({ where: { id: managed.id },
-                    select: { bootstrapCredentialRef: true } });
-                const preset = await tx.managedMachinePreset.findFirst({ where: { id: job.presetId, homeId: job.homeId },
-                    select: { launch: true } });
-                const content = preset && ManagedMachinePresetStoredContentV1Schema.safeParse(
-                    readStoredOpaquePresetLaunch(preset.launch).content);
-                if (!row || !content || !content.success || content.data.t !== 'plain') return null;
-                const ref = row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
-                if (typeof ref?.resourceId !== 'string' || typeof ref.resourceRevision !== 'number') return null;
-                const launch = content.data.v.launch;
-                if (!launch || !launch.choices || typeof launch.choices !== 'object' || Array.isArray(launch.choices)) return null;
-                const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
-                if (!targetKey) return null;
+            const content = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent?.content);
+            const launch = content.success && content.data.t === 'plain' ? content.data.v.launch : undefined;
+            const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
+            if (!launch || !isJsonObject(launch.choices) || !ref) throw new ManagedMachineError('provider_unavailable');
+            const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
+            if (!targetKey) throw new ManagedMachineError('provider_unavailable');
+            const credential = await inReadSnapshot(async tx => {
                 const minted = await mintManagedMachineSecretUseInTx(tx, {
                     managedMachineId: managed.id, requesterAccountId: job.requesterAccountId,
                     resourceId: ref.resourceId, expectedRevision: ref.resourceRevision,
-                    jobId: job.requestId, workerIdentity: 'runtime_worker',
+                    jobId: job.requestId, workerIdentity: 'runtime_worker', hostedPreset: true,
                     expiresAt: new Date(Date.now() + 60_000),
                 });
                 if (!minted.ok) return null;
                 const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
                 if (!grant.ok) return null;
-                return { targetKey, choices: launch.choices as Record<string, unknown>, credential: grant.value.secretValue };
+                return grant.value.secretValue;
             });
-            if (!admitted) throw new ManagedMachineError('provider_unavailable');
-            const target = hostedMachineProvisionerTargets[admitted.targetKey];
-            const plugin = await target.load();
+            if (credential === null) throw new ManagedMachineError('provider_unavailable');
+            const target = hostedMachineProvisionerTargets[targetKey];
+            const provider = await target.load();
+            const { PLUGIN: plugin } = provider;
             const policy = readHostedMachineNetworkPolicy(target, plugin);
             return await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-                choices: admitted.choices, signal, fetch: request,
+                choices: launch.choices, signal, fetch: request,
                 ...policy,
-                materialize: createHostedMachineMaterializer(target, admitted.credential),
+                bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, ref),
             });
         }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
@@ -125,7 +120,6 @@ export function startHostedPresetWorker(options: Readonly<{
 }> = {}) {
     const controller = new AbortController();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
-    const inFlight = new Set<string>();
     let active: Promise<void> | null = null;
     let dirty = false;
     const onError = options.onError ?? ((error: unknown) => warn(
@@ -135,36 +129,39 @@ export function startHostedPresetWorker(options: Readonly<{
     async function drain(): Promise<void> {
         const homeId = await readCurrentServerIdentityId(process.env);
         if (!homeId || controller.signal.aborted) return;
-        const jobs = await inReadSnapshot(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId }));
-        for (const candidate of jobs) {
-            if (controller.signal.aborted) return;
-            if (inFlight.has(candidate.runId)) continue;
-            inFlight.add(candidate.runId);
-            try {
-                const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-                    homeId, requesterAccountId: candidate.requesterAccountId,
-                    requestId: candidate.runId, presetId: candidate.presetId,
-                }));
-                if (controller.signal.aborted) return;
-                const admitted = await admitHostedPresetSandbox({ job });
-                if (controller.signal.aborted) return;
-                const provisioned = await provisionSandbox({ job, managed: admitted.machine,
-                    signal: controller.signal });
-                if (controller.signal.aborted) return;
-                await inTx(async tx => {
-                    const enrolled = await enrollHostedPresetSandboxInTx(tx, {
-                        job, managedId: admitted.machine.id, ...provisioned,
-                    });
-                    const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
-                        job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
-                    });
-                    if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
-                });
-            } catch (error) {
-                onError(error);
-            } finally {
-                inFlight.delete(candidate.runId);
-            }
+        for (const legacy of [false, true]) {
+            let after: Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['next'];
+            do {
+                const page = await inReadSnapshot(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy, after }));
+                for (const candidate of page.jobs) {
+                    if (controller.signal.aborted) return;
+                    try {
+                        const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                            homeId, requesterAccountId: candidate.requesterAccountId,
+                            requestId: candidate.runId, presetId: candidate.presetId,
+                        }));
+                        if (controller.signal.aborted) return;
+                        const admitted = await admitHostedPresetSandbox({ job });
+                        if (controller.signal.aborted) return;
+                        const provisioned = await provisionSandbox({ job, managed: admitted.machine,
+                            ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
+                            signal: controller.signal });
+                        if (controller.signal.aborted) return;
+                        await inTx(async tx => {
+                            const enrolled = await enrollHostedPresetSandboxInTx(tx, {
+                                job, managedId: admitted.machine.id, ...provisioned,
+                            });
+                            const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
+                                job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
+                            });
+                            if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+                        });
+                    } catch (error) {
+                        onError(error);
+                    }
+                }
+                after = page.next;
+            } while (after && !controller.signal.aborted);
         }
     }
 

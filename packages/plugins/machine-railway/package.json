@@ -2,7 +2,7 @@
   "name": "@happier-dev/plugins-machine-railway",
   "version": "0.0.0",
   "private": true,
-  "happier": {"hostedMachineProvisioners":{"railway":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token","headers":[{"origin":"https://backboard.railway.com","name":"authorization","scheme":"bearer"}]}}}},
+  "happier": {"hostedMachineProvisioners":{"railway":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token"}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

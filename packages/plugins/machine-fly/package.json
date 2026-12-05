@@ -2,7 +2,7 @@
   "name": "@happier-dev/plugins-machine-fly",
   "version": "0.0.0",
   "private": true,
-  "happier": {"hostedMachineProvisioners":{"fly":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"json","tokenField":"token","environment":{"FLY_ORGANIZATION":"organizationSlug"},"headers":[{"origin":"https://api.machines.dev","name":"authorization","scheme":"fly"},{"origin":"https://api.fly.io","name":"authorization","scheme":"fly"}]}}}},
+  "happier": {"hostedMachineProvisioners":{"fly":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"json","configuration":["organizationSlug"]}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

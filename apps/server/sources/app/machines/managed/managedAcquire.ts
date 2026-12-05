@@ -1,7 +1,8 @@
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
-import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, isManagedPresetAcquireInputV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachineFullV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
@@ -44,6 +45,23 @@ type OpaquePresetContent = ManagedAdmissionPresetContentV1;
 /** Keep acquire aligned with the opaque admission carrier and its retained sealed name override. */
 type ManagedAcquireAdmissionResult = ManagedAdmissionOutputV1;
 
+type PresetAcquireInput = Extract<ManagedAdmissionInputV1['input'], { selection: { kind: 'preset' } }>;
+type HostedPresetAcquireInput = Omit<PresetAcquireInput, 'selection'> & {
+    selection: Omit<PresetAcquireInput['selection'], 'revision'> & { revision?: never };
+};
+type AcquireInput = ManagedAdmissionInputV1['input'] | HostedPresetAcquireInput;
+
+function isPresetAcquire(input: AcquireInput): input is PresetAcquireInput | HostedPresetAcquireInput {
+    return input.selection.kind === 'preset';
+}
+
+function withSelectedPresetRevision(input: AcquireInput, revision: number | null): ManagedAdmissionInputV1['input'] {
+    if (!isPresetAcquire(input)) return input;
+    const selectedRevision = input.selection.revision ?? revision;
+    if (selectedRevision === null) throw new ManagedMachineError('request_conflict');
+    return { ...input, selection: { ...input.selection, revision: selectedRevision } };
+}
+
 /** Explicit reviewed policy still receives the sole resolver's native qualification. */
 export function qualifyManagedAcquisitionPolicy(input: Pick<ReturnType<typeof resolveManagedAcquireReviewV1>, "retention" | "wakeOnAcceptedMessage">, declaration: Pick<ManagedDeclaration, "billing" | "retention">, selectedCapabilities?: RetentionCapabilitiesV1) {
     return resolveMachineRetentionPolicyV1({ billing: declaration.billing, nativeCapabilities: selectedCapabilities ?? declaration.retention, machineOverride: input });
@@ -55,7 +73,6 @@ export function qualifyManagedAcquisitionPolicy(input: Pick<ReturnType<typeof re
  * never selects an Account. Replays are pure reads of the existing allocation.
  */
 export async function admitManagedAcquire(params: Readonly<{
-    hostedProviderSecretRef?: Readonly<{ resourceId: string; resourceRevision: number }>;
     custodianAccountId: string;
     requesterAccountId: string;
     /** Verified Home binding; fresh delegated admission cannot inherit Session-source authority. */
@@ -68,12 +85,14 @@ export async function admitManagedAcquire(params: Readonly<{
     requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
-    input: ManagedAdmissionInputV1;
-}>): Promise<ManagedAcquireAdmissionResult> {
+}> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
+    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true }>)):
+Promise<ManagedAcquireAdmissionResult> {
     let transactionStarted = false;
     try {
         const request = params.input;
-        const review = resolveManagedAcquireReviewV1(request.input);
+        const review = params.hostedPreset ? { homeId: params.input.input.selection.homeId, controller: undefined,
+            retention: undefined, wakeOnAcceptedMessage: undefined } : resolveManagedAcquireReviewV1(params.input.input);
         const admittedSessionPreset = params.sessionPresetAcquisition !== undefined
             && sameManagedInput({ selection: params.sessionPresetAcquisition.selection, controller: params.sessionPresetAcquisition.controller },
                 { selection: request.input.selection, controller: review.controller });
@@ -84,25 +103,26 @@ export async function admitManagedAcquire(params: Readonly<{
             || request.acquisitionMode || request.input.creationScopeRetention || prepared.resource.origin === 'created'
             : prepared !== undefined) throw new ManagedMachineError('permission_denied');
         const custodianPolicyPreset = crossAccount && request.acquisitionMode === 'resource-bound' && params.machinePolicySandbox === true;
-        if (request.acquisitionMode && (!isManagedPresetAcquireInputV1(request.input) || !review.controller
+        if (request.acquisitionMode && (!isPresetAcquire(request.input) || !review.controller
             || crossAccount && !admittedSessionPreset && !custodianPolicyPreset)) {
             throw new ManagedMachineError('invalid_request');
         }
         if (!review.controller && params.custodianAccountId !== params.requesterAccountId) throw new ManagedMachineError('permission_denied');
         // The Workflow continuation retains its original transport for private
         // retry comparison; an E2EE transport remains ciphertext at Home.
-        const admittedInputIdentity = { computeInput: projectManagedAcquisitionComputeInput(request.input),
+        const admittedInputIdentity = (presetRevision: number | null = null) => ({
+            computeInput: projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision)),
             continuation: request.continuationPresent ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
                 ...(params.workflowRoot ? { workflowRoot: params.workflowRoot } : {}) } : null,
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
-            ...(request.reuseIdle ? { reuseIdle: true } : {}) };
+            ...(request.reuseIdle ? { reuseIdle: true } : {}) });
         const existingAdmission = async (tx: Tx) => {
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
             if (!existing) return null;
             if (existing.custodianAccountId !== params.custodianAccountId
                 || readManagedEnrollmentAccountId(existing) !== params.requesterAccountId) throw new ManagedMachineError("request_conflict");
             const acquisition = readManagedAcquisitionIdentity(existing.admittedInput);
-            if (!sameManagedInput(acquisition, admittedInputIdentity)) throw new ManagedMachineError("request_conflict");
+            if (!sameManagedInput(acquisition, admittedInputIdentity(existing.presetRevision))) throw new ManagedMachineError("request_conflict");
             const retainedAdmission = readManagedAdmissionState(existing.admittedInput);
             const retainedDigest = readManagedAcquisitionDigest(retainedAdmission);
             if (retainedDigest && retainedDigest !== params.requestEnvelopeDigest) throw new ManagedMachineError("request_conflict");
@@ -131,7 +151,7 @@ export async function admitManagedAcquire(params: Readonly<{
         // KEY SHARE content admission (including provider-usage record work).
         // Account authority changes still take the conflicting exclusive intent.
         const execute = () => inTx(async (tx) => {
-            const declarationInput = isManagedPresetAcquireInputV1(request.input) ? undefined
+            const declarationInput = isPresetAcquire(request.input) ? undefined
                 : { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller,
                     provider: request.input.selection.launch.provider };
             const projection = declarationInput ? await readManagedProjectionFactsInTx(tx, [declarationInput]) : undefined;
@@ -144,7 +164,7 @@ export async function admitManagedAcquire(params: Readonly<{
             // This enrolling admission captures Home's producer, never a
             // requester descriptor. Retained admissions return above unchanged.
             const guestCli = attaching || request.acquisitionMode === 'resource-bound' ? undefined : readServerGuestCliIdentity();
-            if (isManagedPresetAcquireInputV1(request.input)) {
+            if (isPresetAcquire(request.input)) {
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
                 const selected = snapshot ? { kind: 'ready' as const,
                     preset: ManagedMachinePresetV1Schema.parse({ ...snapshot.preset, ...snapshot.presetContent }),
@@ -168,6 +188,10 @@ export async function admitManagedAcquire(params: Readonly<{
                     setupRevision: selected.preset.setupRevision ?? 0,
                     configurationRevision: selected.preset.configurationRevision ?? 0 } as const;
                 const presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
+                const hostedContent = params.hostedPreset && presetContent.content.t === 'plain'
+                    ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
+                const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
+                const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 const presetContentOverride = request.input.presetContentOverride;
                 if (presetContentOverride && presetContentOverride.content.t !== presetContent.content.t) {
                     throw new ManagedMachineError('account_mode_mismatch');
@@ -221,7 +245,7 @@ export async function admitManagedAcquire(params: Readonly<{
                 }
                 const scopeChoice = request.input.creationScopeRetention;
                 const creationScopeRetention = scopeChoice ? { ...scopeChoice } : undefined;
-                const admittedInput = { ...admittedInputIdentity,
+                const admittedInput = { ...admittedInputIdentity(preset.revision),
                     ...(guestCli ? { guestCli } : {}),
                     enrollmentAccountId: params.requesterAccountId,
                     ...(creationScopeRetention ? { creationScopeRetention } : {}),
@@ -241,7 +265,7 @@ export async function admitManagedAcquire(params: Readonly<{
                         ...presetContent,
                         ...(selected.preset.controllerPoolId ? { controllerPoolId: selected.preset.controllerPoolId } : {}),
                     }),
-                    ...(params.hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...params.hostedProviderSecretRef } } : {}),
+                    ...(hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...hostedProviderSecretRef } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
                 await invalidateManagedMachineInTx(tx, row);
@@ -342,7 +366,7 @@ export async function admitManagedAcquire(params: Readonly<{
                 ...(prepared ? { id: canonical.id } : {}),
                 homeId: canonical.homeId, custodianAccountId: canonical.custodianAccountId,
                 controllerMachineId: canonical.controller?.machineId ?? null, controllerInstallationId: canonical.controller?.installationId ?? null,
-                admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity,
+                admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity(),
                     ...(guestCli ? { guestCli } : {}),
                     ...(!canonical.reviewedFacts ? { acquireProvisioner: {
                         provisioner: declaration.provisioner, accountAcquire: declaration.accountAcquire,

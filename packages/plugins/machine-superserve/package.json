@@ -2,7 +2,7 @@
   "name": "@happier-dev/plugins-machine-superserve",
   "version": "0.0.0",
   "private": true,
-  "happier": {"hostedMachineProvisioners":{"superserve":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token","headers":[{"origin":"https://api.superserve.ai","name":"x-api-key","scheme":"raw"}]}}}},
+  "happier": {"hostedMachineProvisioners":{"superserve":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token"}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -6,6 +6,7 @@ import { build, type Plugin } from 'esbuild';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { preparePublicRendererAssets } from '../preparePublicRendererAssets.mjs';
 import { stagePublicProfileAssets } from '../buildPublicProfileRenderer.mjs';
+import { hostedMachineProviderImports } from '../../sources/app/workers/hostedMachineProviderImports';
 import {
   getServerRuntimeBundledInteropPackages,
   resolveServerRuntimeTransitiveExternalPackagePatterns,
@@ -37,10 +38,11 @@ async function readRuntimeExternalPackages(projectDir: string): Promise<string[]
     optionalDependencies?: Record<string, string>;
   };
   const bundledInteropPackages = getServerRuntimeBundledInteropPackages();
+  const bundledMachineProviders = new Set<string>(hostedMachineProviderImports.map(({ metadata }) => metadata.name));
   const rootExternalPackages = [
     ...Object.keys(raw.dependencies ?? {}),
     ...Object.keys(raw.optionalDependencies ?? {}),
-  ].filter((name) => !bundledInteropPackages.has(name));
+  ].filter((name) => !bundledInteropPackages.has(name) && !bundledMachineProviders.has(name));
   const transitiveRuntimeExternalPackages = await resolveServerRuntimeTransitiveExternalPackagePatterns(projectDir);
 
   return [...rootExternalPackages, ...transitiveRuntimeExternalPackages];

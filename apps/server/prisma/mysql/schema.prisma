@@ -3300,6 +3300,8 @@ model AutomationRun {
     causeSourceSelectorId String?
     triggerEvidenceEnvelope String? @db.LongText
     executionInputEnvelope String? @db.LongText
+    /// Frozen preset placement from occurrence admission. Null identifies predecessor Runs.
+    admittedPresetPlacement Json?
     executionDispatchState AutomationExecutionDispatchState?
     executionAttempt   Int                @default(0)
     executionDispatchCommittedAt DateTime?

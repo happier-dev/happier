@@ -14,7 +14,8 @@ import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
-import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -172,7 +173,81 @@ it('fails closed without a configured provisioner', async () => {
         signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' } satisfies Partial<ManagedMachineError>);
 });
 
-it.each(['consented', 'unconsented', 'missing-ref'] as const)(
+it('drains past an older non-hosted window and a full page of failed hosted jobs', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const presetId = randomUUID();
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted',
+                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Hosted', choices: {} } } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = (placement: { presetId: string; controllerMachineId?: string }) => {
+        const encoded = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 2, triggerEvidence: null, presetTarget: { homeId, ...placement },
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                    actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+        });
+        if (encoded.kind !== 'available') throw new Error('Recipe serialization failed');
+        return encoded.serialized;
+    };
+    const controllerMachineId = randomUUID();
+    const hosted = await db.automation.create({ data: { accountId: account.id, name: 'Hosted',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe({ presetId }) } });
+    const failing = await db.automation.create({ data: { accountId: account.id, name: 'Failing hosted jobs',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe({ presetId }) } });
+    const controller = await db.automation.create({ data: { accountId: account.id, name: 'Offline controller',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe({ presetId, controllerMachineId }) } });
+    const due = new Date(Date.now() - 3_600_000);
+    await db.automationRun.createMany({ data: Array.from({ length: 32 }, () => ({
+        accountId: account.id, automationId: controller.id, state: 'queued', causeKind: 'manual',
+        admittedPresetPlacement: { kind: 'controller', homeId, presetId, controllerMachineId, controllerInstallationId: randomUUID() },
+        causeOccurredAt: due, scheduledAt: due, dueAt: due,
+    })) });
+    const eligible = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: hosted.id,
+        cause: { kind: 'manual', invokedAt: Date.now() }, manualIdempotencyKey: randomUUID(),
+        triggerEvidenceEnvelope: null, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }));
+    if (eligible.kind !== 'admitted') throw new Error(`Fixture not admitted: ${eligible.kind}`);
+    const rejected = Array.from({ length: 32 }, () => randomUUID());
+    await db.automationRun.createMany({ data: rejected.map(id => ({
+        id, accountId: account.id, automationId: failing.id, state: 'queued', causeKind: 'manual',
+        admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
+        causeOccurredAt: due, scheduledAt: due, dueAt: due,
+    })) });
+    await db.automation.update({ where: { id: hosted.id }, data: {
+        templateCiphertext: recipe({ presetId: randomUUID(), controllerMachineId }),
+    } });
+    const requested: string[] = [];
+    const worker = startHostedPresetWorker({ onError: () => undefined, provisionSandbox: async ({ job }) => {
+        if (job.requesterAccountId !== account.id) throw new ManagedMachineError('provider_unavailable');
+        requested.push(job.requestId);
+        if (job.requestId !== eligible.run.id) throw new ManagedMachineError('provider_unavailable');
+        expect(job.presetId).toBe(presetId);
+        return { nativeResource: { vmId: 'drained' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+    } });
+    try {
+        await worker.settled();
+        const run = await db.automationRun.findUniqueOrThrow({ where: { id: eligible.run.id },
+            include: { assignments: true } });
+        expect(run.assignments).toHaveLength(1);
+        expect(new Set(requested)).toEqual(new Set([...rejected, eligible.run.id]));
+        expect(requested).toHaveLength(33);
+    } finally {
+        await worker.stop();
+        await db.automation.updateMany({ where: { id: { in: [controller.id, hosted.id, failing.id] } }, data: { enabled: false } });
+    }
+});
+
+it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -237,6 +312,7 @@ it.each(['consented', 'unconsented', 'missing-ref'] as const)(
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'POST') {
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
+                expect(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)).templateID).toBe('base');
                 return Response.json({ sandboxID: 'sandbox-1' });
             }
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
@@ -256,10 +332,26 @@ it.each(['consented', 'unconsented', 'missing-ref'] as const)(
             throw new Error(`Unexpected E2B request: ${location.href}`);
         });
         const onError = vi.fn();
-        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+        const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fakeE2bFetch });
+        const worker = startHostedPresetWorker({ redisEnabled: false, onError, provisionSandbox: async input => {
+            if (input.job.presetId === presetId && scenario === 'edited-after-admission') {
+                const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
+                const snapshot = readStoredOpaquePresetLaunch(row.launch);
+                const content = snapshot.content;
+                if (content.t !== 'plain' || !isJsonObject(content.v) || !isJsonObject(content.v.launch))
+                    throw new Error('Expected the saved E2B launch');
+                await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
+                    revision: { increment: 1 },
+                    launch: { ...snapshot, content: { t: 'plain', v: {
+                        ...content.v, launch: { ...content.v.launch, choices: { templateId: 'edited', timeoutSeconds: 300 } },
+                    } } },
+                } });
+            }
+            return await provision(input);
+        } });
         try {
             await worker.settled();
-            if (scenario !== 'consented') {
+            if (scenario !== 'consented' && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);

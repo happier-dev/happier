@@ -9,7 +9,7 @@ import {
     ManagedIntentResultSchema,
     type ExecutionTargetV1,
 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -251,10 +251,12 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
 
 export type AdmittedManagedPresetTarget =
     | Readonly<{
+        homeId: string;
         presetId: string;
         controller: Extract<MachineAdmission, { kind: 'admitted' }>;
     }>
     | Readonly<{
+        homeId: string;
         presetId: string;
         hostedAccountId: string;
     }>;
@@ -394,17 +396,11 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
             automation: { select: { templateCiphertext: true } },
         },
     });
-    if (!run || !run.automation?.templateCiphertext) {
-        throw new ManagedMachineError('admission_unavailable');
-    }
-    const parsedRecipe = parseAutomationStoredWorkflowDefinitionRecipeV2(run.automation.templateCiphertext);
-    const expectedControllerMachineId = input.controller?.machineId;
-    if (
-        parsedRecipe.kind !== 'available'
-        || !parsedRecipe.recipe.presetTarget
-        || parsedRecipe.recipe.presetTarget.homeId !== input.homeId
-        || parsedRecipe.recipe.presetTarget.controllerMachineId !== expectedControllerMachineId
-    ) {
+    const placement = run && readAutomationRunPresetPlacement(run);
+    if (!run || !placement || placement.homeId !== input.homeId
+        || placement.controllerMachineId !== input.controller?.machineId
+        || (placement.controllerInstallationId !== undefined
+            && placement.controllerInstallationId !== input.controller?.installationId)) {
         throw new ManagedMachineError('admission_unavailable');
     }
     const { guest, guestAccess } = await requireManagedPresetBindAuthorityInTx(tx, {
@@ -412,7 +408,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         homeId: input.homeId,
         controller: input.controller,
         requestId: input.runId,
-        expectedPresetId: parsedRecipe.recipe.presetTarget.presetId,
+        expectedPresetId: placement.presetId,
         requesterAccountId: run.accountId,
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
@@ -1010,22 +1006,20 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     id: true,
                     accountId: true,
                     revision: true,
+                    admittedPresetPlacement: true,
                     automation: { select: { templateCiphertext: true } },
                 },
             });
             for (const run of queuedPresetRuns) {
-                if (!run.automation?.templateCiphertext) continue;
-                const parsedRecipe = parseAutomationStoredWorkflowDefinitionRecipeV2(run.automation.templateCiphertext);
-                if (parsedRecipe.kind !== 'available' || !parsedRecipe.recipe.presetTarget) continue;
-                const { presetTarget } = parsedRecipe.recipe;
-                if (
-                    presetTarget.homeId !== request.homeId
-                    || presetTarget.controllerMachineId !== request.controller.machineId
-                ) continue;
+                const placement = readAutomationRunPresetPlacement(run);
+                if (!placement || placement.homeId !== request.homeId
+                    || placement.controllerMachineId !== request.controller.machineId
+                    || (placement.controllerInstallationId !== undefined
+                        && placement.controllerInstallationId !== request.controller.installationId)) continue;
                 if (!await requesterMayManageController(run.accountId)) continue;
                 presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
                     homeId: request.homeId,
-                    presetId: presetTarget.presetId,
+                    presetId: placement.presetId,
                     runId: run.id,
                     runAccountId: run.accountId,
                     revision: run.revision,

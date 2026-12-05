@@ -1,5 +1,6 @@
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
@@ -10,14 +11,13 @@ import {
 } from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ManagedMachineError, invalidateManagedMachineInTx, readStoredOpaquePresetLaunch } from './managedRows';
+import { ManagedMachineError, invalidateManagedMachineInTx } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
     bindPresetAcquiredMachineToWebhookDeliveryInTx,
@@ -61,20 +61,15 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     });
 }
 
-/**
- * Reads queued Home-owned (`controllerMachineId === undefined`) Automation Runs
- * waiting for stateless `runtime_worker` preset acquisition.
- */
+const hostedPresetPageSize = 32;
+type HostedPresetPageCursor = Readonly<{ dueAt: Date; id: string }>;
+
 export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Readonly<{
     homeId: string;
-    limit?: number;
-}>): Promise<readonly Readonly<{
-    runId: string;
-    requesterAccountId: string;
-    presetId: string;
-    revision: number;
-}>[]> {
-    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return [];
+    legacy: boolean;
+    after?: HostedPresetPageCursor;
+}>) {
+    const after = input.after;
     const rows = await tx.automationRun.findMany({
         where: {
             state: 'queued',
@@ -82,31 +77,35 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
             assignments: { none: {} },
             automationId: { not: null },
             automation: { is: { enabled: true, deletedAt: null } },
+            ...(input.legacy
+                ? { admittedPresetPlacement: { equals: getActivePrismaRuntime().DbNull } }
+                : { AND: [
+                    { admittedPresetPlacement: jsonPathEquals(['kind'], 'hosted') },
+                    { admittedPresetPlacement: jsonPathEquals(['homeId'], input.homeId) },
+                ] }),
+            ...(after ? { OR: [
+                { dueAt: { gt: after.dueAt } },
+                { dueAt: after.dueAt, id: { gt: after.id } },
+            ] } : {}),
         },
         select: {
             id: true,
             accountId: true,
+            dueAt: true,
             revision: true,
-            automation: { select: { templateCiphertext: true } },
+            admittedPresetPlacement: true,
+            automation: input.legacy ? { select: { templateCiphertext: true } } : false,
         },
         orderBy: [{ dueAt: 'asc' }, { id: 'asc' }],
-        take: input.limit ?? 32,
+        take: hostedPresetPageSize,
     });
-    const out: Array<{ runId: string; requesterAccountId: string; presetId: string; revision: number }> = [];
-    for (const row of rows) {
-        if (!row.automation?.templateCiphertext) continue;
-        const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(row.automation.templateCiphertext);
-        if (parsed.kind !== 'available' || !parsed.recipe.presetTarget) continue;
-        const { presetTarget } = parsed.recipe;
-        if (presetTarget.homeId !== input.homeId || presetTarget.controllerMachineId !== undefined) continue;
-        out.push({
-            runId: row.id,
-            requesterAccountId: row.accountId,
-            presetId: presetTarget.presetId,
-            revision: row.revision,
-        });
-    }
-    return out;
+    const jobs = rows.flatMap(row => {
+        const placement = readAutomationRunPresetPlacement(row);
+        if (!placement || placement.homeId !== input.homeId || placement.controllerMachineId !== undefined) return [];
+        return [{ runId: row.id, requesterAccountId: row.accountId, presetId: placement.presetId, revision: row.revision }];
+    });
+    const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;
+    return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
 
 /**
@@ -118,21 +117,11 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     job: HostedPresetControllerJobCapability;
 }>) {
     const { job } = input;
-    const presetRow = await db.managedMachinePreset.findFirst({
-        where: { id: job.presetId, homeId: job.homeId },
-        select: { revision: true, launch: true },
-    });
-    if (!presetRow) {
-        throw new ManagedMachineError('preset_not_found');
-    }
-    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(presetRow.launch).content);
-    const hostedProviderSecretRef = stored.success && stored.data.t === 'plain'
-        ? stored.data.v.hostedProviderSecretRef : undefined;
     const requestEnvelopeDigest = createHash('sha256')
         .update(`hosted_preset_acquire_v1:${job.homeId}:${job.requesterAccountId}:${job.requestId}:${job.presetId}`)
         .digest('hex');
     return await admitManagedAcquire({
-        ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
+        hostedPreset: true,
         custodianAccountId: job.requesterAccountId,
         requesterAccountId: job.requesterAccountId,
         requestEnvelopeDigest,
@@ -145,7 +134,6 @@ export async function admitHostedPresetSandbox(input: Readonly<{
                     kind: 'preset',
                     homeId: job.homeId,
                     id: job.presetId,
-                    revision: presetRow.revision,
                 },
             },
         },
