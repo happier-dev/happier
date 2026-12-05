@@ -1,8 +1,9 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
@@ -21,6 +22,10 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
   now?: () => number;
   preparedSavedSecret?: Parameters<typeof promoteSavedSecretWithProviderConnectionsCatalog>[0]['preparedSavedSecret'];
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
+  const accountStorageDependencies = {
+    readCredentials: async () => params.credentials,
+    resolveBaseUrl: resolveServerHttpBaseUrl,
+  };
   return (request, context) => runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async (): Promise<ActionExecuteResult> => {
     const { prepareCliProviderConnectionsStore } = await import("@/providers/settings/catalogStore");
     const store = await prepareCliProviderConnectionsStore({ credentials: params.credentials,
@@ -64,10 +69,19 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
           return definitions;
         }
         const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
-        const { providersByContributionKey } = await resolveMergedContributionRegistry({
+        const { providersByContributionKey, pluginEnablementById } = await resolveMergedContributionRegistry({
           contributionDomain: 'providers', providerContributionKeys: contributionKeys,
+          accountStorageDependencies, signal: context.signal,
         });
         await store.verifyCurrent();
+        for (const contributionKey of contributionKeys ?? []) {
+          const provider = parseProviderContributionIdentityV1(contributionKey);
+          if (!provider || providersByContributionKey.has(provider.canonicalKey)) continue;
+          const enablement = pluginEnablementById?.[provider.identity.pluginId];
+          if (!enablement?.unavailableCode) continue;
+          const { createPluginEnablementUnavailableError } = await import('@/plugins/projection/registry/builtIn/enablement');
+          throw createPluginEnablementUnavailableError(enablement);
+        }
         return [...providersByContributionKey].map(([contributionKey, contribution]) => ({
           contributionKey, definition: contribution.definition, provenance: contribution.provenance,
         }));
@@ -75,7 +89,10 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       readAgentProviderRequirements: async agentTargetKey => {
         const target = parseBackendTargetKeyV2(agentTargetKey);
         const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
-        const projection = await resolveMergedContributionRegistry(target.kind === 'backend' ? undefined : { agentIdentity: target.identity });
+        const projection = await resolveMergedContributionRegistry({
+          ...(target.kind === 'backend' ? {} : { agentIdentity: target.identity }),
+          accountStorageDependencies, signal: context.signal,
+        });
         const { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContributionIdentity } = await import("@/plugins/projection/registry/agentRoutingIdentity");
         const agentId = target.kind === 'backend' ? target.backendId : readAgentRoutingIdForContributionIdentity(
           indexAgentRoutingIdsByContributionIdentity([...projection.agentDefinitionsById.values()]), target.identity);

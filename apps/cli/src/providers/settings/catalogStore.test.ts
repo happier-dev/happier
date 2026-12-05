@@ -23,14 +23,65 @@ import { logger } from '@/ui/logger';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it.each(['available', 'census-unavailable'] as const)('authors a bundled Provider with the signed requester census: %s', async availability => {
+  const credentials = { token: 'provider-requester', encryption: null };
+  const base = 'https://provider-requester-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+    serverHttpBaseUrl: base, isCurrent: async () => true });
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'other-home-custodian', encryption: null });
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    expect(config?.headers?.Authorization).toBe('Bearer provider-requester');
+    if (url === `${base}/v1/account/encryption/currentness`) return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    expect(url).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+  });
+  const posted = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    if (url === `${base}${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`) {
+      if (config?.headers?.Authorization !== 'Bearer provider-requester') {
+        throw Object.assign(new Error('Wrong Home credentials'), { response: { status: 401, data: { errorCode: 'unauthorized' } } });
+      }
+      if (availability === 'census-unavailable') {
+        throw Object.assign(new Error('Private upstream detail'), { response: { status: 503,
+          data: { errorCode: 'database_connection_unavailable', requestId: 'provider-census-503' } } });
+      }
+      const reply = absentAccountPluginAvailabilityHttpResponse(url, body);
+      if (!reply) throw new Error('Missing fixture census response');
+      return reply;
+    }
+    expect(url).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation.content).toMatchObject({ t: 'plain', v: { connections: [{ id: 'pc_requester_plugin_census' }] } });
+    return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+  });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const actionId = 'providers.connections.create_contribution';
+  const result = await executor.execute(actionId, { action: 'createContribution', connectionId: 'pc_requester_plugin_census',
+    contributionKey: 'happier.provider.openai/openai', displayName: null, savedSecretId: null, enable: false,
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId } });
+  if (availability === 'available') {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  } else {
+    expect(result).toMatchObject({ ok: false, errorCode: 'plugin_account_census_failed', requestId: 'provider-census-503',
+      failureCause: { phase: 'plugins.account_census', errorCode: 'database_connection_unavailable', httpStatus: 503 } });
+    expect(JSON.stringify(result)).not.toContain('Private upstream detail');
+    expect(posted.mock.calls.some(([url]) => url.endsWith('/entity-rows/provider-connections'))).toBe(false);
+  }
+});
 
 it.each(['owner', 'other-account'] as const)('settles approved Provider authoring with a Saved Secret resource ID from %s', async account => {
   const credentials = { token: 'requester-fixture', encryption: null };
@@ -206,6 +257,13 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
         if (request.url === '/v1/account/encryption/currentness') {
           response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 4,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+        } else if (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+          expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+          let body = '';
+          for await (const chunk of request) body += String(chunk);
+          const reply = absentAccountPluginAvailabilityHttpResponse(`http://fixture.invalid${request.url}`, JSON.parse(body));
+          if (!reply) throw new Error('Missing Gateway fixture census response');
+          response.end(JSON.stringify(reply.data));
         } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'GET') {
           response.end(JSON.stringify({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
         } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'POST') {

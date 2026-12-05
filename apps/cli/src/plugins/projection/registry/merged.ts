@@ -11,6 +11,7 @@ export async function resolveMergedContributionRegistry(
   params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers'; agentIdentity?: PluginContributionIdentityV1;
     accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
     onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
+    signal?: AbortSignal;
   }>,
 ): Promise<ResolvedContributionRegistry> {
   const { createMergedContributionRegistry, createResolvedContributionRegistry } = await import('./createResolvedContributionRegistry');
@@ -20,6 +21,7 @@ export async function resolveMergedContributionRegistry(
   const pluginEnablementById = await readCurrentBundledPluginEnablement({ happyHomeDir: params?.happyHomeDir,
     accountStorageDependencies: params?.accountStorageDependencies,
     onDeclarationCensus: params?.onDeclarationCensus,
+    signal: params?.signal,
     installedPluginIds: params?.agentIdentity ? [params.agentIdentity.pluginId] : params?.pluginIds ?? 'current',
   });
   const builtIn = selection
