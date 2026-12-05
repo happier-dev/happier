@@ -941,20 +941,25 @@ describe('usage query captured Resource adapter', () => {
         isCurrent: captured.accountLifetime.isCurrent })).toBe(true);
       expect([...stored.keys()]).toEqual(['coach', 'work']);
       expect([...stored.values()].map(content => content.t)).toEqual(mode === 'plain' ? ['plain', 'plain'] : ['encrypted', 'encrypted']);
-      const opened = await openUsageCompactInput({ context: captured, opening: authority.context,
-        isCurrent: captured.accountLifetime.isCurrent, recordKinds: ['work', 'coach'], row: { sessionId: id,
-          workFacts: { session: { id, seq: 2, createdAt: 0, updatedAt: session.updatedAt, active: false,
-            metadataVersion: 2, agentStateVersion: 2, metadataLayoutVersion: session.metadataLayoutVersion ?? 0,
-            encryptionMode: mode, dataEncryptionKey, viewerRole: 'owner', access: ownerSessionAccess.effectiveAccess },
-            records: (['work', 'coach'] as const).map(kind => ({ kind, content: stored.get(kind)! })) } } });
+      const identity = { id, seq: 2, createdAt: 0, updatedAt: session.updatedAt, active: false,
+        metadataVersion: 2, agentStateVersion: 2, metadataLayoutVersion: session.metadataLayoutVersion ?? 0,
+        encryptionMode: mode, dataEncryptionKey, viewerRole: 'owner' as const, access: ownerSessionAccess.effectiveAccess };
+      const open = (recordKinds: readonly ('work' | 'coach')[], priorWork?: NonNullable<Awaited<ReturnType<typeof openUsageCompactInput>>>,
+        admitted = identity) => openUsageCompactInput({ context: captured, opening: authority.context, priorWork,
+        isCurrent: captured.accountLifetime.isCurrent, recordKinds, row: { sessionId: id,
+          workFacts: { session: admitted, records: recordKinds.map(kind => ({ kind, content: stored.get(kind)! })) } } });
+      const opened = await open(['work', 'coach']);
       expect(opened?.completeMessageCoverage).toBe(true);
       expect(opened?.detail).toEqual(detail);
+      const work = (await open(['work']))!;
+      expect(await open(['coach'], work)).toEqual(opened);
+      expect(await open(['coach'], work, { ...identity, seq: 3 })).toBeNull();
     } finally { await authority.release(); }
   });
 
-  it('reads zero Coach records for a census-sized Usage open and one scoped cohort when Coach mounts', async () => {
-    // USAGE-PAYLOAD-IDLE-1107 measured 3,368 opened compact records.
-    const count = 3_368;
+  it('settles census-sized Overview Activity before Coach without reading any Work fact twice', async () => {
+    // The 82E QA A broad compact read selected 5,560 Sessions.
+    const count = 5_560;
     const historicalIds = Array.from({ length: 8 }, (_, index) => `scoped-fact-${count + index}`);
     const facts = Array.from({ length: count + historicalIds.length }, (_, index) => {
       const id = `scoped-fact-${index}`;
@@ -974,8 +979,11 @@ describe('usage query captured Resource adapter', () => {
     let coachRecords = 0;
     let reads = 0;
     let includeHistoricalAccounting = false;
-    const caughtUp: string[][] = [];
-    const captured = await context(request => {
+    let standaloneCoachBytes = 0;
+    const coachEntered = createDeferred<void>();
+    const releaseCoach = createDeferred<void>();
+    const mixedReads: { ids?: readonly string[]; kinds: readonly string[]; bytes: number; workBytes: number }[] = [];
+    const captured = await context(async request => {
       if (request.path === '/v2/usage/query') return Response.json(includeHistoricalAccounting
         ? { ...value, sessionIds: historicalIds, sessionMembership: { turns: [] } } : value);
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
@@ -983,17 +991,29 @@ describe('usage query captured Resource adapter', () => {
       reads++;
       const demand = input.requests[0]!;
       const ids = demand.sessionIds ?? facts.slice(0, count).map((_, index) => `scoped-fact-${index}`);
-      if (includeHistoricalAccounting && demand.sessionIds) caughtUp.push([...demand.sessionIds].sort());
-      return Response.json({ requests: [{ query: demand.query, sessionIds: ids }],
+      let workBytes = 0;
+      const body = JSON.stringify({ requests: [{ query: demand.query, sessionIds: ids }],
         results: ids.map(id => {
           const records = facts[Number(id.slice('scoped-fact-'.length))]!;
           const selected = records.filter(fact => (input.workFactKinds ?? ['work']).includes(fact.kind));
+          workBytes += selected.reduce((bytes, fact) => fact.kind === 'work' ? bytes + Buffer.byteLength(JSON.stringify(fact)) : bytes, 0);
           coachRecords += selected.filter(fact => fact.kind === 'coach').length;
           return { sessionId: id, workFacts: { session: { id, seq: 1, createdAt: 0, updatedAt: 900, active: false,
             metadataVersion: 1, agentStateVersion: 1, metadataLayoutVersion: 1, encryptionMode: 'plain',
             dataEncryptionKey: null, viewerRole: 'owner', access: ownerSessionAccess.effectiveAccess },
             records: selected.map(fact => ({ kind: fact.kind, content: { t: 'plain', v: projectNativeJsonValueForTransport(fact) } })) } };
         }) });
+      if (includeHistoricalAccounting) {
+        const kinds = input.workFactKinds ?? [];
+        mixedReads.push({ ids: demand.sessionIds, kinds, bytes: Buffer.byteLength(body), workBytes });
+        if (kinds.includes('coach')) {
+          coachEntered.resolve();
+          await releaseCoach.promise;
+        }
+      } else if (input.workFactKinds?.includes('coach')) {
+        standaloneCoachBytes += Buffer.byteLength(body);
+      }
+      return new Response(body, { headers: { 'Content-Type': 'application/json' } });
     });
     const query = normalizeUsageQuery({ period: { relative: 'all' }, includeCoach: false, includeQuota: false,
       includeWorkEvidence: false, includeTranscriptEvidence: false });
@@ -1008,16 +1028,35 @@ describe('usage query captured Resource adapter', () => {
     await readUiUsageQueryBatch(captured, { queries: [query] });
     expect(reads, 'Returning to Usage reuses its admitted work records').toBe(2);
     includeHistoricalAccounting = true;
-    const mixed = await readUiUsageQueryBatch(captured, { queries: [
-      normalizeUsageQuery({ ...query, period: { relative: '90days' } }),
+    const activity = normalizeUsageQuery({ ...query, period: { relative: '90days' } });
+    let activityAdmitted = 0;
+    const batch = readUiUsageQueryBatch(captured, { queries: [
+      activity,
       normalizeUsageQuery({ ...coach, period: { relative: '90days' } }),
-    ] });
+    ] }, undefined, undefined, { onProgress: project => {
+      const slice = project().results.find(result => result.key === getUsageQueryKey(activity));
+      if (slice?.pending === false) activityAdmitted = slice.howYouWork?.sessionCoverage?.admitted ?? 0;
+    } });
+    try {
+      await Promise.race([coachEntered.promise, batch]);
+      expect(mixedReads.filter(read => read.ids === undefined).map(read => read.kinds)).toEqual([['work']]);
+      await vi.waitFor(() => expect(activityAdmitted).toBe(count + historicalIds.length));
+    } finally {
+      releaseCoach.resolve();
+      await batch;
+    }
+    const mixed = await batch;
     for (const slice of mixed.results) {
       expect(slice.howYouWork?.sessionCoverage).toMatchObject({ selected: count + historicalIds.length, admitted: count + historicalIds.length });
     }
-    expect(caughtUp, 'one exact compact read serves the historical members of both slices').toEqual([[...historicalIds].sort()]);
+    expect(mixedReads.map(read => read.kinds)).toEqual([['work'], ['work'], ['coach']]);
+    expect([...mixedReads[1]!.ids!].sort()).toEqual([...historicalIds].sort());
+    expect(mixedReads[2]!.ids).toHaveLength(count + historicalIds.length);
+    expect(mixedReads[2]!.workBytes).toBe(0);
+    expect(mixedReads[2]!.bytes, 'Coach-only wire bytes including the eight historical Sessions')
+      .toBeLessThan(standaloneCoachBytes);
     expect(coachRecords).toBe(count * 2 + historicalIds.length);
-    expect(reads, 'the mixed window adds one discovery and one exact physical read').toBe(4);
+    expect(reads, 'the mixed window adds one Work discovery, a historical Work read and one exact Coach read').toBe(5);
   });
 
   it('reuses one complete transcript conversion across work-only and Coach fact scopes', async () => {

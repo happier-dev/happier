@@ -1,5 +1,6 @@
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
-import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectSessionUsageWorkEvidence, readCurrentUsageSessionFactRecordV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { openCurrentUsageHistoryRecords, persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
@@ -23,6 +24,8 @@ export async function openUsageCompactInput(input: Readonly<{
     /** This operation's Account currentness owner, for the remedy of an unopenable Session. */
     readAccountCurrentness?: () => Promise<AccountEncryptionIdentity>;
     recordKinds?: readonly UsageSessionFactKindV1[];
+    /** Work already opened for this finite selection. An incompatible admission needs the full compact row. */
+    priorWork?: SessionInputEvidence;
 }>): Promise<SessionInputEvidence | null> {
     const compact = input.row.workFacts;
     if (!compact || compact.session.id !== input.row.sessionId) {
@@ -30,6 +33,13 @@ export async function openUsageCompactInput(input: Readonly<{
     }
     const identity = compact.session;
     const requested = input.recordKinds ?? ['work'];
+    const access = normalizeSessionAccessProjection({ effectiveAccess: identity.access }) ?? undefined;
+    const prior = input.priorWork;
+    const priorFact = prior && readCurrentUsageSessionFactRecordV1(identity, prior.session.usageWorkFactsV1);
+    if (prior && (!priorFact || prior.session.id !== identity.id || prior.session.encryptionMode !== identity.encryptionMode
+        || prior.callerDataKeyEnvelope !== identity.dataEncryptionKey || prior.session.metadataVersion !== identity.metadataVersion
+        || prior.session.agentStateVersion !== identity.agentStateVersion || prior.session.metadataLayoutVersion !== identity.metadataLayoutVersion
+        || !sameStrictJsonValue(prior.session.access, access))) return null;
     const contentContext = identity.encryptionMode === 'plain' ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, encryption: await resolveScopedSessionEncryption({ context: input.opening,
             sessionId: identity.id, admittedSession: { ...identity, isCurrent: input.isCurrent },
@@ -42,7 +52,7 @@ export async function openUsageCompactInput(input: Readonly<{
         return opened.value;
     }, () => new SessionPartsInvalidResponseError());
     if (!facts) return null;
-    const work = facts.find(fact => fact.kind === 'work');
+    const work = priorFact ?? facts.find(fact => fact.kind === 'work');
     const coach = facts.find(fact => fact.kind === 'coach');
     const needsCoach = requested.includes('coach');
     const current = work ? { ...work, evidence: { ...work.evidence, ...(needsCoach ? {
@@ -55,10 +65,11 @@ export async function openUsageCompactInput(input: Readonly<{
         seq: identity.seq, createdAt: identity.createdAt, updatedAt: identity.updatedAt, active: identity.active,
         metadataVersion: identity.metadataVersion, agentStateVersion: identity.agentStateVersion,
         metadataLayoutVersion: identity.metadataLayoutVersion, encryptionMode: identity.encryptionMode,
-        encryptedContentAvailability: 'ready', access: normalizeSessionAccessProjection({ effectiveAccess: identity.access }) ?? undefined,
+        encryptedContentAvailability: 'ready', access,
         metadata: current?.session?.metadata ?? null, agentState: null,
         ownerMetadata: current?.session?.ownerMetadata ?? null, agentTarget: current?.session?.agentTarget ?? null,
-        ...(input.row.turns?.status === 200 ? { sessionTurns: input.row.turns.body } : {}),
+        ...(input.row.turns?.status === 200 ? { sessionTurns: input.row.turns.body }
+            : prior?.session.sessionTurns ? { sessionTurns: prior.session.sessionTurns } : {}),
         ...(current ? { usageWorkFactsV1: current } : {}),
     };
     return { session, callerDataKeyEnvelope: identity.dataEncryptionKey,

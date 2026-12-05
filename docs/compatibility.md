@@ -5056,7 +5056,11 @@ Development CLI and UI Usage Session evidence use the query-owned
 It returns only the selected Sessions. The optional 0.3 development request flag
 `readWorkFacts: true` returns compact actor-scoped Session SystemRecord content
 with a small authorized Session projection and optional turns. Its optional
-`workFactKinds` scope defaults to `['work']`; Coach requests `['work', 'coach']`.
+`workFactKinds` scope defaults to `['work']`. Coach can request both kinds in
+one read. When Overview also needs Work for the same window, the UI shares the
+Work admission and requests only `['coach']` for the selected Sessions. The
+client combines the two only when the Session version, access and key envelope
+agree. A changed admission uses the ordinary exact read for both facts.
 Each compact row carries a `records` array of kind and opaque content, using the
 existing `work_facts.v1` kind with separate `work` and `coach` local ids. The
 opened payload identifies its kind; the client rejects a substituted kind and

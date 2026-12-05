@@ -772,7 +772,8 @@ function sessionEvidenceBatchReadError(error: unknown): unknown {
 
 const sessionOpeningConcurrency = loadSyncTuning().sessionListHydrationConcurrencyLimit;
 
-type SelectionInputs = Readonly<{ inputs: ReadonlyMap<string, { value: SessionInputEvidence } | { error: unknown }>;
+type SelectedInput = { value: SessionInputEvidence } | { error: unknown };
+type SelectionInputs = Readonly<{ inputs: ReadonlyMap<string, SelectedInput>;
     demand: SessionInputDemand; isInputCurrent(sessionId: string, value?: SessionInputEvidence): boolean }>;
 
 type UsageActivityAdmission = Readonly<{ subjects: readonly string[]; opened: OpenedUsageSessionSelection; asOfMs: number | undefined }>;
@@ -783,7 +784,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     projectSelection: SessionInputSelectionProjector,
     readAccountCurrentnessSource: () => Promise<SessionAccountCurrentnessSource>,
     nowMs: number,
-    includeCoachInCompactRead: boolean,
+    separateCoach: boolean,
     signal?: AbortSignal,
     onProgress?: (snapshots: readonly OpenedHowYouWorkSnapshot[], sources: readonly UsageQuerySourceState[], settled: boolean) => void,
     history?: Readonly<{ readUnconverted?: boolean; coverage(selected: ReadonlySet<string>, notRead: number): void;
@@ -793,20 +794,18 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     origin?: string): Promise<OpenedHowYouWorkSnapshot[]> {
     const sessionInputs = accountStores.get(resolveUsageOwnerLifetime(context))!.sessionInputs;
     const queries = [query];
-    // Historical Sessions admitted by accounting can be absent from discovery.
-    // Both phases use the same compact demand so siblings share the exact follow-up too.
-    const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false,
-        ...(includeCoachInCompactRead ? { includeCoach: true } : {}) });
+    const requestedSummary = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
+    const summaryQuery = separateCoach ? normalizeUsageQuery({ ...requestedSummary, includeCoach: false }) : requestedSummary;
     const summaryDemandKey = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
     const active = captureActiveServerAccountScopeLifetime();
     const idsByQuery = new Map<string, readonly string[]>();
     const readProjected = async (query: UsageQuery, sessionIds: readonly string[] | undefined,
         phaseSignal: AbortSignal | undefined,
         consumeResult: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>,
-        candidateSessionIds?: readonly string[], readWorkFacts = false): Promise<UsageSessionEvidenceResponse> => {
+        candidateSessionIds?: readonly string[], factKinds?: ReturnType<typeof getUsageSessionFactKinds>): Promise<UsageSessionEvidenceResponse> => {
         const currentness = await readAccountCurrentnessSource();
-        const input = UsageSessionEvidenceRequestSchema.parse({ nowMs, ...(readWorkFacts ? {
-            readWorkFacts: true, workFactKinds: getUsageSessionFactKinds(query),
+        const input = UsageSessionEvidenceRequestSchema.parse({ nowMs, ...(factKinds ? {
+            readWorkFacts: true, workFactKinds: factKinds,
         } : {}), requests: [{ query, ...(sessionIds ? { sessionIds } : {}),
             ...(candidateSessionIds ? { candidateSessionIds } : {}) }] });
         const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
@@ -929,7 +928,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             : await consume(await context.request(USAGE_SESSION_EVIDENCE_PATH, init));
     };
     const readSummary = async (query: UsageQuery, sessionIds: readonly string[] | undefined, ownerSignal?: AbortSignal,
-        candidateSessionIds?: readonly string[]) => {
+        candidateSessionIds?: readonly string[], priorWork?: ReadonlyMap<string, SessionInputEvidence | null>) => {
         const [{ captureServerRequestAuthorityForServerAccountScope }, { readSessionSnapshotsForAuthority },
             { readSessionDetailAccessProjectionVersion }, accountCurrentnessSource] = await Promise.all([
             import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope'),
@@ -940,30 +939,59 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const openAuthority = () => authority ??= captureServerRequestAuthorityForServerAccountScope({
             scope: context.accountLifetime.scope, activeRequest: context.request, signal: ownerSignal,
         });
-        try {
-            return await openUsageHistorySummaries<SessionInputEvidence>({
-                read: (open, fallbackIds) => readProjected(query, fallbackIds ?? sessionIds, ownerSignal, open,
-                    fallbackIds ? undefined : candidateSessionIds, !fallbackIds),
+        const factKinds = getUsageSessionFactKinds(query);
+        const openCompact = async (row: UsageSessionEvidenceResponse['results'][number],
+            recordKinds: typeof factKinds, work?: SessionInputEvidence) =>
+            openUsageCompactInput({ context, opening: (await openAuthority()).context, row, recordKinds, priorWork: work,
+                isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
+                readAccountCurrentness: accountCurrentnessSource.read });
+        const openDetail = async (row: UsageSessionEvidenceResponse['results'][number]) => {
+            const authority = await openAuthority();
+            const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds: [row.sessionId],
+                prefetched: new Map([[row.sessionId, { detail: row.detail!, turns: row.turns,
+                    accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId) }]]),
+                requireTurns: true, includeMetadataTupleMutationSnapshot: false,
+                accountCurrentnessSource, isCurrent: context.accountLifetime.isCurrent, signal: ownerSignal });
+            const result = snapshots.get(row.sessionId)!;
+            if (!result.ok) throw result.error;
+            const session = projectUsageSessionInput(result.snapshot.session.encryptionMode === 'plain'
+                ? { ...result.snapshot.session, stateEvidence: row.stateEvidence } : result.snapshot.session);
+            return { session, callerDataKeyEnvelope: result.snapshot.callerDataKeyEnvelope,
+                detail: projectSessionUsageWorkEvidence(session), completeMessageCoverage: false };
+        };
+        const openSummaries = (ids: readonly string[] | undefined, candidates?: readonly string[]) =>
+            openUsageHistorySummaries<SessionInputEvidence>({
+                read: (open, fallbackIds) => readProjected(query, fallbackIds ?? ids, ownerSignal, open,
+                    fallbackIds ? undefined : candidates, fallbackIds ? undefined : factKinds),
                 prepareRow: async () => { await openAuthority(); },
-                openCompact: async row => openUsageCompactInput({ context, opening: (await openAuthority()).context, row,
-                    recordKinds: getUsageSessionFactKinds(query),
-                    isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
-                    readAccountCurrentness: accountCurrentnessSource.read }),
-                openDetail: async row => {
-                    const authority = await openAuthority();
-                    const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds: [row.sessionId],
-                        prefetched: new Map([[row.sessionId, { detail: row.detail!, turns: row.turns,
-                            accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId) }]]),
-                        requireTurns: true, includeMetadataTupleMutationSnapshot: false,
-                        accountCurrentnessSource, isCurrent: context.accountLifetime.isCurrent, signal: ownerSignal });
-                    const result = snapshots.get(row.sessionId)!;
-                    if (!result.ok) throw result.error;
-                    const session = projectUsageSessionInput(result.snapshot.session.encryptionMode === 'plain'
-                        ? { ...result.snapshot.session, stateEvidence: row.stateEvidence } : result.snapshot.session);
-                    return { session, callerDataKeyEnvelope: result.snapshot.callerDataKeyEnvelope,
-                        detail: projectSessionUsageWorkEvidence(session), completeMessageCoverage: false };
-                },
+                openCompact: row => openCompact(row, factKinds),
+                openDetail,
             });
+        try {
+            if (!priorWork || !sessionIds) {
+                const summary = await openSummaries(sessionIds, candidateSessionIds);
+                return { ids: summary.body.requests[0]!.sessionIds, inputs: summary.inputs };
+            }
+            const coachKinds = factKinds.filter(kind => kind !== 'work');
+            const extend = sessionIds.filter(id => priorWork.get(id)?.session.usageWorkFactsV1);
+            const extended = new Map<string, SelectedInput>();
+            if (extend.length) await readProjected(query, extend, ownerSignal, async row => {
+                await openAuthority();
+                try {
+                    const value = row.workFacts ? await openCompact(row, coachKinds, priorWork.get(row.sessionId)!) : await openDetail(row);
+                    if (value) extended.set(row.sessionId, { value });
+                } catch (error) {
+                    extended.set(row.sessionId, { error });
+                }
+            }, undefined, coachKinds);
+            // A changed Session admission or missing Work fact needs both facts
+            // from the ordinary exact reader. Unchanged Sessions spend Work once.
+            const missing = sessionIds.filter(id => !extended.has(id));
+            if (missing.length) {
+                const refreshed = await openSummaries(missing);
+                for (const [id, input] of refreshed.inputs) extended.set(id, input);
+            }
+            return { ids: sessionIds, inputs: extended };
         } finally {
             // A rejected capture already supplies the primary error.
             await authority?.then(opened => opened.release(), () => undefined);
@@ -976,7 +1004,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             const selection = await discoverUsageHistorySelection({ query, accounting, discover: () => {
                 return readSelection(summaryDemandKey.key, async (isInputCurrent, ownerSignal, candidates) => {
                     const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
-                    return { ids: summary.body.requests[0]!.sessionIds,
+                    return { ids: summary.ids,
                         rows: { inputs: summary.inputs, demand: summaryDemandKey, isInputCurrent } satisfies SelectionInputs };
                 }, signal);
             } });
@@ -1248,12 +1276,13 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     };
     const needsTranscript = (value: SessionInputEvidence | null | undefined) => readTranscript && value && !value.completeMessageCoverage
         && (history?.readUnconverted !== true || canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready'));
-    const summaries = await readSessionInputPhase(selectedIds, false, readSession, (id, error) => {
+    const onSummaryFailure = (id: string, error: unknown) => {
         recordPhaseReadFailure(id, error);
         return null;
-    }, async (requests, ownerSignal) => {
+    };
+    const loadSummaries = async (requests: readonly SessionInputLoadRequest[], ownerSignal: AbortSignal,
+        demand: UsageQuery, discovery?: SelectionInputs, priorWork?: ReadonlyMap<string, SessionInputEvidence | null>) => {
         try {
-            const discovery = discovered.get(getUsageQueryKey(query));
             const inputs = new Map(discovery && usageSessionInputDemandCovers(discovery.demand, summaryDemandKey)
                 ? [...discovery.inputs].filter(([id, input]) => discovery.isInputCurrent(id, 'value' in input ? input.value : undefined)) : []);
             // Accounting can witness historical Sessions absent from current discovery.
@@ -1261,7 +1290,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             const missingIds = requests.map(request => request.sessionId).filter(id => !inputs.has(id));
             if (missingIds.length) {
                 try {
-                    const acquired = await readSummary(summaryQuery, missingIds, ownerSignal);
+                    const acquired = await readSummary(demand, missingIds, ownerSignal, undefined, priorWork);
                     for (const [id, result] of acquired.inputs) inputs.set(id, result);
                 }
                 catch (error) {
@@ -1286,7 +1315,14 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             const failure = sessionEvidenceBatchReadError(error);
             for (const request of requests) request.reject(failure);
         }
-    }, (id, value) => onValue(id, value, !needsTranscript(value)), undefined, undefined, summaryDemandKey, getUsageQueryKey(query), signal);
+    };
+    const publishSummary = (id: string, value: SessionInputEvidence | null) => onValue(id, value, !needsTranscript(value));
+    const workSummaries = await readSessionInputPhase(selectedIds, false, readSession, onSummaryFailure,
+        (requests, ownerSignal) => loadSummaries(requests, ownerSignal, summaryQuery, discovered.get(getUsageQueryKey(query))),
+        separateCoach ? () => {} : publishSummary, undefined, undefined, summaryDemandKey, getUsageQueryKey(query), signal);
+    const summaries = separateCoach ? await readSessionInputPhase(selectedIds, false, readSession, onSummaryFailure,
+        (requests, ownerSignal) => loadSummaries(requests, ownerSignal, requestedSummary, undefined, workSummaries),
+        publishSummary, undefined, undefined, getUsageQuerySessionInputDemand(requestedSummary, nowMs), getUsageQueryKey(query), signal) : workSummaries;
     // Private facts follow the same Usage window and admitted population.
     // Held private evidence never holds interval publication.
     if (readTranscript) await readSessionInputPhase(selectedIds.filter(id => needsTranscript(summaries.get(id))), true, readSession, (id, error) => {
@@ -1715,10 +1751,10 @@ export async function readUiUsageQueryBatch(
     const evidenceQueries = queries.filter(query => query.includeAccounting && query.includeSessionEvidence);
     const discoveryKey = (query: UsageQuery, nowMs: number) =>
         getUsageQuerySessionInputDemand({ ...query, includeTranscriptEvidence: false }, nowMs).key;
-    // Equal discovery windows share one compact read with the fact kinds
-    // requested by the mounted batch, independent of which sibling starts it.
-    const coachDiscoveries = new Set(evidenceQueries
-        .filter(query => query.includeCoach !== false && usageQueryNeedsSessionCandidates(query))
+    // A mixed window admits Work once. Coach reads only its additional facts
+    // for the selected Sessions while Work consumers settle independently.
+    const workDiscoveries = new Set(evidenceQueries
+        .filter(query => query.includeCoach === false && usageQueryNeedsSessionCandidates(query))
         .map(query => discoveryKey(query, accountingInstants.get(getUsageQueryKey(query))!)));
     let work: readonly UsageWorkSourceSnapshot[] = queries.map(query => ({ query, status: query.includeAccounting && query.includeWorkEvidence ? 'pending' : 'not_loaded' }));
     const sessionWorkReads = new Map<string, Promise<SessionWorkSourceResult>>();
@@ -2018,7 +2054,7 @@ export async function readUiUsageQueryBatch(
             try {
                 const nowMs = accountingInstants.get(key)!;
                 snapshots = await readHowYouWorkEvidence(context, query, admission, sessionInputReader, accountOwner.readSessionSelection, accountOwner.projectSessionSelection, readSessionCurrentness,
-                    nowMs, coachDiscoveries.has(discoveryKey(query, nowMs)), signal,
+                    nowMs, query.includeCoach !== false && workDiscoveries.has(discoveryKey(query, nowMs)), signal,
                     (snapshots, sources, settled) => {
                         requireCurrent(context, signal);
                         const key = getUsageQueryKey(query);
