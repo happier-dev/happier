@@ -1,0 +1,9 @@
+{
+  "id": "open-settings",
+  "intent": "Open Settings directly and measure through its overview landmark on a signed-in disposable Account.",
+  "prepare": [],
+  "steps": [
+    { "op": "open", "path": "/settings?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"settings-overview-usage-widget\"]"] }
+  ]
+}

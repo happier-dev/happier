@@ -1,6 +1,31 @@
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { checkCensusBudgets, formatCensusBudgetBreach } from '../../apps/stack/scripts/perf/request-census.mjs';
+
+function endpointOrigins(base, head, { flow, metric }) {
+  const endpoint = metric.startsWith('routes:') ? metric.slice('routes:'.length)
+    : /^routeBytes:(.*):[^:]+$/u.exec(metric)?.[1];
+  if (!endpoint) return '';
+  const labels = capture => {
+    const counts = new Map();
+    for (const row of capture.flows[flow].attribution ?? []) {
+      if (row.endpoint !== endpoint) continue;
+      const label = [row.process, row.owner, row.purpose, row.callSite]
+        .map(value => typeof value === 'string' && /^[a-z0-9._/#:-]{1,180}$/iu.test(value) ? value : 'unattributed').join(' / ');
+      counts.set(label, (counts.get(label) ?? 0) + row.count);
+    }
+    return counts;
+  };
+  const previous = labels(base);
+  const current = labels(head);
+  const origins = [...current].map(([label, count]) => ({ label, delta: count - (previous.get(label) ?? 0) }));
+  const increased = origins.filter(row => row.delta > 0).sort((a, b) => b.delta - a.delta);
+  const detail = increased.length
+    ? increased.map(({ label, delta }) => `${label} (+${delta} request${delta === 1 ? '' : 's'})`)
+    : origins.map(({ label }) => label);
+  return ` | origin: ${detail.slice(0, 3).join(', ') || 'unattributed'}`;
+}
 
 function judge(pair, history) {
   const { base, head, budgets } = pair;
@@ -20,7 +45,7 @@ function judge(pair, history) {
   const baseline = checkCensusBudgets(base, budgets);
   if (!baseline.ok) throw new Error('Baseline capture failed its calibrated budgets');
   const { failures, notRun } = checkCensusBudgets(head, budgets);
-  const breaches = failures.map(row => formatCensusBudgetBreach(row, range));
+  const breaches = failures.map(row => formatCensusBudgetBreach(row, range) + endpointOrigins(base, head, row));
   const lines = [...breaches, ...notRun.map(flow => `NOT RUN ${range} ${flow}`)];
   return { range, fixture: head.fixture, status: breaches.length ? 'RED' : notRun.length ? 'INCOMPLETE' : 'GREEN', lines };
 }
@@ -36,16 +61,96 @@ async function listJson(dir) {
   }
 }
 
-/** The fixture custodian publishes whole, immutable pairs. This mode only reads captures. */
-export async function rollingRequestCensus({ git, state }) {
+async function writeJson(path, value) {
+  const temp = `${path}.${process.pid}.tmp`;
+  await writeFile(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+  await rename(temp, path);
+}
+
+async function runFixtureReplay({ replay, head, fixture, scratch }) {
+  if (!Array.isArray(replay) || typeof replay[0] !== 'string' || !isAbsolute(replay[0]) ||
+      replay.some(arg => typeof arg !== 'string')) {
+    throw new Error('Expected fixture replay argv with an absolute executable path');
+  }
+  const directory = await mkdtemp(join(scratch, 'capture-'));
+  try {
+    const output = join(directory, 'capture.json');
+    await new Promise((resolve, reject) => {
+      const [executable, ...args] = replay;
+      const child = spawn(executable, [...args, head, fixture, output], { stdio: 'ignore' });
+      child.once('error', error => reject(new Error(`Fixture replay could not start (${error.code ?? 'unknown error'})`)));
+      child.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Fixture replay exited with ${signal ?? code}`));
+      });
+    });
+    const capture = JSON.parse(await readFile(output, 'utf8'));
+    if (capture?.revision !== head || capture.fixture !== fixture) {
+      throw new Error('Fixture replay did not observe the selected revision and fixture');
+    }
+    return capture;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Separate rolling lane for fixture replays and custodian-supplied pairs. */
+export async function rollingRequestCensus({ git, state, reportRed = () => {} }) {
   const inbox = join(state, 'census', 'inbox');
   const results = join(state, 'census', 'results');
+  const fixtures = join(state, 'census', 'fixtures');
   const completed = new Set(await listJson(results));
+  const visited = new Set();
+  let roundHead;
+  async function publish(name, result) {
+    await mkdir(results, { recursive: true });
+    await writeJson(join(results, name), result);
+    completed.add(name);
+    console.log(`[rolling-census] ${result.status} ${name}${result.range ? ' ' + result.range : ''}`);
+    for (const line of result.lines) console.log(line);
+    if (result.status === 'RED') {
+      try { await reportRed(result, join(results, name)); }
+      catch (error) { console.error(`[rolling-census] board post failed: ${error.message}`); }
+    }
+  }
   for (;;) {
-    const names = (await listJson(inbox)).filter(name => !completed.has(name));
-    if (!names.length) return 0;
     const revisions = git(['rev-list', '--first-parent', 'HEAD']).trim().split('\n');
     const history = new Map(revisions.map((revision, index) => [revision, index]));
+    const head = revisions[0];
+    const names = (await listJson(inbox)).filter(name => !completed.has(name));
+    roundHead ??= head;
+    const registration = (await listJson(fixtures)).sort().find(name => !visited.has(name));
+    if (registration) {
+      visited.add(registration);
+      const fixture = registration.slice(0, -'.json'.length);
+      const name = `replay-${fixture}-${head}.json`;
+      if (completed.has(name) || names.includes(name)) continue;
+      let pair, result, range;
+      try {
+        const { base, budgets, replay } = JSON.parse(await readFile(join(fixtures, registration), 'utf8'));
+        if (base?.revision === head && base.fixture === fixture && budgets?.bed === fixture) continue;
+        if (!history.has(base?.revision) || base.fixture !== fixture || budgets?.bed !== fixture ||
+            !Object.keys(budgets.flows ?? {}).length || !checkCensusBudgets(base, budgets).ok) {
+          throw new Error('Expected a calibrated, landed baseline for the registered fixture');
+        }
+        range = `${base.revision}..${head}`;
+        await mkdir(inbox, { recursive: true });
+        const candidate = await runFixtureReplay({ replay, head, fixture, scratch: inbox });
+        pair = { base, head: candidate, budgets };
+        result = judge(pair, history);
+        await writeJson(join(inbox, name), pair);
+      } catch (error) {
+        result = { status: 'INCOMPLETE', fixture, range, lines: [error.message] };
+      }
+      await publish(name, result);
+      continue;
+    }
+    if (!names.length) {
+      if (head === roundHead) return 0;
+      roundHead = head;
+      visited.clear();
+      continue;
+    }
     const pending = await Promise.all(names.map(async name => {
       try {
         return { name, pair: JSON.parse(await readFile(join(inbox, name), 'utf8')) };
@@ -55,7 +160,6 @@ export async function rollingRequestCensus({ git, state }) {
     }));
     const rank = ({ pair }) => history.get(pair?.head?.revision) ?? Infinity;
     pending.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-    await mkdir(results, { recursive: true });
     for (const { name, pair, error } of pending) {
       let result;
       try {
@@ -64,13 +168,7 @@ export async function rollingRequestCensus({ git, state }) {
       } catch (failure) {
         result = { status: 'INCOMPLETE', lines: [failure.message] };
       }
-      const path = join(results, name);
-      const temp = `${path}.${process.pid}.tmp`;
-      await writeFile(temp, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 });
-      await rename(temp, path);
-      completed.add(name);
-      console.log(`[rolling-census] ${result.status} ${name}${result.range ? ' ' + result.range : ''}`);
-      for (const line of result.lines) console.log(line);
+      await publish(name, result);
     }
   }
 }

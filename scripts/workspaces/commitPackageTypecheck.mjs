@@ -2374,7 +2374,9 @@ function spawnRollingModes(repo, env, state, modes) {
 export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const modes = [];
-  if (existsSync(join(state, 'census', 'inbox'))) modes.push('--rolling-census');
+  if (existsSync(join(state, 'census', 'fixtures')) || existsSync(join(state, 'census', 'inbox'))) {
+    modes.push('--rolling-census');
+  }
   // A repository without a requested report or a typecheckable workspace has nothing to follow.
   if (readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))
     || rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
@@ -2703,7 +2705,22 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--rolling-census')) {
     const state = commitPackageTypecheckStateDir(repo);
     const { rollingRequestCensus } = await import('./rollingRequestCensus.mjs');
-    return await withRollingLane(state, 'rolling-census', () => rollingRequestCensus({ git: gitAt(repo), state }));
+    return await withRollingLane(state, 'rolling-census', () => rollingRequestCensus({
+      git: gitAt(repo),
+      state,
+      reportRed: ({ range, lines }, resultPath) => {
+        if (!existsSync(join(repo, BOARD_PATH))) return;
+        const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+        const endpoints = lines.filter(line => / (?:routes|routeBytes):/u.test(line));
+        postBoardEntry(repo, [
+          `### ${stamp} UTC — FLOW-CENSUS-1205 → P03 ORCH — CLAIM — Request budget RED at ${range.split('..')[1].slice(0, 11)}`,
+          '',
+          ...(endpoints.length ? endpoints : lines).slice(0, 5).map(line => `- ${line}`),
+          `- Full verdict: \`${resultPath}\``,
+          '',
+        ].join('\n'));
+      },
+    }));
   }
   // By hand: one or more packets, each against its parent (or --base/--tree).
   const rev = spec => execFileSync('git', ['rev-parse', '--verify', spec], { cwd: repo, encoding: 'utf8' }).trim();

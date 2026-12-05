@@ -651,6 +651,25 @@ the controller. The worker visits landed candidate revisions newest first and
 writes one result per input under `census/results/`. A failed capture is
 reported as `INCOMPLETE`. Publish a corrected pair under a fresh filename.
 
+For automatic replay, register each disposable fixture in
+`census/fixtures/<fixture-id>.json` in the same verifier state directory. Use
+`base` and `budgets` as above and supply `replay` as an argv array whose first
+element is the absolute path of a custodian-operated replay executable. The
+worker appends three arguments in order: the selected full landed revision,
+fixture ID, and a temporary capture output path. The executable runs the
+existing journey fixtures, verifies the loaded revision, and writes the
+saved census object at that path. It must exit nonzero when fixture setup or
+revision verification fails. Keep credentials inside the fixture's locator
+and out of argv and capture files.
+
+The existing post-commit kick starts census replay under its separate worker
+lock. Each fixture selects the latest landed first-parent head at admission.
+The worker publishes the resulting base/head pair through the same inbox
+and tests it against the registered calibration. Endpoint RED rows include
+the exact commit range and the observed attribution labels, with request
+deltas when available. Run `--rolling-census` to activate a new fixture
+registration against the current head.
+
 Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both
 comma-separated when generating ceilings from comparable captures. The
 checker reports overages for the flow total and individual endpoints.

@@ -71,3 +71,68 @@ test('rolling census judges landed ranges newest first independently of the type
   assert.equal(kicked.status, 0, kicked.stderr);
   assert.equal((await published).status, 'GREEN');
 });
+
+test('a post-commit kick replays the newest landed revision and reports endpoint origins', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-rolling-census-replay-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('config', 'user.name', 'Census Test');
+  git('config', 'user.email', 'census@example.invalid');
+  const commit = subject => {
+    git('commit', '--quiet', '--allow-empty', '-m', subject);
+    return git('rev-parse', 'HEAD');
+  };
+  const base = commit('measured baseline');
+  const skipped = commit('superseded before replay');
+  const head = commit('candidate');
+  const state = join(repo, 'state');
+  const fixture = 'retained-small';
+  const route = 'GET /v2/changes';
+  const registration = join(state, 'census', 'fixtures');
+  const results = join(state, 'census', 'results');
+  const resultName = `replay-${fixture}-${head}.json`;
+  const replay = join(repo, 'replay.mjs');
+  const attempts = join(repo, 'attempts');
+  const capture = (revision, count, bytes) => ({
+    revision, fixture,
+    flows: { birth: { status: 'ok', requests: count, routes: { [route]: count },
+      bytes: { httpBodyWire: bytes }, routeBytes: { [route]: { bodyWire: bytes } },
+      attribution: [{ endpoint: route, process: 'daemon', owner: 'change-feed',
+        purpose: 'hydrate', callSite: 'sync.ts#read', count, bodyWire: bytes }] } },
+  });
+  await mkdir(registration, { recursive: true });
+  await mkdir(results, { recursive: true });
+  await writeFile(replay, `import { appendFile, writeFile } from 'node:fs/promises';
+const [revision, fixture, output] = process.argv.slice(2);
+await appendFile(${JSON.stringify(attempts)}, revision + '\\n');
+if (revision !== ${JSON.stringify(head)} || fixture !== ${JSON.stringify(fixture)}) process.exit(2);
+await writeFile(output, ${JSON.stringify(JSON.stringify(capture(head, 2, 100)))});
+`);
+  await writeFile(join(registration, fixture + '.json'), JSON.stringify({
+    replay: [process.execPath, replay],
+    base: capture(base, 1, 80),
+    budgets: { bed: fixture, flows: { birth: { requests: 1, routes: { [route]: 1 },
+      bytes: { httpBodyWire: 80 }, routeBytes: { [route]: { bodyWire: 80 } } } } },
+  }));
+  const run = mode => spawnSync(process.execPath, [verifier, mode], {
+    cwd: repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, encoding: 'utf8',
+  });
+  await withWorkspaceBundleLock(async () => {
+    const updates = watch(results, { signal: AbortSignal.timeout(10_000) });
+    const published = (async () => {
+      for await (const event of updates) {
+        if (event.filename === resultName) return JSON.parse(await readFile(join(results, resultName), 'utf8'));
+      }
+    })();
+    assert.equal(run('--kick').status, 0);
+    const result = await published;
+    assert.equal(result?.status, 'RED');
+    assert.ok(result.lines.some(line => line.includes(`RED ${base}..${head} birth routes:${route}: 2 > 1 (+1)`)
+      && line.includes('daemon / change-feed / hydrate / sync.ts#read (+1 request)')), result.lines.join('\n'));
+    assert.equal(await readFile(attempts, 'utf8'), head + '\n');
+    const pair = JSON.parse(await readFile(join(state, 'census', 'inbox', resultName), 'utf8'));
+    assert.equal(pair.head.revision, head);
+    assert.notEqual(pair.head.revision, skipped);
+  }, { lockPath: join(state, 'rolling.lock') });
+});

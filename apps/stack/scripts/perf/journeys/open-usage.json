@@ -1,0 +1,9 @@
+{
+  "id": "open-usage",
+  "intent": "Open Usage directly and measure through the visible Usage page on a signed-in disposable Account.",
+  "prepare": [],
+  "steps": [
+    { "op": "open", "path": "/settings/usage?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"usage-page\"]"] }
+  ]
+}
