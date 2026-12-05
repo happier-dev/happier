@@ -2199,6 +2199,12 @@ server can also serve a finite source web export with `--ui=export`. Explicit
 preparation. Systemic runs
 `node apps/stack/scripts/stack/qa_green.mjs --name <revision> [repoDir]` to append
 `NAMED rev=<full revision>` to the existing repository qa-green `checks.log`.
+Shared source-bundle retention preserves compiled runtimes (`runtime-*`), authored
+source runtimes (`bundle-*`) and web exports (`web-*`) for the latest two distinct
+named cuts, even when no Stack selects them. Proving an older cut does not change
+that order. Older named cuts and unnamed products follow ordinary retention.
+Remote commands carry the controller's retained-cut result through the existing
+command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
 records also establish named cuts. A source overlay needs the explicit candidate
 exception even on a named revision. An unnamed export returns

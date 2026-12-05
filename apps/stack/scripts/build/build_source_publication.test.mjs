@@ -12,6 +12,7 @@ import { reclaimPrivateSourceWebExports, sourceBundleBuildLockPath, withSourceBu
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 
 async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourceCapture) {
   const directory = join(stacksRoot, 'source-bundles', `runtime-${name}`);
@@ -23,6 +24,66 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   await utimes(recordPath, completedMs / 1000, completedMs / 1000);
   return { directory, entrypoint };
 }
+
+test('maintenance retains unselected compiled, source and web products of the latest two named cuts',
+  { skip: process.platform !== 'linux' }, async t => {
+    withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });
+    const fixture = await createTempFixture(t, { prefix: 'hstack-named-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const stateDir = join(stacksRoot, 'repo-controller', 'qa-green');
+    await mkdir(stateDir, { recursive: true });
+    const revisions = ['1', '2', '3', '4', '5'].map(value => value.repeat(40));
+    await writeFile(join(stateDir, 'checks.log'), [
+      `2026-12-01 READY rev=${revisions[0]} phase=systemic_ruling`,
+      `2026-12-02 NAMED rev=${revisions[1]}`,
+      `2026-12-03 NAMED rev=${revisions[2]}`,
+      // Proof of an older cut must not make it the newest named cut.
+      `2026-12-04 READY rev=${revisions[0]} phase=systemic_ruling`,
+    ].join('\n') + '\n');
+    const products = [];
+    for (const kind of ['runtime', 'bundle', 'web', 'private-bundle']) {
+      for (const [index, revision] of revisions.entries()) {
+        const directory = kind === 'private-bundle'
+          ? join(stacksRoot, 'agent-qa-legacy', 'source-runtime', `bundle-${revision}`)
+          : join(stacksRoot, 'source-bundles', `${kind}-${revision}`);
+        await mkdir(directory, { recursive: true });
+        await writeFile(join(directory, 'entry.mjs'), 'export {};');
+        await writeFile(join(directory, 'source-bundle.json'), JSON.stringify({
+          component: kind === 'web' ? 'ui' : kind === 'bundle' ? 'daemon' : 'server',
+          sourceCapture: { revision }, entrypoint: join(directory, 'entry.mjs'),
+        }));
+        await utimes(join(directory, 'source-bundle.json'), index + 1, index + 1);
+        products.push({ directory, index, kind });
+      }
+    }
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    for (const { directory, index, kind } of products) {
+      assert.equal(existsSync(directory), index !== 0 && index !== 3,
+        `${kind}: latest two named cuts survive; older named and unnamed products are reclaimed`);
+    }
+    // Once another cut is named, the older protected cut is eligible again.
+    await writeFile(join(stateDir, 'checks.log'), `2026-12-05 NAMED rev=${revisions[4]}\n`, { flag: 'a' });
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    for (const { directory, index, kind } of products) {
+      assert.equal(existsSync(directory), index === 2 || index === 4, `${kind}: older named cut falls back to normal retention`);
+    }
+  });
+
+test('remote retention consumes the controller named-cut result without a host-local naming record',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-remote-named-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const revision = 'a'.repeat(40);
+    const protectedProduct = await completedBundle(stacksRoot, 'named', 1000, { revision });
+    const obsolete = await completedBundle(stacksRoot, 'unnamed', 2000, { revision: 'b'.repeat(40) });
+    await completedBundle(stacksRoot, 'newest', 3000, { revision: 'c'.repeat(40) });
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([revision]) });
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.equal(existsSync(protectedProduct.directory), true);
+    assert.equal(existsSync(obsolete.directory), false);
+  });
 
 test('maintenance evaluates agent QA legacy bundles and preserves selection, previous and open readers',
   { skip: process.platform !== 'linux' }, async t => {

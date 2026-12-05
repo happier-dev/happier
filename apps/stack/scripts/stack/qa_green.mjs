@@ -14,6 +14,7 @@ const self = fileURLToPath(import.meta.url);
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The bed the green check reloads; `stack qa-bed create` makes it once (fake Claude, own database). */
 export const DEFAULT_QA_GREEN_STACK = 'agent-qa-p03-qa-green-bed';
+export const RETAINED_QA_CUTS_ENV = 'HAPPIER_STACK_RETAINED_QA_CUTS';
 
 const runGit = promisify(execFile);
 async function git(repoDir, args) {
@@ -42,14 +43,39 @@ export async function readQaGreen({ stateDir }) {
 }
 
 /** NAMED precedes proof. Historical Systemic READY records already establish named cuts. */
-export async function isNamedQaCut({ stateDir, revision }) {
-  if (!REVISION.test(revision ?? '')) return false;
+export async function readNamedQaCuts({ stateDir }) {
   const content = await readFile(join(stateDir, 'checks.log'), 'utf8').catch(error => {
     if (error.code === 'ENOENT') return '';
     throw error;
   });
-  return content.split('\n').some(line => line.endsWith(` NAMED rev=${revision}`)
-    || line.endsWith(` READY rev=${revision} phase=systemic_ruling`));
+  const revisions = new Set();
+  for (const line of content.split('\n')) {
+    const revision = / (?:NAMED rev=([0-9a-f]+)|READY rev=([0-9a-f]+) phase=systemic_ruling)$/.exec(line);
+    const value = revision?.[1] ?? revision?.[2];
+    if (REVISION.test(value ?? '')) revisions.add(value);
+  }
+  return [...revisions];
+}
+
+export async function isNamedQaCut({ stateDir, revision }) {
+  if (!REVISION.test(revision ?? '')) return false;
+  return (await readNamedQaCuts({ stateDir })).includes(revision);
+}
+
+/** Retention consumes the existing per-repository naming record on this host. */
+export async function readRetainedNamedQaCuts({ stacksRoot, env = process.env }) {
+  // Remote commands carry the controller's already-read result. Mirrors have
+  // no naming authority and must not re-derive it from their own Stack state.
+  if (env[RETAINED_QA_CUTS_ENV]) return new Set(JSON.parse(env[RETAINED_QA_CUTS_ENV]));
+  const { readdir } = await import('node:fs/promises');
+  const stacks = await readdir(stacksRoot, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const cuts = await Promise.all(stacks.filter(entry => entry.isDirectory())
+    .map(entry => readNamedQaCuts({ stateDir: join(stacksRoot, entry.name, 'qa-green') })));
+  // The latest two distinct names survive proof and failed adoption alike.
+  return new Set(cuts.flatMap(revisions => revisions.slice(-2)));
 }
 
 /** Systemic's naming command uses the existing cut log and lock, never the proven pointer. */

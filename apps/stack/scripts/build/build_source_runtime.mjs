@@ -42,6 +42,7 @@ import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable 
 import { assertSourceReloadBundledPluginFailures } from '../runtime/launch/sourceReloadPluginFailures.mjs';
 import { rememberSourceCaptureFailure, withSourceCaptureRetry } from './source_capture_retry.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths, sourceRecordReferencePaths } from '../runtime/shared/source_selection_rollback.mjs';
+import { readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { REVISION_DEPENDENCIES_MISMATCH_CODE, readRevisionServerClientRoots, resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
@@ -642,6 +643,7 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   const runtimeStacks = [];
   const completedRuntimes = [];
   const newestBuilt = new Map();
+  const namedCuts = await readRetainedNamedQaCuts({ stacksRoot });
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
   // no new ledger and a later publication can reclaim an abandoned allocation.
@@ -667,6 +669,8 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
     // Completion is immutable; allocation-directory metadata can change
     // independently and must not make an older product the newest fallback.
     const createdMs = completion.mtimeMs;
+    if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest
+      && namedCuts.has(record.sourceCapture?.revision)) references.push(directory);
     const component = record.component ?? (record.cliDir ? 'daemon' : 'server');
     if (!entry.name.startsWith('.retired-') && (component === 'server' || component === 'daemon')) {
       completedRuntimes.push({ directory, createdMs, component, serverComponent: record.serverComponent, dbProvider: record.dbProvider });
@@ -727,6 +731,8 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
           if (!info) continue;
           const completion = sourceRetentionStat(join(directory, 'source-bundle.json'));
           const record = completion && readSourceRetentionRecord(join(directory, 'source-bundle.json'));
+          if (!bundle.name.startsWith('.retired-') && !record?.sourceCapture?.overlayDigest
+            && namedCuts.has(record?.sourceCapture?.revision)) references.push(directory);
           const candidate = { directory, info, completion, fingerprint: record?.reuseFingerprint,
             ...(maintenanceRuntime ? { runtimeStack: stackBaseDir } : {}) };
           candidates.push(candidate);

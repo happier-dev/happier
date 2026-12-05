@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readRetainedNamedQaCuts, RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
+import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -414,6 +416,9 @@ export async function runDevTargetCommand(
     }),
     environment: {
       ...environment,
+      [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
+        stacksRoot: resolveStacksStorageRoot(env), env,
+      })]),
       ...(target.autoHostMemoryFloorKiB > 0 && commandUsesHostMemoryFloor(commandPolicy, commandArgs) ? {
         HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(target.autoHostMemoryFloorKiB),
       } : {}),
