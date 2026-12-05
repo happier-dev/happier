@@ -32,6 +32,7 @@ import { EmailTransportFetchRawResultV1Schema, EmailTransportSubmitRawInputV1Sch
 import { channelsOperationOnlyTargetedContributionsFixture } from '../../../../channels/src/testkit/operationOnlyTargetedContributionsFixture';
 import { createChannelsJourneyFixture } from '../../../../channels/src/testkit/channelsJourney';
 import { createCurrentConversationConnectionFixture } from '../../../../channels/src/testkit/currentConnectionFixture';
+import { isChannelStateJsonRecord } from '../../../../channels/src/accountLocalBindingPolicy';
 import { createConversationSessionProjectionFrontierRow } from '../../../../channels/src/sessionProjection';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION, CHANNEL_DELIVERIES_FIELD } from '../../../../channels/src/collections';
 import { EMAIL_CONFIG_SCHEMA } from '../../config';
@@ -275,7 +276,7 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
         const baseline = await journey.state.get(connection.id);
         expect(baseline?.value.payload).toMatchObject({ historyGap: { reason: 'providerHistoryUnavailable' } });
         const revision = baseline?.value.payload;
-        if (!revision || typeof revision !== 'object' || Array.isArray(revision)
+        if (!isChannelStateJsonRecord(revision)
           || typeof revision.configurationRevision !== 'number') throw new Error('Missing baseline notice revision');
         await journey.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss, {
           connectionId: connection.id, expectedRevision: revision.configurationRevision,
@@ -439,7 +440,7 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
         historyGap: { reason: 'providerHistoryUnavailable' } });
       if (scenario === 'ready') {
         const revision = interrupted.value.payload;
-        if (!revision || typeof revision !== 'object' || Array.isArray(revision)
+        if (!isChannelStateJsonRecord(revision)
           || typeof revision.configurationRevision !== 'number') throw new Error('Missing UIDVALIDITY notice revision');
         await journey.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss, {
           connectionId: connection.id, expectedRevision: revision.configurationRevision,
