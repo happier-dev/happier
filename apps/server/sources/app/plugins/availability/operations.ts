@@ -74,7 +74,7 @@ import {
     resolveBrowserArtifactCapabilityConfig,
     verifyBrowserArtifactCapability,
 } from "./browserArtifactCapability";
-import { applyPluginDeclarationChangeTx } from "./declarationWriteRows";
+import { applyPluginDeclarationWritesTx, type PluginDeclarationWrite } from "./declarationWriteRows";
 import {
     createReleaseLessDeclarationV1,
     isSplitReleaseLessDeclaration,
@@ -608,6 +608,7 @@ async function transitionIntentTx(input: Readonly<{
     accountId: string;
     pluginId: string;
     current: StoredIntentRow | null;
+    declarationWrites?: PluginDeclarationWrite[];
     next: Readonly<{
         desiredVersion: string | null;
         enabled: boolean;
@@ -618,7 +619,7 @@ async function transitionIntentTx(input: Readonly<{
         declarationChange?: PluginDeclarationChange;
     }>;
 }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
-    const { tx, accountId, pluginId, current, next } = input;
+    const { tx, accountId, pluginId, current, next, declarationWrites } = input;
     if (next.desiredVersion !== null && next.releaseLessDeclaration !== null) {
         throw new TypeError("A selected release cannot carry a release-less declaration");
     }
@@ -645,6 +646,12 @@ async function transitionIntentTx(input: Readonly<{
     const keepsDeclaration = current?.desiredVersion === null && next.desiredVersion === null;
     const releaseLessDeclarationText = next.declarationChange?.referenceText ?? (keepsDeclaration ? undefined : null);
     const clearsSplitDeclaration = releaseLessDeclarationText === null && isSplitReleaseLessDeclaration(current?.releaseLessDeclaration);
+    const persistDeclaration = async () => {
+        if (!next.declarationChange && !clearsSplitDeclaration) return;
+        const write = { pluginId, change: next.declarationChange, clear: clearsSplitDeclaration };
+        if (declarationWrites) declarationWrites.push(write);
+        else await applyPluginDeclarationWritesTx(tx, accountId, [write]);
+    };
     const data = {
         desiredVersion: next.desiredVersion,
         enabled: next.enabled,
@@ -662,7 +669,7 @@ async function transitionIntentTx(input: Readonly<{
                     : JSON.parse(releaseLessDeclarationText) as Prisma.InputJsonValue },
             select: INTENT_METADATA_SELECT,
         });
-        await applyPluginDeclarationChangeTx(tx, accountId, pluginId, next.declarationChange);
+        await persistDeclaration();
         await retainSelectedPluginReleaseArchivesTx({
             tx,
             accountId,
@@ -682,7 +689,7 @@ async function transitionIntentTx(input: Readonly<{
     if (updated !== 1) {
         throw new PluginAvailabilityOperationError("plugin_intent_revision_conflict");
     }
-    await applyPluginDeclarationChangeTx(tx, accountId, pluginId, next.declarationChange, clearsSplitDeclaration);
+    await persistDeclaration();
     if (next.desiredVersion !== current.desiredVersion) {
         await retainSelectedPluginReleaseArchivesTx({
             tx,
@@ -2607,6 +2614,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             }
                         }
                         const results: ClaimBatchResult[] = [];
+                        const declarationWrites: PluginDeclarationWrite[] = [];
                         for (const claim of claims) {
                             // Fast synchronous statements still starve I/O when
                             // only Prisma's promise continuations run between them.
@@ -2614,6 +2622,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             try {
                                 await claimCollectionWritersTx(tx, params, claim, {
                                     current: currentRows.get(claim.pluginId) ?? null,
+                                    declarationWrites,
                                 });
                                 results.push({ pluginId: claim.pluginId });
                             } catch (error) {
@@ -2621,6 +2630,10 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                 throw error;
                             }
                         }
+                        await applyPluginDeclarationWritesTx(tx, params.accountId, declarationWrites);
+                        // Let unrelated requests run between SQLite's synchronous
+                        // declaration insert and the transaction's durable commit.
+                        if (declarationWrites.length > 0) await yieldToEventLoop();
                         return results;
                     }, { transactionClass: "plugin-availability.collection-writers-claim-batch" });
                     return { results };
@@ -2718,7 +2731,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         tx: Tx,
         params: CollectionWriterClaimAccount,
         { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
-        sqliteBatch?: Readonly<{ current: StoredIntentRow | null }>,
+        sqliteBatch?: Readonly<{ current: StoredIntentRow | null; declarationWrites: PluginDeclarationWrite[] }>,
     ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
         const { prepare } = input;
         const carriesBody = "manifest" in input;
@@ -2951,6 +2964,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             accountId: params.accountId,
             pluginId,
             current,
+            ...(sqliteBatch ? { declarationWrites: sqliteBatch.declarationWrites } : {}),
             next: {
                 desiredVersion: null,
                 enabled: currentIntent?.enabled ?? true,

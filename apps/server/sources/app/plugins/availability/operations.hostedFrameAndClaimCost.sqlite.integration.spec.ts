@@ -349,7 +349,17 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             }),
         }));
         const pluginIds = claims.map(({ manifest }) => manifest.id);
-        const transactions = vi.spyOn(inTxModule, "inTx");
+        let declarationInserts = 0;
+        const inTx = inTxModule.inTx;
+        const transactions = vi.spyOn(inTxModule, "inTx").mockImplementation((run, options) => inTx(tx => run(new Proxy(tx, {
+            get(target, key) {
+                if (key !== "$executeRaw") return Reflect.get(target, key, target);
+                return (query: { sql: string }) => {
+                    if (query.sql.includes('INSERT INTO "AccountPluginDeclarationBody"')) declarationInserts += 1;
+                    return Reflect.apply(target.$executeRaw, target, [query]);
+                };
+            },
+        })), options));
         try {
             expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
                 .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
@@ -363,9 +373,15 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             const published = await readPublished();
             expect(published.map((row) => row.pluginId)).toEqual(pluginIds);
             expect(published.every((row) => Array.isArray(row.writableCollections) && row.writableCollections.length === 1)).toBe(true);
+            const declarationBodies = await db.accountPluginDeclarationBody.findMany({
+                where: { accountId: account.id }, orderBy: { pluginId: "asc" }, select: { pluginId: true },
+            });
+            expect(declarationBodies.map(row => row.pluginId)).toEqual(pluginIds);
+            expect(declarationInserts).toBe(1);
             expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
                 .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
             expect(await readPublished()).toEqual(published);
+            expect(declarationInserts).toBe(1);
         } finally {
             transactions.mockRestore();
         }

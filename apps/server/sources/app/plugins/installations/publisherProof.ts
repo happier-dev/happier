@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, writePluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
@@ -243,16 +244,29 @@ export function verifyPluginInstallationPublisherBodyBinding(params: Readonly<{
     proof: VerifiedPluginInstallationPublisherPreBody;
     body?: unknown;
 }>): VerifiedPluginInstallationPublisher {
-    if (
-        params.proof.expectedBodySha256Base64Url
-        !== createPublisherBodyHash(params.body ?? null)
-    ) {
+    return bindPublisherBodyDigest(params.proof, createPublisherBodyHash(params.body));
+}
+
+function bindPublisherBodyDigest(
+    proof: VerifiedPluginInstallationPublisherPreBody,
+    digest: string,
+): VerifiedPluginInstallationPublisher {
+    if (proof.expectedBodySha256Base64Url !== digest) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Plugin installation publisher proof body binding is invalid",
         );
     }
-    return params.proof.publisher;
+    return proof.publisher;
+}
+
+async function bindPublisherBodyCooperatively(
+    proof: VerifiedPluginInstallationPublisherPreBody,
+    body: unknown,
+): Promise<VerifiedPluginInstallationPublisher> {
+    const hash = createHash("sha256");
+    await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop);
+    return bindPublisherBodyDigest(proof, hash.digest("base64url"));
 }
 
 /**
@@ -273,6 +287,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     }>;
     path: string;
     required?: boolean;
+    cooperativeBodyBinding?: true;
 }>): Promise<VerifiedPluginInstallationPublisher | null> {
     let resolvedMachineAccountId: string | undefined;
     const trackResolvedMachineAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
@@ -288,10 +303,9 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
             : {}),
     });
     if (!preBodyProof) return null;
-    const publisher = verifyPluginInstallationPublisherBodyBinding({
-        proof: preBodyProof,
-        body: params.request.body,
-    });
+    const publisher = params.cooperativeBodyBinding
+        ? await bindPublisherBodyCooperatively(preBodyProof, params.request.body)
+        : verifyPluginInstallationPublisherBodyBinding({ proof: preBodyProof, body: params.request.body });
     const effectiveAccountId = params.accountId ?? resolvedMachineAccountId;
     if (!effectiveAccountId) {
         if (params.requesterOperation) {

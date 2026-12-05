@@ -231,7 +231,11 @@ export function registerPluginAvailabilityRoutes(
         app.post(path, { preHandler: app.authenticate }, async (request, reply) => {
             try {
                 const accountId = requestUserId(request);
-                const publisher = await verifyPluginInstallationPublisherHeader({ accountId, request, path });
+                const publisher = await verifyPluginInstallationPublisherHeader({
+                    accountId, request, path,
+                    ...(path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1
+                        ? { cooperativeBodyBinding: true } : {}),
+                });
                 return await claim({ accountId, input: request.body, ...(publisher ? { publisher } : {}) });
             } catch (error) {
                 await sendOperationError(reply, error);
