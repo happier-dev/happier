@@ -33,18 +33,22 @@ export type SessionInputEvidence = Readonly<{
     workFactsPersisted?: boolean;
     workFactsWriteErrorCode?: string;
 }>;
-export type SessionInputDemand = Readonly<{ key: string; factKinds: readonly UsageSessionFactKindV1[] }>;
+export type SessionInputDemand = Readonly<{
+    key: string;
+    factKinds: readonly UsageSessionFactKindV1[];
+    saveHistory?: true;
+}>;
 
 /** Membership is shared; private payload admission still follows the demanded kinds. */
 export function getUsageQuerySessionInputDemand(query: Parameters<typeof getUsageSessionEvidenceDemandKey>[0], nowMs: number): SessionInputDemand {
-    return { key: getUsageSessionEvidenceDemandKey({ ...query, includeCoach: false }, nowMs),
+    return { key: getUsageSessionEvidenceDemandKey({ ...query, includeCoach: false, includeTranscriptEvidence: false }, nowMs),
         factKinds: getUsageSessionFactKinds(query) };
 }
 
 export function usageSessionInputDemandCovers(admitted: SessionInputDemand, requested: SessionInputDemand,
     value?: SessionInputEvidence): boolean {
-    return admitted.key === requested.key && (value?.workFactsPersisted === true
-        || requested.factKinds.every(kind => admitted.factKinds.includes(kind)));
+    return admitted.key === requested.key && (!requested.saveHistory || admitted.saveHistory === true)
+        && (value?.workFactsPersisted === true || requested.factKinds.every(kind => admitted.factKinds.includes(kind)));
 }
 
 export type SessionInputReader = (sessionId: string, readTranscript: boolean,
@@ -154,8 +158,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         // A first refusal publishes the admitted subset before selection ends.
         // Keep that phase from replacing the complete selection's aggregate
         // while sibling widget queries consume the same opened inputs.
-        const key = JSON.stringify([getUsageQuerySessionInputDemand({ ...value.query, includeTranscriptEvidence: false },
-            value.nowMs).key, value.admitted]);
+        const key = JSON.stringify([getUsageQuerySessionInputDemand(value.query, value.nowMs).key, value.admitted]);
         const previous = projections.get(key);
         if (value.isCurrent && areServerAccountScopesEqual(value.scope, value.currentScope)
             && previous
@@ -367,11 +370,12 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             entry.needsAdmission ||= readTranscript && value?.completeMessageCoverage === false;
             if (value) entry.value = value;
             if (value?.completeMessageCoverage && (readTranscript || value.workFactsPersisted) && !entry.needsAdmission) {
-                // One converted Session also completes its already-admitted summaries.
-                // Keep this in the input owner: an ordinary reopen must not revive Not read.
+                // Opened evidence can complete a summary admitted for the same window and population.
+                // Its projected intervals and inputs cannot replace a different selection's facts.
                 const openedVersion = version(value.session);
                 for (const sibling of group.values()) {
                     if (sibling.readTranscript || sibling.needsAdmission || sibling.failure || !sibling.value
+                        || sibling.demandKey?.key !== demandKey?.key
                         || sibling.shared && !sibling.shared.settled || !areSnapshotProjectionsEquivalent(sibling.basis.storage, basis.storage)
                         || sibling.value.callerDataKeyEnvelope !== value.callerDataKeyEnvelope
                         || !areSnapshotProjectionsEquivalent(version(sibling.value.session), openedVersion)) continue;

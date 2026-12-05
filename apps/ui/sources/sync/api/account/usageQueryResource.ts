@@ -1066,10 +1066,14 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const selectedIds = [...selectedIdSet];
     // Widget output flags do not override the shared window/history read policy.
     const transcriptQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: true });
-    // One transcript conversion produces both work and Coach records, regardless of saved-fact read scope.
-    const transcriptDemandKey = getUsageQuerySessionInputDemand({ ...transcriptQuery, includeCoach: true }, nowMs);
+    // A view can share opened evidence. Only explicit History can demand its durable result.
+    const saveHistory = history?.readUnconverted === true;
+    const transcriptDemandKey: SessionInputDemand = {
+        ...getUsageQuerySessionInputDemand({ ...transcriptQuery, includeCoach: true }, nowMs),
+        ...(saveHistory ? { saveHistory: true } : {}),
+    };
     const readTranscriptOnOpen = readsUnconvertedTranscriptsOnOpen(query);
-    const readTranscript = history?.readUnconverted || readTranscriptOnOpen;
+    const readTranscript = saveHistory || readTranscriptOnOpen;
     let updateRequired: UsageQuerySourceState['updateRequired'];
     let projectedReadFailure: SessionPartsHttpError | undefined;
     let sessionReadFailure: ReturnType<typeof readUsageHistoryFailure> | undefined;
@@ -1224,7 +1228,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 requireCurrent(context, signal);
                 assertCurrent();
                 const value = { session, callerDataKeyEnvelope, detail, messageEvidence, completeMessageCoverage, sessionContextComplete };
-                if (!completeMessageCoverage) return value;
+                if (!saveHistory || !completeMessageCoverage) return value;
                 try {
                     const workFactsPersisted = await persistUsageCompactInput({ context, opening: authority.context, value, signal,
                         isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
@@ -1309,8 +1313,12 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         // identical completion turns one refresh into N full-corpus passes.
         if (changed || evidencePhase.complete) publish();
     };
-    const needsTranscript = (value: SessionInputEvidence | null | undefined) => readTranscript && value && !value.completeMessageCoverage
-        && (history?.readUnconverted !== true || canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready'));
+    const needsTranscript = (value: SessionInputEvidence | null | undefined) => readTranscript && value && (saveHistory
+        ? canReadUnconvertedSessionHistory({ ...value,
+            completeMessageCoverage: value.completeMessageCoverage
+                && (value.workFactsPersisted === true || value.session.usageWorkFactsV1 !== undefined),
+        }, readUsageSessionInputAvailability(value.session) === 'ready')
+        : !value.completeMessageCoverage);
     const onSummaryFailure = (id: string, error: unknown) => {
         recordPhaseReadFailure(id, error);
         return null;
@@ -1370,34 +1378,37 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         }
         return null;
     }, async (requests, ownerSignal) => {
-        const messageIds = requests.filter(request => {
-                const admitted = summaries.get(request.sessionId)!;
-                return readUsageSessionInputAvailability(admitted.session) === 'ready'
-                    && !canReuseSessionMessageEvidence(request.retained, admitted);
-        }).map(request => request.sessionId);
-        const contextIds = requests.filter(request => {
-            const admitted = summaries.get(request.sessionId)!;
-            return canReuseSessionMessageEvidence(request.retained, admitted)
-                && admitted.sessionContextComplete === false && !canReuseSessionContext(request.retained, admitted);
-        }).map(request => request.sessionId);
-        const byId = new Map(requests.map(request => [request.sessionId, request]));
+        const openingInputs = new Map<string, { request: SessionInputLoadRequest; admitted: SessionInputEvidence;
+            retained: SessionInputEvidence | undefined }>();
+        const messageIds: string[] = [];
+        const contextIds: string[] = [];
+        for (const request of requests) {
+            const id = request.sessionId;
+            const admitted = summaries.get(id)!;
+            const retained = canReuseSessionMessageEvidence(request.retained, admitted) ? request.retained : admitted;
+            openingInputs.set(id, { request, admitted, retained });
+            if (canReuseSessionMessageEvidence(retained, admitted)) {
+                if (admitted.sessionContextComplete === false && !canReuseSessionContext(retained, admitted)) contextIds.push(id);
+            } else if (readUsageSessionInputAvailability(admitted.session) === 'ready') messageIds.push(id);
+        }
         const completed = new Map<string, { value: SessionInputEvidence | null } | { error: unknown }>();
-        const open = async (request: SessionInputLoadRequest, row?: UsageSessionEvidenceResponse['results'][number]) => {
+        const open = async (id: string, row?: UsageSessionEvidenceResponse['results'][number]) => {
             try {
-                completed.set(request.sessionId, { value: await loadTranscript(request.sessionId, request.assertCurrent,
-                    request.signal, request.retained, request.publish, summaries.get(request.sessionId)!, async () => row) });
-            } catch (error) { completed.set(request.sessionId, { error }); }
+                const { request, admitted, retained } = openingInputs.get(id)!;
+                completed.set(id, { value: await loadTranscript(id, request.assertCurrent,
+                    request.signal, retained, request.publish, admitted, async () => row) });
+            } catch (error) { completed.set(id, { error }); }
         };
         try {
             // The stream owns bounded Session opening. Only the projected facts
             // survive after each row finishes.
             if (messageIds.length) await readProjected(transcriptQuery, messageIds, ownerSignal, async row => {
-                await open(byId.get(row.sessionId)!, row);
+                await open(row.sessionId, row);
             });
             if (contextIds.length) await readProjected(summaryQuery, contextIds, ownerSignal, async row => {
-                await open(byId.get(row.sessionId)!, row);
+                await open(row.sessionId, row);
             });
-            await runTasksWithLimit(requests.filter(request => !completed.has(request.sessionId)).map(request => () => open(request)),
+            await runTasksWithLimit(requests.filter(request => !completed.has(request.sessionId)).map(request => () => open(request.sessionId)),
                 sessionOpeningConcurrency);
             for (const request of requests) {
                 const result = completed.get(request.sessionId)!;
@@ -1785,7 +1796,7 @@ export async function readUiUsageQueryBatch(
     }));
     const evidenceQueries = queries.filter(query => query.includeAccounting && query.includeSessionEvidence);
     const discoveryKey = (query: UsageQuery, nowMs: number) =>
-        getUsageQuerySessionInputDemand({ ...query, includeTranscriptEvidence: false }, nowMs).key;
+        getUsageQuerySessionInputDemand(query, nowMs).key;
     // A mixed window admits Work once. Coach reads only its additional facts
     // for the selected Sessions while Work consumers settle independently.
     const workDiscoveries = new Set(evidenceQueries

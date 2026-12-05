@@ -476,7 +476,7 @@ describe('usage query captured Resource adapter', () => {
     expect(await read(1), 'a larger cohort must not repeat query normalization for each Session').toBe(single);
   });
 
-  it('writes each scoped compact fact once per real Session change and never for an unchanged minute', async () => {
+  it('opens cold Agents evidence read-only and writes compact facts only in explicit History', async () => {
     const id = 'compact-write-cost';
     let seq = 1;
     let nowMs = 1_710_000_000_000;
@@ -497,8 +497,8 @@ describe('usage query captured Resource adapter', () => {
             ? { messageEvidence: { acceptedInputs: [] }, messagesComplete: true } : {}),
         }] } satisfies UsageSessionEvidenceResponse);
     });
-    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeWorkEvidence: false,
-      includeQuotaHistory: false, includeComparison: false, includeTranscriptEvidence: true });
+    const { resolveUsageWidgetQuery } = await import('@/components/settings/usage/widgets/usageWidgetBatch');
+    const query = resolveUsageWidgetQuery({ period: { startMs: 0, endMs: 1000 } }, {}, 'usage_constellation', false)!.query;
     const writes = () => home!.requests.filter(request => request.method === 'PUT'
       && request.path === `/v2/sessions/${id}/system-records`).map(request => {
         const { content } = SessionSystemRecordStoredUpsertRequestSchema.parse(request.body);
@@ -507,25 +507,21 @@ describe('usage query captured Resource adapter', () => {
       });
     const read = () => readUiUsageQueryBatch(captured, { queries: [query] });
     const initial = (await read()).results[0];
-    expect(home!.requests.filter(request => request.path === `/v2/sessions/${id}/system-records`).map(request => request.method),
-      'complete private evidence saves Coach then work through the server-owned PUT contract').toEqual(['PUT', 'PUT']);
     expect(initial?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 0 });
-    expect(writes()).toEqual([{ kind: 'coach', seq: 1 }, { kind: 'work', seq: 1 }]);
+    expect(writes(), 'a cold Agents read never writes compact history').toEqual([]);
     for (let tick = 0; tick < 60; tick++) {
       nowMs += 1000;
       await read();
     }
-    expect(writes(), 'sixty unchanged clock advances produce no extra compact writes')
-      .toEqual([{ kind: 'coach', seq: 1 }, { kind: 'work', seq: 1 }]);
+    expect(writes(), 'sixty unchanged clock advances never write').toEqual([]);
     seq++;
     publishHomeAccountChange(captured.accountLifetime.scope.serverId, [id],
       { changeKinds: ['session'], usageQueryAffects: true, usageAccountingAffects: false });
     expect((await read()).results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 0 });
-    expect(writes(), 'a real Session advance persists each replacement once').toEqual([
-      { kind: 'coach', seq: 1 }, { kind: 'work', seq: 1 }, { kind: 'coach', seq: 2 }, { kind: 'work', seq: 2 },
-    ]);
-    await read();
-    expect(writes()).toHaveLength(4);
+    expect(writes(), 'a Session change refreshes Agents without writing').toEqual([]);
+    const { readUiUsageHistory } = await import('./usageQueryResource');
+    expect(await readUiUsageHistory(captured, { query })).toMatchObject({ status: 'complete' });
+    expect(writes()).toEqual([{ kind: 'coach', seq: 2 }, { kind: 'work', seq: 2 }]);
   });
 
   it('checks only named non-member Session candidates when a live Usage window wakes', async () => {
@@ -1474,6 +1470,9 @@ describe('usage query captured Resource adapter', () => {
         expect(result.howYouWork).toMatchObject({ intervals: { agentTimeMs: 600 },
           inputs: { acceptedCount: 1, steeringCount: 1 }, sessionCoverage: { selected: 1, admitted: 1, notRead: 0 } });
         expect(result.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work:transcripts', status: 'available' }));
+        expect(factWrites).toEqual([]);
+        const { readUiUsageHistory } = await import('./usageQueryResource');
+        expect(await readUiUsageHistory(captured, { query })).toMatchObject({ status: 'complete' });
         const facts = await Promise.all(factWrites.map(async body => {
           const stored = SessionSystemRecordStoredUpsertRequestSchema.parse(body);
           if (stored.content.t !== 'encrypted') throw new Error('Expected encrypted Usage Session fact');
@@ -1525,7 +1524,7 @@ describe('usage query captured Resource adapter', () => {
     const transcriptReads = home!.httpRequests.slice(beforeHttp).filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH
       && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence));
     expect(transcriptReads).toHaveLength(compact || notRead ? 0 : 1);
-    expect(factWrites).toHaveLength(compact || notRead ? 0 : 2);
+    expect(factWrites).toHaveLength(0);
     expect(home!.requests.slice(before).filter(request => request.path === '/v2/sessions/read-batch'
       || /^\/v[12]\/sessions\/[^/]+(?:\/|$)/.test(request.path) && request.method === 'GET')).toEqual([]);
     if (notRead) {
@@ -1678,8 +1677,7 @@ describe('usage query captured Resource adapter', () => {
       for (const demand of input.requests) expect(queries.map(query => query.period)).toContainEqual(demand.query.period);
     }
     expect(requests.filter(request => request.path === '/v2/sessions/read-batch'
-      || /^\/v[12]\/sessions\/[^/]+(?:\/|$)/.test(request.path)
-        && !(request.method === 'PUT' && /^\/v2\/sessions\/[^/]+\/system-records$/.test(request.path)))).toEqual([]);
+      || /^\/v[12]\/sessions\/[^/]+(?:\/|$)/.test(request.path))).toEqual([]);
     const evidenceReads = () => home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH).length;
     const beforeReuse = evidenceReads();
     const reused = await readUiUsageQueryBatch(captured, { queries });
@@ -3342,8 +3340,8 @@ describe('usage query captured Resource adapter', () => {
       await entry.refresh();
       expect(slice().pending).toBe(false);
       expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5, notRead: 0 });
-      expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: scenario === 'recovery' ? 3 : 5,
-        notRead: scenario === 'recovery' ? 3 : 5 });
+      const admitted = scenario === 'recovery' ? 3 : 5;
+      expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted, notRead: relative ? admitted : 0 });
       if (scenario === 'recovery') {
         expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'partial', errorCode: 'server_error' });
         expect(slice().howYouWork).toMatchObject({ detailStatus: 'partial',
@@ -3366,7 +3364,7 @@ describe('usage query captured Resource adapter', () => {
       await entry.refresh();
       expect(slice().howYouWork?.intervals?.agentTimeMs).toBe(scenario === 'recovery' ? 1200 : 600);
       expect(slice().howYouWork?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 0 });
-      expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: 5 });
+      expect(slice().coach?.sessionCoverage).toEqual({ selected: 5, admitted: 5, notRead: relative ? 5 : 0 });
       expect(slice().sources).toContainEqual({ source: 'how_you_work:sessions', status: 'available' });
       expect(intervalReadsFor('healthy-turns')).toBe(1);
       expect(intervalReadsFor('retry-turns'))
@@ -3437,9 +3435,9 @@ describe('usage query captured Resource adapter', () => {
       expect(intervals.filter(interval => interval.pattern !== 'hatched')).toHaveLength(2);
       expect(intervals.filter(interval => interval.pattern === 'hatched')).toHaveLength(2);
       expect(slice.howYouWork?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 0 });
-      expect(slice.coach?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 2 });
+      expect(slice.coach?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 0 });
       const checks = screen.findAll(node => node.props?.testID === 'batch-coach.checks' && 'facts' in node.props)[0];
-      expect(checks?.props.facts).toContain(`${t('usage.board.coach.summarySessions')} 0`);
+      expect(checks?.props.facts).toContain(`${t('usage.board.coach.summarySessions')} 2`);
       for (const testID of ['batch-loop', 'batch-parallel', 'batch-coach']) {
         expect(screen.findHostByTestId(`${testID}.loading`)).toBeNull();
       }
@@ -9096,7 +9094,7 @@ describe('usage query captured Resource adapter', () => {
       expect(slice()?.howYouWork?.detailStatus).toBe('partial');
       const bothSummariesAdmitted = outcome !== 'refused' && outcome !== 'unreadable-session';
       expect(slice()?.howYouWork?.sessionCoverage).toEqual({ selected: 2, admitted: bothSummariesAdmitted ? 2 : 1,
-        notRead: bothSummariesAdmitted ? 2 : 1 });
+        notRead: bothSummariesAdmitted ? 1 : 0 });
       expect(slice()?.howYouWork?.intervals?.agentTimeMs).toBe(bothSummariesAdmitted ? 600 : 300);
       expect(slice()?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work', status: 'partial' }));
       expect(slice()?.sources).toContainEqual(expect.objectContaining({ source: 'how_you_work:transcripts', status: 'partial',
@@ -9262,7 +9260,7 @@ describe('usage query captured Resource adapter', () => {
     const overview = await readUiUsageQueryBatch(captured, { queries: [coach] });
     expect(transcriptReads(), 'Coach on Overview reads only the unconverted Session').toBe(1);
     expect(transcriptBytes).toBeGreaterThan(0);
-    expect(overview.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, notRead: 1 });
+    expect(overview.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, notRead: 0 });
     expect(overview.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(300);
     const drill = await readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ ...coach, session: id })] });
     expect(transcriptReads(), 'without a persisted fact, the drill reads only its unconverted Session').toBe(2);
@@ -9469,33 +9467,18 @@ describe('usage query captured Resource adapter', () => {
     expect(grown.results[0]?.howYouWork?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
   });
 
-  it('opens the two Agents demands with bounded overlap across a 3,200-Session stream', async () => {
+  it('opens both Agents demands across a 3,200-Session stream without writes', async () => {
     const ids = Array.from({ length: 3_200 }, (_, index) => `stream-member-${index}`);
     const records = new Map(ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({
       id, createdAt: 1, updatedAt: 900, seq: 1, metadataVersion: 1, agentStateVersion: 1,
     })] as const));
     const turns = [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const,
       startedAt: 100, terminalAt: 400, updatedAt: 900 }];
-    const writes = new Map<string, number>();
     const evidence = { summary: [] as number[], transcript: [] as number[] };
     const streamedBytes = { summary: 0, transcript: 0 };
-    const { loadSyncTuning } = await import('@/sync/runtime/syncTuning');
-    const limit = loadSyncTuning().sessionListHydrationConcurrencyLimit;
-    let active = 0;
-    let peak = 0;
     const encoder = new TextEncoder();
-    const captured = await context(async request => {
+    const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
-      if (request.method === 'PUT' && /^\/v2\/sessions\/[^/]+\/system-records$/.test(request.path)) {
-        const previous = writes.get(request.path) ?? 0;
-        writes.set(request.path, previous + 1);
-        if (previous === 0) {
-          peak = Math.max(peak, ++active);
-          await new Promise<void>(resolve => setTimeout(resolve, 1));
-          active--;
-        }
-        return successfulUsageFactWrite(request.body);
-      }
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
       const [demand] = UsageSessionEvidenceRequestSchema.parse(request.body).requests;
       const selected = demand!.sessionIds ?? ids;
@@ -9543,16 +9526,14 @@ describe('usage query captured Resource adapter', () => {
     const constellationStarted = performance.now();
     const result = await readUiUsageQueryBatch(captured, { queries: [score, constellation] });
     const constellationMs = performance.now() - constellationStarted;
+    const factWrites = home!.requests.filter(request => request.method === 'PUT' && request.path.endsWith('/system-records')).length;
     console.info('Agents fixture counts', { sessions: ids.length, scoreMs: Math.round(scoreMs),
-      constellationMs: Math.round(constellationMs), requests: evidence, streamedBytes, peak, factWrites: writes.size });
+      constellationMs: Math.round(constellationMs), requests: evidence, streamedBytes, factWrites });
     expect(result.results[0]?.howYouWork?.intervals).toEqual(first.results[0]?.howYouWork?.intervals);
     expect(result.results[1]?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
     expect.soft(evidence, 'the second card reuses every admitted summary and opens each demanded transcript once')
       .toEqual({ summary: [ids.length], transcript: [ids.length] });
-    expect(writes.size).toBe(ids.length);
-    expect(new Set(writes.values())).toEqual(new Set([2]));
-    expect.soft(peak, 'a one-row chunk can advance while a preceding Session is waiting on transport').toBeGreaterThan(1);
-    expect(peak, 'private Session opening uses the configured hydration concurrency').toBeLessThanOrEqual(limit);
+    expect(factWrites).toBe(0);
   }, 120_000);
 
   it('settles a summary slice while a sibling transcript in the same batch is held or fails', async () => {
@@ -11536,7 +11517,7 @@ describe('usage query captured Resource adapter', () => {
     const coach = (entry: typeof broad) => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!.coach!;
     await broad.refresh();
     await pinned.refresh();
-    expect(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 3 });
+    expect(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 0 });
     const finding = coach(broad).findings.find(row => row.detectorId === 'approval_friction')!;
     expect(finding.measurements.find(row => row.metric === 'permission_requests')?.value).toBe(3);
     const observations: ReturnType<typeof decodeUsageQueryResource>['results'][number][] = [];
@@ -11551,8 +11532,8 @@ describe('usage query captured Resource adapter', () => {
         failing = true;
         if (failureSource !== 'accounting') publishHomeAccountChange(serverId);
         await broad.refresh();
-        expect.soft(coach(pinned).sessionCoverage).toEqual({ selected: 1, admitted: 1, notRead: 1 });
-        expect.soft(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 3 });
+        expect.soft(coach(pinned).sessionCoverage).toEqual({ selected: 1, admitted: 1, notRead: 0 });
+        expect.soft(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 0 });
         expect.soft(coach(broad).findings.find(row => row.detectorId === 'approval_friction')?.evidenceKey).toBe(finding.evidenceKey);
         const failed = decodeUsageQueryResource(broad.getSnapshot().value!);
         if (failureSource === 'accounting') expect(failed.results[0]!.sources).toContainEqual(expect.objectContaining({ source: 'accounting', status: 'error' }));
@@ -11564,21 +11545,21 @@ describe('usage query captured Resource adapter', () => {
         expect(UsageQueryBatchResultSchema.safeParse(failed).success).toBe(true);
         if (failureSource !== 'accounting') {
           await broad.refresh();
-          expect.soft(coach(broad).sessionCoverage, 'a repeated failed replacement keeps the same admitted evidence').toEqual({ selected: 3, admitted: 3, notRead: 3 });
+          expect.soft(coach(broad).sessionCoverage, 'a repeated failed replacement keeps the same admitted evidence').toEqual({ selected: 3, admitted: 3, notRead: 0 });
           expect.soft(coach(broad).findings.find(row => row.detectorId === 'approval_friction')?.evidenceKey).toBe(finding.evidenceKey);
           const rebatched = store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({
             queries: [query, normalizeUsageQuery({ ...query, agents: ['codex'] })],
           }) });
           await rebatched.refresh();
           const moved = decodeUsageQueryResource(rebatched.getSnapshot().value!).results.find(slice => slice.key === getUsageQueryKey(query))!;
-          expect.soft(moved.coach?.sessionCoverage, 'batch membership does not retire this exact query admission').toEqual({ selected: 3, admitted: 3, notRead: 3 });
+          expect.soft(moved.coach?.sessionCoverage, 'batch membership does not retire this exact query admission').toEqual({ selected: 3, admitted: 3, notRead: 0 });
           expect.soft(moved.coach?.findings.find(row => row.detectorId === 'approval_friction')?.evidenceKey).toBe(finding.evidenceKey);
           expect.soft(moved.pending).toBe(false);
           expect(UsageQueryBatchResultSchema.safeParse(decodeUsageQueryResource(rebatched.getSnapshot().value!)).success).toBe(true);
         }
         failing = false;
         await broad.refresh();
-        expect.soft(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 3 });
+        expect.soft(coach(broad).sessionCoverage).toEqual({ selected: 3, admitted: 3, notRead: 0 });
         expect.soft(coach(broad).findings.find(row => row.detectorId === 'approval_friction')?.evidenceKey).toBe(finding.evidenceKey);
       }
     } finally { release(); }
@@ -11588,7 +11569,7 @@ describe('usage query captured Resource adapter', () => {
     expect(observations.every(slice => slice.howYouWork?.todayInParallel?.agentTimeMs === 200)).toBe(true);
     membership = ['first'];
     await broad.refresh();
-    await expect.poll(() => coach(broad).sessionCoverage).toEqual({ selected: 1, admitted: 1, notRead: 1 });
+    await expect.poll(() => coach(broad).sessionCoverage).toEqual({ selected: 1, admitted: 1, notRead: 0 });
     expect(coach(broad).findings.find(row => row.detectorId === 'approval_friction')?.evidenceKey).not.toBe(finding.evidenceKey);
   });
 
@@ -13945,14 +13926,14 @@ describe('Usage projected batch settlement', () => {
       }] } satisfies UsageSessionEvidenceResponse);
     });
     const query = normalizeUsageQuery({ period: { relative: '7days' }, includeWorkEvidence: false, includeComparison: false });
-    const { getUiUsageHistoryState } = await import('./usageQueryResource');
+    const { getUiUsageHistoryState, readUiUsageHistory } = await import('./usageQueryResource');
     for (let attempt = 1; attempt <= 2; attempt++) {
-      await readUiUsageQueryBatch(captured, { queries: [query] });
+      await readUiUsageHistory(captured, { query });
       expect(writeAttempts).toBe(attempt);
       expect.soft(getUiUsageHistoryState(captured, query)).toMatchObject({ status: 'partial', progress: { failed: 1 } });
     }
     failWrite = false;
-    await readUiUsageQueryBatch(captured, { queries: [query] });
+    await readUiUsageHistory(captured, { query });
     expect(getUiUsageHistoryState(captured, query)).toMatchObject({ status: 'complete', progress: { failed: 0 } });
   });
 
@@ -13961,6 +13942,7 @@ describe('Usage projected batch settlement', () => {
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
     const ids = ['progress-converted', 'progress-held'];
     const saved = createDeferred<void>();
+    const waitingOnSibling = createDeferred<void>();
     const release = createDeferred<void>();
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
@@ -13981,7 +13963,7 @@ describe('Usage projected batch settlement', () => {
       if (!demand.query.includeTranscriptEvidence) return Response.json({ requests, results } satisfies UsageSessionEvidenceResponse);
       return new Response(new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(new TextEncoder().encode([JSON.stringify({ requests }), JSON.stringify(results[0]), ''].join('\n'))); },
-        async pull(controller) { await release.promise; controller.error(new TypeError('Network request failed')); },
+        async pull(controller) { waitingOnSibling.resolve(); await release.promise; controller.error(new TypeError('Network request failed')); },
       }), { headers: { 'Content-Type': 'application/x-ndjson' } });
     });
     const query = normalizeUsageQuery({ period: { relative }, includeWorkEvidence: false, includeComparison: false });
@@ -13990,10 +13972,14 @@ describe('Usage projected batch settlement', () => {
     const pending = relative === '90days' ? readUiUsageHistory(captured, { query })
       : readUiUsageQueryBatch(captured, { queries: [query] });
     try {
-      await saved.promise;
-      if (relative === '90days') await expect.poll(() => getUiUsageHistoryState(captured, query)).toMatchObject({
-        status: 'reading', progress: { completed: 1, notRead: 1 } });
-      else expect(getUiUsageHistoryState(captured, query).progress.notRead).toBe(0);
+      if (relative === '90days') {
+        await saved.promise;
+        await expect.poll(() => getUiUsageHistoryState(captured, query)).toMatchObject({
+          status: 'reading', progress: { completed: 1, notRead: 1 } });
+      } else {
+        await waitingOnSibling.promise;
+        expect(getUiUsageHistoryState(captured, query).progress.notRead).toBe(0);
+      }
     } finally { release.resolve(); await pending; }
     // Preserve the transport's typed cause rather than the former generic read failure.
     expect(getUiUsageHistoryState(captured, query)).toMatchObject({ status: 'partial',

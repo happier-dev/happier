@@ -4530,14 +4530,15 @@ client already holds opened Session evidence. Its sequence and content versions
 identify the Session input it describes; active or changed Sessions remain
 unconverted. Usage opens converted facts for every How-you-work range and Coach
 without reading their transcripts. Missing facts remain a typed Not read count.
-Today, 7D and 30D reads automatically acquire only missing Sessions; 90D and
-All conversion uses the explicit `usage.history.read` Action, with Account-owned
+Today, 7D and 30D views open missing evidence into memory for the active selection.
+Wider windows open missing private evidence through `usage.history.read`. That
+explicit Action owns durable conversion in every window, with Account-owned
 progress and local cancellation. A headless invocation uses the same conversion
 and carries the admitted requester’s Account custody to the existing Session
 record route. The signed History purpose permits only Usage evidence reads and
-upserts of the two derived Usage fact addresses. The query's transcript-output flag does not
-suppress this conversion policy or an explicit read; the original query identity
-is preserved. Its read-once boundary seals the same projector output through the
+upserts of the two derived Usage fact addresses. The query's transcript-output
+flag leaves this opening policy and explicit reads in effect. The original query
+identity is preserved. The Action seals the same projector output through the
 Session owner, writing Coach before work. Both records use the same content-version
 admission; a missing or stale Coach record cannot turn partial history into complete
 Coach evidence. Retained inputs include read scope in their identity and invalidate
