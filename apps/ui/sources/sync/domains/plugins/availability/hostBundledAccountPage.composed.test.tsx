@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import * as canonicalDigest from '@happier-dev/protocol/crypto/canonicalDigest';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createPluginAccountAvailabilityReaderStore } from './reader';
@@ -387,7 +387,24 @@ it('does not fetch an execution declaration for a Home glance or a hidden Accoun
     const read = createDeferred<void>();
     packaged.declarationLoads.length = 0;
     packaged.declarationRead = read.promise;
-    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const requests: (readonly string[] | undefined)[] = [];
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page',
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: input => {
+                    const body = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(input);
+                    requests.push(body.pluginIds);
+                    return { body: { availabilityCursor: 1, snapshots: [], releases: [], inventoryComplete: true } };
+                },
+            },
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`]: {
+                body: { availabilityCursor: 1, pluginIds: [], intentReads: [{ pluginId, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+                    release: null, packageAssets: [], uiArtifacts: [],
+                } }], failedPluginIds: [], nextCursor: null },
+            },
+        },
+    });
     const scope = storage.getState().profileScope!;
     replacePluginAccountAvailabilityProjection({ scope, snapshot: {
         availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
@@ -420,11 +437,13 @@ it('does not fetch an execution declaration for a Home glance or a hidden Accoun
         await flushHookEffects();
         expect(packaged.declarationLoads).toEqual([]);
         expect(JSON.stringify(screen.tree.toJSON())).toContain('Home status');
+        await waitForHomeGovernance(() => expect(requests).toEqual([[pluginId]]));
         await act(async () => { presentAccountSurface(); });
         await waitForHomeGovernance(() => expect(packaged.declarationLoads).toEqual([pluginId]));
         await act(async () => { read.resolve(undefined); });
         await waitForHomeGovernance(() => expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({ kind: 'available' }));
         expect(packaged.declarationLoads).toEqual([pluginId]);
+        expect(requests).toEqual([[pluginId]]);
     } finally {
         packaged.declarationRead = null;
         read.resolve(undefined);

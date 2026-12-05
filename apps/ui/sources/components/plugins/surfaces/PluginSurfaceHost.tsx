@@ -2006,7 +2006,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // declaration. Their Account Actions and Resources acquire execution on use.
     const needsAccountExecutionDeclaration = !hasEmbeddedRendererMount && accountExecutionOrigin !== null
         && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb');
-    const availabilityReader = useActivePluginAccountAvailabilityReader(mountedPluginId, { observeOnly: !layoutPresented });
+    const availabilityReader = useActivePluginAccountAvailabilityReader(mountedPluginId, { exact: true, observeOnly: !layoutPresented });
     const [declarationLoad, setDeclarationLoad] = React.useState<Readonly<{
         reader: PluginAccountAvailabilityReader;
         pluginId: string;
