@@ -4,6 +4,7 @@ import { useStore } from 'zustand';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
+import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPersonalSessionMembership';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
@@ -239,10 +240,12 @@ export function InboxWorkProjectionBoundary(props: Readonly<{
     enabled?: boolean;
     waitForInitialResourceCoverage?: boolean;
 }>) {
+    const enabled = props.enabled ?? true;
+    useActivityFollowCandidatesDemand(enabled);
     const existing = React.useContext(ProjectionContext);
     const [store] = React.useState(() => createStore<InboxWorkProjection | null>(() => null));
     return <ProjectionContext.Provider value={existing ?? store}>
-        {(props.enabled ?? true) && !existing ? <><InboxPluginDeclarationDemand /><InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
+        {enabled && !existing ? <><InboxPluginDeclarationDemand /><InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
             <InboxExecutionRunSourceBoundary><ProjectionPublisher store={store}
                 waitForInitialResourceCoverage={props.waitForInitialResourceCoverage === true} /></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary></> : null}

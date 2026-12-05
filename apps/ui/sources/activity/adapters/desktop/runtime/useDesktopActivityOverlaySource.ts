@@ -6,6 +6,7 @@ import { useOpenWorkflowActivityRuns } from '@/activity/source/openWorkflowActiv
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPersonalSessionMembership';
 
 export type DesktopActivityOverlaySource = ActivityAttentionSource & Readonly<{
     quotaSummaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
@@ -18,6 +19,7 @@ export function useDesktopActivityOverlaySource(options?: Readonly<{
     detailAddresses?: readonly SessionAddress[];
     quotaSummaries?: readonly ConnectedServiceQuotaSummary[];
 }>): DesktopActivityOverlaySource & MountedActivityAttentionSource {
+    useActivityFollowCandidatesDemand(options?.detailDemanded === true);
     const source = useActivityAttentionSource({
         includeSessionMessages: options?.detailDemanded === true,
         detailAddresses: options?.detailAddresses,

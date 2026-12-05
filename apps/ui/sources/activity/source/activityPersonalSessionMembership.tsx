@@ -26,6 +26,7 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { isAccountFollowConfigurationChangeRelevant } from '@/components/sessions/follow/sessionFollowAccountChange';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { createSessionFollowPersonalReceiverRuntime } from '@/sync/engine/sessions/sessionFollowPersonalReceiver';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ActivityReceiverRuleEvaluationByServerId } from './activityAttentionSourceTypes';
 
 export type ActivityPersonalSessionMembership = Readonly<{
@@ -298,7 +299,13 @@ export function projectActivityPersonalSessionMembership(input: Readonly<{
 
 export function ActivityPersonalSessionMembershipProvider(props: React.PropsWithChildren<{
     enabled: boolean;
+    receiverBackgroundReady?: boolean;
 }>): React.ReactElement {
+    const [presentingConsumers, setPresentingConsumers] = React.useState(0);
+    const demandCandidates = React.useCallback(() => {
+        setPresentingConsumers(count => count + 1);
+        return () => setPresentingConsumers(count => count - 1);
+    }, []);
     const profilesGeneration = React.useSyncExternalStore(
         subscribeServerProfiles,
         getServerProfilesGeneration,
@@ -326,7 +333,12 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
     });
     const activeRules = activeServer.serverId ? personalInputs.rules[activeServer.serverId] : undefined;
     const acquired = activeRules?.status === 'ready' ? activeRules : null;
-    const receiverEnabled = props.enabled && acquired?.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled) === true;
+    // Visible Activity can request the complete corpus during launch. The rule
+    // receiver still runs in the background once the destination has painted.
+    const waitsForBackgroundReady = props.receiverBackgroundReady === false;
+    const receiverDemanded = presentingConsumers > 0 || !waitsForBackgroundReady;
+    const receiverEnabled = props.enabled && receiverDemanded
+        && acquired?.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled) === true;
     const receiverServerIds = React.useMemo(() => activeServer.serverId ? [activeServer.serverId] : [], [activeServer.serverId]);
     const receiverFeatures = useServerFeaturesMainSelectionSnapshot(receiverServerIds, { enabled: receiverEnabled });
     const receiverFeature = activeServer.serverId ? receiverFeatures.snapshotsByServerId[activeServer.serverId] : undefined;
@@ -370,10 +382,23 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
     React.useLayoutEffect(() => { committedMembershipRef.current = value.membershipByServerId; }, [value.membershipByServerId]);
 
     return (
-        <ActivityPersonalSessionMembershipContext.Provider value={value}>
-            {props.children}
-        </ActivityPersonalSessionMembershipContext.Provider>
+        <ActivityFollowCandidatesDemandContext.Provider value={waitsForBackgroundReady ? demandCandidates : null}>
+            <ActivityPersonalSessionMembershipContext.Provider value={value}>
+                {props.children}
+            </ActivityPersonalSessionMembershipContext.Provider>
+        </ActivityFollowCandidatesDemandContext.Provider>
     );
+}
+
+const ActivityFollowCandidatesDemandContext = React.createContext<(() => () => void) | null>(null);
+
+/** A presented full-corpus consumer can open the same receiver before background readiness. */
+export function useActivityFollowCandidatesDemand(enabled = true): void {
+    const demand = React.useContext(ActivityFollowCandidatesDemandContext);
+    const presentation = useLayoutPresentationSignal();
+    React.useLayoutEffect(() => {
+        if (enabled && demand) return followSignal(presentation, presented => presented ? demand() : undefined);
+    }, [demand, enabled, presentation]);
 }
 
 export function useActivityPersonalSessionMembership(): ActivityPersonalSessionMembership {

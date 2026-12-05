@@ -11,6 +11,7 @@ import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import type { MountedActivityAttentionSource } from './useActivityAttentionSource';
+import { useActivityFollowCandidatesDemand } from './activityPersonalSessionMembership';
 import { useActivitySurfaceItemSource } from './useActivitySurfaceItemSource';
 import { useOpenWorkflowActivityRuns } from './openWorkflowActivityRuns';
 import {
@@ -225,6 +226,7 @@ function createHomeCompletedBotsProjector(isSessionVisible: SessionRecordingVisi
 export function useHomeCompletedBots(
     isSessionVisible: SessionRecordingVisibility = ALL_SESSIONS_RECORDING_VISIBLE,
 ): MountedHomeCompletedBots {
+    useActivityFollowCandidatesDemand();
     const createProjector = React.useMemo(() => () => createHomeCompletedBotsProjector(isSessionVisible), [isSessionVisible]);
     return useSharedActivitySourceProjection(createProjector, retainIfEqual, { changeDetection: 'identity' });
 }

@@ -87,7 +87,7 @@ import { resolveBootCredentials } from '@/boot/resolveBootCredentials';
 import { runAppBootSequence, reportDesktopAppBootPhase, type AppBootPhase, type AppBootReadyState } from '@/boot/runAppBootSequence';
 import { AppBootPendingSurface } from '@/boot/AppBootPendingSurface';
 import { AppLaunchState, LaunchCurtain } from '@/components/appShell/workspace/AppLaunchState';
-import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted, useLaunchUsable } from '@/boot/launchCurtain';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
@@ -1033,8 +1033,9 @@ function RootBootAuthProvider({ state, children }: { state: AppBootReadyState | 
 
 function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
     const { isAuthenticated } = useAuth();
+    const receiverBackgroundReady = useLaunchUsable();
     const WorkSources = Platform.OS === 'ios' || isDesktopHost() ? InboxWorkSourcesBoundary : React.Fragment;
-    return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>
+    return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated} receiverBackgroundReady={receiverBackgroundReady}>
         <WorkSources>{props.children}</WorkSources>
     </ActivityPersonalSessionMembershipProvider>;
 }

@@ -19,7 +19,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 
-import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -674,7 +674,7 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
 
 });
 
-it.each([false, true])('reads only supported Follow candidates before opening Activity (capable Home: %s)', async (capableHome) => {
+it.each([false, true])('opens the Follow candidate corpus on presentation or background readiness (capable Home: %s)', async (capableHome) => {
     const warmCache = await import('@/sync/domains/state/warmCachePersistence');
     await warmCache.prepareWarmCacheStorage();
     const serverId = await homes.addHome({ name: 'Census Home', serverUrl, accountId: 'alice', currentAccount: true });
@@ -742,8 +742,32 @@ it.each([false, true])('reads only supported Follow candidates before opening Ac
     const candidateReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
         && (request.input as { scope?: string } | undefined)?.scope === 'all_accessible').length;
     const expected = (capableHome ? candidates : rows).map(row => row.id);
-    const first = await mount();
-    await vi.waitFor(() => expect(first.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
+    const { useActivityOverviewWithItems, useHomeCompletedBots } = await import('./useActivityOverview');
+    let membership: ReturnType<typeof useActivityPersonalSessionMembership> | undefined;
+    function Probe() {
+        membership = useActivityPersonalSessionMembership();
+        return null;
+    }
+    function VisibleActivity() {
+        useHomeCompletedBots();
+        return null;
+    }
+    function BackgroundActivity() {
+        useActivityOverviewWithItems({}, true);
+        return null;
+    }
+    const shell = (ready: boolean, activity: boolean) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady={ready}>
+        <Probe />
+        {!capableHome ? <BackgroundActivity /> : null}
+        {activity ? <VisibleActivity /> : null}
+    </ActivityPersonalSessionMembershipProvider>;
+    const first = await renderScreen(shell(false, false));
+    await vi.waitFor(() => expect(membership?.followRulesByServerId?.[serverId]?.status).toBe('ready'));
+    await flushHookEffects();
+    expect(candidateReads()).toBe(0);
+    // Cover both a Home presenter arriving before the curtain and the widget/live Activity reader waiting for readiness.
+    await first.update(shell(!capableHome, capableHome));
+    await vi.waitFor(() => expect(membership?.ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
     const coldReads = candidateReads();
     expect(coldReads).toBe(Math.ceil(expected.length / SESSION_LIST_PAGE_MAX_LIMIT));
     if (capableHome) {
