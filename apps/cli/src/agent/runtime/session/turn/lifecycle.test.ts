@@ -10,6 +10,7 @@ import { createSessionTurnLifecycle } from './lifecycle';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
+import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 
 let nextRuntimeEventSequence = 0;
 
@@ -24,6 +25,26 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('createSessionTurnLifecycle', () => {
+    it('stops an active turn when Home refuses concurrent run admission', async () => {
+        const onTurnAdmissionRejected = vi.fn();
+        const lifecycle = createSessionTurnLifecycle({
+            session: {
+                sessionId: 'limited-session',
+                enqueueSessionTurnMutation: vi.fn(async () => {}),
+                awaitTurnPublication: async () => { throw new SessionTurnPublicationRejectedError({ code: 'concurrent_interactive_runs_limit' }); },
+            },
+            onTurnAdmissionRejected,
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'limited-session',
+            turnId: 'limited-turn', emittedAtMs: 100 }));
+        await lifecycle.drainAcceptedLifecycle();
+        expect(onTurnAdmissionRejected).toHaveBeenCalledWith(expect.objectContaining({
+            turnId: 'limited-turn', error: expect.objectContaining({
+                failureCause: expect.objectContaining({ code: 'concurrent_interactive_runs_limit' }),
+            }),
+        }));
+        lifecycle.dispose();
+    });
     it('reports tool activity on the matching completed turn and resets it for the next turn', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'tool-evidence-session';

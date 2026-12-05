@@ -653,6 +653,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         return params.session.sessionId;
       },
       enqueueSessionTurnMutation,
+      awaitTurnPublication: (turnId, signal) => params.session.awaitTurnPublication(turnId, signal),
       getMetadataSnapshot: () => params.session.getMetadataSnapshot(),
       readQuestionWaitTurnId: () => params.session.readQuestionWaitTurnId?.() ?? null,
     },
@@ -694,6 +695,22 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.debug('[CapabilitySelection] Settled-turn apply unavailable; selection remains pending');
         });
       }
+    },
+    onTurnAdmissionRejected: ({ turnId, error }) => {
+      if (sessionTurnLifecycle.hasActiveTurn(turnId)) {
+        void cancelCurrentTurn('session').completed.catch(() => {
+          logger.infoFile('[session-turn] Native turn cancellation failed after admission refusal');
+        });
+      }
+      void surfacePrimarySessionRuntimeIssue({
+        provider: params.policyAgentId,
+        cause: 'usage_limit',
+        error,
+        session: { sessionId: params.session.sessionId, sessionTurnLifecycle },
+        allocateTurnWhenIdle: true,
+      }).catch(() => {
+        logger.infoFile('[session-turn] Could not publish concurrent-run refusal');
+      });
     },
     onAcceptedTurnFailure: async (event, issue) => {
       const details = event.diagnostic.details;

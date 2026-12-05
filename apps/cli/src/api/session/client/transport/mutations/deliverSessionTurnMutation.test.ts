@@ -33,6 +33,25 @@ it.each(['http', 'socket'] as const)('retains the Home Team withdrawal cause at 
     } finally { vi.mocked(axios.post).mockReset(); }
 });
 
+it.each(['http', 'socket'] as const)('treats a concurrent interactive run refusal as final (%s)', async transport => {
+    const refusal = { error: 'concurrent_interactive_runs_limit', code: 'concurrent_interactive_runs_limit', limit: 1, current: 1 };
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 429, data: refusal } });
+    const socket = transport === 'socket'
+        ? { connected: true, emit: vi.fn(), emitWithAck: async () => ({ result: 'error', ...refusal }) }
+        : null;
+    try {
+        const result = await deliverSessionTurnMutation({ token: 'token', socket, mutation: {
+            v: 1, sessionId: 'session-1', mutationId: 'limited-begin', action: 'begin', turnId: 'turn-1', observedAt: 200,
+        } });
+        expect(result).toMatchObject({ delivered: false, reason: 'session_turn_mutation_rejected',
+            diagnostic: { code: 'concurrent_interactive_runs_limit' } });
+        if (result.delivered || result.reason !== 'session_turn_mutation_rejected') throw new Error('Missing turn refusal');
+        const issue = classifyPrimarySessionRuntimeIssue({ provider: 'codex', cause: 'usage_limit',
+            occurredAt: 200, error: new SessionTurnPublicationRejectedError(result.diagnostic) });
+        expect(issue).toMatchObject({ source: 'usage_limit', failureCause: { code: 'concurrent_interactive_runs_limit' } });
+    } finally { vi.mocked(axios.post).mockReset(); }
+});
+
 it('keeps a delayed turn mutation pending past a control timeout and retires its transport on cancellation', async () => {
     vi.useFakeTimers();
     try {

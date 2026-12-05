@@ -18,11 +18,12 @@ import { projectRuntimeIssueForServer } from './projectRuntimeIssueForServer';
 type SessionTurnMutationRejectionDiagnostic = Readonly<{
     code: 'session_team_credential_binding_rejected';
     reason?: SessionTeamCredentialBindingRejectionV1;
-}>;
+}> | Readonly<{ code: 'concurrent_interactive_runs_limit' }>;
 
 function readRejectionDiagnostic(value: unknown): SessionTurnMutationRejectionDiagnostic | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const record = value as Record<string, unknown>;
+    if (record.code === 'concurrent_interactive_runs_limit') return { code: record.code };
     if (record.code !== 'session_team_credential_binding_rejected') return undefined;
     const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(record.reason);
     return { code: record.code, ...(reason.success ? { reason: reason.data } : {}) };
@@ -40,16 +41,20 @@ export class SessionTurnPublicationRejectedError extends Error {
 
     constructor(diagnostic?: unknown) {
         const rejection = readRejectionDiagnostic(diagnostic);
-        const accessRemoved = rejection?.reason === 'access_removed';
+        const accessRemoved = rejection?.code === 'session_team_credential_binding_rejected'
+            && rejection.reason === 'access_removed';
         super(accessRemoved ? 'Team access was withdrawn.'
+            : rejection?.code === 'concurrent_interactive_runs_limit' ? 'Concurrent interactive run limit reached.'
             : rejection ? 'Home refused this Session’s Team credential access.' : 'Home rejected Turn publication.');
         this.name = 'SessionTurnPublicationRejectedError';
         this.failureCause = {
             code: rejection?.code ?? 'session_turn_mutation_rejected',
             phase: 'turn_start',
-            failureReason: accessRemoved ? 'permission_denied' : 'unknown',
+            failureReason: accessRemoved ? 'permission_denied'
+                : rejection?.code === 'concurrent_interactive_runs_limit' ? 'usage_limit' : 'unknown',
             retryable: false,
-            ...(rejection?.reason ? { providerErrorCode: rejection.reason } : {}),
+            ...(rejection?.code === 'session_team_credential_binding_rejected' && rejection.reason
+                ? { providerErrorCode: rejection.reason } : {}),
         };
     }
 }
@@ -100,7 +105,7 @@ type SessionTurnMutationHttpResult =
     | Readonly<{ status: 'unsupported'; evidence: UnsupportedSessionTurnHttpEvidence }>
     | Readonly<{ status: 'exact_non_delivery'; diagnostic: ExactReceiptDiagnostic }>
     | Readonly<{ status: 'receipt_mismatch' }>
-    | Readonly<{ status: 'incompatible'; statusCode: 400 | 422; diagnostic?: SessionTurnMutationRejectionDiagnostic }>
+    | Readonly<{ status: 'incompatible'; statusCode: 400 | 422 | 429; diagnostic?: SessionTurnMutationRejectionDiagnostic }>
     | Readonly<{ status: 'failed' }>;
 
 type ExactReceiptDiagnostic = Readonly<{
@@ -137,7 +142,7 @@ export type SessionTurnMutationDeliveryResult =
     | Readonly<{
         delivered: false;
         reason: 'session_turn_mutation_rejected';
-        httpStatus?: 400 | 422;
+        httpStatus?: 400 | 422 | 429;
         diagnostic?: SessionTurnMutationRejectionDiagnostic;
     }>
     | Readonly<{
@@ -310,9 +315,10 @@ async function tryHttpSessionTurnMutation(params: Readonly<{
         if (status === 404 || status === 405 || status === 501) {
             return { status: 'unsupported', evidence: { transport: 'http', evidence: 'unsupported_status', status } };
         }
-        if (status === 400 || status === 422) {
+        if (status === 400 || status === 422 || status === 429) {
             const response = (error as { response?: { data?: unknown } }).response;
             const diagnostic = readRejectionDiagnostic(response?.data);
+            if (status === 429 && diagnostic?.code !== 'concurrent_interactive_runs_limit') return { status: 'failed' };
             return { status: 'incompatible', statusCode: status, ...(diagnostic ? { diagnostic } : {}) };
         }
         return { status: 'failed' };

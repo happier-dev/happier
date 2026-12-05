@@ -7,6 +7,7 @@ import { isForegroundTurnRuntimeTranscriptEvent } from '../events/runtimeTranscr
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
+import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 
 import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import type { RuntimeRollbackBoundaryObservation } from '@/agent/runtime/turns/runtimeTurnOperations';
@@ -19,6 +20,7 @@ export type SessionTurnLifecycleMutationPort = Readonly<{
         mutation: RuntimeSessionTurnMutationV1,
         transcriptPreview?: string,
     ) => void | Readonly<{ terminalStatusOverride: 'failed' }> | Promise<void | Readonly<{ terminalStatusOverride: 'failed' }>>;
+    awaitTurnPublication?: (turnId: string, signal: AbortSignal) => Promise<void>;
 }>;
 
 type SessionTurnLifecycleParams = Readonly<{
@@ -31,6 +33,7 @@ type SessionTurnLifecycleParams = Readonly<{
     onTurnFactsChanged?: (input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
     onAcceptedTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Promise<void>;
+    onTurnAdmissionRejected?: (input: Readonly<{ turnId: string; error: SessionTurnPublicationRejectedError }>) => void;
     onAcceptedTurnLifecycle?: (input: Readonly<{
         event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
         turnId: string;
@@ -48,7 +51,7 @@ export type SessionTurnLifecycle = Readonly<{
         allocateWhenIdle?: boolean;
         transcriptPreview?: string;
     }>): Promise<boolean>;
-    hasActiveTurn(): boolean;
+    hasActiveTurn(turnId?: string): boolean;
     dispose(): void;
     retireAcceptedLifecyclePublication(): void;
     drainAcceptedLifecycle(): Promise<void>;
@@ -104,7 +107,16 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let turnProgress: SessionTurnProgressV1 | null | undefined;
     let acceptedLifecycleTail = Promise.resolve();
     let acceptedLifecyclePublicationRetired = false;
+    const turnPublicationAbortController = new AbortController();
     const turnsWithoutAcceptedBegin = new Set<string>();
+
+    function reportRejectedBegin(mutation: RuntimeSessionTurnMutationV1, error: unknown): void {
+        if (mutation.action !== 'begin' || !(error instanceof SessionTurnPublicationRejectedError)
+            || error.failureCause.code !== 'concurrent_interactive_runs_limit') return;
+        if (activeTurnId !== null && activeTurnId !== mutation.turnId) return;
+        try { params.onTurnAdmissionRejected?.({ turnId: mutation.turnId, error }); }
+        catch { logger.debug('[session-turn] Turn admission refusal observer failed'); }
+    }
 
     function projectTurnProgress(progress: SessionTurnProgressV1 | null, observedAt: number): void {
         if (turnProgress === progress || (turnProgress && progress
@@ -203,9 +215,14 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     recordEnrichment('skipped', 'evidence_absent');
                 }
             }
-            return await (transcriptPreview === undefined
+            const result = await (transcriptPreview === undefined
                 ? enqueue.call(params.session, mutation)
                 : enqueue.call(params.session, mutation, transcriptPreview));
+            if (mutation.action === 'begin' && params.session.awaitTurnPublication) {
+                void params.session.awaitTurnPublication(mutation.turnId, turnPublicationAbortController.signal)
+                    .catch(error => reportRejectedBegin(mutation, error));
+            }
+            return result;
         };
 
         if (!params.onAcceptedTurnLifecycle) {
@@ -214,8 +231,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     // Construction has no daemon turn-marker callback, but its
                     // begin must still enter durable custody before its terminal.
                     await enqueueResolvedMutation();
-                } catch {
+                } catch (error) {
                     recordPublicationFailure(mutation, 'mutation_failed');
+                    reportRejectedBegin(mutation, error);
                     // Mutation persistence is best-effort; runtime lifecycle observation must keep progressing.
                     return;
                 }
@@ -233,8 +251,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 try {
                     await enqueueResolvedMutation();
                     turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
-                } catch {
+                } catch (error) {
                     recordPublicationFailure(mutation, 'mutation_failed');
+                    reportRejectedBegin(mutation, error);
                     // The durable marker remains exact exit authority. Do not allow later rows or
                     // terminal clear to erase that conservative evidence for this unaccepted begin.
                 }
@@ -302,7 +321,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 // down an opened runtime. Accepted mutations retain outbox retry.
             }
         },
-        dispose() {},
+        dispose() { turnPublicationAbortController.abort(); },
         retireAcceptedLifecyclePublication() {
             acceptedLifecyclePublicationRetired = true;
         },
@@ -311,8 +330,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             await acceptedLifecycleTail;
         },
 
-        hasActiveTurn() {
-            return activeTurnId !== null;
+        hasActiveTurn(turnId) {
+            return activeTurnId !== null && (turnId === undefined || activeTurnId === turnId);
         },
 
         async failTurn(input) {

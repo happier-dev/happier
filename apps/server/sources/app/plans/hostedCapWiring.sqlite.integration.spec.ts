@@ -205,6 +205,10 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
             data: { accountId: freeAccount.id, tag: `s-free-${randomUUID().slice(0, 6)}`, metadata: "{}" },
             select: { id: true },
         });
+        const refusedSession = await db.session.create({
+            data: { accountId: freeAccount.id, tag: `s-refused-${randomUUID().slice(0, 6)}`, metadata: "{}" },
+            select: { id: true },
+        });
         const proSession = await db.session.create({
             data: { accountId: proAccount.id, tag: `s-pro-${randomUUID().slice(0, 6)}`, metadata: "{}" },
             select: { id: true },
@@ -244,7 +248,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
             authentication,
             mutation: {
                 v: 1,
-                sessionId: freeSession.id,
+                sessionId: refusedSession.id,
                 turnId: "free-t-30",
                 mutationId: `m-${randomUUID()}`,
                 observedAt: now.getTime() + 200,
@@ -259,7 +263,36 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
             limit: 30,
             current: 30,
         });
-        expect(await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: freeSession.id, turnId: "free-t-30" } } })).toBeNull();
+        expect(await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: refusedSession.id, turnId: "free-t-30" } } })).toBeNull();
+
+        // The rejected native turn still needs a terminal issue for Session status and upgrade UI.
+        const refusedTurnFailure = await applySessionTurnMutation({
+            actorUserId: freeAccount.id,
+            authentication,
+            mutation: {
+                v: 1,
+                sessionId: refusedSession.id,
+                turnId: "free-t-30",
+                mutationId: `m-${randomUUID()}`,
+                observedAt: now.getTime() + 201,
+                action: "fail",
+                issue: {
+                    v: 1, scope: "primary_session", status: "failed", source: "usage_limit",
+                    code: "usage_limit", occurredAt: now.getTime() + 201,
+                    failureCause: { phase: "turn_start", failureReason: "usage_limit",
+                        code: "concurrent_interactive_runs_limit", retryable: false },
+                },
+            },
+        });
+        expect(refusedTurnFailure.ok).toBe(true);
+        expect(await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: refusedSession.id, turnId: "free-t-30" } } }))
+            .toMatchObject({ status: "failed" });
+        const failedSession = await db.session.findUnique({ where: { id: refusedSession.id },
+            select: { latestTurnStatus: true, lastRuntimeIssue: true } });
+        expect(failedSession?.latestTurnStatus).toBe("failed");
+        expect(JSON.parse(failedSession?.lastRuntimeIssue ?? "null")).toMatchObject({
+            source: "usage_limit", failureCause: { code: "concurrent_interactive_runs_limit" },
+        });
 
         // Subagent (workDepth: 1) is NOT blocked even at the 30-run cap
         const subagent = await applySessionTurnMutation({

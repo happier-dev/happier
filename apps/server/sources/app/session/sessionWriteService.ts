@@ -3546,7 +3546,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         let appliedTurn: SessionTurnApplicationRow;
         if (!currentTurn) {
             const workDepth = params.turnMutation.action === "begin" ? params.turnMutation.workDepth ?? 0 : 0;
-            if (workDepth === 0) {
+            if (workDepth === 0 && params.turnMutation.action === "begin") {
                 const runAdmission = await admitConcurrentInteractiveRunInTx(tx, {
                     accountId: session.accountId,
                     env: await readHomeEffectiveEnv({ tx }),
@@ -3569,7 +3569,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         turnId: targetTurnId,
                         agentId: params.turnMutation.agentId ?? null,
                         agentTurnId: "agentTurnId" in params.turnMutation ? params.turnMutation.agentTurnId ?? null : null,
-                        status: "in_progress",
+                        status: terminalStatus ?? "in_progress",
                         // Only insertion establishes facts; re-begin updates
                         // the existing turn without changing its origin.
                         initiator: params.turnMutation.action === "begin" ? params.turnMutation.initiator ?? "user" : "user",
@@ -3578,8 +3578,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                             ? JSON.stringify(params.turnMutation.workflowInvocation) : null,
                         startedAt: observedAt,
                         updatedAt: observedAt,
-                        terminalAt: null,
-                        lastRuntimeIssueJson: null,
+                        terminalAt: terminalStatus ? observedAt : null,
+                        lastRuntimeIssueJson: terminalStatus ? lastRuntimeIssueJson : null,
                         transcriptAnchorsJson: transcriptAnchorsJson ?? null,
                         ...transcriptAnchorProjection,
                         rollbackState: null,

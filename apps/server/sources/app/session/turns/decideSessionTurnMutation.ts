@@ -36,7 +36,9 @@ export async function decideSessionTurnMutation(params: Readonly<{
     const { mutation, currentTurn, targetTurnId, requestedTurnId, latestTurnId, terminalStatus } = params;
     const terminal = (): Refusal => ({ ok: false, reason: 'terminal-turn', decision: 'stale-terminal' });
     if (mutation.action === 'begin' && currentTurn && isTerminal(currentTurn.status)) return terminal();
-    if (mutation.action !== 'begin' && !currentTurn) {
+    const settlesRefusedBegin = mutation.action === 'fail'
+        && mutation.issue.failureCause?.code === 'concurrent_interactive_runs_limit';
+    if (mutation.action !== 'begin' && !currentTurn && !settlesRefusedBegin) {
         return { ok: false, reason: 'no-current-turn', decision: 'missing-turn' };
     }
     const isExitSettlement = mutation.action === 'end_session'
