@@ -1784,7 +1784,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     operation: 'get', runId: this.params.runId, projection: 'control',
   })));
 
-  async applyControlSnapshot(snapshot: ReturnType<typeof parseRunControl>, fullRoot = false) {
+  async applyControlSnapshot(
+    snapshot: Readonly<{ run: ReturnType<typeof parseRunControl>['run']; rootProgress?: unknown }>,
+    fullRoot = false,
+  ) {
     this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
     // The Run snapshot projects the original root for list progress. Recovery
     // selects its current physical root through the authenticated checkpoint.
