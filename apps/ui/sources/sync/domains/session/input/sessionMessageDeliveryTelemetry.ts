@@ -25,6 +25,7 @@ export function recordSessionMessageDeliveryDecision(params: Readonly<{
     callerSurface?: string | null;
     localId?: string | null;
     nowMs?: number;
+    startedAtMs: number;
     supportRefreshAttempted?: boolean;
     supportRefreshSucceeded?: boolean;
     telemetry?: SyncReliabilityTelemetry;
@@ -60,6 +61,7 @@ export function recordSessionMessageDeliveryDecision(params: Readonly<{
         requestedLocalId: typeof params.localId === 'string' && params.localId.trim().length > 0
             ? params.localId
             : null,
+        startedAtMs: params.startedAtMs,
         mode: params.selectedMode,
         decisionReason: params.decisionReason?.trim() || 'unknown',
         configuredMode: params.configuredMode,

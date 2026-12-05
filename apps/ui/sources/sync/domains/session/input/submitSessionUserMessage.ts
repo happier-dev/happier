@@ -800,6 +800,7 @@ export async function submitSessionUserMessage(
     opts: SubmitSessionUserMessageOptions,
 ): Promise<SubmitSessionUserMessageResult> {
     if (!isSubmitAccountLifetimeCurrent(opts)) return accountScopeRetiredResult();
+    const startedAtMs = Date.now();
     if (opts.requestedAction?.kind === 'reset_start') {
         if (opts.recipient?.kind === 'execution_run' || opts.explicitMode === 'interrupt'
             || opts.applyConfigAndSteer === true || opts.steerWithoutConfig === true) {
@@ -867,6 +868,7 @@ export async function submitSessionUserMessage(
         callerSurface: effectiveOpts.callerSurface,
         localId: effectiveOpts.localId,
         nowMs: effectiveOpts.nowMs,
+        startedAtMs,
         supportRefreshAttempted: resolved.supportRefreshAttempted,
         supportRefreshSucceeded: resolved.supportRefreshSucceeded,
     });

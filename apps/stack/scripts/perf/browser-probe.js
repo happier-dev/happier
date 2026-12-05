@@ -213,9 +213,13 @@
       if (!Number.isFinite(atMs)) continue;
       const isIdentity = value => typeof value === 'string' && identity.test(value);
       if (name === 'ui.sessionMessage.delivery.decision') {
-        const { sessionId, requestedLocalId } = fields;
+        const { sessionId, requestedLocalId, startedAtMs } = fields;
         if (!isIdentity(sessionId) || !isIdentity(requestedLocalId)) continue;
-        spans.push({ module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs, sessionId, localId: requestedLocalId });
+        const interval = Number.isFinite(startedAtMs) && startedAtMs >= 0 && startedAtMs <= atMs
+          ? { startedAtMs, durationMs: atMs - startedAtMs }
+          : {};
+        spans.push({ module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs,
+          sessionId, localId: requestedLocalId, ...interval });
       } else if (name === 'ui.sessionLaunch.accepted') {
         const { operationId, startedAtMs } = fields;
         if (!isIdentity(operationId) || !Number.isFinite(startedAtMs) || startedAtMs > atMs) continue;

@@ -84,7 +84,7 @@ test('diagnostics observe React tracks and LoAFs without a fiber hook, bind late
 test('timing captures project exact journey identities from in-memory UI diagnostics', async () => {
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
   const events = [
-    { name: 'ui.sessionMessage.delivery.decision', atMs: 1050, fields: { sessionId: 'session-1', requestedLocalId: 'send-2', body: 'private' } },
+    { name: 'ui.sessionMessage.delivery.decision', atMs: 1080, fields: { sessionId: 'session-1', requestedLocalId: 'send-2', startedAtMs: 1050, body: 'private' } },
     { name: 'ui.sessionMessage.delivery.decision', atMs: 1060, fields: { sessionId: 'session-1', requestedLocalId: null } },
     { name: 'ui.sessionMessage.delivery.decision', atMs: 1070, fields: { sessionId: 'private body', requestedLocalId: 'invalid' } },
     { name: 'other', atMs: 1080, fields: { sessionId: 'session-1', requestedLocalId: 'send-3' } },
@@ -106,8 +106,8 @@ test('timing captures project exact journey identities from in-memory UI diagnos
   vm.runInContext(await readFile(new URL('./browser-probe.js', import.meta.url), 'utf8'), context);
   const collected = context.__happierPerfProbe.collect();
   assert.deepEqual(JSON.parse(JSON.stringify(collected.journeyPhases)), [{
-    module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs: 1050,
-    sessionId: 'session-1', localId: 'send-2',
+    module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs: 1080,
+    sessionId: 'session-1', localId: 'send-2', startedAtMs: 1050, durationMs: 30,
   }, {
     module: 'session-launch', role: 'ui', phase: 'ui_start_to_acceptance', atMs: 1015,
     operationId: 'op-1', startedAtMs: 1005, durationMs: 10,

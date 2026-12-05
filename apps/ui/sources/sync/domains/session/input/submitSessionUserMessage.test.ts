@@ -5,6 +5,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { DirectMessageSubmitResult, SessionSubmitPort } from './types';
 import { submitSessionUserMessage } from './submitSessionUserMessage';
 import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { SessionMessageModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 function createSession(overrides: Partial<Session> = {}): Session {
@@ -724,6 +725,28 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(harness.enqueuePendingMessage).not.toHaveBeenCalled();
         expect(harness.sendMessage).not.toHaveBeenCalled();
         expect(onOutboundHandoff).not.toHaveBeenCalled();
+    });
+
+    it('correlates the UI submit boundary before waiting for delivery support', async () => {
+        const session = createSession({ pendingVersion: undefined });
+        const { port } = createPort();
+        const localId = 'input-awaiting-support';
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(2_000);
+        try {
+            port.refreshSessionForSubmit = async () => {
+                await Promise.resolve();
+                clock.mockReturnValue(2_250);
+                return createSession();
+            };
+            await submitSessionUserMessage(port, { ...submitOptions(session), localId });
+            const decision = syncReliabilityTelemetry.recentEvents().find(event =>
+                event.name === 'ui.sessionMessage.delivery.decision' && event.fields.requestedLocalId === localId);
+            expect(decision?.fields).toMatchObject({
+                sessionId: session.id, startedAtMs: 2_000, supportRefreshSucceeded: true,
+            });
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it('retires an exact submit paused in support refresh without any delivery or Composer handoff', async () => {
