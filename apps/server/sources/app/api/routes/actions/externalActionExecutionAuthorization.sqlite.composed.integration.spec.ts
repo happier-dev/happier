@@ -5901,11 +5901,13 @@ describe("external Action execution authorization", () => {
             expect(hops, diagnostic).toEqual(expect.arrayContaining([
                 { method: 'GET', path: '/v1/deployments/environments', effect: 'deployments.environments.list', status: 200 },
                 { method: 'GET', path: '/v1/account/encryption/currentness', effect: actionId, status: 200 },
-                { method: 'GET', path: '/v1/account/profile', effect: actionId, status: 200 },
                 { method: 'GET', path: '/v2/account/settings', effect: actionId, status: 200 },
                 { method: 'POST', path: collectorPath, effect: 'action.invoke', status: 200 },
                 { method: 'GET', path: '/v1/account/usage/prices', effect: 'usage.prices.get', status: 200 },
             ]));
+            expect(hops).not.toContainEqual(expect.objectContaining({
+                method: 'GET', path: '/v1/account/profile', effect: actionId,
+            }));
             if (!result.ok) throw new Error(result.errorCode);
             const [slice] = UsageQueryBatchResultSchema.parse(result.result).results;
             expect(slice.sources).toContainEqual(expect.objectContaining({ source: 'accounting', status: 'available' }));
