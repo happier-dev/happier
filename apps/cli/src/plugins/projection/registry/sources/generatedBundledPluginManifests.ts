@@ -2478,6 +2478,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "governance",
       "emptiness",
       "accounts",
+      "billing",
       "policy",
       "settings",
       "mail-delivery",
