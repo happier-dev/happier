@@ -2278,7 +2278,10 @@ export function useCreateNewSession(params: Readonly<{
                 const spawnFailure = actionResult.ok
                     ? actionResult.result.type === 'error' ? actionResult.result : null
                     : readSessionSpawnNewFailure(actionResult);
-                const launchFailureCause = spawnFailure?.launchError?.failureCause;
+                const refusalLaunchError = spawnFailure && 'launchError' in spawnFailure
+                    ? spawnFailure.launchError
+                    : undefined;
+                const launchFailureCause = refusalLaunchError?.failureCause;
                 const spawnFailureContext = {
                     ...readSafeFailureDetails(actionResult.ok ? spawnFailure : actionResult.details),
                     ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
@@ -2307,8 +2310,11 @@ export function useCreateNewSession(params: Readonly<{
                     current.setIsCreating(false);
                     return;
                 }
-                const contentRootPending = spawnFailure?.failureCause?.errorCode === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
-                    || spawnFailure?.launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE;
+                const refusalCause = spawnFailure && 'failureCause' in spawnFailure
+                    ? spawnFailure.failureCause
+                    : undefined;
+                const contentRootPending = refusalCause?.errorCode === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+                    || refusalLaunchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE;
                 if (spawnFailure && (contentRootPending || isSessionSpawnGuestReconnectFailure(spawnFailure))) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning', error: new Error('spawn_failed'), retryable: true,
