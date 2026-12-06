@@ -370,9 +370,11 @@ export function createTriageSourceSessionRelations(
                         : { v: 1, instance, sessionIds: [...(sessionIds ?? [])] } as const;
                     let raw: unknown;
                     if (nativeAccountRead) {
-                        const readTasks = readTaskList;
-                        const list = readTasks === undefined && entry === undefined && sessionIds === undefined
-                            ? await readInternalTaskList(context) : await readTasks?.();
+                        const list = entry !== undefined
+                            ? undefined
+                            : readTaskList !== undefined
+                                ? await readTaskList()
+                                : await readInternalTaskList(context);
                         if (entry === undefined && sessionIds === undefined) {
                             raw = list == null ? { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksReadFailed' } }
                                 : projectInternalTaskSessionLinks({}, list);

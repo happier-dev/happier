@@ -1807,4 +1807,57 @@ describe('the aggregate list continuation set', () => {
             case2.store.dispose();
         }
     });
+
+    it('reads multi-source selected passes with one source-instances query and zero N+1 get fan-out', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const activeIds = seedInstances(control, 4);
+        const retiredId = numberedInstanceId(99);
+        const retiredTag = paddedInstanceTag('s099');
+        control.sourceInstances.seed(toCorpusStoredValue({
+            ...configuredRow({ instanceTag: retiredTag, sourceInstanceId: retiredId, configuredAtMs: 99 }),
+            lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.retired,
+        }));
+        const selectedInput = [
+            ...(await selectTestkitConfiguredSources([activeIds[2]!, activeIds[0]!, activeIds[3]!, activeIds[1]!], collections.sourceInstances)).sourceInstances,
+            { sourceInstanceId: retiredId, configurationRowId: retiredTag },
+            { sourceInstanceId: numberedInstanceId(100), configurationRowId: paddedInstanceTag('s000') },
+        ];
+        let queryCalls = 0;
+        let getCalls = 0;
+        const trackedSourceInstances: typeof collections.sourceInstances = {
+            ...collections.sourceInstances,
+            query: async (...args) => {
+                queryCalls += 1;
+                return await collections.sourceInstances.query(...args);
+            },
+            get: async (...args) => {
+                getCalls += 1;
+                return await collections.sourceInstances.get(...args);
+            },
+        };
+        const scanned: string[] = [];
+        const result = await listTriageEntries({
+            v: 1,
+            sources: { kind: 'selected', sourceInstances: selectedInput },
+            limit: 10,
+            order: 'newest',
+        }, {
+            sourceInstances: trackedSourceInstances,
+            readSourceSnapshot: async () => ({ contributions: [ADMITTED_SOURCE] }),
+            executeScan: async (_handle, scanInput) => {
+                scanned.push(scanInput.instance.instance.sourceInstanceId);
+                return { kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } };
+            },
+            nowMs: () => 1000,
+        });
+
+        expect(result.configuredSources.map(source => source.sourceInstanceId)).toEqual([
+            activeIds[2],
+            activeIds[0],
+            activeIds[3],
+            activeIds[1],
+        ]);
+        expect(scanned).toEqual([activeIds[2], activeIds[0], activeIds[3], activeIds[1]]);
+        expect({ queryCalls, getCalls }).toEqual({ queryCalls: 1, getCalls: 0 });
+    });
 });

@@ -4,6 +4,7 @@ import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/intern
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
+import { createTriageListEntriesDeps, listTriageEntries } from '../actions/listEntries.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTriageSourceSessionRelations } from './sourceSessionRelations.js';
 
@@ -103,5 +104,108 @@ describe('internal task entry-set Session links', () => {
             expect(taskLists).toBe(2);
             expect(sourceReads).toBe(0);
         }
+    });
+
+    it('shares one tasks.internal.list read across listEntries and sourceSessionRelations within the same pass context', async () => {
+        let taskLists = 0;
+        let taskReads = 0;
+        const rows = new Map<string, unknown>([['todo.task-pass', {
+            id: 'task-pass', title: 'Pass task', done: false, createdAt: 1, updatedAt: 2,
+            linkedSessions: { session: { title: 'Session', linkedAt: 3 } },
+        }]]);
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => ({ value: rows.get(key) ?? null, version: 1 }),
+            list: async prefix => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value, version: 1 })),
+            mutate: async () => { throw new Error('Read must not write'); },
+        };
+        const { collections } = createTestkitCorpusCollections();
+        const context = {
+            signal: new AbortController().signal,
+            services: {
+                storage: {
+                    account: {
+                        collection: (definition: { id: string }) => {
+                            if (definition.id === 'source-instances') return collections.sourceInstances;
+                            if (definition.id === 'session-links') return collections.sessionLinks;
+                            if (definition.id === 'user-marks') return collections.userMarks;
+                            throw new Error(`Unexpected Collection ${definition.id}`);
+                        },
+                    },
+                },
+                targetedContributions: {
+                    observeForSelf: () => ({
+                        readCurrent: async () => ({
+                            contributions: [{
+                                contributor: { pluginId: instance.source.pluginId, contributionId: instance.source.localId },
+                                descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+                                operations: {
+                                    scan: { role: 'internal-scan' },
+                                    readSessionLinks: { role: 'internal-read' },
+                                    linkSession: { role: 'internal-write' },
+                                },
+                            }],
+                        }),
+                        dispose() {},
+                    }),
+                },
+                actions: {
+                    execute: async (id: string, input: unknown) => {
+                        if (id === 'tasks.internal.list') taskLists += 1;
+                        if (id === 'tasks.internal.read') taskReads += 1;
+                        return executeInternalTaskAction({
+                            actionId: InternalTaskActionIdSchema.parse(id),
+                            input,
+                            scope,
+                            port,
+                            requireCurrent: () => {},
+                            createId: () => 'unused',
+                        });
+                    },
+                    executeAdmittedTargetedOperation: async () => {
+                        throw new Error('Native Account task reads must not dispatch to a daemon');
+                    },
+                },
+            },
+        } as unknown as Parameters<typeof createTriageListEntriesDeps>[0] & Parameters<typeof createTriageSourceSessionRelations>[0];
+
+        const relations = createTriageSourceSessionRelations(context, collections);
+        const [listed, allTaskLinks, sessionLinks] = await Promise.all([
+            listTriageEntries({
+                v: 1,
+                sources: {
+                    kind: 'selected',
+                    sourceInstances: [{
+                        sourceInstanceId: instance.sourceInstanceId,
+                        configurationRowId: INTERNAL_TASK_SOURCE_RECORD_V1.rowId,
+                    }],
+                },
+                limit: 10,
+                order: 'newest',
+            }, createTriageListEntriesDeps(context, { taskOnly: true })),
+            relations.read({ sourceInstanceId: instance.sourceInstanceId, kindId: 'task' }),
+            relations.readSessions(['session']),
+        ]);
+
+        // Sequential read on the same pass context also reuses the pass's admitted task list.
+        const followUp = await relations.readSessions(['session']);
+        expect(listed.window.rows).toHaveLength(1);
+        expect(allTaskLinks.links).toHaveLength(1);
+        expect(sessionLinks.links).toHaveLength(1);
+        expect(followUp.links).toHaveLength(1);
+        expect(taskLists).toBe(1);
+        expect(taskReads).toBe(0);
+
+        // Single-entry reads use tasks.internal.read and do not trigger an unused readTaskList callback.
+        let unusedListCallbackCalls = 0;
+        const singleRelations = createTriageSourceSessionRelations(context, collections, undefined, async () => {
+            unusedListCallbackCalls += 1;
+            return null;
+        });
+        const singleEntry = await singleRelations.read({
+            entryRef: { source: instance.source, kindId: 'task', collisionScope: 'personal', entryId: 'task-pass' },
+        });
+        expect(singleEntry.links).toHaveLength(1);
+        expect(unusedListCallbackCalls).toBe(0);
+        expect(taskReads).toBe(1);
     });
 });

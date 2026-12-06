@@ -16,16 +16,13 @@ import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRel
 import { observeTriageSourceSessionLinks } from '../sessions/sessionLinksObservation.js';
 import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../ui/navigation/location.js';
 import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
-import { getInternalTasks, readInternalTaskList, type TaskList } from '../internalTasks/source.js';
+import { getInternalTasks, readPassInternalTaskList } from '../internalTasks/source.js';
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
 // The Board creates a fresh context for each surface load, and passes that same
-// context to discovery and resolution. Keep only that operation's admitted read.
-const taskSurfaceReads = new WeakMap<WorkItemContext, Promise<TaskList | null>>();
+// context to discovery and resolution. Reuse the canonical pass-scoped reader.
 function taskListForSurface(context: WorkItemContext) {
-    let read = taskSurfaceReads.get(context);
-    if (read === undefined) { read = readInternalTaskList(context); taskSurfaceReads.set(context, read); }
-    return read;
+    return readPassInternalTaskList(context);
 }
 type ResolvedWorkItem = Readonly<{
     item: PluginWorkItemV1;

@@ -14,7 +14,11 @@ import {
     findConfiguredSourceInstanceRow,
     readExactConfiguredSourceInstanceRow,
 } from './administerConfiguredSourceInstance.js';
-import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
+import {
+    INTERNAL_TASK_SOURCE_RECORD_V1,
+    projectInternalTaskSourceRecordV1,
+    readInternalTaskSourceRecordV1,
+} from '../../internalTasks/configuration.js';
 
 import { TRIAGE_SOURCE_RETIRED_CODE } from './configuredSourceAuthority.js';
 
@@ -54,6 +58,66 @@ export async function readActiveConfiguredSourceRow(
 ): Promise<CorpusRowV1<CorpusSourceInstanceRowV1> | null> {
     const record = await readExactConfiguredSourceInstanceRow(sourceInstances, exact, options);
     return record?.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active ? record : null;
+}
+
+/**
+ * Reads an explicit set of active configured source rows without N+1 `get` fan-out.
+ *
+ * Built-in Account-data instances resolve in memory with zero storage reads.
+ * A single stored selection uses one exact `get`; multiple stored selections
+ * read the active lifecycle index once via `query` instead of fanning out N `get` calls.
+ */
+export async function readSelectedActiveConfiguredSourceRows(
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'get' | 'identityTag' | 'query'>,
+    selections: readonly Readonly<{ sourceInstanceId: string; configurationRowId: string }>[],
+    options?: AccountDataSourceReadOptionsV1,
+): Promise<Readonly<{
+    rows: readonly CorpusSourceInstanceRowV1[];
+    records: readonly CorpusRowV1<CorpusSourceInstanceRowV1>[];
+    status: 'complete';
+}>> {
+    const unique = [...new Map(selections.map(exact => [exact.sourceInstanceId, exact])).values()];
+    if (unique.length === 0) {
+        return Object.freeze({ rows: Object.freeze([]), records: Object.freeze([]), status: 'complete' as const });
+    }
+    const resolvedByInstanceId = new Map<string, CorpusRowV1<CorpusSourceInstanceRowV1>>();
+    const storedSelections: Array<Readonly<{ sourceInstanceId: string; configurationRowId: string }>> = [];
+    for (const exact of unique) {
+        const builtin = options?.accountDataSources?.find(
+            row => row.value.configured.instance.sourceInstanceId === exact.sourceInstanceId,
+        ) ?? readInternalTaskSourceRecordV1(exact.sourceInstanceId);
+        if (builtin !== null && exact.configurationRowId === builtin.rowId) {
+            if (builtin.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active) {
+                resolvedByInstanceId.set(exact.sourceInstanceId, builtin);
+            }
+            continue;
+        }
+        storedSelections.push(exact);
+    }
+    if (storedSelections.length === 1) {
+        const record = await readActiveConfiguredSourceRow(sourceInstances, storedSelections[0]!, options);
+        if (record !== null) resolvedByInstanceId.set(storedSelections[0]!.sourceInstanceId, record);
+    } else if (storedSelections.length > 1) {
+        const storedRows = await readStoredActiveConfiguredSourceRows(sourceInstances, options);
+        const byRowId = new Map(storedRows.map(record => [record.rowId, record]));
+        for (const exact of storedSelections) {
+            const stored = byRowId.get(exact.configurationRowId);
+            if (stored === undefined || stored.value.configured.instance.sourceInstanceId !== exact.sourceInstanceId) continue;
+            const projected = projectInternalTaskSourceRecordV1(stored);
+            if (projected.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active) {
+                resolvedByInstanceId.set(exact.sourceInstanceId, projected);
+            }
+        }
+    }
+    const records = unique.flatMap(exact => {
+        const record = resolvedByInstanceId.get(exact.sourceInstanceId);
+        return record === undefined ? [] : [record];
+    });
+    return Object.freeze({
+        rows: Object.freeze(records.map(record => record.value)),
+        records: Object.freeze(records),
+        status: 'complete' as const,
+    });
 }
 
 /**

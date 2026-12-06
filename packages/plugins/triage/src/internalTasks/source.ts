@@ -65,13 +65,43 @@ function taskDueDate(task: Task): string | null {
   return task.dueAt === undefined ? null : new Date(task.dueAt).toISOString();
 }
 
-async function readTasks(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
+const inFlightTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
+const passTaskListReads = new WeakMap<object, Promise<TaskList | null>>();
+
+async function executeTaskList(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list']): Promise<TaskList | null> {
   try {
     const result = await context.services.actions.execute('tasks.internal.list', input, { signal: context.signal });
     return !isPluginActionApprovalRequestCreated(result) && result.status === 'ok' ? result : null;
   } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
 }
+
+async function readTasks(context: TaskReadContext, input: PluginActionInputById['tasks.internal.list'] = {}): Promise<TaskList | null> {
+  if (Object.keys(input).length > 0) return executeTaskList(context, input);
+  const passRead = passTaskListReads.get(context);
+  if (passRead !== undefined) return passRead;
+  const inFlight = inFlightTaskListReads.get(context);
+  if (inFlight !== undefined) return inFlight;
+  const read = executeTaskList(context, input).finally(() => {
+    if (inFlightTaskListReads.get(context) === read) inFlightTaskListReads.delete(context);
+  });
+  inFlightTaskListReads.set(context, read);
+  return read;
+}
 export { readTasks as readInternalTaskList };
+
+/**
+ * Shares one admitted `tasks.internal.list` inventory read across all readers
+ * participating in the same pass `context` (e.g. `listEntries`, `sourceSessionRelations`,
+ * and `workItems/runtime`), without any TTL cache or cross-pass retention.
+ */
+export function readPassInternalTaskList(context: TaskReadContext): Promise<TaskList | null> {
+  let read = passTaskListReads.get(context);
+  if (read === undefined) {
+    read = readTasks(context);
+    passTaskListReads.set(context, read);
+  }
+  return read;
+}
 
 async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
   try {

@@ -16,7 +16,7 @@ import {
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
-import { readInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
+import { readPassInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
 import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../internalTasks/failure.js';
@@ -24,7 +24,7 @@ import { entryReferenceComponents } from '../corpus/identity/components.js';
 import {
     readActiveConfiguredSourceRowPage,
     readActiveConfiguredSourceRows,
-    readActiveConfiguredSourceRow,
+    readSelectedActiveConfiguredSourceRows,
 } from '../corpus/configuration/readConfiguredSourceRows.js';
 import type { CorpusCollectionHandleV1 } from '../corpus/collections/handles.js';
 import {
@@ -205,13 +205,7 @@ export async function assembleTriageListPass(
                 limit: MAX_TRIAGE_LIST_SOURCE_BATCH_V1,
                 ...(sources.cursor === undefined ? {} : { cursor: sources.cursor }),
             }, options)
-            : Promise.all(
-                [...new Map(sources.sourceInstances.map(exact => [exact.sourceInstanceId, exact])).values()]
-                    .map(exact => readActiveConfiguredSourceRow(deps.sourceInstances, exact, options)),
-            ).then(records => {
-                const active = records.filter(record => record !== null);
-                return { rows: active.map(record => record.value), records: active, status: 'complete' as const };
-            })
+            : readSelectedActiveConfiguredSourceRows(deps.sourceInstances, sources.sourceInstances, options)
     );
     const configuredRows = configured.rows.flatMap(row => {
         const contribution = admittedByQualifiedId.get(row.sourceQualifiedId);
@@ -569,7 +563,7 @@ export function createTriageListEntriesDeps(
 ): TriageListEntriesDepsV1 {
     return {
         sourceInstances: bindCorpusCollections(requireTriageAccountStorage(context)).sourceInstances,
-        readInternalTasks: () => readInternalTaskList(context),
+        readInternalTasks: () => readPassInternalTaskList(context),
         readSourceSnapshot: async (options) => {
             const observation = context.services.targetedContributions.observeForSelf(
                 TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
