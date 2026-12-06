@@ -82,12 +82,16 @@ export async function discoverLegacyOwnedSessions(
     const kv = store(input);
     let discoveredRows = 0;
     let mode: AccountEncryptionCurrentnessResponse['mode'] | undefined;
+    let version = await kv.read(stateKey);
+    // A fresh pass already has the candidate IDs it commits. A resumed pass
+    // needs the protected pages for work committed by a previous process.
+    let ownCandidates: Candidate[] | undefined = version.version === -1 ? [] : undefined;
     while (!input.signal?.aborted) {
-        const version = await kv.read(stateKey);
         const progress = version.value === null
             ? { v: 1 as const, after: null, complete: false }
             : checkpoint.parse(version.value);
         if (progress.complete) {
+            if (ownCandidates) return { discoveredRows, candidates: ownCandidates };
             const pages = await kv.list(pagePrefix);
             return { discoveredRows, candidates: pages.flatMap(row => candidatePage.parse(row.value)).filter(row => row.machineId === input.machineId) };
         }
@@ -107,8 +111,9 @@ export async function discoverLegacyOwnedSessions(
             if (result) candidates.push({ sessionId, ...result });
         }
         signal?.throwIfAborted();
+        const next = { v: 1, after: page.nextCursor, complete: page.nextCursor === null };
         const writes = [
-            { key: stateKey, value: { v: 1, after: page.nextCursor, complete: page.nextCursor === null }, version: version.version },
+            { key: stateKey, value: next, version: version.version },
             ...(page.sessionIds.length ? [{
                 key: `${pagePrefix}${version.version + 1}`,
                 value: candidates, version: -1,
@@ -117,7 +122,16 @@ export async function discoverLegacyOwnedSessions(
         // Only the Account CAS winner advances, in the same mutation that
         // preserves any exact IDs discovered for sleeping Machines.
         const committed = await kv.mutate(writes);
-        if (committed.success) discoveredRows += rows.size;
+        if (committed.success) {
+            const saved = committed.results.find(row => row.key === stateKey);
+            if (!saved) throw new Error('Legacy Session checkpoint write omitted its version');
+            version = { value: next, version: saved.version };
+            discoveredRows += rows.size;
+            ownCandidates?.push(...candidates.filter(row => row.machineId === input.machineId));
+        } else {
+            ownCandidates = undefined;
+            version = committed.errors.find(row => row.key === stateKey) ?? await kv.read(stateKey);
+        }
     }
     input.signal?.throwIfAborted();
     return null;

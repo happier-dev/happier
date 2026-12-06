@@ -157,12 +157,18 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
   nowMs?: () => number;
   followInventory?: ReturnType<typeof createExternalSessionFollowInventory>;
 }>, deps: ExternalSessionIdentityBackfillDeps): Promise<ExternalSessionIdentityBackfillResult> {
+  params.signal?.throwIfAborted();
+  const followInventory = params.followInventory;
+  const pendingInventory = followInventory?.isBootstrapComplete() === false ? followInventory : undefined;
+  if (followInventory?.isIdentityBackfillComplete() && !pendingInventory) return { status: 'already_complete' };
+
   const identitiesComplete = await isExternalSessionIdentityBackfillComplete({
     credentials: params.credentials, machineId: params.machineId, signal: params.signal,
   });
-  const pendingInventory = params.followInventory?.isBootstrapComplete() === false
-    ? params.followInventory : undefined;
-  if (identitiesComplete && !pendingInventory) return { status: 'already_complete' };
+  if (identitiesComplete && !pendingInventory) {
+    followInventory?.completeIdentityBackfill();
+    return { status: 'already_complete' };
+  }
   const discovery = await discoverLegacyOwnedSessions(params, ({ raw, metadata }) => {
     const follow = readOptedInExternalSessionLink(metadata);
     const machineId = typeof metadata.machineId === 'string' ? metadata.machineId : null;
@@ -221,6 +227,8 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
       credentials: params.credentials, machineId: params.machineId, nowMs: (params.nowMs ?? Date.now)(), signal: params.signal,
     });
   }
+  params.signal?.throwIfAborted();
+  if (counts.unresolved === 0) followInventory?.completeIdentityBackfill();
   logger.debug('[externalSessions.identity] compatibility migration settled', counts);
   return { status: 'completed', ...counts };
 }

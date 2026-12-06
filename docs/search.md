@@ -316,6 +316,14 @@ lifecycle. The generic service bridge carries requests, cancellation and
 status; the child loads only daemon-admitted Agent readers. Query embeddings
 return vectors and native verification returns pages through that boundary.
 
+A hosted Session change first uses its existing eligibility projection or an
+exact batched metadata lookup. An ineligible Session needs no transcript read.
+For full coverage, hosted hint indexing skips an already applied watermark
+and reads an append strictly after its last applied sequence. A failed
+summary or record commit keeps later shards pending. Explicit revisions and
+coverage policies that replace the projection still reconcile the affected
+coverage window.
+
 A run drains admitted work and continuations, then Memory keeps it open for
 a child-owned 57-second idle grace derived from the measured 57.154-second
 birth-to-searchable-result cost. Requests arriving during that grace use the

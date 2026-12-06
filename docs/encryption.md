@@ -9153,6 +9153,14 @@ link, Machine and opt-in from the client-opened metadata. The same flow uses
 stored Plain metadata for Plain Accounts. Follow opt-in for encrypted Sessions
 stays inside the encrypted metadata.
 
+The 0.3 migration carries the Account checkpoint version returned by each
+successful page commit into the next page. It retains completion in the
+Account-and-Machine Follow inventory after the Home identity marker and local
+Follow bootstrap both settle. Subsequent daemon starts can restore Follow
+from the local candidates without reopening migration. A Machine without
+local completion can still resume from the Account checkpoint and its
+protected candidate pages.
+
 In 0.3 development, historical import preparation uses the existing Session
 message encryption idempotency key, scoped to the destination Session and
 stable historical local id. Repeated source records with identical content

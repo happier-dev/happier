@@ -651,13 +651,13 @@ export async function createMemoryIndexer(params: Readonly<{
     }
   };
 
-  const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal): Promise<DecryptedTranscriptRow[]> => {
+  const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal, afterSeq?: number): Promise<DecryptedTranscriptRow[]> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
     if (!cryptoContext) return [];
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
     const rows: DecryptedTranscriptRow[] = [];
-    let beforeSeq: number | undefined;
-    const seenCursors = new Set<number>();
+    const direction = afterSeq === undefined ? 'before' : 'after';
+    let cursor = afterSeq;
     const coverageCutoffMs = resolveMemoryCoverageCreatedAtCutoffMs({
       policy: settings.coveragePolicy,
       nowMs: Date.now(),
@@ -674,8 +674,8 @@ export async function createMemoryIndexer(params: Readonly<{
         limit: rawPageLimit,
         rawPageLimit,
         maxRawRowsToScan: rawPageLimit * 4,
-        direction: 'before',
-        ...(typeof beforeSeq === 'number' ? { beforeSeq } : {}),
+        direction,
+        ...(direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
         contentPolicy: settings.contentPolicy,
         ...(signal ? { signal } : {}),
       }).catch((error: unknown) => {
@@ -696,12 +696,14 @@ export async function createMemoryIndexer(params: Readonly<{
         settings.coveragePolicy.type === 'latest_messages'
         && rows.length >= settings.coveragePolicy.maxSemanticMessagesPerSession
       ) break;
-      if (effectiveCutoffMs !== null && page.items.some((item) => item.createdAtMs < effectiveCutoffMs)) break;
-      if (!page.hasMore || !page.nextCursor) break;
-      const nextBeforeSeq = Number.parseInt(page.nextCursor, 10);
-      if (!Number.isFinite(nextBeforeSeq) || seenCursors.has(nextBeforeSeq)) break;
-      seenCursors.add(nextBeforeSeq);
-      beforeSeq = nextBeforeSeq;
+      if (direction === 'before' && effectiveCutoffMs !== null && page.items.some((item) => item.createdAtMs < effectiveCutoffMs)) break;
+      if (!page.hasMore) break;
+      const nextCursor = page.nextCursor === null ? NaN : Number(page.nextCursor);
+      if (!Number.isSafeInteger(nextCursor) || (cursor !== undefined &&
+        (direction === 'after' ? nextCursor <= cursor : nextCursor >= cursor))) {
+        throw new Error('Memory transcript cursor did not advance');
+      }
+      cursor = nextCursor;
     }
     return rows.sort((a, b) => a.seq - b.seq);
   };

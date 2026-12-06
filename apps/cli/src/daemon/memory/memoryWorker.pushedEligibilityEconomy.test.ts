@@ -22,16 +22,16 @@ describe('memoryWorker pushed eligibility economy', () => {
     }
   });
 
-  it('opens Session metadata only when a transcript row or retained index needs it', async () => {
+  it('does not read transcript bodies to decide whether changed Sessions belong to this Machine', async () => {
     homeDir = await createTempDir('memory-pushed-economy-');
     const sessionId = 'cmv3zero00000000000000001';
     let sessionSeq = 0;
-    let hasUserMessage = false;
+    let sessionMachineId = 'other_machine';
     let probes = 0;
     let fetchByIdCount = 0;
     const sessionRow = () => ({
       id: sessionId,
-      machineId: 'machine_1',
+      machineId: sessionMachineId,
       seq: sessionSeq,
       createdAt: 2000,
       updatedAt: 3000,
@@ -39,7 +39,7 @@ describe('memoryWorker pushed eligibility economy', () => {
       activeAt: 3000,
       archivedAt: null,
       encryptionMode: 'plain' as const,
-      metadata: JSON.stringify({ machineId: 'machine_1', path: '/repo' }),
+      metadata: JSON.stringify({ machineId: sessionMachineId, path: '/repo' }),
       metadataVersion: 1,
       agentState: null,
       agentStateVersion: 0,
@@ -67,10 +67,10 @@ describe('memoryWorker pushed eligibility economy', () => {
       if (url.pathname === `/v1/sessions/${sessionId}/messages`) {
         probes++;
         return reply(200, {
-          messages: hasUserMessage ? [{
+          messages: [{
             id: 'm1', seq: sessionSeq, createdAt: 3000, updatedAt: 3000, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hi' } } },
-          }] : [],
+          }],
           hasMore: false,
           nextBeforeSeq: null,
           nextAfterSeq: null,
@@ -120,20 +120,18 @@ describe('memoryWorker pushed eligibility economy', () => {
       expect(fetchByIdCount).toBe(0);
 
       expect(probes).toBe(0);
-      // A positive seq can denote an event and older Homes may omit the seq.
+      // Old Homes can omit the sequence. Resolve ownership even in that case.
       sessionSeq = 1;
       await worker.noteSessionChanged!({ sessionId, pushed: { transcriptSeq: 1 } });
       await worker.noteSessionChanged!({ sessionId });
-      expect(probes).toBeGreaterThan(0);
-      expect(fetchByIdCount).toBe(0);
+      expect(probes).toBe(0);
+      expect(fetchByIdCount).toBe(2);
 
       sessionSeq = 2;
-      hasUserMessage = true;
-      await worker.noteSessionChanged!({
-        sessionId,
-        pushed: { transcriptSeq: 2, localityUnchanged: true },
-      });
-      expect(fetchByIdCount).toBe(1);
+      sessionMachineId = 'machine_1';
+      await worker.noteSessionChanged!({ sessionId, pushed: { transcriptSeq: 2 } });
+      expect(fetchByIdCount).toBe(3);
+      expect(probes).toBe(0);
     } finally {
       await worker.stop();
       account.resetActiveAccountSettingsSnapshotForTests();

@@ -16,6 +16,7 @@ import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 const InventoryV1Schema = z.object({
     v: z.literal(1),
     bootstrapComplete: z.boolean(),
+    identityBackfillComplete: z.literal(true).optional(),
     sessionIds: z.array(z.string().min(1)),
 });
 type InventoryV1 = z.infer<typeof InventoryV1Schema>;
@@ -67,6 +68,11 @@ export function createExternalSessionFollowInventory(path: string) {
     return {
         path,
         isBootstrapComplete: () => read().bootstrapComplete,
+        isIdentityBackfillComplete: () => read().identityBackfillComplete === true,
+        completeIdentityBackfill() {
+            const current = read();
+            if (!current.identityBackfillComplete) update({ ...current, identityBackfillComplete: true });
+        },
         completeBootstrap(sessionIds: readonly string[]) {
             const current = read();
             if (current.bootstrapComplete) return;

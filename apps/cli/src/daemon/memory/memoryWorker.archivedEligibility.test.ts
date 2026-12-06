@@ -482,7 +482,7 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     const fetchSessionById = vi.fn(async () => ({
       id: 'crypto_session',
       machineId: 'machine_1',
-      seq: 0,
+      seq: 1,
       createdAt: Number.MAX_SAFE_INTEGER,
       archivedAt: null,
     }));

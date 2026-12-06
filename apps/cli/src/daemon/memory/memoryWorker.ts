@@ -20,7 +20,6 @@ import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer
 import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
-import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { readRequesterAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { collectRetainedSessionInventoryVisibility, fetchSessionInventoryPage } from '@/daemon/sessions/sessionInventoryVisibility';
@@ -652,15 +651,6 @@ export async function prepareMemoryWorker(params: Readonly<{
         const request = { sessionId, removed: false };
         activeSessionRequests.add(request);
         probes.add(request);
-        if (!known) {
-          // A positive sequence also counts events. Home's existing role
-          // filter can prove indexable work without opening a Session.
-          const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId,
-            afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
-          signal.throwIfAborted();
-          if (stopped || desired !== basis) return;
-          if (indexable.messages.length === 0 || request.removed) continue;
-        }
         requests.push({ change, request });
       }
       const sessionIds = requests.flatMap(({ request }) => request.removed ? [] : [request.sessionId]);
