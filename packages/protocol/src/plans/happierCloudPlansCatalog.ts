@@ -3,6 +3,7 @@ import { PlansConfigV1Schema, type AccountLimitsV1, type PlansConfigV1 } from '.
 const GB = 1_000_000_000;
 const MB = 1_000_000;
 const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
+export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 
 /**
  * Canonical Happier Cloud Free base limits.

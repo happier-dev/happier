@@ -41,7 +41,7 @@ it('renders catalog prices in the Features teaser and in both versions of its fe
     expect(features).toContain(`Plus (${monthly('plus')}/mo)`);
 });
 
-it('shows the catalog Team Free allowance and bills every seat above it', () => {
+it('shows the catalog Team Free allowance and paid member seats with free guests', () => {
     const price = usd(CATALOG.team.seatPriceMinor);
     const legacy = new DOMParser().parseFromString(enterprise, 'text/html');
     const card = legacy.querySelector('.price')?.textContent;
@@ -51,11 +51,11 @@ it('shows the catalog Team Free allowance and bills every seat above it', () => 
 
     expect(card).toContain(`Team Free for up to ${CATALOG.team.freeMaxMembers} members`);
     expect(card).toContain(price);
-    expect(card).toContain('Every seat is billed');
+    expect(card).toContain('Guests are free');
     for (const copy of [faq, page]) {
-        expect(copy).toContain(`Team Free covers up to ${CATALOG.team.freeMaxMembers} members`);
-        expect(copy).toContain(`${price} per seat per month`);
-        expect(copy).toMatch(/every seat is billed/i);
+        expect(copy).toContain(`Team Free covers up to ${CATALOG.team.freeMaxMembers} people, including guests`);
+        expect(copy).toContain(`${price} per active owner, admin or member per month`);
+        expect(copy).toMatch(/guests are free/i);
     }
 });
 

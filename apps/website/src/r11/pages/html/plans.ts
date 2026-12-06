@@ -14,6 +14,7 @@ import {
     PRO_PLAN_NAME,
     SUPPORTER_FROM,
     TEAM_LIMITS_PLAN_NAME,
+    TEAM_GUESTS_PER_SEAT,
     VOICE_PACK,
     money,
     retention,
@@ -44,7 +45,7 @@ const BLURB: Record<CloudPlanColumn['id'], string> = {
     lite: 'Longer history and more room for files.',
     plus: 'A full year of history, and room to grow.',
     pro: 'Bots, webhooks and servers that keep running while your laptop sleeps.',
-    team: `Free for up to ${team.freeMaxMembers} members, then every seat is billed.`,
+    team: `Free for up to ${team.freeMaxMembers} people including guests; paid Teams bill active owners, admins and members.`,
 };
 const CTA: Record<CloudPlanColumn['id'], { label: string; href: string; ask?: string }> = {
     free: ALPHA_MODE ? { label: ZERO_TWO.go, href: ZERO_TWO.href, ask: ZERO_TWO.ask } : { label: 'Install Happier', href: '/download' },
@@ -276,16 +277,16 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     <div class="teams">
       <div data-quiet>
         <h2 class="h2" id="teams-h">Teams.</h2>
-        <p class="lede">Team Free covers up to ${team.freeMaxMembers} members. Past that, every seat is billed at ${seat} a month, and each seat gets <span class="nw">${TEAM_LIMITS_PLAN_NAME}</span>. Every team feature is included at every size.</p>
+        <p class="lede">Team Free covers up to ${team.freeMaxMembers} people, including guests. Paid Teams bill active owners, admins and members at ${seat} a month per seat; guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat. Each paid seat gets <span class="nw">${TEAM_LIMITS_PLAN_NAME}</span>.</p>
       </div>
       <div>
-        <div class="seats sheet" data-seats data-seat-price-minor="${team.seatPriceMinor}" data-free-members="${team.freeMaxMembers}" data-seat-label="${seat} a seat" data-paid-plan="${TEAM_LIMITS_PLAN_NAME}">
+        <div class="seats sheet" data-seats data-seat-price-minor="${team.seatPriceMinor}" data-free-members="${team.freeMaxMembers}" data-guests-per-seat="${TEAM_GUESTS_PER_SEAT}" data-seat-label="${seat} a seat" data-paid-plan="${TEAM_LIMITS_PLAN_NAME}">
           <div class="seats__row" data-seat-row></div>
           <div class="seats__bar">
-            <div class="stepper" role="group" aria-label="People on the team">
-              <button type="button" data-seat-less aria-label="One person fewer"></button>
+            <div class="stepper" role="group" aria-label="Billable members on the team">
+              <button type="button" data-seat-less aria-label="One billable member fewer"></button>
               <output data-seat-count aria-live="polite"></output>
-              <button type="button" data-seat-more aria-label="One person more"></button>
+              <button type="button" data-seat-more aria-label="One billable member more"></button>
             </div>
             <div class="seats__bill"><b data-seat-bill class="tnum"></b><span data-seat-note></span></div>
           </div>
