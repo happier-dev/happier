@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { inTx, type Tx } from '@/storage/inTx';
 
 export type SandboxProvider = 'fly' | 'vercel' | 'e2b';
@@ -38,10 +39,10 @@ export async function readSandboxWalletInTx(tx: Tx, accountId: string) {
     return { availableIncluded, availablePurchased };
 }
 
-/** One standard hour is 1,000 integer millicredits; elapsed seconds round up. */
+/** One standard hour is `SANDBOX_MILLICREDITS_PER_STANDARD_HOUR` integer millicredits; elapsed seconds round up. */
 export function sandboxCreditsForAwakeSeconds(seconds: number, tier: SandboxResourceTier): number {
     if (!Number.isSafeInteger(seconds) || seconds < 0) throw new RangeError('Invalid awake seconds');
-    return Math.ceil(seconds * 1000 * tierMultiplier(tier) / 3600);
+    return Math.ceil(seconds * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * tierMultiplier(tier) / 3600);
 }
 
 export async function recordSandboxCreditEntryInTx(tx: Tx, input: Readonly<{

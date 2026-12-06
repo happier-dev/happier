@@ -1,6 +1,7 @@
-import type {
-  AccountPlanQuotaV1,
-  AccountPlanResponseV1,
+import {
+  SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+  type AccountPlanQuotaV1,
+  type AccountPlanResponseV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { QUOTA_REMAINING_WARNING_THRESHOLD_PCT } from '@happier-dev/protocol/connect/accountHealth';
 
@@ -183,26 +184,29 @@ export function buildMonthRow(
   };
 }
 
+/** A count against its limit; `undefined` is a limit the plan does not report, drawn as the count alone. */
 function countRow(
   id: string,
   label: string,
   sub: string,
   used: number,
-  limit: number | null,
+  limit: number | null | undefined,
   locale: string,
 ): PlanLimitRowModel {
   const number = new Intl.NumberFormat(locale);
-  const state = resolvePlanLimitState(used, limit, 'full');
+  const state = resolvePlanLimitState(used, limit ?? null, 'full');
   return {
     id,
     label,
     sub,
     value: number.format(used),
     tail:
-      limit === null
-        ? ` · ${t('planSurface.quota.noLimit')}`
-        : ` ${t('planSurface.quota.of', { limit: number.format(limit) })}`,
-    fillPct: share(used, limit),
+      limit === undefined
+        ? ''
+        : limit === null
+          ? ` · ${t('planSurface.quota.noLimit')}`
+          : ` ${t('planSurface.quota.of', { limit: number.format(limit) })}`,
+    fillPct: share(used, limit ?? null),
     state,
     ...(state === 'full' ? { note: t('planSurface.quota.allInUse') } : {}),
   };
@@ -218,7 +222,44 @@ export function buildPlanQuotaGroups(
   locale = getPreferredLanguage(),
 ): PlanQuotaGroupModel[] {
   const { limits, usage, quota } = data;
+  const live = quota?.live;
   const running: PlanLimitRowModel[] = [];
+  // What runs right now, counted by the server for this read; it keeps its places while the quota arrives.
+  const liveRow = (
+    id: string,
+    label: string,
+    sub: string,
+    used: number | undefined,
+    limit: number | null | undefined,
+  ): PlanLimitRowModel =>
+    used === undefined
+      ? { id, label, sub, value: null, tail: '', fillPct: 0, state: 'ok' }
+      : countRow(id, label, sub, used, limit, locale);
+  if (live || !quota) {
+    running.push(
+      liveRow(
+        'connectedMachines',
+        t('planSurface.quotaLive.machines'),
+        t('planSurface.quotaLive.machinesSub'),
+        live?.connectedMachines,
+        limits.registeredPersistentMachinesMax,
+      ),
+      liveRow(
+        'concurrentAgents',
+        t('planSurface.quotaLive.agents'),
+        t('planSurface.quotaLive.agentsSub'),
+        live?.concurrentAgents,
+        limits.concurrentInteractiveRuns,
+      ),
+      liveRow(
+        'workflowRuns',
+        t('planSurface.quotaLive.workflows'),
+        t('planSurface.quotaLive.workflowsSub'),
+        live?.workflowRuns,
+        limits.automationConcurrentRuns,
+      ),
+    );
+  }
   if (usage.managedServers !== undefined && limits.managedServers) {
     running.push(
       countRow(
@@ -239,6 +280,19 @@ export function buildPlanQuotaGroups(
         t('planSurface.quota.uptimeChecksSub'),
         usage.serverMonitors,
         limits.serverMonitors,
+        locale,
+      ),
+    );
+  }
+  // Hosted voice runs one conversation at a time where the plan includes it; a plan without it shows nothing.
+  if (live && (limits.voiceConcurrentSessions || live.activeVoiceSessions > 0)) {
+    running.push(
+      countRow(
+        'voiceAtOnce',
+        t('planSurface.quotaLive.voiceAtOnce'),
+        t('planSurface.quotaLive.voiceAtOnceSub'),
+        live.activeVoiceSessions,
+        limits.voiceConcurrentSessions,
         locale,
       ),
     );
@@ -300,6 +354,57 @@ export function buildPlanQuotaGroups(
     fillPct: 0,
     state: 'ok',
   });
+  // Rows after these are add-ons the person bought or was credited, which the group's title then names.
+  const includedStorageRows = storage.length;
+  // The Backup Vault is measured once a day, so it reads as that day's estimate, never as a live balance.
+  if (
+    live?.backupVaultBytesEstimate !== undefined &&
+    live.backupVaultMeasuredDay !== undefined
+  ) {
+    storage.push({
+      id: 'backupVault',
+      label: t('planSurface.quotaLive.backupVault'),
+      sub: t('planSurface.quotaLive.backupVaultSub', {
+        // The measured UTC day, as the month's reset day reads.
+        date: formatQuotaResetDay(`${live.backupVaultMeasuredDay}T00:00:00.000Z`, locale),
+      }),
+      value: formatStorageBytes(live.backupVaultBytesEstimate, locale),
+      tail: '',
+      fillPct: 0,
+      state: 'ok',
+    });
+  }
+  if (live?.extraAlwaysOnServers) {
+    storage.push({
+      id: 'extraManagedServers',
+      label: t('planSurface.quotaLive.extraServers'),
+      sub:
+        limits.includedManagedServers
+          ? t('planSurface.quotaLive.extraServersSub', {
+              count: new Intl.NumberFormat(locale).format(
+                limits.includedManagedServers,
+              ),
+            })
+          : t('planSurface.quotaLive.extraServersSubNone'),
+      value: new Intl.NumberFormat(locale).format(live.extraAlwaysOnServers),
+      tail: '',
+      fillPct: 0,
+      state: 'ok',
+    });
+  }
+  if (live && live.sandboxAvailableMillicredits > 0) {
+    storage.push({
+      id: 'sandboxHours',
+      label: t('planSurface.quotaLive.sandbox'),
+      sub: t('planSurface.quotaLive.sandboxSub'),
+      value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(
+        live.sandboxAvailableMillicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+      ),
+      tail: ` ${t('planSurface.quotaLive.hoursLeft')}`,
+      fillPct: 0,
+      state: 'ok',
+    });
+  }
   return [
     ...(running.length
       ? [
@@ -327,7 +432,10 @@ export function buildPlanQuotaGroups(
       : []),
     {
       id: 'storage' as const,
-      title: t('planSurface.quota.storageTitle'),
+      title:
+        storage.length > includedStorageRows
+          ? t('planSurface.quotaLive.storageAddOnsTitle')
+          : t('planSurface.quota.storageTitle'),
       cadence: t('planSurface.quota.storageCadence'),
       rows: storage,
     },

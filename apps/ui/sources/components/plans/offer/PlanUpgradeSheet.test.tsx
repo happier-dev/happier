@@ -9,6 +9,7 @@ import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { buildPlanLadder } from '../planSurfaceCopy';
 import { PlanUpgradeSheet } from './PlanUpgradeSheet';
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
+import type { PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
 
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: async () => true }));
 
@@ -56,5 +57,47 @@ describe('PlanUpgradeSheet', () => {
         await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
+    });
+
+    describe('Use a reset', () => {
+        const resets = [
+            { grantId: 'grant-1', meter: 'hosted_ingress_events', amount: 25_000, claimExpiresAt: '2027-01-31T00:00:00.000Z' },
+            { grantId: 'grant-2', meter: 'hosted_ingress_events', amount: 25_000, claimExpiresAt: '2027-02-28T00:00:00.000Z' },
+        ];
+        async function openReset(onRedeem: (grantId: string) => Promise<PlanResetRedeemOutcome>, onClose = vi.fn()) {
+            const chrome: { title?: unknown } = {};
+            const screen = await renderScreen(
+                <ModalChromeHost onChrome={(next) => { chrome.title = next && 'title' in next ? next.title : undefined; }}>{(setChrome) => (
+                    <PlanUpgradeSheet setChrome={setChrome} onClose={onClose} mode="reset" planName="Pro"
+                        meter={{ metric: 'hosted_ingress_events', used: 25_000, baseLimit: 25_000, granted: 0, limit: 25_000, remaining: 0 }}
+                        expiresAt="2027-01-01T00:00:00.000Z" resets={resets} onRedeem={onRedeem} />
+                )}</ModalChromeHost>,
+            );
+            return { screen, onClose, chrome };
+        }
+
+        it('says what one reset adds until when at no charge, and uses the soonest-to-lapse reset once', async () => {
+            const onRedeem = vi.fn(async (): Promise<PlanResetRedeemOutcome> => ({
+                kind: 'applied', meter: 'hosted_ingress_events', amount: 25_000, expiresAt: '2027-01-01T00:00:00.000Z' }));
+            const { screen, onClose, chrome } = await openReset(onRedeem);
+            const content = screen.getTextContent();
+            expect(chrome.title).toBe('You’ve used this month’s inbound events');
+            expect(content).toContain('Pro includes 25,000 a month. A reset adds another 25,000 until Dec 31, at no charge.');
+            expect(content).toContain('+25,000');
+            expect(content).toContain('Use a reset · 2 left');
+            expect(screen.findHostByTestId('plan-reset-once')).not.toBeNull();
+            // No purchase, so no legal terms on any platform.
+            expect(screen.findAllByTestId('purchase-legal-terms')).toHaveLength(0);
+            await act(async () => { await screen.pressByTestIdAsync('plan-reset-confirm'); });
+            expect(onRedeem.mock.calls).toEqual([['grant-1']]);
+            expect(onClose).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps the sheet open and says nothing was spent when the reset does not apply', async () => {
+            const { screen, onClose } = await openReset(async () => ({ kind: 'refused', code: 'reset_token_expired' }));
+            await act(async () => { await screen.pressByTestIdAsync('plan-reset-confirm'); });
+            expect(onClose).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain('The reset didn’t apply, so it wasn’t spent. Try again.');
+        });
     });
 });

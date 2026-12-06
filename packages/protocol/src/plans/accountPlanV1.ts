@@ -314,9 +314,16 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
 
+/** The sandbox ledger's unit: one standard sandbox hour is this many integer millicredits. */
+export const SANDBOX_MILLICREDITS_PER_STANDARD_HOUR = 1000;
+
 export const PlanResetRedeemByGrantInputV1Schema = z.strictObject({
   grantId: z.string().check(z.minLength(1)),
 });
+/** The redemption route's typed refusals: no such held reset, or one whose claim window ended. */
+export const PlanResetRedeemFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['reset_token_not_found', 'reset_token_expired']),
+}));
 export const PlanResetRedeemResultV1Schema = z.object({
   amount: z.int().check(z.minimum(1)),
   meter: z.string(),
