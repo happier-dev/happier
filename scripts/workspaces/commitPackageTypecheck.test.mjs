@@ -18,13 +18,21 @@ import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation
 import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
 import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
+async function extractWorkerTools(repo, target) {
+  const archive = join(target, 'worker-tools.tar');
+  try {
+    execFileSync('git', ['archive', `--output=${archive}`, 'HEAD', '--', ...GIT_WORKER_TOOL_PATHS], { cwd: repo });
+    execFileSync('tar', ['-xf', archive, '-C', target]);
+  } finally {
+    await rm(archive, { force: true });
+  }
+}
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const runner = await mkdtemp(join(tmpdir(), 'happier-git-worker-tools-'));
   t.after(() => rm(runner, { recursive: true, force: true }));
-  const bytes = execFileSync('git', ['archive', 'HEAD', '--', ...GIT_WORKER_TOOL_PATHS], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
-  execFileSync('tar', ['-xf', '-'], { cwd: runner, input: bytes });
+  await extractWorkerTools(root, runner);
 
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     await import('./scripts/workspaces/commitPackageTypecheck.mjs');
@@ -1687,7 +1695,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
     /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN stalePackages=apps\/cli.*tsconfig\.test\.json: TS2322 worker evidence/u);
 });
 
-async function exactTreeWorkerFixture(t) {
+async function exactTreeWorkerFixture(t, { verifyCompiler = true } = {}) {
   const { repo, commit } = await workspace(t);
   const source = fileURLToPath(new URL('../../', import.meta.url));
   const workerHome = join(repo, 'worker-home');
@@ -1714,58 +1722,25 @@ unset HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED
 cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
-  for (const name of [
-    'apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh',
-    'apps/stack/scripts/utils/dev_targets/historical_temp_roots.mjs',
-    'apps/stack/scripts/utils/fs/fs.mjs',
-    'apps/stack/scripts/utils/dev_targets/native_execution_signals.sh',
-    'apps/stack/scripts/utils/proc/admission_memory.mjs',
-    'apps/stack/scripts/utils/proc/native_process_identity.sh',
-    'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs',
-    'apps/stack/scripts/utils/proc/native_process_priority.sh',
-    'scripts/testing/lib/compilerBaseline.mjs',
-    'scripts/board/postBoardEntry.mjs',
-    'packages/cli-common/packageExportMatch.cjs',
-    'scripts/workspaces/commitPackageTypecheck.mjs',
-    'scripts/workspaces/commitGateStatus.mjs',
-    'scripts/workspaces/commitGateScratch.mjs',
-    'apps/stack/scripts/utils/proc/workspace_package_manifests.mjs',
-    'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs',
-    'apps/stack/scripts/utils/dev_targets/registered_scratch.mjs',
-    'scripts/workspaces/commitTypeCoherenceDiagnostics.mjs',
-    'scripts/workspaces/commitTreeEntryLoads.mjs',
-    'scripts/workspaces/workspaceBundleLock.mjs',
-    'packages/cli-common/packageBuildOutputTargets.mjs',
-    'packages/cli-common/sourceRuntimeEntries.mjs',
-    'packages/cli-common/cliRuntimeSidecars.mjs',
-    'packages/cli-common/sourceRuntimeDependencies.mjs',
-    'packages/cli-common/workspaceBundleLock.mjs',
-    'packages/cli-common/fileChangeObserver.mjs',
-    'packages/cli-common/workspaceBundleLockPriority.mjs',
-    'packages/cli-common/workspaceLockLease.mjs',
-    'packages/cli-common/windowsCommandInvocation.mjs',
-    'apps/stack/scripts/utils/proc/proc.mjs',
-    'apps/stack/scripts/utils/proc/terminate.mjs',
-    'apps/stack/scripts/utils/proc/pids.mjs',
-    'apps/stack/scripts/utils/proc/boundedLog.mjs',
-    'apps/stack/scripts/utils/execution_host/foreground_child.mjs',
-    'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
-    'packages/cli-common/processInstance.mjs',
-    'packages/cli-common/tempDirOwnership.mjs',
-  ]) await write(name, readFileSync(join(source, name)));
+  await extractWorkerTools(source, repo);
+  await write('scripts/workspaces/commitPackageTypecheck.mjs', readFileSync(join(source, 'scripts/workspaces/commitPackageTypecheck.mjs')));
+  await write('scripts/testing/lib/testFileNames.mjs', readFileSync(join(source, 'scripts/testing/lib/testFileNames.mjs')));
+  if (!verifyCompiler) {
+    await write('scripts/workspaces/rollingChangedTestsRunner.mjs', readFileSync(join(source, 'scripts/workspaces/rollingChangedTestsRunner.mjs')));
+  }
   await write('apps/stack/bin/hstack-exec', `#!/bin/sh
-if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ]; then
+if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ] || [ "$1" = --execution-workers-with-memory-floor=focused-validation ]; then
   printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
 fi
 if [ "$1" = --heavyweight-admission ]; then
   [ "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB-}" = 31457280 ] || exit 93
-  case "$2" in --class=dependency-install|--class=gate-package-typecheck|--class=compilation|--class=compilation-ui-tsrs|--class=compilation-ui|--class=compilation-cli|--class=compilation-server) ;; *) exit 94;; esac
+  case "$2" in --class=dependency-install|--class=gate-package-typecheck|--class=compilation|--class=compilation-ui-tsrs|--class=compilation-ui|--class=compilation-cli|--class=compilation-server|--class=focused-validation) ;; *) exit 94;; esac
   export FIXTURE_WORKER_CLASS="\${2#--class=}"
   printf 'admit %s\\n' "$FIXTURE_WORKER_CLASS" >> ${JSON.stringify(admissionLog)}
   while [ "$1" != -- ]; do shift; done
   shift
-  [ "$2" = scripts/workspaces/commitGateTypecheck.mjs ] || { printf 'unstable admission entry: %s\\n' "$2" >&2; exit 95; }
+  [ "$2" = scripts/workspaces/commitGateTypecheck.mjs ] || [ "$2" = scripts/workspaces/commitPackageTypecheck.mjs ] || { printf 'unstable admission entry: %s\\n' "$2" >&2; exit 95; }
   exec "$@"
 fi
 printf 'attempted mirror dispatch\\n' >> ${JSON.stringify(mirrorLog)}
@@ -1790,10 +1765,11 @@ if (project !== 'tsconfig.json') {
 }
 `);
   await write('packages/protocol/tsconfig.json', JSON.stringify({ compilerOptions: { declaration: true } }));
-  git('add', '--', 'apps/stack', 'scripts', 'packages/cli-common');
+  git('add', '--', ...GIT_WORKER_TOOL_PATHS);
   git('commit', '--quiet', '-m', 'trusted launch scripts');
   const sha = await commit('packages/protocol/src/index.ts', 'export const value = 41;\n');
   const treeId = git('rev-parse', `${sha}^{tree}`);
+  if (!verifyCompiler) return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog };
   await write('packages/protocol/src/index.ts', 'export const value = 99;\n');
   await write('scripts/workspaces/commitGateTypecheck.mjs', 'process.exit(96);\n');
   const script = `
@@ -1813,6 +1789,58 @@ if (project !== 'tsconfig.json') {
 
   return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog, script, result };
 }
+
+test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, sha, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const testPath = 'scripts/workspaces/changedAssertion.test.mjs';
+  await write(testPath, `import assert from 'node:assert/strict';
+import test from 'node:test';
+import { value } from './implementation.mjs';
+test('changed test needs the missing hunk', () => assert.equal(value, true));
+`);
+  const implementation = 'scripts/workspaces/implementation.mjs';
+  await write(implementation, 'export const value = false;\n');
+  git('add', '--', testPath, implementation);
+  git('commit', '-qm', 'Add test that needs the uncommitted hunk\n\nLane: FIXTURE-OWNER');
+  const red = git('rev-parse', 'HEAD');
+  await write(implementation, 'export const value = true;\n');
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  delete env.NODE_TEST_CONTEXT;
+  const dirty = spawnSync(process.execPath, ['--test', '--test-reporter=tap', testPath], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(dirty.status, 0);
+  assert.match(dirty.stdout, /# pass 1/u);
+  await write(BOARD_PATH, '# Fixture board\n');
+
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /not ok 1 - changed test needs the missing hunk/u);
+  const ledger = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.match(ledger, new RegExp(`CHANGED-TESTS-RED .*head=${red}.*base=${sha}`, 'u'));
+  assert.match(ledger, /changedAssertion\.test\.mjs/u);
+  const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
+  assert.match(board, new RegExp(`FIXTURE-OWNER — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
+  assert.equal(readFileSync(join(repo, implementation), 'utf8'), 'export const value = true;\n');
+
+  const secondPath = 'scripts/workspaces/anotherAssertion.test.mjs';
+  await write(testPath, (await readFile(join(repo, testPath), 'utf8')).replace('needs the missing hunk', 'is fixed at the newest HEAD'));
+  git('add', '--', testPath);
+  git('commit', '-qm', 'Revise the original test');
+  await write(secondPath, await readFile(join(repo, testPath), 'utf8'));
+  git('add', '--', secondPath);
+  git('commit', '-qm', 'Add another test');
+  git('add', '--', implementation);
+  git('commit', '-qm', 'Land the implementation hunk');
+  const latest = git('rev-parse', 'HEAD');
+  const replay = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(replay.status, 0, replay.stderr);
+  const verdicts = readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n');
+  assert.equal(verdicts.length, 2, 'the coalesced worker returns one verdict for both test edits');
+  assert.match(verdicts[1], new RegExp(`CHANGED-TESTS-GREEN .*head=${latest}.*coalesced=true`, 'u'));
+  assert.match(verdicts[1], /anotherAssertion\.test\.mjs/u);
+  assert.match(verdicts[1], /changedAssertion\.test\.mjs/u);
+  assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), latest);
+});
 
 test('an exact-tree worker reads the Git payload even when the source mirror cannot flush', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog } = await exactTreeWorkerFixture(t);
@@ -2504,7 +2532,8 @@ test('Protocol and SDK declaration diagnostics are fix-forward reports after lan
   await commit('packages/plugin-sdk/src/index.ts', 'export function api(): number { return 0; }\n');
   for (const dir of ['packages/protocol', 'packages/plugin-sdk']) {
     await commit(`${dir}/tsconfig.json`, JSON.stringify({ compilerOptions: { declaration: true, isolatedDeclarations: true } }));
-    const file = `${dir}/src/index.ts`;
+    // A package-owned declaration input outside the product's generated projections.
+    const file = `${dir}/api.ts`;
     const base = await commit(file, 'export function api(): number { return 1; }\n');
     const tree = await commit(file, 'export function api() { return 1; }\n');
     const diagnostic = { file, line: 1, column: 17, code: 9007, text: 'Function must have an explicit return type annotation.' };
@@ -2674,6 +2703,7 @@ test('kick leaves a busy HEAD follower in charge and wakes it again after releas
     await withWorkspaceBundleLock(() => kickRollingHeadTypecheck({ repo, env }),
       { lockPath: join(state, 'runtime-entry-loads.lock') });
     assert.ok(detached.includes('--rolling-reports'));
+    assert.ok(detached.includes('--rolling-changed-tests'));
     assert.ok(!detached.includes('--rolling-entry-loads'), JSON.stringify(detached));
     detached.length = 0;
     kickRollingHeadTypecheck({ repo, env });

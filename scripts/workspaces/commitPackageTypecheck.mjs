@@ -42,6 +42,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
+import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -66,6 +67,8 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
+const CHANGED_TESTS_LANE = 'changed-tests';
+const CHANGED_TESTS_RESULT = 'HAPPIER_ROLLING_CHANGED_TESTS ';
 const ROLLING_TURN_SCOPES = [...ROLLING_APP_SCOPES, BROAD_SCOPE];
 const isAppScope = dir => ROLLING_APP_SCOPES.includes(dir);
 const GLOBAL_DIAGNOSTIC = /^error TS(\d+): (.+)$/u;
@@ -525,6 +528,11 @@ function setTypecheckFailure(rows, dir, code, detail) {
   }
 }
 
+function prepareExactTreeFeaturePolicies(worktree, env) {
+  const generator = join(worktree, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  if (existsSync(generator)) execFileSync(process.execPath, [generator], { cwd: worktree, env, stdio: ['ignore', 'ignore', 'pipe'] });
+}
+
 export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state, onCompilePackage }) {
   const worktree = capturedWorktree ?? join(worktreeState, 'worktree');
   const compileEnv = compileEnvOf(env);
@@ -597,20 +605,15 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     // Exact-tree worktrees bypass command-replica preparation. Refresh this
     // ignored source input from the selected tree before declaration analysis
     // imports Protocol, including policy-only moves with unchanged dependencies.
-    const policyGenerator = join(worktree, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-    if (existsSync(policyGenerator)) {
-      try {
-        execFileSync(process.execPath, [policyGenerator], {
-          cwd: worktree, env: compileEnv, stdio: ['ignore', 'ignore', 'pipe'],
-        });
-      } catch (error) {
-        log(`[commit-package-typecheck] ${side} incomplete generated-input-preparation: ${error.message}`);
-        for (const dir of missing) {
-          rows.set(dir, null);
-          setTypecheckFailure(rows, dir, 'generated-input-preparation');
-        }
-        return rows;
+    try {
+      prepareExactTreeFeaturePolicies(worktree, compileEnv);
+    } catch (error) {
+      log(`[commit-package-typecheck] ${side} incomplete generated-input-preparation: ${error.message}`);
+      for (const dir of missing) {
+        rows.set(dir, null);
+        setTypecheckFailure(rows, dir, 'generated-input-preparation');
       }
+      return rows;
     }
     for (const dir of missing) {
       onCompilePackage?.(side, dir);
@@ -2254,6 +2257,59 @@ async function workerRuntimeEntryLoads(argv, entry) {
   }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
 }
 
+async function workerChangedTests(argv, entry) {
+  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
+  const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const slug = option('slug');
+  const ref = option('ref');
+  const tree = option('tree');
+  const files = JSON.parse(option('files') ?? 'null');
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${CHANGED_TESTS_LANE}`
+    || !/^[a-f0-9]{40,64}$/u.test(tree ?? '') || !Array.isArray(files) || !files.length
+    || !files.every(file => typeof file === 'string' && TEST_FILE_RE.test(file) && !file.startsWith('/')
+      && !file.includes('\\') && !file.split('/').some(part => part === '' || part === '.' || part === '..'))) return 75;
+
+  const slugState = join(homedir(), WORKER_STATE, slug);
+  const repo = join(slugState, 'repo.git');
+  const state = join(slugState, `lane-${CHANGED_TESTS_LANE}`);
+  const installDir = join(state, 'worktree');
+  mkdirSync(state, { recursive: true });
+  const workerEntry = relative(process.cwd(), entry);
+  return await withWorkspaceBundleLock(async () => {
+    const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
+    assertCommitGateDisk(process.env, state);
+    const git = gitAt(repo);
+    const revision = git(['rev-parse', ref]).trim();
+    if (git(['rev-parse', `${revision}^{tree}`]).trim() !== tree) throw new Error(`Worker ref does not contain requested tree ${tree}`);
+    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: revision });
+    if (!prepare.prepared(tree)) {
+      const request = { repo, trees: [tree], ref: revision };
+      const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+        HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
+      const command = admittedCommand(state, [process.execPath, workerEntry, '--prepare-dependencies'], false, undefined, 'dependency-install');
+      const prepared = spawnSync(command[0], command.slice(1), { env, stdio: 'inherit' });
+      if (prepared.error) throw prepared.error;
+      if (prepared.status !== 0) return prepared.status ?? 75;
+    }
+    const { allocateRegisteredScratch } = await import('../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs');
+    const { removeHappierTempDirAsync } = await import('../../packages/cli-common/tempDirOwnership.mjs');
+    const scratch = allocateRegisteredScratch('commit-scratch', state, 'changed-tests-');
+    const worktree = join(scratch, 'worktree');
+    try {
+      git(['worktree', 'add', '--detach', '--quiet', worktree, revision]);
+      const env = { ...process.env, HAPPIER_ROLLING_TEST_REQUEST: JSON.stringify({ worktree, installDir, tree, files }) };
+      const command = admittedCommand(state, [process.execPath, workerEntry, '--changed-tests-admitted'], false,
+        undefined, 'focused-validation', { trees: [tree], files });
+      const child = spawn(command[0], command.slice(1), { env, stdio: 'inherit' });
+      const [status] = await once(child, 'close');
+      return status ?? 75;
+    } finally {
+      if (existsSync(join(worktree, '.git'))) git(['worktree', 'remove', '--force', worktree]);
+      await removeHappierTempDirAsync(scratch);
+    }
+  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
+}
+
 async function workerRows(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
     console.error('[rolling-head-typecheck] --worker-rows runs only on an execution host (hstack-exec --target=<worker>)');
@@ -2466,6 +2522,7 @@ function activeHeadFollower(state, mode) {
   const active = lane => isWorkspaceBundleLockActive(join(state, `${lane}.lock`));
   if (mode === '--rolling') return ROLLING_VERDICT_SCOPES.every(scope => active(rollingScopeLock(scope)));
   if (mode === '--rolling-entry-loads') return active('runtime-entry-loads');
+  if (mode === '--rolling-changed-tests') return active(CHANGED_TESTS_LANE);
   if (mode === '--rolling-reports') return active('rolling-reports');
   return false;
 }
@@ -2503,6 +2560,7 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
     || commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) {
     modes.push('--rolling', '--rolling-entry-loads', '--rolling-attribution', '--rolling-reports', '--rolling-prune-reports');
   }
+  if (modes.length || changedTestFiles(gitAt(repo), 'HEAD').length) modes.push('--rolling-changed-tests');
   if (!modes.length) return 'rolling HEAD typecheck: no packages/* or apps to check';
   const childEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete childEnv[name];
@@ -2624,6 +2682,110 @@ async function withRollingLane(state, lane, run) {
     if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
     console.error(`[rolling-head-typecheck] ${lane} did not start: ${error.message}`);
     return COMMIT_GATE_EXIT.unavailable;
+  }
+}
+
+function changedTestFiles(git, commit, base) {
+  return nulList(git(['diff-tree', '--root', '-r', '-z', '--no-commit-id', '--name-only', '--diff-filter=AMRT',
+    ...(base ? [base] : ['--first-parent', '-m']), commit])).filter(path => TEST_FILE_RE.test(path));
+}
+
+async function probeChangedTests(git, dispatch, commit, files) {
+  const tree = git(['rev-parse', `${commit}^{tree}`]).trim();
+  const run = await dispatch([tree], { label: `changed tests ${commit}`,
+    unavailable: reason => ({ status: 75, failure: reason }),
+    args: ['--worker-changed-tests', `--tree=${tree}`, `--files=${JSON.stringify(files)}`],
+    retry: result => result.status !== 0 });
+  const envelope = run.stdout?.split('\n').find(line => line.startsWith(CHANGED_TESTS_RESULT));
+  const results = run.status === 0 && envelope ? JSON.parse(envelope.slice(CHANGED_TESTS_RESULT.length)) : null;
+  if (results?.tree !== tree || !Array.isArray(results.rows)
+    || !isDeepStrictEqual(results.rows.map(row => row.file).sort(), [...files].sort())
+    || !results.rows.every(row => ['pass', 'fail', 'unavailable'].includes(row.status))) {
+    throw new Error(`worker ${run.worker ?? 'unavailable'} returned no complete result (${run.failure ?? run.status})`);
+  }
+  return { ...results, worker: run.worker };
+}
+
+function notifyChangedTests({ repo, git, head, attribution, status, rows, context }) {
+  const lane = attribution ? commitLane(git, attribution) : null;
+  const author = attribution ? git(['show', '-s', '--format=%an', attribution]).trim() : '';
+  const addressees = lane ?? 'P03 ORCH, Systemic';
+  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+  postBoardEntry(repo, `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — Changed tests ${status} at ${head.slice(0, 11)}\n\n${context}${author && !lane ? ` Route to ${author}.` : ''}\n\n`
+    + rows.map(row => `- ${inlineCode(row.file)} ${row.status}. ${row.detail ?? ''}`).join('\n') + '\n\n');
+}
+
+async function attributeChangedTests({ repo, git, dispatch, checked, touched, rows }) {
+  const groups = new Map();
+  for (const row of rows) {
+    const commit = row.status === 'fail' ? touched.find(candidate => candidate.files.includes(row.file))?.commit : undefined;
+    const group = groups.get(commit) ?? [];
+    group.push(row);
+    groups.set(commit, group);
+  }
+  for (const [commit, group] of groups) {
+    let confirmed = [];
+    if (commit) {
+      try {
+        confirmed = commit === checked ? group : (await probeChangedTests(git, dispatch, commit, group.map(row => row.file)))
+          .rows.filter(row => row.status === 'fail');
+      } catch (error) {
+        console.error(`[rolling-changed-tests] could not attribute ${checked} to ${commit}: ${redactFailureDiagnostic(error.message)}`);
+      }
+    }
+    if (confirmed.length) notifyChangedTests({ repo, git, head: checked, attribution: commit, status: 'RED', rows: confirmed,
+      context: `The changed tests also fail on ${inlineCode(commit)}, the commit that last changed them.` });
+    const unresolved = group.filter(row => !confirmed.some(result => result.file === row.file));
+    if (unresolved.length) notifyChangedTests({ repo, git, head: checked, rows: unresolved,
+      status: unresolved.some(row => row.status === 'fail') ? 'RED' : 'INCOMPLETE',
+      context: `Checked coalesced HEAD ${inlineCode(checked)}. ${commit ? `A failure on test change ${inlineCode(commit)} could not be confirmed.` : 'No exact author attribution is available.'}` });
+  }
+}
+
+async function rollingChangedTests(repo, env = process.env) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const { head, recorded } = rollingRevisions(repo, state);
+  const git = gitAt(repo);
+  const workerEnv = { ...env };
+  delete workerEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+  const dispatch = gitTreeWorker({ repo, state, env: workerEnv, log: console.error, lane: CHANGED_TESTS_LANE,
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'focused-validation' });
+  for (;;) {
+    let attempted;
+    const status = await withRollingLane(state, CHANGED_TESTS_LANE, async () => {
+      attempted = head();
+      if (attempted === recorded(CHANGED_TESTS_LANE)) return 0;
+      const base = rollingBase(repo, recorded(CHANGED_TESTS_LANE), attempted);
+      const pending = git(['rev-list', '--first-parent', `${base}..${attempted}`]).trim().split('\n').filter(Boolean);
+      const touched = pending.map(commit => ({ commit, files: changedTestFiles(git, commit) })).filter(row => row.files.length);
+      const exact = touched.length === 1 ? touched[0] : undefined;
+      const checked = exact?.commit ?? attempted;
+      const files = exact?.files ?? (touched.length ? changedTestFiles(git, checked, base) : []);
+      if (files.length) {
+        let results;
+        try {
+          results = await probeChangedTests(git, dispatch, checked, files);
+        } catch (error) {
+          const detail = redactFailureDiagnostic(error.message);
+          appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} CHANGED-TESTS-INCOMPLETE head=${checked} base=${base} ${detail}\n`);
+          if (existsSync(join(repo, BOARD_PATH))) postRollingStall(repo, checked, 'Changed-test verification unavailable', detail);
+          return 75;
+        }
+        const failed = results.rows.filter(row => row.status !== 'pass');
+        const status = failed.some(row => row.status === 'fail') ? 'RED' : failed.length ? 'INCOMPLETE' : 'GREEN';
+        appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} CHANGED-TESTS-${status} scope=${CHANGED_TESTS_LANE} head=${checked} base=${base} tree=${results.tree} worker=${results.worker} coalesced=${touched.length > 1} ${JSON.stringify(results.rows)}\n`);
+        if (failed.length && existsSync(join(repo, BOARD_PATH))) {
+          if (exact) notifyChangedTests({ repo, git, head: checked, attribution: checked, status, rows: failed,
+            context: `Commit ${inlineCode(checked)} added or changed these tests. The worker checked its exact tree.` });
+          else await attributeChangedTests({ repo, git, dispatch, checked, touched, rows: failed });
+        }
+      }
+      const checkpoint = rollingHeadPath(state, CHANGED_TESTS_LANE);
+      writeFileSync(`${checkpoint}.tmp`, attempted);
+      renameSync(`${checkpoint}.tmp`, checkpoint);
+      return 0;
+    });
+    if (!attempted || attempted === head()) return status;
   }
 }
 
@@ -2774,6 +2936,14 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[name];
   if (argv.includes('--worker-rows')) return await workerRows(argv, entry);
   if (argv.includes('--worker-runtime-entry-loads')) return await workerRuntimeEntryLoads(argv, entry);
+  if (argv.includes('--worker-changed-tests')) return await workerChangedTests(argv, entry);
+  if (argv.includes('--changed-tests-admitted') && process.env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
+    const request = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+    const { runChangedTests } = await import('./rollingChangedTestsRunner.mjs');
+    prepareExactTreeFeaturePolicies(request.worktree, process.env);
+    process.stdout.write(`${CHANGED_TESTS_RESULT}${JSON.stringify(await runChangedTests(request))}\n`);
+    return 0;
+  }
   if (argv.includes('--prepare-dependencies') && process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST) {
     // Admitted on the worker as a dependency-install step for the selected tree.
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
@@ -2845,6 +3015,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--rolling')) return await rolling(repo);
   if (argv.includes('--rolling-attribution')) return await rollingAttribution(repo);
   if (argv.includes('--rolling-reports')) return await rollingReports(repo);
+  if (argv.includes('--rolling-changed-tests')) return await rollingChangedTests(repo);
   if (argv.includes('--rolling-prune-reports')) {
     const state = commitPackageTypecheckStateDir(repo);
     return await withRollingLane(state, 'rolling-prune-reports', async () => {

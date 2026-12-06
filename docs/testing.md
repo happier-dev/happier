@@ -873,6 +873,15 @@ The runtime entry-load pass publishes an exact failed HEAD before replaying
 its ancestors. If HEAD moves, attribution yields to the newer runtime pass.
 Before and after the ref update are separate verdicts.
 
+In v0.3 development, the post-commit follower also sends added or changed
+tests to an execution worker. A single pending test-changing commit is checked
+on its own Git tree, even if later source-only commits have landed. When several
+test-changing commits accumulate, the worker checks the changed tests that still
+exist at the newest HEAD. The verdict records the checked tree. A coalesced
+failure is routed to a test author only if it also fails on that author's exact
+test-changing commit. The rolling log and P03 board surface unavailable worker
+checks and test lanes that need a separate environment.
+
 For Protocol and Plugin SDK declarations, the controller admits the original
 comparison, materializing one exact Git tree at a time. The dispatcher removes
 the scratch, including compiler emit output, after success, failure or
