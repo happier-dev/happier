@@ -9,7 +9,7 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { storage, useSetting } from '@/sync/domains/state/storage';
+import { storage, useStorage, useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import {
@@ -205,7 +205,7 @@ export function useTranscriptMarkerInputs(
     return settledHere.length === 0 ? NO_TURN_ENDS : settledHere;
   }, [lateSettled, settledTurnEnds, showTurnDuration]);
   const trackAbsorbedEnd = appTranscript && turnEnds.length > 0;
-  const latestNonRenderableSeq = storage((state) => trackAbsorbedEnd
+  const latestNonRenderableSeq = useStorage((state) => trackAbsorbedEnd
     ? state.sessionMessages[session.id]?.latestNonRenderableMessageSeq ?? null
     : null, { sessionMessages: trackAbsorbedEnd ? [session.id] : [] });
   const newDividerAfterSeq = opened?.seq ?? null;

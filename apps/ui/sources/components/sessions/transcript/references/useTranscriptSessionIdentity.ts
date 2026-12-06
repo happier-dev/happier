@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { getStorage, selectSessionDisplayNameSource, selectSessionReferenceTarget, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { useStorage, selectSessionDisplayNameSource, selectSessionReferenceTarget, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getSessionName, isUntitledSessionName } from '@/utils/sessions/sessionUtils';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -47,7 +47,7 @@ export function useTranscriptSessionReferenceIdentities(
   const enabled = sessionIds.length > 0;
   const activeServerId = useActiveServerSnapshot(enabled && !serverId?.trim()).serverId;
   const isSessionVisible = useSessionRecordingVisibility(enabled);
-  const facts = getStorage()(useShallow((state) => {
+  const facts = useStorage(useShallow((state) => {
     if (!enabled) return NO_FACTS;
     const out: unknown[] = [];
     for (const sessionId of sessionIds) {

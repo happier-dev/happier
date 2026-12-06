@@ -14,7 +14,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { approvalResultLocalId } from './approvalResultInput';
 import type { StorageState } from '@/sync/store/types';
 
@@ -213,7 +213,7 @@ export function useThemeActionCardPresentation(
             return current = retainDeep(current, readThemeActionCardPresentation({ tool, messages, messageId }, { index, at, readCall }));
         };
     }, [activeServerId, fallback, liveSessionId, messageId, messages, serverId, tool]);
-    return getStorage()(selector, {
+    return useStorage(selector, {
         sessionMessages: liveSessionId ? [liveSessionId] : [],
         sessions: serverId && liveSessionId ? [liveSessionId] : [],
     });

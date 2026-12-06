@@ -24,7 +24,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useTranscriptRowSeq } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import type { SessionVisualNetworkChoice } from '@/components/sessions/board/sessionBoardVisualNetwork';
@@ -155,7 +155,7 @@ function MountedSessionBoardReference(props: Readonly<{
     const acquireBoardContent = mounted?.acquireContent;
     // Whether this viewer may edit is the Session's own access fact, the same one the Board's facts carry, so the
     // menu can hold the editor rows in place (disabled) while those facts load instead of inserting them later.
-    const viewerMayEdit = storage(state => {
+    const viewerMayEdit = useStorage(state => {
         const session = state.sessions[address.sessionId];
         return session?.access?.capabilities.editSessionRecords === true
             && areServerProfileIdentifiersEquivalent(session.serverId, address.serverId);

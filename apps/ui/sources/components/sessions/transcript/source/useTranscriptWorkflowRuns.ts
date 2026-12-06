@@ -1,5 +1,5 @@
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { useActiveServerAccountScope, getStorage } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -13,14 +13,14 @@ export function useTranscriptWorkflowRunCardsAvailable(serverId: string | null |
 
 export function useTranscriptWorkflowRunStarts(sessionId: string, serverId: string | null | undefined, enabled: boolean) {
     const address = enabled ? normalizeSessionAddress(serverId, sessionId) : null;
-    return getStorage()((state) => readStoredSessionTranscriptForAddress(state, address)?.latestWorkerUpdates?.workflowRunStarts,
+    return useStorage((state) => readStoredSessionTranscriptForAddress(state, address)?.latestWorkerUpdates?.workflowRunStarts,
         { sessionMessages: address ? [address.sessionId] : [] });
 }
 
 /** The exact latest notice for one Run in this Session. Other workers cannot notify the card. */
 export function useTranscriptWorkflowRunNotice(sessionId: string, serverId: string | null | undefined, runId: string | null) {
     const address = runId === null ? null : normalizeSessionAddress(serverId, sessionId);
-    return getStorage()((state) => {
+    return useStorage((state) => {
         if (!address || runId === null) return null;
         const transcript = readStoredSessionTranscriptForAddress(state, address);
         const notice = transcript?.latestWorkerUpdates?.workflow_run?.[runId];

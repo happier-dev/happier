@@ -8,6 +8,7 @@ import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settin
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { createReducer } from "@happier-dev/session-core/reducer";
 import type { StorageState } from '@/sync/store/types';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { publishSessionListBotSelection } from '@/sync/store/domains/sessionListBotSelection';
 import { readCurrentProjectAccountRows, readProjectWorkspaceRefs, EMPTY_PROJECT_ORGANIZATIONS, EMPTY_WORKSPACE_RELATIONSHIPS, EMPTY_PINNED_WORKSPACE_REF_IDS } from '@/sync/store/domains/projectAccountRows';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
@@ -271,6 +272,24 @@ function completePartialStorageState(state: Partial<StorageState>): StorageState
     } as StorageState;
 }
 
+export function createStorageMockHook(getStorage: StorageModule['getStorage']): StorageModule['useStorage'] {
+    function useStorage(): StorageState;
+    function useStorage<T>(
+        selector: (state: StorageState) => T,
+        scope?: StorageSubscriptionScope,
+        equal?: (a: T, b: T) => boolean,
+    ): T;
+    function useStorage<T>(
+        selector?: (state: StorageState) => T,
+        scope?: StorageSubscriptionScope,
+        equal?: (a: T, b: T) => boolean,
+    ): T | StorageState {
+        const store = getStorage();
+        return selector === undefined ? store() : store(selector, scope, equal);
+    }
+    return useStorage;
+}
+
 export function createStorageModuleStub<TOverrides extends object>(
     overrides: TOverrides,
     options?: StorageRuntimeOptions,
@@ -492,6 +511,12 @@ export function createStorageModuleStub<TOverrides extends object>(
     const finalStorage = isStorageStoreLike(storageOverride)
         ? adaptStorageStoreLike(storageOverride)
         : moduleWithCurrentSecretBindings.storage;
+    const storageOverrides = overrides as Partial<StorageModule>;
+    const getStorage = finalStorage === store && storageOverrides.getStorage
+        ? storageOverrides.getStorage
+        : () => finalStorage;
+    const useStorage = storageOverrides.useStorage
+        ?? (finalStorage === store && storageOverrides.getStorage ? createStorageMockHook(getStorage) : finalStorage);
     // The real hook closes over storageStore.getStorage, not this fixture's facade.
     // Read the injected store here, delegating all owner-layout and machine policy to production.
     const sessionMachineReader = Object.prototype.hasOwnProperty.call(overrides, 'useSessionMachineId')
@@ -505,7 +530,8 @@ export function createStorageModuleStub<TOverrides extends object>(
         return {
             ...moduleWithCurrentSecretBindings,
             storage: finalStorage,
-            getStorage: () => finalStorage,
+            getStorage,
+            useStorage,
             ...sessionMachineReader,
             ...projectRowReaders,
             ...(!Object.prototype.hasOwnProperty.call(overrides, 'useAuthoringMemoryField') ? {
@@ -516,7 +542,8 @@ export function createStorageModuleStub<TOverrides extends object>(
     }
     return {
         ...moduleWithCurrentSecretBindings,
-        getStorage: () => finalStorage,
+        getStorage,
+        useStorage,
         ...sessionMachineReader,
         ...projectRowReaders,
     };

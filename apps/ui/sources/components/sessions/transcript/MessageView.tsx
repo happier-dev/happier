@@ -109,7 +109,7 @@ import {
   useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import { getStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
+import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
 import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
@@ -322,7 +322,7 @@ function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanc
   const serverId = props.serverId ?? transcriptSource.serverId;
   // The transcript owner batches missing facts. Each chip reads only its exact title and authored
   // ordinal; unrelated Runs/invocations never repaint the message. A host-stamped number wins.
-  const display = getStorage()(useShallow((state) => {
+  const display = useStorage(useShallow((state) => {
     const inScope = !serverId || Boolean(state.profileScope
       && areServerProfileIdentifiersEquivalent(state.profileScope.serverId, serverId));
     const run = inScope ? state.workflowRunsById[workflowRunStoreKey(props.runId)] : undefined;

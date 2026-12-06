@@ -24,6 +24,7 @@ import { registerStorageStateReader, registerStorageStateSubscribe, registerStor
 import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry';
 import { observeStoragePerformance } from '../../store/storagePerformance';
 import { readStorageState, scopeStorageSubscriptions } from './scopedStorage';
+import type { StorageSubscriptionScope } from './storageSubscriptions';
 import { reconcileActiveSessionMachines } from '../../store/domains/activeSessionMachines';
 import { publishSessionRelations } from '../../store/domains/sessionRelations';
 import { projectSavedSecretReferenceSettings } from '../../store/domains/settingsSavedSecretReferences';
@@ -109,3 +110,8 @@ registerMachineNameInventory(() => storage.getState().machineListByServerId ?? n
 export function getStorage() {
     return storage;
 }
+
+export const useStorage: {
+    (): StorageState;
+    <T>(selector: (state: StorageState) => T, scope?: StorageSubscriptionScope, equal?: (a: T, b: T) => boolean): T;
+} = storage;

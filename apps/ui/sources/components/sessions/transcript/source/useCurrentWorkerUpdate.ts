@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { buildLatestWorkerUpdates } from '@/sync/store/latestWorkerUpdates';
@@ -31,6 +31,6 @@ export function useCurrentWorkerUpdate(update: WorkerUpdateV1, messageId: string
             return transcript?.latestWorkerUpdates?.[update.workerKind]?.[update.workerId]?.messageId === messageId;
         };
     }, [source, activeServerId, update.workerId, update.workerKind, messageId]);
-    const current = getStorage()(selector);
+    const current = useStorage(selector);
     return sameHome && !history.hasNewer && current;
 }

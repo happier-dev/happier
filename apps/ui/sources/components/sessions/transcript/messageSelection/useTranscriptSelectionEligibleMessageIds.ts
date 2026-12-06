@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
 import { sortTranscriptMessagesOldestFirst } from "@happier-dev/session-core/messages";
-import { storage, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useSetting } from '@/sync/domains/state/storage';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 
@@ -131,7 +131,7 @@ export function useTranscriptSelectionEligibleMessageIds(
         [enabled, sessionId],
     );
 
-    return storage(useShallow((state) => {
+    return useStorage(useShallow((state) => {
         if (!enabled) return EMPTY_ELIGIBLE_MESSAGE_IDS;
 
         const sessionMessages = state.sessionMessages[sessionId];

@@ -3,7 +3,7 @@ import { useTranscriptWorkflowRunCardsAvailable, useTranscriptWorkflowRunStarts 
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { resolveTranscriptToolVisibility } from './resolveTranscriptToolVisibility';
 import {
-    storage,
+    useStorage,
     useSessionPendingMessages,
     useSessionReferenceTarget,
     useSetting,
@@ -294,7 +294,7 @@ export function useChatListRootState(props: ChatListProps) {
         stableSessionMetadata,
     });
     // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
-    const liveSessionThinking = storage((state) => state.sessions[props.session.id]?.thinking, { sessions: [props.session.id] });
+    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, { sessions: [props.session.id] });
     const sessionThinking = (liveSessionThinking ?? props.session.thinking) === true;
     const activeThinkingMessageId = useTranscriptRootThinkingState({
         latestCommittedActivityKey,

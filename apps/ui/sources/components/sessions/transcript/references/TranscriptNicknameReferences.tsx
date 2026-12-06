@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/messages';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { getStorage, useSetting } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useSetting } from '@/sync/domains/state/storage';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -131,14 +131,14 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
         () => ({ sessions: navigate ? [normalizeSessionId(source.sessionId)] : NO_SCOPED_SESSION_IDS }),
         [navigate, source.sessionId],
     );
-    const [available, agentId, rootThreadId] = getStorage()(useShallow(state => {
+    const [available, agentId, rootThreadId] = useStorage(useShallow(state => {
         const session = navigate ? selectHomeQualifiedSession(state, source.sessionId, serverId, activeServerId) : null;
         if (!session) return [false, null, null] as const;
         const metadata = readSessionOwnerMetadataView(session);
         return [true, readSessionPresentationAgentId(session), metadata?.codexSessionId ?? readExternalSessionLink(metadata)?.remoteSessionId ?? null] as const;
     }), ownSessionScope);
     const currentId = sessionKey(source.sessionId);
-    const relations = getStorage()(state => {
+    const relations = useStorage(state => {
         const home = navigate ? resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId) : null;
         return home ? state.sessionRelationsByServerId[home] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
     });
@@ -159,7 +159,7 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
         () => ({ sessions: navigate ? sessionIds.map(id => normalizeSessionId(id)) : NO_SCOPED_SESSION_IDS }),
         [navigate, sessionIds],
     );
-    const nicknames = getStorage()(useShallow(state => sessionIds.map(id => {
+    const nicknames = useStorage(useShallow(state => sessionIds.map(id => {
         const session = navigate ? selectHomeQualifiedSession(state, id, serverId, activeServerId) : null;
         if (!session) return null;
         const nickname = readExternalSessionLink(readSessionOwnerMetadataView(session))?.linkData?.nativeAgentNickname;

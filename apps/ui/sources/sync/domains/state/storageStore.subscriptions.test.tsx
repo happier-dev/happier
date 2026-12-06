@@ -5,6 +5,7 @@ import { createSessionMessagesFixture, renderHook, standardCleanup } from '@/dev
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { storage } from './storageStore';
+import { useStorage } from './storage';
 import { subscribeRegisteredStorageState } from './storageStateReaderBridge';
 import { publishStoragePaths, subscribeStoragePaths } from './storageSubscriptions';
 import * as storageSubscriptions from './storageSubscriptions';
@@ -84,7 +85,7 @@ describe('storage notification locality', () => {
             const stop = register(...args);
             return () => { unsubscribed++; stop(); };
         });
-        const hook = await renderHook(({ sessionId }) => storage(state => {
+        const hook = await renderHook(({ sessionId }) => useStorage(state => {
             checks++;
             return state.sessions[sessionId]?.active;
         }, { sessions: [sessionId] }), { initialProps: { sessionId: 'first' } });
@@ -131,17 +132,25 @@ describe('storage notification locality', () => {
         } finally { stops.forEach(stop => stop()); }
     });
 
-    it('honors declared inputs of an opaque query without broadcasting message changes', async () => {
+    it('honors declared inputs and selector equality for an opaque query', async () => {
         let external = 'before';
         let checks = 0;
-        const hook = await renderHook(() => storage(() => { checks++; return external; }, { machines: true }));
+        const hook = await renderHook(() => useStorage(
+            () => { checks++; return { value: external }; },
+            { machines: true },
+            (previous, next) => previous.value === next.value,
+        ));
         try {
+            const initialSelection = hook.getCurrent();
             const before = checks;
             await act(async () => { storage.getState().applyMessagesLoaded('opaque-query-no-demand'); });
             expect(checks).toBe(before);
+            await act(async () => { storage.setState({ machines: { ...storage.getState().machines } }); });
+            expect(checks).toBeGreaterThan(before);
+            expect(hook.getCurrent()).toBe(initialSelection);
             external = 'after';
             await act(async () => { storage.setState({ machines: { ...storage.getState().machines } }); });
-            expect(hook.getCurrent()).toBe('after');
+            expect(hook.getCurrent()).toEqual({ value: 'after' });
         } finally { await hook.unmount(); }
     });
 

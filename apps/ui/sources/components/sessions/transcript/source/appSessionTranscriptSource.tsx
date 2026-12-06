@@ -18,7 +18,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { sync } from '@/sync/sync';
 import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
-    getStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs,
+    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs,
     readSessionMessagesSnapshot,
     useSessionForkSupportSource, useSessionInteractionSource,
     useSessionMessages, useSessionMessagesById, useSessionMessagesReducerState,
@@ -54,15 +54,15 @@ function useSourceOlderHistoryAvailability(id: string, enabled = true): boolean 
     const sessionId = normalizeSessionId(id);
     // Only forks need to react to possible changes anywhere along the Session lineage.
     // Transcript and history events themselves are scoped to the currently known members.
-    const forked = getStorage()(
+    const forked = useStorage(
         (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
         { sessions: enabled ? [sessionId] : EMPTY_IDS },
     );
-    const forkIds = getStorage()(useShallow((state) => forked
+    const forkIds = useStorage(useShallow((state) => forked
         ? readForkedTranscriptLineage(state, sessionId)?.map(segment => segment.sessionId) ?? EMPTY_IDS
         : EMPTY_IDS), { sessions: forked ? true : EMPTY_IDS });
     const sessionIds = !enabled ? EMPTY_IDS : forkIds.length > 0 ? forkIds : [sessionId];
-    return getStorage()(() => enabled ? sync.getSessionOlderMessagesAvailability(sessionId) : null, {
+    return useStorage(() => enabled ? sync.getSessionOlderMessagesAvailability(sessionId) : null, {
         sessions: sessionIds,
         // External transcript cursors live in sync and can change with an admitted page.
         sessionMessages: sessionIds,
@@ -138,7 +138,7 @@ export function useSessionIntentionalRestartSourceEvents(): readonly TranscriptI
             return current;
         };
     }, [activeServerId, sessionId, source]);
-    return getStorage()(selector, { sessions: [sessionId], sessionMessages: [sessionId] });
+    return useStorage(selector, { sessions: [sessionId], sessionMessages: [sessionId] });
 }
 
 function selectIntentionalRestartEvents(messages: readonly Message[]): readonly TranscriptIntentionalRestartEvent[] {
@@ -246,7 +246,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useEventEmphasis: (ids, active) => {
             const scoped = useMessageScope();
             const normalizedSessionId = normalizeSessionId(sessionId);
-            return getStorage()((state) => {
+            return useStorage((state) => {
                 if (!active) return EMPTY_TRANSCRIPT_EVENT_EMPHASIS;
                 const transcript = state.sessionMessages[normalizedSessionId];
                 return scoped && ids !== null && transcript?.messageIdsOldestFirst === ids
@@ -256,7 +256,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useHasWorkflowPrompt: () => {
             const scoped = useMessageScope();
             const normalizedSessionId = normalizeSessionId(sessionId);
-            return getStorage()(state => {
+            return useStorage(state => {
                 const transcript = scoped ? state.sessionMessages[normalizedSessionId] : undefined;
                 // Empty live content may still be presenting retained history.
                 return transcript?.messageIdsOldestFirst.length && transcript.workflowPromptMessageIds
@@ -286,7 +286,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         usePendingRequests: () => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
-            const readsTranscript = getStorage()(
+            const readsTranscript = useStorage(
                 (state) => shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
                 { sessions: [normalizedSessionId] },
             );
@@ -314,7 +314,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     return current;
                 };
             }, [activeServerId]);
-            return getStorage()(selector, {
+            return useStorage(selector, {
                 sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },

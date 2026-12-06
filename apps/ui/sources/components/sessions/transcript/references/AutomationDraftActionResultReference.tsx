@@ -16,7 +16,7 @@ import { resolveTriggerEditorHref } from '@/components/workflows/triggers/trigge
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
@@ -60,7 +60,7 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
     // The draft is the Action result's saved snapshot (always off). The focused Account's Automation projection
     // holds the persisted set once any Session surface has read it or a write committed, so a reloaded card
     // reads its real state there; an Account outside that projection keeps the snapshot and this card's own write.
-    const live = getStorage()(current => current.workflowTriggerSetsById[draft.set.automationId]);
+    const live = useStorage(current => current.workflowTriggerSetsById[draft.set.automationId]);
     const liveTrigger = live?.triggers.find(row => row.id === draft.trigger.id);
     const set = live && liveTrigger ? live : draft.set;
     const trigger = live && liveTrigger ? liveTrigger : draft.trigger;
