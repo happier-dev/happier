@@ -5,7 +5,8 @@ import tweetnacl from 'tweetnacl';
 
 import { openBoxBundle } from './boxBundle.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from './encryptedDataKeyEnvelopeFormatV1.js';
-import { xWingDraft11Vectors, xWingMachineVector } from './fixtures/xWingDraft11Vectors.js';
+import xWingVectors from './fixtures/xWingDraft11Vectors.json';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from './xWingDraft11.js';
 import { CRYPTO_GOLDEN_VECTORS } from './cryptoGoldenVectors.js';
 import {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
@@ -222,22 +223,32 @@ describe('post-quantum fixed data key envelope', () => {
 });
 
 
-it('opens an independent draft-11 OTHER envelope for the admitted purpose and recipient', () => {
-  const vector = xWingDraft11Vectors[0];
-  const recipient = { publicKey: bytesFromHex(vector.pk), secretKey: bytesFromHex(vector.seed) };
-  // The KEM boundary is pinned separately against all Appendix C vectors. Exercise the
-  // application envelope independently of encapsulation randomness.
-  const kem = {
-    decapsulate(ciphertext: Uint8Array, secretKey: Uint8Array) {
-      expect(ciphertext).toEqual(bytesFromHex(vector.ct));
-      expect(secretKey).toEqual(recipient.secretKey);
-      return bytesFromHex(vector.ss);
-    },
-    encapsulate() { throw new Error('Unexpected encapsulation'); },
-  };
-  const envelope = bytesFromHex(`02${vector.ct}${xWingMachineVector.sealedDataKeyHex}`);
-  expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'machine', recipient, kem })).toEqual(
-    Uint8Array.from({ length: 32 }, (_, index) => index),
-  );
-  expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'artifact', recipient, kem })).toBeNull();
+describe('shared fixed OTHER vectors', () => {
+  it.each(xWingVectors.fixedEnvelopes)('seals and opens the independent $purpose envelope', async (vector) => {
+    const purpose = vector.purpose === 'machine' ? 'machine' : 'session';
+    expect(purpose).toBe(vector.purpose);
+    const kemVector = xWingVectors.kem[vector.kemVector];
+    const kem = await loadXWingDraft11();
+    const recipient = await createXWingDraft11Recipient(bytesFromHex(kemVector.seed));
+    const wrongRecipient = await createXWingDraft11Recipient(bytesFromHex(xWingVectors.kem[1].seed));
+    const dataKey = bytesFromHex(vector.dataKey);
+    const envelope = bytesFromHex(`02${kemVector.ct}${vector.secretbox}`);
+    const sealed = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'other', dataKey, recipientPublicKey: recipient.publicKey, purpose, kem,
+      randomBytes: () => bytesFromHex(kemVector.eseed),
+    });
+    expect(sealed).toEqual(envelope);
+    const open = (bytes: Uint8Array) => openEncryptedDataKeyEnvelopeV1({ envelope: bytes, purpose, recipient, kem });
+    expect(open(sealed)).toEqual(dataKey);
+    expect(open(sealed.subarray(0, -1))).toBeNull();
+    expect(open(Uint8Array.from([...sealed, 0]))).toBeNull();
+    const wrongSuite = sealed.slice();
+    wrongSuite[0] = 1;
+    expect(open(wrongSuite)).toBeNull();
+    const tampered = sealed.slice();
+    tampered[tampered.length - 1] ^= 1;
+    expect(open(tampered)).toBeNull();
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope: sealed, purpose, recipient: wrongRecipient, kem })).toBeNull();
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope: sealed, purpose: 'artifact', recipient, kem })).toBeNull();
+  });
 });
