@@ -16,6 +16,7 @@ export async function observeConversationSessionCollections(invalidate: () => vo
   signal: AbortSignal;
   scope: 'outward' | 'conversations' | 'pullRequestWatch';
   onBindingsObserved?: (bindings: readonly ConversationBindingManagementRow[]) => void;
+  watchPullRequestSettings?: () => { dispose(): void };
 }>) {
   const access = createChannelsCollectionAccess(input.accountStorage);
   const state = access.storage.collection(CHANNEL_STATE_COLLECTION);
@@ -25,7 +26,7 @@ export async function observeConversationSessionCollections(invalidate: () => vo
   let pending = false;
   let reading = false;
   const notify = () => { if (!disposed && !input.signal.aborted) invalidate(); };
-  async function refresh() {
+  async function refresh(notifyAfterRefresh = false) {
     pending = true;
     if (reading || disposed) return;
     reading = true;
@@ -46,6 +47,9 @@ export async function observeConversationSessionCollections(invalidate: () => vo
         }
         if (disposed || input.signal.aborted) break;
         const wanted = new Map<string, () => { dispose(): void }>();
+        if (input.watchPullRequestSettings && targets.length > 0) {
+          wanted.set('pull-request-settings', input.watchPullRequestSettings);
+        }
         const deliveryPrefixes = new Map<string, readonly [string, string]>();
         const statePrefixes = new Map<string, readonly [string | null, string | null, string]>();
         for (const target of targets) {
@@ -116,6 +120,7 @@ export async function observeConversationSessionCollections(invalidate: () => vo
           input.onBindingsObserved?.(observedBindings);
         }
       }
+      if (notifyAfterRefresh) notify();
     } catch {
       if (access.updateRequired !== undefined) {
         // Publish the settled refusal once, then retire this observer. Row and
@@ -137,6 +142,11 @@ export async function observeConversationSessionCollections(invalidate: () => vo
   const membership = state.watch(input.scope === 'pullRequestWatch'
     ? sessionPullRequestBindingSelection({ sessionId: input.sessionId })
     : conversationSessionBindingSelection(input.sessionId), () => {
+    if (input.watchPullRequestSettings) {
+      // Attach Settings before invalidating the first read that can consume them.
+      void refresh(true);
+      return;
+    }
     notify();
     void refresh();
   });

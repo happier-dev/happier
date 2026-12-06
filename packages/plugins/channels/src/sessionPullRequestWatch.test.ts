@@ -385,7 +385,6 @@ describe('portable Account PR Watch Action', () => {
     it('invalidates once for selected binding/latest changes and only the effective limit setting', async () => {
         const state = new MemoryCollection();
         const value = sessionPullRequestBindingFixture('pr-1', 'session-a', 12);
-        await state.put(withChannelStateSessionIdentity(value, value.payload.target), { expectedRevision: 'absent' });
         const settingsListeners = new Set<(change: SettingsChange) => void>();
         const controller = new AbortController();
         const invalidate = vi.fn();
@@ -403,6 +402,8 @@ describe('portable Account PR Watch Action', () => {
                     get: async () => null, describe: () => [], watch: watchSettings }) },
             },
         });
+        expect(watchSettings, 'settings baseline for a Session with no PR binding').not.toHaveBeenCalled();
+        await state.put(withChannelStateSessionIdentity(value, value.payload.target), { expectedRevision: 'absent' });
         await vi.waitFor(() => expect(watch).toHaveBeenCalledWith({ index: 'by-connection-binding-v2',
             prefix: ['connection-1', null, 'connection'], order: 'asc' }, expect.any(Function)));
         invalidate.mockClear();
@@ -410,7 +411,7 @@ describe('portable Account PR Watch Action', () => {
         await state.put(withChannelStateSessionIdentity(foreign, foreign.payload.target), { expectedRevision: 'absent' });
         expect(invalidate).not.toHaveBeenCalled();
         await state.put(withChannelStateSessionIdentity({ ...value, payload: { ...value.payload, enabled: true } }, value.payload.target), { expectedRevision: 1 });
-        expect(invalidate).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(invalidate).toHaveBeenCalledOnce());
         invalidate.mockClear();
         await state.put({ id: 'latest', 'record-kind': 'ingress-obligation', 'session-id': 'session-a', 'binding-id': 'pr-1' }, { expectedRevision: 'absent' });
         expect(invalidate).toHaveBeenCalledOnce();
@@ -418,6 +419,9 @@ describe('portable Account PR Watch Action', () => {
         expect(watchSettings).toHaveBeenCalledWith(expect.any(Function), { keys: ['pr-watch-fix-attempt-limit'] });
         for (const listener of settingsListeners) listener({ scope: { kind: 'account' }, revision: '3', changedIds: ['pr-watch-fix-attempt-limit'], values: {} });
         expect(invalidate).toHaveBeenCalledOnce();
+        await state.delete(value.id, { expectedRevision: 2 });
+        await vi.waitFor(() => expect(settingsListeners.size).toBe(0));
+        expect(watchSettings).toHaveBeenCalledOnce();
         controller.abort();
         expect(settingsListeners.size).toBe(0);
         observation.dispose();
