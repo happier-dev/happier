@@ -11,6 +11,7 @@ import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublicati
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
+import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
@@ -1062,6 +1063,7 @@ export async function deleteAccountForErasure(input: Readonly<{
                 where: { accountId: deletedAccountId, teamCredentialResourceId: { not: null } },
             });
             await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
+            await clearProviderPlanCandidatesInTx(publicationTx, deletedAccountId);
             await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);

@@ -2,6 +2,7 @@ import type { SupporterKindV1 } from "@happier-dev/protocol";
 import type { AlwaysOnAddOnV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
+import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 import {
     lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
     type AccountBackupVaultReadback,
@@ -21,6 +22,7 @@ import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterReco
 import type { RevenueCatClient } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
+import { readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
 export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscription[], productId: string) {
@@ -92,6 +94,8 @@ type ReconcileBillingDeps = Readonly<{
     revenueCat?: RevenueCatClient | null;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
+    /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
+    localOnly?: boolean;
 }>;
 
 /** `ref` is what a purchase carries: an Account id on Cloud, a supporter code otherwise. */
@@ -239,12 +243,13 @@ function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: st
  * facts (plan 03 M3). Reads each configured provider before applying the derived state.
  * A transfer settles both sides in the same transaction.
  */
-export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{ changed: boolean }>> {
+export async function reconcileBillingForRef(ref: string, deps: ReconcileBillingDeps, transferFrom: readonly string[] = []): Promise<Readonly<{ changed: boolean; providerRecoveryNeeded?: boolean }>> {
     if (!isBillingRef(ref)) return { changed: false };
+    if (deps.localOnly && !isAccountIdForStorageKey(ref)) return { changed: false };
     const refs: [string, ...string[]] = [ref, ...new Set(transferFrom.filter((id) => id !== ref && isBillingRef(id)))];
     const previous = refs.flatMap((id) => pendingByRef.get(id) ?? []);
     // Queue the read as well as the write so a later reconciliation gets fresh provider state.
-    const reconcile = () => readAndApplyBillingFacts(refs, deps);
+    const reconcile = () => deps.localOnly ? readAndApplyLocalBillingFacts(ref, deps) : readAndApplyBillingFacts(refs, deps);
     const pending = previous.length ? Promise.allSettled(previous).then(reconcile) : reconcile();
     for (const id of refs) pendingByRef.set(id, pending);
     try {
@@ -254,6 +259,58 @@ export async function reconcileBillingForRef(ref: string, deps: ReconcileBilling
             if (pendingByRef.get(id) === pending) pendingByRef.delete(id);
         }
     }
+}
+
+/** Local grant projection consumes the last verified provider facts and current owned add-on readback. */
+async function readAndApplyLocalBillingFacts(accountId: string, deps: ReconcileBillingDeps): Promise<Readonly<{ changed: boolean; providerRecoveryNeeded?: boolean }>> {
+    const table = resolveLimitTable(deps.env);
+    if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
+    const now = deps.now?.() ?? new Date();
+    return await inTx(async tx => {
+        const account = await tx.account.findUnique({ where: { id: accountId },
+            select: { id: true, plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true } });
+        if (!account) return { changed: false };
+        if (account.planSource === "team" && account.plan && account.planEndsAt) {
+            await rememberTeamGraceInTx(tx, accountId, { planId: account.plan, endsAt: account.planEndsAt,
+                voiceBillingBlocked: account.planVoiceBillingBlocked });
+        }
+        const persisted = await readProviderPlanCandidatesInTx(tx, accountId);
+        const providerRecoveryNeeded = persisted === null || !persisted.verified;
+        const knownPaidFloor: DerivedPlanFacts[] = persisted
+            ? (persisted.verified ? persisted.candidates : persisted.fallback) : (
+            account.plan && account.planSource && account.planSource !== "manual" && account.planSource !== "team"
+                && (!account.planEndsAt || account.planEndsAt > now)
+                ? [{ planId: account.plan, source: account.planSource as AccountPlanSource,
+                    endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
+                : []
+        );
+        if (persisted === null && knownPaidFloor.length) {
+            await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
+        }
+        const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);
+        const winner = pickBillingPlan([...knownPaidFloor.filter(candidate => !candidate.endsAt || candidate.endsAt > now),
+            ...(grant ? [grant] : [])], table.planOrder);
+        const teamGrace = winner ? null : await readTeamGraceInTx(tx, accountId);
+        const restoredTeamGrace = teamGrace && teamGrace.endsAt > new Date(now.getTime() - table.graceDays * 86_400_000)
+            ? { plan: teamGrace.planId, planSource: "team" as const, planEndsAt: teamGrace.endsAt,
+                planRenews: false, planVoiceBillingBlocked: teamGrace.voiceBillingBlocked } : null;
+        const plan = await writeAccountPlanStateInTx(tx, accountId, restoredTeamGrace ?? nextPlanColumns(account, winner, now) ?? {});
+        const addOnConfig = table.config?.alwaysOn;
+        let addOnsChanged = false;
+        if (addOnConfig) {
+            await lockAlwaysOnCapacityInTx(tx, [accountId]);
+            const addOns = await readAccountPlanAddOnsInTx(tx, accountId, addOnConfig);
+            const effective = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+            if ((effective?.resolved.plan?.id !== addOnConfig.planId || effective?.resolved.graceEndsAt !== null)
+                && (addOns.managedServers || addOns.serverMonitors)) {
+                addOnsChanged = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
+                    managedServers: null, serverMonitors: null,
+                });
+            }
+        }
+        if (addOnsChanged && !plan.changed) await markAccountChangedForPlanInTx(tx, accountId);
+        return { changed: plan.changed || addOnsChanged, ...(providerRecoveryNeeded ? { providerRecoveryNeeded: true } : {}) };
+    }, { isolationLevel: "Serializable" });
 }
 
 async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], deps: ReconcileBillingDeps) {
@@ -284,7 +341,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders, orders };
+        const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, addOns, backupVault, voicePackOrders, orders };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -334,7 +392,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, addOns, backupVault, voicePackOrders, orders } of freshEntries) {
+            for (const { id, facts, providerPlans, addOns, backupVault, voicePackOrders, orders } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -347,6 +405,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 });
                 changed ||= supporter.changed;
                 if (!account) continue;
+                if (account.planSource === "team" && account.plan && account.planEndsAt) {
+                    await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
+                        voiceBillingBlocked: false });
+                }
+                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
                 const backupVaultChanged = backupVault !== undefined
@@ -358,7 +421,6 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 if (backupVault === null && await isBackupVaultGraceExpiredInTx(tx, account.id, now)) {
                     canceledBackupVaultAccountIds.push(account.id);
                 }
-
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
                 const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
                 const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
