@@ -109,11 +109,45 @@ export function useMachineWidgetMachine(
   );
   const presence = useMachinePresenceSummary(serverId, machineId);
   // The Home's list disambiguates near-identical names ("devbox · 3ad2"); the widget says the same name.
-  const inventory = useStorage(
+  // Select the settled primitive string so foreign-machine updates that do not change disambiguation
+  // never re-render the widget.
+  const settledNameCacheRef = React.useRef<{
+    machine: Machine | null;
+    inventory: readonly Machine[] | null;
+    language: string;
+    name: string | null;
+  } | null>(null);
+  const settledName = useStorage(
     React.useCallback(
-      (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
-        serverId ? state.machineListByServerId?.[serverId] ?? null : null,
-      [serverId],
+      (state: Parameters<typeof resolveServerScopedMachine>[0]) => {
+        const currentMachine = machineId
+          ? resolveServerScopedMachine(state, serverId, machineId)
+          : null;
+        const currentInventory = serverId
+          ? state.machineListByServerId?.[serverId] ?? null
+          : null;
+        const cached = settledNameCacheRef.current;
+        if (
+          cached &&
+          cached.machine === currentMachine &&
+          cached.inventory === currentInventory &&
+          cached.language === language
+        ) {
+          return cached.name;
+        }
+        const name = getSettledMachineDisplayName(
+          currentMachine,
+          currentInventory ?? undefined,
+        );
+        settledNameCacheRef.current = {
+          machine: currentMachine,
+          inventory: currentInventory,
+          language,
+          name,
+        };
+        return name;
+      },
+      [language, machineId, serverId],
     ),
   );
   const facts = React.useMemo(() => {
@@ -121,15 +155,14 @@ export function useMachineWidgetMachine(
     return {
       machine,
       // A widget sentence can use the generic subject while identity loads, never "Loading is offline".
-      name: getSettledMachineDisplayName(machine, inventory ?? undefined)
-        ?? t('machines.widgets.body.common.unknownMachine'),
+      name: settledName ?? t('machines.widgets.body.common.unknownMachine'),
       online: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
       recipient: machine ? !canManageMachine(machine) : false,
       daemonStateVersion: machine?.daemonStateVersion ?? null,
       lastSeenAt:
         typeof activeAt === 'number' && activeAt > 0 ? activeAt : null,
     };
-  }, [language, inventory, machine, presence.reachability, presence.lastSeenAt]);
+  }, [language, machine, presence.reachability, presence.lastSeenAt, settledName]);
   // A group header that names this machine says its offline state once for all its widgets (O2).
   const offlineText = facts.online !== false ? null : facts.lastSeenAt
     ? t('machines.widgets.body.common.presenceOffline', { time: formatLastSeen(facts.lastSeenAt) })

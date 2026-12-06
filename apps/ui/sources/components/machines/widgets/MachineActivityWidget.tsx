@@ -23,6 +23,7 @@ import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGu
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getPreferredLanguage, t } from '@/text';
 
 import {
@@ -122,30 +123,54 @@ function useActivityMachineDemand(target: MachineWidgetTarget | null, serverId: 
   }>, [signature]);
 }
 
+type ActivityMachineFact = Readonly<{
+  name: string;
+  recipient: boolean;
+  guardOn: boolean | null;
+}>;
+
 /** Each machine's name, custody and whether any automatic rule is on, from the machine list owner. */
-function useActivityMachineFacts(serverId: string, machineIds: readonly string[]) {
-  const signature = useStorage(
+export function useActivityMachineFacts(
+  serverId: string,
+  machineIds: readonly string[],
+): readonly ActivityMachineFact[] {
+  const selectedMachinesRef = React.useRef<readonly (Machine | null)[]>([]);
+  const machines = useStorage(
     React.useCallback(
-      (state: ReturnType<typeof storage.getState>) =>
-        JSON.stringify(
-          machineIds.map((machineId) => {
-            const machine = resolveServerScopedMachine(state, serverId, machineId);
-            const policy = readSyncedMachineResourcesPolicy(machine);
-            const guard = policy.status === 'ready' ? (policy.policy.guard ?? null) : null;
-            return {
-              name: machine ? getMachineDisplayName(machine) : machineId,
-              recipient: machine ? !canManageMachine(machine) : false,
-              guardOn: guard ? isMachineGuardOn(guard) : null,
-            };
-          }),
-        ),
+      (state: ReturnType<typeof storage.getState>) => {
+        const prev = selectedMachinesRef.current;
+        let same = prev.length === machineIds.length;
+        const next: (Machine | null)[] = new Array(machineIds.length);
+        for (let i = 0; i < machineIds.length; i += 1) {
+          const machine = resolveServerScopedMachine(state, serverId, machineIds[i]!);
+          next[i] = machine;
+          if (same && prev[i] !== machine) {
+            same = false;
+          }
+        }
+        if (same) return prev;
+        selectedMachinesRef.current = next;
+        return next;
+      },
       [machineIds, serverId],
     ),
   );
-  return React.useMemo(
-    () => JSON.parse(signature) as readonly Readonly<{ name: string; recipient: boolean; guardOn: boolean | null }>[],
-    [signature],
-  );
+  const retainedFactsRef = React.useRef<readonly ActivityMachineFact[] | undefined>(undefined);
+  return React.useMemo(() => {
+    const next = machineIds.map((machineId, index): ActivityMachineFact => {
+      const machine = machines[index] ?? null;
+      const policy = readSyncedMachineResourcesPolicy(machine);
+      const guard = policy.status === 'ready' ? (policy.policy.guard ?? null) : null;
+      return {
+        name: machine ? getMachineDisplayName(machine) : machineId,
+        recipient: machine ? !canManageMachine(machine) : false,
+        guardOn: guard ? isMachineGuardOn(guard) : null,
+      };
+    });
+    const retained = retainDeep(retainedFactsRef.current, next);
+    retainedFactsRef.current = retained;
+    return retained;
+  }, [machineIds, machines]);
 }
 
 function OfflineActivityState(props: Readonly<{ serverId: string; machineId: string; machineName: string; testID: string }>) {
