@@ -3196,7 +3196,10 @@ connected-service mutation owners enforce the policy under the Account admission
 fence. They report `account_scoped_write_policy_changed` with currentness when the
 submitted format differs from the active policy. Account admission must take the
 exclusive fence when it advances the policy, since ordinary content writes hold
-the content fence through their mutation. The selected Settings and connected-service
+the content fence through their mutation. On a policy conflict the ordinary
+Settings writer refreshes its current baseline and reapplies pending edits through
+the same bounded version check. An explicitly version-pinned mutation that
+does not allow rebasing returns a conflict. The selected Settings and connected-service
 re-seal uses the existing revisioned mutation owners after activation. Ordinary
 KV opens preserve the observed revision and perform no write.
 

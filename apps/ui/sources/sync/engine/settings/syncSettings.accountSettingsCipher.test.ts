@@ -966,6 +966,42 @@ describe('syncSettings account settings ciphertext', () => {
         expect((encryptionStub.encryptRaw as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
     });
 
+    it('retries the ordinary Settings CAS under the current policy when the switch wins the write fence', async () => {
+        const contentRoot = new Uint8Array(32).fill(81);
+        const writeCredentials: AuthCredentials = {
+            ...credentials,
+            encryption: { ...credentials.encryption, contentRoot: Buffer.from(contentRoot).toString('base64') },
+        };
+        const material = { type: 'dataKey' as const, machineKey: TEST_MACHINE_KEY, contentRoot };
+        const version = 9;
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material, payload: { analyticsOptOut: false }, randomBytes: mocks.getRandomBytes,
+        });
+        const currentDocument = () => Response.json({ content: { t: 'encrypted', c: ciphertext }, version });
+        const formats: string[] = [];
+        mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path !== '/v2/account/settings') throw new Error('unexpected Settings route');
+            if (init?.method !== 'POST') return currentDocument();
+            const body = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
+            expect(body.expectedVersion).toBe(version);
+            if (body.content.t !== 'encrypted') throw new Error('expected encrypted Settings');
+            const written = openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: body.content.c });
+            formats.push(written?.format ?? 'unreadable');
+            if (formats.length === 1) {
+                accountCurrentness = { ...accountCurrentness, accountScopedWriteV2At: 123 };
+                return Response.json({ error: 'account_scoped_write_policy_changed', currentness: accountCurrentness }, { status: 409 });
+            }
+            expect(written?.value).toMatchObject({ crashReportsOptOut: true });
+            return Response.json({ success: true, version: version + 1 });
+        });
+
+        await syncSettings({
+            credentials: writeCredentials, encryption: await createEncryption(),
+            pendingSettings: { crashReportsOptOut: true }, clearPendingSettings: vi.fn(),
+        });
+        expect(formats).toEqual(['account_scoped_v1', 'account_scoped_v2']);
+    });
+
     it('preserves raw server fields not touched by a pending setting', async () => {
         const encryptionStub = await createEncryption();
         const serverCiphertext = sealAccountScopedBlobCiphertext({

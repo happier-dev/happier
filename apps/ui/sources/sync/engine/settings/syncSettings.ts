@@ -60,6 +60,7 @@ import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { sealAccountScopedBlobCiphertext, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
@@ -458,6 +459,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         });
 
         const data: unknown = await response.json().catch(() => null);
+        if (response.status === 409) {
+            const policyChanged = AccountScopedWritePolicyChangedResponseSchema.safeParse(data);
+            if (policyChanged.success) return policyChanged.data;
+        }
         const parsed = AccountSettingsV2UpdateResponseSchema.safeParse(data);
         if (response.ok && parsed.success) return { ...parsed.data, remoteAlertPolicyStatus: readRemoteAlertPolicyStatusHeader(response.headers) };
         if (response.status === 404) {
@@ -481,6 +486,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         });
 
         const data: any = await response.json().catch(() => null);
+        if (response.status === 409) {
+            const policyChanged = AccountScopedWritePolicyChangedResponseSchema.safeParse(data);
+            if (policyChanged.success) return policyChanged.data;
+        }
         if (!data || typeof data !== 'object') {
             throw new Error(`Failed to update settings (v1): ${response.status}`);
         }
@@ -1049,6 +1058,21 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 applyRawSettingsProjection({ raw: current.raw, version: current.version,
                     remoteAlertPolicyStatus: current.remoteAlertPolicyStatus, remainingPendingSettings: {} });
                 return Object.freeze({ status: 'conflict', currentSettingsVersion: current.version });
+            }
+
+            if (data.error === 'account_scoped_write_policy_changed') {
+                baseline = await fetchAccountSettingsBaseline();
+                if (params.oneShotServerSettingsMutation && params.oneShotServerSettingsMutation.rebaseOnConflict !== true) {
+                    applyRawSettingsProjection({
+                        raw: baseline.raw,
+                        version: baseline.version,
+                        remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
+                        remainingPendingSettings: {},
+                    });
+                    return Object.freeze({ status: 'conflict', currentSettingsVersion: baseline.version });
+                }
+                retryCount++;
+                continue;
             }
 
             if (data.error === 'version-mismatch') {

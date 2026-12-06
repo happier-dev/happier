@@ -70,9 +70,15 @@ async function readAccountSettingsMaterial(
         if (identity.mode === 'e2ee' && (!params.encryption || !lifetime.isCurrent())) throw unavailable();
     };
     assertCurrent();
-    if ((params.expectedIdentity && !sameAccountEncryptionIdentity(identity, params.expectedIdentity))
-        || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
     const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
+    const expected = params.expectedIdentity;
+    // The initial write switch changes the cipher policy without changing the
+    // admitted Account key. Keep all other identity checks on a retried write.
+    const expectedIdentity = expected && !usesAccountScopedV2Writes(expected) && usesAccountScopedV2Writes(writePolicy)
+        ? { ...expected, ...writePolicy }
+        : expected;
+    if ((expectedIdentity && !sameAccountEncryptionIdentity(identity, expectedIdentity))
+        || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
     if (identity.mode === 'plain') return { identity, writePolicy, settingsVersion, material: null, assertCurrent };
     const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({
         credentials: params.credentials,
