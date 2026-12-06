@@ -1,9 +1,9 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
   sealHomeQrProvisioningResponseV2,
   type HomeQrProvisioningContextV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
@@ -35,7 +35,7 @@ export async function completeHomeQrRequest(params: Readonly<{
   target: HomeQrCompletionTarget;
   context: Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'>;
   requesterPublicKey: Uint8Array;
-  material: TerminalProvisioningV2Response;
+  material: PairingProvisioningResponse;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
 }>): Promise<'completed' | 'already_completed'> {

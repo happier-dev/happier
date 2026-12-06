@@ -1,4 +1,4 @@
-import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError, type PairingProvisioningResponse } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -13,7 +13,6 @@ import {
 } from '@happier-dev/cli-common/homeEnrollment';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveHomeQrRendezvousVerifierV2, encodeHomeQrInviteV2Payload, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import qrcode from 'qrcode-terminal';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
@@ -224,7 +223,7 @@ async function readCliHomeQrMaterial(
   runtime: CliHomeQrTarget,
   request: ReturnType<typeof cliHomeQrRequest>,
   signal?: AbortSignal,
-): Promise<TerminalProvisioningV2Response> {
+): Promise<PairingProvisioningResponse> {
   let currentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentnessFromServer>>;
   try {
     currentness = await fetchAccountEncryptionCurrentnessFromServer({
