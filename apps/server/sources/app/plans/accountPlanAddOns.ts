@@ -45,12 +45,25 @@ export async function clearAccountPlanAddOnsInTx(tx: Tx, accountId: string): Pro
 export async function readAccountPlanAddOnsInTx(tx: Tx, accountId: string, config: AddOns | undefined): Promise<AccountAddOnReadback> {
     if (!config) return EMPTY_READBACK;
     const stored = await tx.simpleCache.findUnique({ where: { key: cacheKey(accountId) }, select: { value: true } });
-    if (!stored) return EMPTY_READBACK;
-    const readback = AddOnReadbackSchema.parse(JSON.parse(stored.value));
+    return decodeAccountPlanAddOns(stored?.value, config);
+}
+
+function decodeAccountPlanAddOns(value: string | undefined, config: AddOns): AccountAddOnReadback {
+    if (!value) return EMPTY_READBACK;
+    const readback = AddOnReadbackSchema.parse(JSON.parse(value));
     return {
         managedServers: readback.managedServers?.productId === config.managedServers.polarProductId ? readback.managedServers : null,
         serverMonitors: readback.serverMonitors?.productId === config.serverMonitors.polarProductId ? readback.serverMonitors : null,
     };
+}
+
+/** Batch form of the same verified add-on projection for a Plans impact page. */
+export async function readAccountPlanAddOnsBatchInTx(tx: Tx, accountIds: readonly string[], config: AddOns | undefined): Promise<ReadonlyMap<string, AccountAddOnReadback>> {
+    if (!config || accountIds.length === 0) return new Map();
+    const keys = accountIds.map(cacheKey);
+    const rows = await tx.simpleCache.findMany({ where: { key: { in: keys } }, select: { key: true, value: true } });
+    const values = new Map(rows.map(row => [row.key, row.value]));
+    return new Map(accountIds.map(accountId => [accountId, decodeAccountPlanAddOns(values.get(cacheKey(accountId)), config)]));
 }
 
 export async function writeVerifiedAccountPlanAddOnsInTx(tx: Tx, accountId: string, readback: Readonly<{

@@ -185,7 +185,8 @@ export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: Node
         ? await readAlwaysOnCapacityInTx(tx, accountId, table, result.resolved) : null);
 }
 
-const managedServerEnrollmentPrefix = (accountId: string) => `deployment.managed-server-enrollment.v1:${accountId}:`;
+const MANAGED_SERVER_ENROLLMENT_PREFIX = 'deployment.managed-server-enrollment.v1:';
+const managedServerEnrollmentPrefix = (accountId: string) => `${MANAGED_SERVER_ENROLLMENT_PREFIX}${accountId}:`;
 
 export async function hasManagedServerEnrollmentInTx(tx: Tx, accountId: string, machineId: string): Promise<boolean> {
     const enrolled = await tx.simpleCache.findUnique({
@@ -244,6 +245,25 @@ export async function countAccountManagedServersInTx(tx: Tx, accountId: string, 
     return enrollingMachineIds ? { current: count, projected: Number(rows[0]?.projected ?? 0) } : count;
 }
 
+/** Count the same enrolled persistent Machines for one bounded Account page. */
+export async function countAccountsManagedServersInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
+    if (accountIds.length === 0) return new Map();
+    const { sql, identifier: id, mysql } = storageSql();
+    const prefix = mysql ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, machine.${id('accountId')}, ':')`
+        : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || machine.${id('accountId')} || ':'`;
+    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
+        : sql.sql`${prefix} || machine.${id('id')}`;
+    const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
+        SELECT machine.${id('accountId')} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
+        FROM ${id('Machine')} machine
+        JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
+        WHERE machine.${id('accountId')} IN (${sql.join(accountIds)})
+          AND machine.${id('kind')} = 'persistent'
+          AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
+        GROUP BY machine.${id('accountId')}`);
+    return new Map(rows.map(row => [row.accountId, Number(row.current)]));
+}
+
 export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string): Promise<number> {
     return await tx.automationTrigger.count({ where: {
         ...configuredHomeMonitorWhere, automation: { accountId, deletedAt: null },
@@ -251,7 +271,19 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
     } });
 }
 
-function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
+/** The existing configured-monitor predicate, batched for a Plans impact page. */
+export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
+    if (accountIds.length === 0) return new Map();
+    const rows = await tx.automationTrigger.findMany({ where: {
+        ...configuredHomeMonitorWhere, automation: { accountId: { in: [...accountIds] }, deletedAt: null },
+        OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
+    }, select: { automation: { select: { accountId: true } } } });
+    const counts = new Map<string, number>();
+    for (const row of rows) counts.set(row.automation.accountId, (counts.get(row.automation.accountId) ?? 0) + 1);
+    return counts;
+}
+
+export function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
     const selfHosted = table.plans.size === 0;
     const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
     const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id && graceEndsAt === null;

@@ -1,0 +1,108 @@
+import { randomUUID } from 'node:crypto';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+
+import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+
+import { previewPlanConfigImpactInTx } from './planConfigImpact';
+
+let harness: LightSqliteHarness;
+beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'plan-impact-',
+    initAuth: false, initEncrypt: false, initFiles: false }); });
+afterAll(async () => { await harness?.close(); });
+afterEach(async () => {
+    await db.teamMembership.deleteMany();
+    await db.team.deleteMany();
+    await db.automationTrigger.deleteMany();
+    await db.automation.deleteMany();
+    await db.machine.deleteMany();
+    await db.account.deleteMany();
+    await db.simpleCache.deleteMany();
+});
+
+it('counts changed-plan Accounts and actual Always-On slots after verified purchases', async () => {
+    const accounts = await Promise.all([0, 1].map(() => db.account.create({ data: {
+        publicKey: randomUUID(), plan: 'pro', planSource: 'polar',
+    } })));
+    const [purchased, unpurchased] = accounts;
+    if (!purchased || !unpurchased) throw new Error('missing fixture Accounts');
+    const inherited = await db.account.create({ data: { publicKey: randomUUID() } });
+    const team = await db.team.create({ data: { name: 'Paid Team', paidSeats: 1 } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: inherited.id, role: 'member' } });
+    for (const account of accounts) {
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+        await db.simpleCache.create({ data: { key: `deployment.managed-server-enrollment.v1:${account.id}:${machineId}`, value: 'alwaysOn' } });
+    }
+    const automation = await db.automation.create({ data: {
+        accountId: unpurchased.id, name: 'Monitor', templateCiphertext: 'fixture',
+    } });
+    await db.automationTrigger.create({ data: {
+        automationId: automation.id, kind: 'pluginEvent',
+        eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId,
+        eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
+        sourceSelectorId: 'fixture', sourceContractVersion: 1,
+        observationTransport: 'checkpointedPull', definitionEnvelope: '{}',
+    } });
+    const config = { ...HAPPIER_CLOUD_PLANS_CONFIG_V1, alwaysOn: {
+        planId: 'pro', managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+        serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 },
+    } };
+    const addOns = config.alwaysOn;
+    await db.simpleCache.create({ data: { key: `billing.polar-monthly-add-ons.v1:${purchased.id}`,
+        value: JSON.stringify({ managedServers: { productId: addOns.managedServers.polarProductId, units: 1 },
+            serverMonitors: null }) } });
+    const candidate = { ...config,
+        plans: config.plans.map(plan => plan.id === 'pro'
+            ? { ...plan, limits: { ...plan.limits, includedManagedServers: 0, includedServerMonitors: 0 } }
+            : plan) };
+    const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+        env: { HAPPIER_PLANS__CONFIG: JSON.stringify(config) }, candidate, now: new Date('2026-12-06T12:00:00.000Z'),
+    }));
+    expect(result).toMatchObject({ status: 'ok', affectedAccounts: 3,
+        plans: [{ planId: 'pro', affectedAccounts: 3, affectedTeams: 1 }],
+        alwaysOn: { managedServers: { enrolled: 2, overLimit: 1 },
+            serverMonitors: { configured: 1, overLimit: 1 } },
+    });
+});
+
+it('includes an Account newly protected by a longer grace period', async () => {
+    await db.account.create({ data: { publicKey: randomUUID(), plan: 'pro', planSource: 'polar',
+        planEndsAt: new Date('2026-12-05T12:00:00.000Z') } });
+    const config = { ...HAPPIER_CLOUD_PLANS_CONFIG_V1, graceDays: 0 };
+    const candidate = { ...config, graceDays: 90 };
+    const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+        env: { HAPPIER_PLANS__CONFIG: JSON.stringify(config) }, candidate,
+        now: new Date('2026-12-06T12:00:00.000Z'),
+    }));
+    expect(result).toMatchObject({ status: 'ok', graceChanged: true, affectedAccounts: 1 });
+});
+
+it('refuses a price change in a limits preview', async () => {
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
+        ? { ...plan, prices: plan.prices.map(price => ({ ...price, amountMinor: price.amountMinor + 1 })) }
+        : plan) };
+    const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+        env: { HAPPIER_PLANS__CONFIG: JSON.stringify(config) }, candidate,
+        now: new Date('2026-12-06T12:00:00.000Z'),
+    }));
+    expect(result).toEqual({ status: 'invalid' });
+});
+
+it('does not count a Team in grace for a spend-only limit edit', async () => {
+    await db.team.create({ data: { name: 'Team in grace', paidSeats: 1,
+        planEndsAt: new Date('2026-12-05T12:00:00.000Z') } });
+    const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const candidate = { ...config, plans: config.plans.map(plan => plan.id === 'pro'
+        ? { ...plan, limits: { ...plan.limits, includedManagedServers: 0 } }
+        : plan) };
+    const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
+        env: { HAPPIER_PLANS__CONFIG: JSON.stringify(config) }, candidate,
+        now: new Date('2026-12-06T12:00:00.000Z'),
+    }));
+    expect(result).toMatchObject({ status: 'ok', plans: [{ planId: 'pro', affectedTeams: 0 }] });
+});
