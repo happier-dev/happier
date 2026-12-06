@@ -284,7 +284,8 @@ import { readSessionManagedSubtreeSessionIdsInTx } from '@/app/session/follow/se
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
-import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1,
+    ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
@@ -2926,6 +2927,24 @@ function isArtifactRecipientKeyPreparationHttpPurpose(proof: ExternalActionExecu
     } catch { return false; }
 }
 
+/** The grant executor opens the stored Artifact and prepares its recipient keys under the same signed effect. */
+function isArtifactGrantPreparationHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+    return (isAccountEncryptionCurrentnessHttpRead(proof) && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {})))
+        || readArtifactGetHttpPurpose(proof) !== null || isArtifactRecipientKeyPreparationHttpPurpose(proof);
+}
+
+/** Match the exact grant effect and wire address. The Artifact service owns current requester access. */
+function isArtifactGrantMutationHttpPurpose(actionId: typeof ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 | typeof ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    // The existing Artifact route names the URL parameter id and repeats it as artifactId in the body.
+    const body = proof.body;
+    if (body === null || typeof body !== 'object' || !('artifactId' in body)) return false;
+    if (proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, { id: body.artifactId, ...body })) return false;
+    try {
+        return isAccountActionHttpOperation(actionId, { ...proof, routeInput: body });
+    } catch { return false; }
+}
+
 /** Exact roster reads share the Artifact grant-list transport grammar. */
 function isArtifactGrantsReadHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
@@ -3127,15 +3146,10 @@ async function readBotTemplateHttpPurpose(verified: VerifiedSignedChildRequest,
         }
     }
     if (root === 'template.release') {
-        const match = /^\/v1\/artifacts\/([^/?#]+)\/access\/grants$/u.exec(proof.path);
-        if (!match || method !== 'PUT') return false;
+        if (!isArtifactGrantMutationHttpPurpose(ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, proof)) return false;
         try {
-            const artifactId = decodeURIComponent(match[1]);
-            const grant = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-            return grant.success && grant.data.artifactId === artifactId && match[1] === encodeURIComponent(artifactId)
-                && grant.data.accessLevel === 'view'
-                && await isStoredBotTemplateArtifact(artifactId)
-                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { id: artifactId, ...grant.data }));
+            const grant = ArtifactAccessGrantSetInputV1Schema.parse(proof.body);
+            return grant.accessLevel === 'view' && await isStoredBotTemplateArtifact(grant.artifactId);
         } catch { return false; }
     }
     // Draft's source pointer and the recipient's private instance use the incumbent metadata tuple CAS.
@@ -4696,6 +4710,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && proof.body === undefined && proof.path === '/v1/account/public-profile/view'
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
     }
+    if (root === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 || root === ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1) {
+        return verified.effectActionId === root
+            && (isArtifactGrantPreparationHttpPurpose(proof) || isArtifactGrantMutationHttpPurpose(root, proof));
+    }
     if (root === 'artifact.access.grants.list' && verified.effectActionId === root
         || verified.signedChildPurpose.sibling.memory) {
         if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
@@ -4749,22 +4767,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (!verified.signedChildPurpose.sibling.secondOpinion) return false;
         if (verified.effectActionId === 'artifact.get' || verified.effectActionId === 'artifact.access.grants.set') {
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === '/v1/features/authenticated') return true;
-            if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
-            const match = /^\/v1\/artifacts\/([^/?#]+)(?:\/access\/(grants|recipients|key-envelopes))?$/u.exec(proof.path);
-            if (!match) return false;
-            let artifactId: string;
-            try { artifactId = decodeURIComponent(match[1]); } catch { return false; }
-            if (!artifactId || match[1] !== encodeURIComponent(artifactId)) return false;
-            const method = proof.method.toUpperCase();
-            const matchesInput = (body?: unknown) => proof.routeInput === undefined || sameManagedInput(proof.routeInput,
-                { id: artifactId, ...(body && typeof body === 'object' && !Array.isArray(body) ? body : {}) });
-            if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
-            if (method === 'GET' && proof.body === undefined && match[2] === undefined) return matchesInput();
-            if (method === 'PUT' && match[2] === 'grants' && verified.effectActionId === 'artifact.access.grants.set') {
-                const parsed = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-                return parsed.success && parsed.data.artifactId === artifactId && matchesInput(parsed.data);
-            }
-            return false;
+            return isArtifactGrantPreparationHttpPurpose(proof)
+                || (verified.effectActionId === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 && isArtifactGrantMutationHttpPurpose(verified.effectActionId, proof));
         }
         return isAccountActionHttpOperation(verified.effectActionId, proof)
             || isDiscussionActionHttpPreparation(verified, proof)

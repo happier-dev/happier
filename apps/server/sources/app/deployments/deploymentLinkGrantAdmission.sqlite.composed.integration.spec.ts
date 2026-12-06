@@ -15,9 +15,16 @@ import {
     sealSessionDataKeyBundleV0,
     signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import type { ArtifactAccessActionIdV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { prepareOwedArtifactRecipientKeysV1, runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
@@ -710,15 +717,105 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 deploymentDatabaseAccess: { summary: { canRead: true, canWrite: false } },
             } });
             await expect(mintDestination(guest, destinationRead)).rejects.toMatchObject({ code: 'credential_scope_denied' });
-            const reShare = (actorId: string) => app.inject({ method: 'PUT',
-                url: `/v1/artifacts/${destinationLinkContent.id}/access/grants`,
-                headers: { 'x-test-user-id': actorId, ...protocolHeaders },
-                payload: { artifactId: destinationLinkContent.id, principal: { kind: 'group', teamId: guestTeam.id, groupId: guestGroup.id }, accessLevel: 'view' } });
-            const denied = await reShare(outsider.id);
+            const grantInput = { artifactId: destinationLinkContent.id,
+                principal: { kind: 'group', teamId: guestTeam.id, groupId: guestGroup.id } as const, accessLevel: 'view' as const };
+            const artifactPath = `/v1/artifacts/${grantInput.artifactId}`;
+            const grantPath = `${artifactPath}/access/grants`;
+            const denied = await app.inject({ method: 'PUT', url: grantPath,
+                headers: { 'x-test-user-id': outsider.id, ...protocolHeaders }, payload: grantInput });
             expect(denied.statusCode, denied.body).toBe(404);
             expect(denied.json()).toMatchObject({ error: 'artifact_not_found' });
-            const granted = await reShare(owner.id);
-            expect(granted.statusCode, granted.body).toBe(200);
+
+            const createAgent = async (actor: typeof owner, host: typeof machine) => {
+                const session = await db.session.create({ data: { accountId: actor.id, tag: crypto.randomUUID(),
+                    encryptionMode: 'e2ee', metadata: '{}' } });
+                await db.accessKey.create({ data: { accountId: actor.id, machineId: host.id, sessionId: session.id, data: 'agent-session' } });
+                return { actor, host, sessionId: session.id };
+            };
+            const ownerAgent = await createAgent(owner, machine);
+            const guestAgent = await createAgent(guest, await createMachine(guest.id, `inst-${crypto.randomUUID()}`));
+            const resolveCurrentSessionMachine = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
+                [ownerAgent, guestAgent].find(agent => agent.actor.id === accountId && agent.sessionId === sessionId)?.host.id ?? null;
+            await withAuthenticatedTestApp(signedApp => {
+                signedApp.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+                artifactsRoutes(signedApp);
+            }, async signedApp => {
+                const sign = async ({ actor, host, sessionId }: typeof ownerAgent,
+                    actionId: ArtifactAccessActionIdV1, input: object) => {
+                    const target = { kind: 'machine' as const, machineId: host.id };
+                    const requestId = crypto.randomUUID();
+                    const envelope = { v: 1 as const, target, requestId, input };
+                    const { token } = await auth.mintExternalActionExecutionAuthorization({
+                        accountId: actor.id, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                        serverIdentityId: serverId, actionId, machineId: host.id, target, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                            sourceTurnId: 'move-share-turn', callerPermissionMode: null, requestId },
+                        sessionActionSource: { machineId: host.id, installationId: host.installationId },
+                    }, { input, resolveCurrentSessionMachine });
+                    return (method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: object) => signedApp.inject({
+                        method, url: path, ...(body ? { payload: body } : {}),
+                        headers: { ...protocolHeaders, [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                authorizationToken: token, effectActionId: actionId, target, requestId, method, path, body,
+                                installationId: host.installationId, privateKey: host.signingSecretKey,
+                            }) },
+                    });
+                };
+                const set = await sign(ownerAgent, 'artifact.access.grants.set', grantInput);
+                const granted = await set('PUT', grantPath, grantInput);
+                expect(granted.statusCode, granted.body).toBe(200);
+                expect(granted.json()).toMatchObject({ access: 'owner', changed: true, grants: expect.arrayContaining([
+                    expect.objectContaining({ principal: grantInput.principal, accessLevel: 'view', createdByAccountId: owner.id }),
+                ]) });
+
+                const detail = await set('GET', artifactPath);
+                expect(detail.statusCode, detail.body).toBe(200);
+                const ownerEnvelope: string = detail.json().dataEncryptionKey;
+                const keys = await runArtifactRecipientKeyPreparationV1({
+                    artifactId: grantInput.artifactId, openedDataEncryptionKey: ownerEnvelope, randomBytes: tweetnacl.randomBytes,
+                    dataKey: openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: owner.secretKey }),
+                    readCensus: async () => {
+                        const census = await set('GET', `${artifactPath}/access/recipients`);
+                        expect(census.statusCode, census.body).toBe(200);
+                        return census.json();
+                    },
+                    commit: async input => {
+                        const commit = await set('POST', `${artifactPath}/access/key-envelopes`, input);
+                        expect(commit.statusCode, commit.body).toBe(200);
+                        return commit.json();
+                    },
+                });
+                expect(keys.appliedRecipientAccountIds).toContain(guest.id);
+
+                const list = await sign(ownerAgent, 'artifact.access.grants.list', { artifactId: grantInput.artifactId });
+                const listed = await list('GET', grantPath);
+                expect(listed.statusCode, listed.body).toBe(200);
+                expect(listed.json()).toMatchObject({ grants: expect.arrayContaining([
+                    expect.objectContaining({ principal: grantInput.principal, accessLevel: 'view' }),
+                ]) });
+
+                // The Owner's Machine cannot attest a Session owned by the Guest.
+                await expect(sign({ ...ownerAgent, sessionId: guestAgent.sessionId }, 'artifact.access.grants.set', grantInput))
+                    .rejects.toMatchObject({ code: 'target_unavailable' });
+                const guestSet = await sign(guestAgent, 'artifact.access.grants.set', grantInput);
+                const refused = await guestSet('PUT', grantPath, grantInput);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'artifact_access_forbidden' });
+
+                const removeInput = { artifactId: grantInput.artifactId, principal: grantInput.principal };
+                const wrongEffect = await set('DELETE', grantPath, removeInput);
+                expect(wrongEffect.statusCode, wrongEffect.body).toBe(401);
+                expect(wrongEffect.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+                const remove = await sign(ownerAgent, 'artifact.access.grants.remove', removeInput);
+                const removed = await remove('DELETE', grantPath, removeInput);
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(removed.json()).toMatchObject({ access: 'owner', changed: true });
+                const restored = await set('PUT', grantPath, grantInput);
+                expect(restored.statusCode, restored.body).toBe(200);
+            }, { authentication: 'real' });
             await expect(mintDestination(guest, destinationRead)).resolves.toMatchObject({ binding: {
                 deploymentDatabaseAccess: { summary: { canRead: true, canWrite: false } },
             } });

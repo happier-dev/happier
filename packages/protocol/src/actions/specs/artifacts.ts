@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { ARTIFACT_ACCESS_ACTION_IDS_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
+import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
@@ -19,7 +19,11 @@ export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & R
   // Anything a person can do here an agent can do too (owner rule; INT review F-18): the same
   // authority and approval policy as Session access grants, so widening access still asks. The
   // present user pressing Add or Remove in the share sheet is the confirmation, as for Session grants.
-  ...(id === 'artifact.access.grants.list' ? {} : { approvalPolicy: { uiConfirmation: 'direct' as const } }),
+  ...(id === 'artifact.access.grants.list' ? {} : {
+    approvalPolicy: { uiConfirmation: 'direct' as const },
+    serverTransport: { method: id === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 ? 'PUT' as const : 'DELETE' as const,
+      path: '/v1/artifacts/:artifactId/access/grants', preservePathFieldsInBody: true as const },
+  }),
   requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
   surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },

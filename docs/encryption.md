@@ -6648,6 +6648,10 @@ the same Artifact access Action owner and workflow, role and Launch Profile kind
 adapters. The UI's captured Account context supplies the grant HTTP transport;
 its Artifact sync opener runs recipient preparation on encrypted grant-aware
 opens and after grant list/set/remove. Plain documents do no recipient-key work.
+A signed Session's grant set or remove carries the requesting Account through
+the Artifact read, grant write and recipient-key preparation. Home checks the
+requester's Artifact grant-management access and, for a Deployment Link, the
+requester's current Environment management access.
 A member who joins a granted Team or Group later gets their envelope from the
 owner's app on the Team-change wake and reconnect that also repair Team labels,
 Saved Secrets and Tasks, through the same owed loop
