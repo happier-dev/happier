@@ -89,10 +89,11 @@ describe("registerAccountErasureRoute", () => {
         expect(await db.uploadedFile.count({ where: { accountId: "blob-owner" } })).toBe(1);
 
         const sweep = async () => {
-            const finished = Promise.withResolvers<void>();
-            const worker = startRetentionWorker({ readEnv: async () => ({}), reclaimStorage: async () => finished.resolve() });
+            let finish!: () => void;
+            const finished = new Promise<void>(resolve => { finish = resolve; });
+            const worker = startRetentionWorker({ readEnv: async () => ({}), reclaimStorage: async () => finish() });
             try {
-                await finished.promise;
+                await finished;
                 await vi.waitFor(async () => expect(await db.globalLock.count()).toBe(0));
             } finally {
                 worker.stop();
