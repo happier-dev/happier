@@ -927,6 +927,10 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
         );
       });
       expect(screen.findByTestId('all-deployments.row.env-shop-staging.highlighted')).toBeNull();
+      const highlightedRow = screen.findByTestId('all-deployments.row.env-shop-production.highlighted')!;
+      const highlightedStyle = [highlightedRow.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(highlightedStyle.some((part) => part.borderWidth === 1)).toBe(true);
+      expect(screen.findByTestId('all-deployments.deployApp:header')).not.toBeNull();
       const rowPressable = screen.findByTestId('all-deployments.row.env-shop-production')!;
       // Sibling ContextMenu stays outside the Pressable row button on wide rows (lab Reach "Apps row ⋯ → Variables"; zero nested buttons).
       expect(rowPressable.findAll((node) => node.props?.testID === 'all-deployments.row.env-shop-production.menu')).toHaveLength(0);

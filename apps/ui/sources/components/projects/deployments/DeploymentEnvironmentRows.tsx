@@ -269,7 +269,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
           hasByline ? flatStyles.rowTwoLine : flatStyles.rowOneLine,
           props.highlighted ? [
             flatStyles.rowHighlighted,
-            { backgroundColor: theme.colors.surface.selected, borderColor: theme.colors.border.focus },
+            { backgroundColor: theme.colors.surface.elevated, borderColor: theme.colors.border.strong },
           ] : null,
         ]}
       >
@@ -754,7 +754,7 @@ const flatStyles = StyleSheet.create((theme) => ({
     gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
   },
   rowHighlighted: {
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
   },
   rowMain: {

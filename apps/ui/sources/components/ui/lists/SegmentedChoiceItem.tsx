@@ -100,9 +100,9 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             onSelectTab={onChange}
             labelSize={labelSize}
             compact={compact}
-            // Content width in every placement: under its label too, equal segments across the row
-            // read as a tab bar, not a value choice (lab tsAuth-A, R-TH-5).
-            segmentSizing="content"
+            // In a flow field pair (deploy-flow-final f-d1 "Build with"), fill the column with equal halves.
+            // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5).
+            segmentSizing={presentation === 'flow' ? 'equal' : 'content'}
             disabled={disabled}
             accessibilityLabel={title}
             role="radiogroup"

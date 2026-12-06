@@ -254,8 +254,8 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       alwaysShowTitle: true,
       ...(columnsMenu ? { actions: columnsMenu } : {}),
       search: create && !besideColumn ? search : null,
-      create: create && !besideColumn ? deployCreate : null,
-      ...(create && !besideColumn && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
+      create: create ? deployCreate : null,
+      ...(create && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
       band: viewTabs || (view === 'apps' && notBackedUpFilter) ? <>{viewTabs}{view === 'apps' ? notBackedUpFilter : null}</> : undefined,
       ...(create && count ? { count } : {}),
     };

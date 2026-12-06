@@ -21,8 +21,12 @@ import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { HappierField, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { Text } from '@/components/ui/text/Text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { describeManagedCheckoutPlace } from '@/components/projects/shell/projectCheckoutPlace';
 import { Item } from '@/components/ui/lists/Item';
@@ -536,7 +540,20 @@ export function SessionMachineField(props: Readonly<{
       }} />
     );
   }
+  const managed = useManagedEnrolledMachine({
+    serverId: props.presentation === 'flow' ? props.serverId : '',
+    enrolledMachineId: props.presentation === 'flow' && props.machineId ? props.machineId : undefined,
+  });
+  const managedProviderPluginId =
+    managed?.machine && 'launch' in managed.machine ? managed.machine.launch.provider.pluginId : null;
   if (props.presentation === 'flow') {
+    const fieldColors = resolveFieldBoxColors(theme, { focused: open, disabled: !choosable });
+    const online = presence.reachability === 'reachable';
+    const leadingMark = value === null
+      ? undefined
+      : managedProviderPluginId
+        ? <PluginMark title={managedProviderPluginId} pluginId={managedProviderPluginId} size="glyph" />
+        : <MachineFieldMark reachability={presence.reachability} />;
     return (
       <HappierField
         testID={props.testID}
@@ -544,26 +561,43 @@ export function SessionMachineField(props: Readonly<{
         disabled={!choosable}
         theme={pluginTheme}
       >
-        <HappierPressable
-          testID={props.testID ? `${props.testID}.trigger` : undefined}
-          accessibilityRole="button"
-          accessibilityLabel={props.title}
-          expanded={open}
-          disabled={!choosable}
-          onPress={choosable ? openPicker : undefined}
-        >
-          <PlacementField
-            anchorRef={anchor}
-            testID={`${props.testID ?? 'session-machine-field'}.field`}
-            label={props.title}
-            value={value}
-            placeholder={props.placeholder ?? t('agentInput.runOn')}
-            open={open}
+        <View ref={anchor} collapsable={false}>
+          <HappierPressable
+            testID={props.testID ? `${props.testID}.trigger` : undefined}
+            accessibilityRole="button"
+            accessibilityLabel={props.title}
+            expanded={open}
             disabled={!choosable}
-            span="column"
-            {...(value === null ? {} : { leading: <MachineFieldMark reachability={presence.reachability} /> })}
-          />
-        </HappierPressable>
+            onPress={choosable ? openPicker : undefined}
+          >
+            <HappierFieldBoxTrigger
+              colors={fieldColors}
+              leading={leadingMark}
+              trailing={
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
+                  {online ? (
+                    <>
+                      <StatusDot color={theme.colors.state.success.foreground} size={6} />
+                      <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary }}>
+                        {t('status.online')}
+                      </Text>
+                    </>
+                  ) : null}
+                  <HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />
+                </View>
+              }
+              span="row"
+            >
+              <Text
+                variant="body"
+                numberOfLines={1}
+                style={{ flex: 1, minWidth: 0, color: value === null ? theme.colors.input.placeholder : theme.colors.text.primary }}
+              >
+                {value ?? props.placeholder ?? t('agentInput.runOn')}
+              </Text>
+            </HappierFieldBoxTrigger>
+          </HappierPressable>
+        </View>
         {open ? <PlacementPopover config={machinePopover} anchorRef={anchor} onClose={close} anchor="field" /> : null}
       </HappierField>
     );

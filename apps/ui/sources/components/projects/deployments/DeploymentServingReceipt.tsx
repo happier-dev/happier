@@ -181,11 +181,11 @@ export const DeploymentServingReceipt = React.memo(
                     {props.pendingAddress.status}
                   </Text>
                   {props.pendingAddress.action ? (
-                    <TextLinkButton
+                    <RoundButton
                       testID={props.pendingAddress.action.testID}
-                      size="meta"
-                      tone="quiet"
-                      label={props.pendingAddress.action.label}
+                      size="small"
+                      display="ghost"
+                      title={props.pendingAddress.action.label}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -339,11 +339,11 @@ export const DeploymentServingReceipt = React.memo(
                     {props.pendingAddress.status}
                   </Text>
                   {props.pendingAddress.action ? (
-                    <TextLinkButton
+                    <RoundButton
                       testID={props.pendingAddress.action.testID}
-                      size="meta"
-                      tone="quiet"
-                      label={props.pendingAddress.action.label}
+                      size="small"
+                      display="ghost"
+                      title={props.pendingAddress.action.label}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -590,7 +590,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border.subtle,
     borderRadius: GROUPED_SURFACE_RADIUS_PX,
-    height: 40,
+    height: 44,
     justifyContent: 'center',
     paddingHorizontal: theme.space.s14,
     paddingVertical: 0,

@@ -114,7 +114,6 @@ import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { DeploymentTemplateDomainRows, projectDeploymentTemplateDomainChoices } from './DeploymentTemplateDomainRows';
 import { DeploymentTemplateChoices, missingDeploymentTemplateVariable, type DeploymentTemplateChoicesValue } from './DeploymentTemplateChoices';
 import { useDeployHostReadiness } from './EnvironmentMachineChoice';
-import type { DeployHostReadiness } from '@happier-dev/protocol/deployments/deployHostReadiness';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { MachineSetupPlanReview, describeMachineSetupPlanFailure, describeMachineSetupReviewUnavailable } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
@@ -379,10 +378,6 @@ export const DeploymentEnvironmentDraft = React.memo(
        * ("Looked after by" field/menu, token info block, and v6 billing blocks).
        */
       alwaysOnSlot?: React.ReactNode;
-      /** Optional pre-checked host readiness (e.g. dev specimens without a live front-door setup plan RPC). */
-      hostReadiness?: DeployHostReadiness;
-      /** Optional pre-resolved finite retention policy label (e.g. dev specimens without a live managed inventory read). */
-      retentionPolicy?: string | null;
     }>,
   ) {
     const projectSelection = props.projectChoice?.selection;
@@ -679,9 +674,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const imagePortNumber = configure.port.value ?? Number.NaN;
     // A Compose Environment reads the chosen Machine's readiness once; required host settings and an explicit
     // Review precede its setup Plan. Saving can wait for it; nothing runs until Apply.
-    const readHostSetup = props.hostReadiness === undefined && (!stepped || configureVisited);
+    const readHostSetup = !stepped || configureVisited;
     const host = useDeployHostReadiness(!readHostSetup || onPlatform || creatingMachine ? null : props.lifetime,
-      !readHostSetup || onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
+      onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
     const [hostApply, setHostApply] = React.useState<Readonly<{ pending: boolean; error: string | null }>>(HOST_APPLY_IDLE);
     React.useEffect(() => setHostApply(HOST_APPLY_IDLE), [chosen?.id]);
     const applyHostSetup = async () => {
@@ -1548,7 +1543,6 @@ export const DeploymentEnvironmentDraft = React.memo(
                 machineId={chosen?.id ?? null}
                 value={retention}
                 onChange={setRetention}
-                policyOverride={props.retentionPolicy}
                 presentation={stepped ? 'flow' : 'item'}
               />
             );
@@ -1731,9 +1725,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} onCreatingChange={stepped ? setPlatformCreating : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
-    const hostReadiness = props.hostReadiness ?? host.readiness;
-    const hostNeedsReview = !onPlatform && chosen !== null && props.hostReadiness !== 'ready'
-      && ((Boolean(host.setup) && !host.prepared) || (!host.setup && hostReadiness === 'unknown' && !awayMachine));
+    const hostNeedsReview = !onPlatform && chosen !== null
+      && ((Boolean(host.setup) && !host.prepared) || (!host.setup && host.readiness === 'unknown' && !awayMachine));
     // Setup's first deploy to a fresh Machine (lab deploy-target-step r4/r5): one calm line names the prerequisite and its
     // one action; the recipe's own questions open behind that action, never as a form at rest under the map.
     const hostSetupAtRest = stepped && !hostSetupOpen && hostNeedsReview && Boolean(host.setup);
@@ -2112,8 +2105,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const namedResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) : null;
     const resultResource = onPlatform && platformTarget ? namedResource ?? platformTarget.title : null;
     const checkoutContinuationResource = checkoutResourceName ?? resultResource;
-    const resultLine = !onPlatform ? chosen ? t('newApp.deploy.resultMachine', { machine: machineName(chosen.id), what: resultWhat }) : null
-      : platformSetup?.result ?? null;
+    // For own-server stepped Setup, the footer already carries the summary line ("Deploys main on vps-1 · free"),
+    // so omit the duplicate body line (DEPLOY-R5-ACCEPT-1206 fix 1a). Platform setups keep their line + Details disclosure.
+    const resultLine = !onPlatform ? null : platformSetup?.result ?? null;
     // Details (lab dt12 cf-details): the facts behind the line, one label column, values on one edge. The Machine a platform
     // is reached from and an upload's build Machine are named here, never as rows at rest on the cards.
     // Every value takes one treatment (lab dt12 cf-details, R4 N7): its own mark, then the value in the row's ink.
@@ -2486,7 +2480,7 @@ function SteppedRailpackBuildFields(props: Omit<
   const portValue = edited.port || fields.value.port !== '' ? fields.value.port : (hints.port != null ? String(hints.port) : '');
 
   return (
-    <>
+    <View style={styles.railpackBuildGroup}>
       <HappierFieldRow testID="project-deployments.draft.pair.railpack">
         {[
           <HappierField
@@ -2551,7 +2545,7 @@ function SteppedRailpackBuildFields(props: Omit<
         style={[mapFieldStyle, styles.moreBuildSettingsToggle]}
       >
         <Icon name={moreOpen ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+        <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.secondary }}>
           {t('projects.deployments.preparation.railpack.moreBuildSettings')}
         </Text>
         <Text variant="meta" style={{ color: theme.colors.text.tertiary }}>
@@ -2573,7 +2567,7 @@ function SteppedRailpackBuildFields(props: Omit<
           {reviewSetupItem}
         </View>
       ) : null}
-    </>
+    </View>
   );
 }
 
@@ -2635,9 +2629,11 @@ const styles = StyleSheet.create((theme) => ({
   resultBlock: { marginTop: theme.space.s20 },
   // Pair pitch matches deploy-flow-final f-d1 (72 px: HappierField label + 32 px control + 16 px section gap).
   setupSection: { gap: theme.space.s16 },
+  // Start/Port -> Railpack caption -> More build settings stay tightly grouped (lab f-d1: 4-6 px rhythm).
+  railpackBuildGroup: { gap: theme.space.s6 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, paddingVertical: theme.space.s4 },
+  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.

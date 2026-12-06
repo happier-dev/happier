@@ -110,6 +110,8 @@ export function DeploymentPartialProgress(props: Readonly<{
                 {String(lineNumber)}
               </Text>
               <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
                 style={[styles.partialLogLine, isError ? styles.partialLogError : null]}
                 testID={isError ? `${testID}.log.error.${index + 1}` : undefined}
               >

@@ -20,11 +20,12 @@ import {
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
+import { DEPLOY_HOST_DOCKER_ITEM } from '@happier-dev/protocol/deployments/deployHostReadiness';
 import {
-  LookedAfterByField,
-  type AlwaysOnOffer,
-  type LookedAfterByChoice,
-} from '@happier-dev/plugin-ui/components';
+  managedMachineActionEndpointPathV1,
+} from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -57,6 +58,12 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { invalidateAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { storage } from '@/sync/domains/state/storage';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -918,38 +925,210 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
   );
 }
 
-const SETUP_ALWAYS_ON_OFFER: AlwaysOnOffer = Object.freeze({
-  kind: 'hosted',
-  homeName: 'Happier Cloud',
-  hasAlwaysOn: true,
-  includedManagedServers: 1,
-  activeManagedServers: 0,
-  enrolledMachines: [],
-  canBuyPlan: true,
-  canBuyAddOn: true,
-  planPrice: { amount: '$12', period: 'month' },
-  addOnPrice: { amount: '$4', period: 'month' },
-});
+function createSetupAlwaysOnPlanFixture(machineId: string) {
+  return AccountPlanResponseV1Schema.parse({
+    plan: null,
+    limits: {
+      connectedMachines: null,
+      concurrentAgents: null,
+      pinnedSessions: null,
+      artifactStorageBytes: null,
+      sessionRetentionDays: 90,
+      subagentRetentionDays: 30,
+      toolOutputRetentionDays: 30,
+      managedServers: 1,
+      serverMonitors: 0,
+    },
+    usage: {
+      pinnedSessions: 0,
+      artifactStorageBytes: 0,
+      managedServers: 1,
+      serverMonitors: 0,
+    },
+    supporter: { active: false, since: null, number: null, recurringSince: null },
+    supporterRing: false,
+    offers: {
+      baseLimits: null,
+      graceDays: 0,
+      plans: [],
+      teams: null,
+      supporter: null,
+      portalUrl: null,
+      alwaysOn: {
+        homeKind: 'self_hosted',
+        homeName: 'maya-mbp',
+        alwaysOn: { status: 'active', monthlyPriceCents: null, currency: null },
+        managedServers: {
+          active: 1,
+          included: 1,
+          addOnUnits: 0,
+          unitPriceCents: null,
+          enrolledMachines: [{ machineId, canControlPower: true }],
+        },
+        serverMonitors: { active: 0, included: 0, addOnUnits: 0, addOnPackSize: 25, packPriceCents: null },
+      },
+    },
+  });
+}
+
+function createSetupManagedMachineFixture(homeId: string, accountId: string, machineId: string) {
+  const provider = { pluginId: 'happier.machine.hetzner', localId: 'hetzner-cloud' };
+  const launch = { provider, schemaVersion: 1, name: 'vps-1', choices: {}, credentials: [] };
+  return ManagedMachineV1Schema.parse({
+    id: 'managed-vps-1',
+    homeId,
+    custodianAccountId: accountId,
+    launch,
+    allocation: 'bound',
+    creationState: 'active',
+    desired: 'start',
+    desiredWhen: 'now',
+    intentRevision: 1,
+    enrolledMachineId: machineId,
+    resource: {
+      contributionRef: provider,
+      schemaVersion: 1,
+      value: { name: 'vps-1', createdAt: 1_000, managedId: 'managed-vps-1' },
+    },
+    retention: { kind: 'unused', afterMs: 86_400_000, effect: 'stop' },
+    wakeOnAcceptedMessage: false,
+    observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' },
+  });
+}
 
 function SetupSceneModal(props: CustomModalInjectedProps) {
   const phone = useDeviceType() === 'phone';
+  const activeServer = useActiveServerSnapshot();
+  const serverId = activeServer.serverId || SERVER_ID;
+  const accountId = storage.getState().profileScope?.accountId || ACCOUNT_ID;
   const { setChrome, onClose } = props;
   const [frame, setFrame] = React.useState<DeploymentDraftFrame | null>(null);
-  const [lookedAfter, setLookedAfter] = React.useState<LookedAfterByChoice>({
-    kind: 'machine',
-    machineId: SETUP_MACHINE_ID,
-  });
+  const [boundaryReady, setBoundaryReady] = React.useState(false);
   const advancedRef = React.useRef(false);
 
-  useSpecimenMachineSeed(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
+  React.useEffect(() => {
+    let active = true;
+    let disposeFetchOverlay: (() => void) | null = null;
+    const previousMachines = storage.getState().machines;
+    const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
+    const endpointUrl = activeServer.serverUrl || 'https://specimen.happier.dev';
+
+    void (async () => {
+      try {
+        let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = undefined;
+        let resolvedAccountId = accountId;
+        let resolvedHomeId = homeId;
+        let resolvedEndpointUrl = endpointUrl;
+        try {
+          const account = await captureLazyActionAccountContext(serverId);
+          try {
+            const enc = await account.resolveAccountEncryption();
+            encryption = enc.encryption;
+            resolvedAccountId = account.accountId || resolvedAccountId;
+            resolvedHomeId = account.serverIdentityId || resolvedHomeId;
+            resolvedEndpointUrl = account.endpointUrl || resolvedEndpointUrl;
+          } finally {
+            account.dispose();
+          }
+        } catch {
+          // Unauthenticated specimen mount: keep plaintext boundary.
+        }
+        if (!active) return;
+
+        const setupPlanBoundary = await createExternalActionAccountHttpBoundary({
+          serverUrl: resolvedEndpointUrl,
+          serverIdentityId: resolvedHomeId,
+          accountId: resolvedAccountId,
+          machineId: SETUP_MACHINE_ID,
+          installationId: SETUP_INSTALLATION_ID,
+          actionId: 'machines.setup.plan',
+          tokenEpoch: 0,
+          requesterInvocation: 'none',
+          ...(encryption ? { encryption } : {}),
+          execute: () => ({
+            targets: [
+              {
+                homeId: resolvedHomeId,
+                machineId: SETUP_MACHINE_ID,
+                plan: {
+                  desiredRevision: 0,
+                  sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
+                  exclusions: [],
+                  support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+                },
+              },
+            ],
+            review: {
+              machineId: SETUP_MACHINE_ID,
+              machines: [{ machineId: SETUP_MACHINE_ID, online: true }],
+            },
+          }),
+        });
+        if (!active) return;
+
+        const planBody = createSetupAlwaysOnPlanFixture(SETUP_MACHINE_ID);
+        const managedMachine = createSetupManagedMachineFixture(resolvedHomeId, resolvedAccountId, SETUP_MACHINE_ID);
+        const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
+
+        disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
+          const rawUrl = input instanceof Request ? input.url : String(input);
+          const url = new URL(rawUrl);
+          if (url.pathname === '/v1/account/plan' && (init?.method ?? 'GET').toUpperCase() === 'GET') {
+            return new Response(JSON.stringify(planBody), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.pathname === managedListPath && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+            return new Response(JSON.stringify({ machines: [managedMachine] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          const handled = await setupPlanBoundary.handle(url, init);
+          if (handled) return handled;
+          return nextFetch(input, init);
+        });
+
+        const machine = createSpecimenMachine(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
+        await publishMachineInventoryForTest(
+          { serverId, accountId: resolvedAccountId },
+          [
+            createMachineFixture({
+              id: SETUP_MACHINE_ID,
+              installationId: SETUP_INSTALLATION_ID,
+              active: true,
+              activeAt: machine.activeAt,
+              metadata: {
+                ...createMachineMetadataFixture(),
+                host: 'vps-1',
+                displayName: 'vps-1',
+              },
+            }),
+          ],
+        );
+        invalidateAccountPlan(serverId);
+        await refreshAccountPlan().catch(() => {});
+      } finally {
+        if (active) setBoundaryReady(true);
+      }
+    })();
+
+    return () => {
+      active = false;
+      disposeFetchOverlay?.();
+      invalidateAccountPlan(serverId);
+      storage.setState({ machines: previousMachines });
+    };
+  }, [accountId, activeServer.serverUrl, serverId]);
 
   const lifetime = React.useMemo<ServerAccountScopeLifetime>(
     () => ({
-      scope: { serverId: SERVER_ID, accountId: ACCOUNT_ID },
+      scope: { serverId, accountId },
       isCurrent: () => true,
       onRetire: () => NOOP_DISPOSABLE,
     }),
-    [],
+    [accountId, serverId],
   );
 
   const prepareRailpack = React.useMemo<DeploymentRailpackPreparation>(
@@ -1066,19 +1245,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     [],
   );
 
-  const alwaysOnSlot = React.useMemo(
-    () => (
-      <LookedAfterByField
-        testID="project-deployments.draft.lookedAfterBy"
-        offer={SETUP_ALWAYS_ON_OFFER}
-        machines={[{ id: SETUP_MACHINE_ID, name: 'vps-1', online: true }]}
-        canControlPower
-        value={lookedAfter}
-        onChange={setLookedAfter}
-      />
-    ),
-    [lookedAfter],
-  );
+  if (!boundaryReady) return null;
 
   return (
     <CorePluginUiPresentationScope>
@@ -1091,9 +1258,6 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         phone={phone}
         actions={specimenActions}
         initialMachineId={SETUP_MACHINE_ID}
-        hostReadiness="ready"
-        retentionPolicy="24h"
-        alwaysOnSlot={alwaysOnSlot}
         prepareRailpack={prepareRailpack}
         steps={stepsHost}
         onApprovalRequested={NOOP}

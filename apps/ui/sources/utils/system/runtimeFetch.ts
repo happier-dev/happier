@@ -106,6 +106,26 @@ export function resetRuntimeFetch(): void {
     activeRuntimeFetch = defaultRuntimeFetch;
 }
 
+/** Layer a scoped fetch overlay on top of the current runtimeFetch and return a disposer that restores it. */
+export function pushRuntimeFetchOverlay(
+    overlay: (next: RuntimeFetch) => RuntimeFetch,
+): () => void {
+    const previous = activeRuntimeFetch;
+    const nextFetch: RuntimeFetch = (input, init) => previous(input, init);
+    const wrapped = overlay(nextFetch);
+    const installed: typeof activeRuntimeFetch = (input, init, onIssued) => {
+        throwIfAborted(init?.signal ?? undefined);
+        onIssued?.();
+        return wrapped(input, init);
+    };
+    activeRuntimeFetch = installed;
+    return () => {
+        if (activeRuntimeFetch === installed) {
+            activeRuntimeFetch = previous;
+        }
+    };
+}
+
 export function runtimeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     return activeRuntimeFetch(input, init);
 }

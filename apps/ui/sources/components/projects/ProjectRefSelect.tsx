@@ -132,12 +132,12 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
                     <HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />
                   </View>
                 }
-                span="column"
+                span="row"
               >
                 <Text
                   variant="body"
                   numberOfLines={1}
-                  style={{ color: value === null && props.defaultIsPrompt ? theme.colors.text.tertiary : theme.colors.text.primary }}
+                  style={{ flex: 1, minWidth: 0, color: value === null && props.defaultIsPrompt ? theme.colors.text.tertiary : theme.colors.text.primary }}
                 >
                   {displayValue}
                 </Text>

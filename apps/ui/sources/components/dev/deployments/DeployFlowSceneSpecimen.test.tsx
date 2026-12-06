@@ -1,15 +1,23 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import {
+  createHomeGovernanceHarness,
+  installHomeGovernanceBoundaries,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
 const { DeployFlowSceneModal, parseDeployFlowScene } = await import('./DeployFlowSceneSpecimen');
 
 afterEach(async () => {
   await standardCleanup();
+  homes.reset();
 });
 
 describe('DeployFlowSceneSpecimen', () => {
@@ -47,12 +55,23 @@ describe('DeployFlowSceneSpecimen', () => {
     await where.unmount();
 
     setChrome.mockClear();
+    await homes.addHome({
+      name: 'maya-mbp',
+      serverUrl: 'https://deploy-specimen-d1.test',
+      accountId: 'account-owner',
+      serverIdentityId: `srv_${'5'.repeat(32)}`,
+      currentAccount: true,
+    });
     const setup = await renderScreen(
       <DeployFlowSceneModal scene="f-d1" onClose={vi.fn()} setChrome={setChrome} />,
     );
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(() => {
+        const text = setup.getTextContent();
+        expect(text).toContain('Looked after by');
+        expect(text).toContain('maya-mbp');
+        expect(text).toContain('Restarts');
+      }, { timeout: 10_000 });
     });
     expect(setChrome).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'card',
@@ -68,8 +87,12 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(setupText).not.toContain('Needs an online Machine to continue');
     expect(setupText).not.toContain('Couldn’t check whether this Machine can host deploys');
     expect(setupText).not.toContain('Review setup');
+    expect(setupText).not.toContain('no extra cost');
+    expect(setupText).not.toContain('The machine never stops on its own');
     expect(setupText).not.toContain('fathom/storefront');
     expect(setupText).toContain('vps-1');
+    expect(setupText).toContain('Online');
+    expect(setupText).toContain('maya-mbp');
     expect(setupText).toContain('Looked after by');
     expect(setupText).toContain('Restarts');
     expect(setupText).toContain('Environment');
@@ -79,6 +102,8 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(setupText).toContain('Railpack found Next.js 15');
     expect(setupText).toContain('More build settings');
     expect(setup.findByTestId('project-deployments.draft.hostUnchecked')).toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.result')).toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.retention.trigger')).not.toBeNull();
     expect(setup.findByTestId('project-deployments.draft.pair.build')).not.toBeNull();
     expect(setup.findByTestId('project-deployments.draft.pair.railpack')).not.toBeNull();
     expect(setup.findByTestId('project-deployments.draft.pair.target')).not.toBeNull();
@@ -92,6 +117,7 @@ describe('DeployFlowSceneSpecimen', () => {
       'Build with',
       'Start command',
       'Port',
+      'Machine',
       'Looked after by',
       'Environment',
       'Who may deploy',
@@ -115,9 +141,9 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(partial.findByTestId('deploy-scene.partial')).not.toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.title')).toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.footer')).toBeNull();
-    expect(partial.findByTestId('deploy-scene.partial.log.error.1')).not.toBeNull();
-    expect(partial.findByTestId('deploy-scene.partial.log.error.2')).not.toBeNull();
-    expect(partial.findByTestId('deploy-scene.partial.log.error.3')).not.toBeNull();
+    expect(partial.findByTestId('deploy-scene.partial.log.error.1')?.props.numberOfLines).toBe(1);
+    expect(partial.findByTestId('deploy-scene.partial.log.error.2')?.props.numberOfLines).toBe(1);
+    expect(partial.findByTestId('deploy-scene.partial.log.error.3')?.props.numberOfLines).toBe(1);
     expect(partial.getTextContent()).toContain('Created on Vercel');
     expect(partial.getTextContent()).toContain('Saved in Happier');
     expect(partial.getTextContent()).toContain('Stays until');
@@ -194,6 +220,8 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(dnsText).toContain('storefront-fathom.vercel.app');
     expect(dnsText).toContain('DNS pending');
     expect(dnsText).toContain('Check again');
+    const checkAgainButton = dnsPending.findByTestId('newApp.deploy.live.checkAgain');
+    expect(checkAgainButton).not.toBeNull();
     expect(dnsText).toContain('b81e0d4');
     expect(dnsText).toContain('fix(api): retry the Stripe webhook once');
     await dnsPending.unmount();
@@ -201,7 +229,7 @@ describe('DeployFlowSceneSpecimen', () => {
 
   it('numbers log band lines from real offsets (f-e1: 4..9, f-e6: 21..23) and wires Fix 9 live result controls', async () => {
     const { NativeLogLines } = await import('@/components/machines/services/MachineServiceLogs');
-    const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
     const e1 = await renderScreen(
       <DeployFlowSceneModal scene="f-e1" onClose={vi.fn()} setChrome={vi.fn()} />,
     );
@@ -239,9 +267,13 @@ describe('DeployFlowSceneSpecimen', () => {
         expect(e16.getTextContent()).toContain('shop.fathom.dev');
       }, { timeout: 10_000 });
     });
-    // Check again uses plain TextLinkButton, not tonal RoundButton (Fix 9).
-    const checkAgainLinks = e16.findAllByType(TextLinkButton).filter((node) => node.props.testID === 'newApp.deploy.live.checkAgain');
-    expect(checkAgainLinks).toHaveLength(1);
+    // Check again uses ghost small RoundButton (DEPLOY-R5-ACCEPT-1206 fix 6).
+    const checkAgainButtons = e16
+      .findAllByType(RoundButton)
+      .filter((node) => node.props.testID === 'newApp.deploy.live.checkAgain');
+    expect(checkAgainButtons).toHaveLength(1);
+    expect(checkAgainButtons[0]?.props.size).toBe('small');
+    expect(checkAgainButtons[0]?.props.display).toBe('ghost');
     // Deploy log is passed via footer lead so it is underlined regular weight and centred on phone (Fix 9).
     const lastChrome = setChrome.mock.calls.at(-1)?.[0];
     expect(lastChrome?.footer?.props?.lead?.props?.testID).toBe('deploy-scene.deployLog');
