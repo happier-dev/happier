@@ -50,6 +50,14 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_account_not_found',
   /** This Home does not offer hosted plans administration. */
   'home_plans_unavailable',
+  'home_billing_provider_managed',
+  'home_billing_operation_unsupported',
+  'home_billing_invalid_plan',
+  'home_billing_invalid_meter',
+  'home_billing_batch_conflict',
+  'home_billing_quota_unavailable',
+  'home_billing_provider_unavailable',
+  'home_billing_credit_conflict',
   /** The target Account is not active and cannot receive this authority. */
   'home_account_inactive',
   /** Replacement would collide with an existing membership of the same Team. */
@@ -107,7 +115,11 @@ export function projectAccountErasureDeploymentActionDetailsV1(blocker: AccountE
 }
 
 export const HomeGovernanceErrorV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  error: z.enum(HomeGovernanceErrorCodeV1Schema.options.filter((value): value is Exclude<(typeof HomeGovernanceErrorCodeV1Schema.options)[number], 'account_erasure_managed_resources_review_required'> => !(['account_erasure_managed_resources_review_required'] as readonly string[]).includes(value))),
+  error: z.enum(HomeGovernanceErrorCodeV1Schema.options.filter((value): value is Exclude<(typeof HomeGovernanceErrorCodeV1Schema.options)[number], 'account_erasure_managed_resources_review_required'> =>
+    value !== 'account_erasure_managed_resources_review_required')),
+}), z.strictObject({
+  error: z.literal('home_billing_provider_rejected'),
+  providerStatus: z.number().check(z.int(), z.minimum(400), z.maximum(499)),
 }), z.strictObject({
   error: z.literal('account_erasure_managed_resources_review_required'),
   resources: z.array(ManagedResourceDependencyV1Schema),
@@ -127,12 +139,14 @@ export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
  */
 export function homeGovernanceErrorHttpStatusV1(
   code: HomeGovernanceErrorCodeV1,
-): 400 | 403 | 404 | 409 {
+): 400 | 403 | 404 | 409 | 503 {
   switch (code) {
     case 'invalid_home_input':
     case 'home_policy_invalid':
     case 'managed_default_machine_not_member_usable':
     case 'invalid_home_cursor':
+    case 'home_billing_invalid_plan':
+    case 'home_billing_invalid_meter':
       return 400;
     case 'home_governance_forbidden':
     case 'home_claim_refused':
@@ -140,7 +154,14 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'home_account_not_found':
     case 'home_plans_unavailable':
       return 404;
+    case 'home_billing_provider_unavailable':
+      return 503;
     case 'home_account_inactive':
+    case 'home_billing_provider_managed':
+    case 'home_billing_operation_unsupported':
+    case 'home_billing_batch_conflict':
+    case 'home_billing_credit_conflict':
+    case 'home_billing_quota_unavailable':
     case 'home_governance_setup_required':
     case 'home_owner_transfer_required':
     case 'team_owner_transfer_required':

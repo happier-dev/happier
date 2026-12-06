@@ -26,19 +26,21 @@ afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing People", () => {
     it("applies plan and source before the cursor and refuses an administrator", async () => {
+        const env = process.env;
+        const now = new Date("2026-12-06T12:00:00.000Z");
         const first = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
-            actorAccountId: "owner", filter: { planId: "pro", source: "manual" }, limit: 1,
+            actorAccountId: "owner", filter: { planId: "pro", source: "manual" }, limit: 1, env, now,
         }));
         expect(first).toMatchObject({ status: "ok", result: { items: [{ accountId: "pro-a" }] } });
         if (first.status !== "ok") throw new Error("owner listing refused");
         expect(first.result.nextCursor).not.toBeNull();
         const next = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
             actorAccountId: "owner", filter: { planId: "pro", source: "manual" },
-            cursor: first.result.nextCursor, limit: 1,
+            cursor: first.result.nextCursor, limit: 1, env, now,
         }));
         expect(next).toMatchObject({ status: "ok", result: { items: [{ accountId: "pro-b" }], nextCursor: null } });
         expect(await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
-            actorAccountId: "admin", filter: { planId: "pro" },
+            actorAccountId: "admin", filter: { planId: "pro" }, env, now,
         }))).toEqual({ status: "rejected", code: "home_governance_forbidden" });
     });
 });

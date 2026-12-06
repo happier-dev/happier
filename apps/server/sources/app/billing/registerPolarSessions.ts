@@ -13,8 +13,7 @@ import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
-import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
-import { isMonthlySubscription } from "./reconcileBilling";
+import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
 
 const checkoutRequest = z.strictObject({
@@ -118,19 +117,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
                 : undefined;
             if (isPlan && plansConfig) {
-                const planIds = new Set(plansConfig.plans.map(plan => plan.id));
-                const planProductIds = new Set(plansConfig.plans.flatMap(plan => plan.prices.map(price => price.polarProductId).filter(Boolean)));
-                const subscriptions = await polar.listSubscriptionsForRef(request.userId);
-                const existing = subscriptions.find(sub =>
-                    LIVE_SUBSCRIPTION_STATUSES.has(sub.status)
-                    && isMonthlySubscription(sub)
-                    && (planIds.has(String(sub.product?.metadata?.happier_kind ?? ""))
-                        || (sub.product_id !== undefined && planProductIds.has(sub.product_id))),
-                );
-                if (existing) {
-                    if (existing.product_id !== productId) {
-                        await polar.changeSubscriptionProduct(existing.id, productId);
-                    }
+                const existing = await changePolarAccountPlanSubscription(polar, request.userId, plansConfig, productId);
+                if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
+                if (existing.status === 'changed' || existing.status === 'unchanged') {
                     return reply.header("cache-control", "no-store").send({ url: successUrl });
                 }
             }

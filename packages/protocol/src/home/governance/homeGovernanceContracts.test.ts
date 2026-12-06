@@ -50,6 +50,8 @@ describe('Home governance error contract', () => {
     expect(homeGovernanceErrorHttpStatusV1('home_governance_setup_required')).toBe(409);
     expect(homeGovernanceErrorHttpStatusV1('home_policy_revision_conflict')).toBe(409);
     expect(homeGovernanceErrorHttpStatusV1('home_owner_transfer_required')).toBe(409);
+    expect(HomeGovernanceErrorV1Schema.safeParse({ error: 'home_billing_provider_rejected' }).success).toBe(false);
+    expect(HomeGovernanceErrorV1Schema.safeParse({ error: 'home_billing_provider_rejected', providerStatus: 402 }).success).toBe(true);
   });
 });
 

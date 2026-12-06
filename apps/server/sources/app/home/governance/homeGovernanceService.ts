@@ -1,6 +1,6 @@
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { type HomeAuthenticationPolicyProjectionV1, type HomeAuthenticationOptionsV1, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeGovernanceEligibilityV1, type HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance/projection';
 
@@ -31,8 +31,18 @@ import {
     assertTeamOwnershipAllowsAccountErasureInTx,
     readTeamOwnershipErasureDecisionsInTx,
 } from "@/app/teams/memberships/erasurePrecondition";
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
+import { applyUsageGrantInTx, applyUsageGrantsInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
+import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { readNearLimitAccountIdsResultInTx } from "@/app/plans/nearLimitAccounts";
+import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
+import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
+import { reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
+import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { readBillingQueueFactsInTx, type BillingQueueFacts } from "@/app/billing/billingQueueFacts";
+import { readPlansConfig } from "@/app/plans/plansConfig";
+import { resolveLimitTable } from "@/app/plans/accountLimits";
 
 import {
     listHomeAdministrationEventsInTx,
@@ -100,7 +110,15 @@ export type HomeGovernanceRejectionCode =
     | "home_account_not_found"
     | "home_account_inactive"
     | "home_owner_transfer_required"
-    | "invalid_home_cursor";
+    | "invalid_home_cursor"
+    | "home_billing_invalid_meter"
+    | "home_billing_invalid_plan"
+    | "home_billing_provider_managed"
+    | "home_billing_operation_unsupported"
+    | "home_billing_provider_unavailable"
+    | "home_billing_batch_conflict"
+    | "home_billing_quota_unavailable"
+    | "home_billing_credit_conflict";
 
 export type HomeGovernanceResult<T> =
     | Readonly<{ status: "ok"; result: T }>
@@ -109,11 +127,13 @@ export type HomeGovernanceResult<T> =
 /** Billing People uses Account's reconciled columns, never a second grant merge. */
 export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
-    filter: Readonly<{ planId?: string; source?: string }>;
+    filter: Readonly<{ planId?: string; source?: string; nearLimit?: boolean }>;
     cursor?: string | null;
     limit?: number;
+    env: NodeJS.ProcessEnv;
+    now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{
-    items: readonly Readonly<{ accountId: string; planId: string; source: string | null; planEndsAt: number | null }>[];
+    items: readonly Readonly<{ accountId: string; planId: string | null; source: string | null; planEndsAt: number | null }>[];
     nextCursor: string | null;
 }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
@@ -121,17 +141,27 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
         return { status: "rejected", code: "home_governance_forbidden" };
     }
     const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
-    if (limit < 1 || limit > 100) return { status: "rejected", code: "invalid_home_cursor" };
-    const queryKey = `home-billing-people:v1:${input.filter.planId ?? ""}:${input.filter.source ?? ""}`;
+    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) return { status: "rejected", code: "invalid_home_cursor" };
+    const queryKey = `home-billing-people:v1:${input.filter.planId ?? ""}:${input.filter.source ?? ""}`
+        + (input.filter.nearLimit === true ? ":near" : "");
     const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
     const afterId = cursor?.status === "ok" && cursor.parts.length === 1
         ? readKeysetCursorIdV1(cursor.parts[0]) : null;
     if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" };
+    const nearResult = input.filter.nearLimit === true ? await readNearLimitAccountIdsResultInTx(tx, {
+        env: input.env, now: input.now, take: limit + 1,
+        ...(input.filter.planId ? { planId: input.filter.planId } : {}),
+        ...(input.filter.source ? { source: input.filter.source } : {}),
+        ...(afterId ? { afterAccountId: afterId } : {}),
+    }) : null;
+    if (nearResult && !nearResult.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const nearIds = nearResult?.accountIds ?? null;
     const rows = await tx.account.findMany({
         where: {
+            ...(nearIds ? { id: { in: nearIds.slice(0, limit) } } : {}),
             ...(input.filter.planId ? { plan: input.filter.planId } : {}),
             ...(input.filter.source ? { planSource: input.filter.source } : {}),
-            ...(afterId ? { id: { gt: afterId } } : {}),
+            ...(!nearIds && afterId ? { id: { gt: afterId } } : {}),
         },
         orderBy: { id: "asc" },
         take: limit + 1,
@@ -144,9 +174,421 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
             accountId: row.id, planId: row.plan, source: row.planSource,
             planEndsAt: row.planEndsAt?.getTime() ?? null,
         })),
-        nextCursor: rows.length > limit && last
+        nextCursor: (nearIds ? nearIds.length > limit : rows.length > limit) && last
             ? encodeKeysetCursorV1({ queryKey, parts: [last.id] }) : null,
     } };
+}
+
+type BillingQueueIssue = "provider_recovery" | "duplicate_subscriptions" | "past_due" | "cancelling" | "vault_lapsed" | "grace" | "near_limit" | "quota_unavailable";
+
+function billingQueueIssues(facts: BillingQueueFacts, inGrace: boolean): BillingQueueIssue[] {
+    const issues: BillingQueueIssue[] = [];
+    if (facts.provider.state === "recovery_needed") issues.push("provider_recovery");
+    for (const health of [facts.provider.polar, facts.provider.revenueCat]) {
+        if (!health) continue;
+        if (health.livePlanSubscriptionCount !== null && health.livePlanSubscriptionCount > 1) issues.push("duplicate_subscriptions");
+        if (health.pastDue) issues.push("past_due");
+        if (health.cancelling) issues.push("cancelling");
+    }
+    if (facts.vault.state === "lapsed") issues.push("vault_lapsed");
+    if (inGrace) issues.push("grace");
+    return [...new Set(issues)];
+}
+
+/** Scans bounded Account pages until the requested issue page is full or exhausted. */
+export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+    cursor?: string | null;
+    limit?: number;
+    issuesOnly?: boolean;
+}>) {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" } as const;
+    }
+    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) {
+        return { status: "rejected", code: "invalid_home_cursor" } as const;
+    }
+    const queryKey = `home-billing-queue:v1:${input.issuesOnly === true}`;
+    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
+    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
+        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
+    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
+    const matched: Array<{ accountId: string; provider: BillingQueueFacts["provider"];
+        vault: BillingQueueFacts["vault"]; graceEndsAt: number | null; issueReasons: BillingQueueIssue[] }> = [];
+    let scanAfterId = afterId ?? undefined;
+    let exhausted = false;
+    while (matched.length <= limit) {
+        const page = await readAccountEntitlementPageInTx(tx, {
+            env: input.env, now: input.now, take: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1,
+            ...(scanAfterId ? { afterAccountId: scanAfterId } : {}),
+        });
+        if (page.length === 0) { exhausted = true; break; }
+        const facts = await readBillingQueueFactsInTx(tx, { accountIds: page.map(row => row.accountId) });
+        const factsById = new Map(facts.map(row => [row.accountId, row]));
+        const nearLimit = await readNearLimitAccountIdsResultInTx(tx, {
+            env: input.env, now: input.now, accountIds: page.map(row => row.accountId),
+        });
+        if (!nearLimit.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+        const nearLimitIds = new Set(nearLimit.accountIds);
+        for (const row of page) {
+            const fact = factsById.get(row.accountId);
+            if (!fact) continue;
+            const issueReasons = billingQueueIssues(fact, row.inGrace);
+            if (nearLimitIds.has(row.accountId)) issueReasons.push("near_limit");
+            if (!row.planConfigAvailable) issueReasons.push("quota_unavailable");
+            if (input.issuesOnly && issueReasons.length === 0) continue;
+            matched.push({ accountId: row.accountId, provider: fact.provider, vault: fact.vault,
+                graceEndsAt: row.graceEndsAt?.getTime() ?? null, issueReasons });
+            if (matched.length > limit) break;
+        }
+        scanAfterId = page.at(-1)!.accountId;
+        if (page.length < HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) { exhausted = true; break; }
+    }
+    const items = matched.slice(0, limit);
+    const accounts = await tx.account.findMany({ where: { id: { in: items.map(item => item.accountId) } },
+        select: { id: true, plan: true, planSource: true } });
+    const byId = new Map(accounts.map(row => [row.id, row]));
+    const last = items.at(-1);
+    return { status: "ok", result: {
+        items: items.map(item => ({ ...item, planId: byId.get(item.accountId)?.plan ?? null,
+            source: byId.get(item.accountId)?.planSource ?? null })),
+        nextCursor: last && (!exhausted || matched.length > limit)
+            ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
+    } } as const;
+}
+
+/** Payer facts are disclosed only from the Billing owner's verified persisted candidates. */
+export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>) {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" } as const;
+    }
+    const account = await tx.account.findUnique({ where: { id: input.accountId },
+        select: { id: true, plan: true, planSource: true, planEndsAt: true } });
+    if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
+    const provider = await readProviderPlanCandidatesInTx(tx, account.id);
+    const quota = await readAccountQuotaSnapshotInTx(tx, {
+        accountId: account.id, env: input.env, now: input.now,
+    });
+    return { status: "ok", result: {
+        accountId: account.id,
+        effective: { planId: account.plan, source: account.planSource,
+            endsAt: account.planEndsAt?.getTime() ?? null },
+        providerFactsVerified: provider?.verified === true,
+        providerPlans: provider?.verified ? provider.candidates.map((candidate) => ({
+            planId: candidate.planId, source: candidate.source,
+            endsAt: candidate.endsAt?.getTime() ?? null, renews: candidate.renews,
+        })) : [],
+        quota,
+    } } as const;
+}
+
+export async function authorizeHomeBillingPersonInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; accountId: string;
+}>): Promise<HomeGovernanceResult<Readonly<{ accountId: string }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
+    return target
+        ? { status: "ok", result: { accountId: target.id } }
+        : { status: "rejected", code: "home_account_not_found" };
+}
+
+function isResettableUsageMetric(meter: string): meter is ResettableUsageMetric {
+    return (RESETTABLE_USAGE_METRICS as readonly string[]).includes(meter);
+}
+
+export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    filter: Readonly<{ planId?: string; source?: string }>;
+    meter: string;
+}>): Promise<HomeGovernanceResult<Readonly<{ matchCount: number }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    if (!isResettableUsageMetric(input.meter)) {
+        return { status: "rejected", code: "home_billing_invalid_meter" };
+    }
+    return { status: "ok", result: { matchCount: await tx.account.count({ where: {
+        ...(input.filter.planId ? { plan: input.filter.planId } : {}),
+        ...(input.filter.source ? { planSource: input.filter.source } : {}),
+    } }) } };
+}
+
+/** A persisted cursor lets a retry continue the same whole-filter grant batch. */
+export async function applyHomeBillingBulk(input: Readonly<{
+    actorAccountId: string;
+    filter: Readonly<{ planId?: string; source?: string }>;
+    meter: string;
+    amount: number;
+    note?: string;
+    batchId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ batchId: string; affectedCount: number }>>> {
+    const selection = { filter: input.filter, note: input.note };
+    const admitted = await inTx(async (tx) => {
+        const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+        if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+            return { status: "rejected", code: "home_governance_forbidden" } as const;
+        }
+        if (!isResettableUsageMetric(input.meter)) {
+            return { status: "rejected", code: "home_billing_invalid_meter" } as const;
+        }
+        const existing = await tx.usageGrantBatch.findUnique({ where: { id: input.batchId } });
+        if (existing && (existing.issuedByAccountId !== input.actorAccountId
+            || existing.meter !== input.meter || existing.amount !== input.amount
+            || JSON.stringify(existing.selection) !== JSON.stringify(selection))) {
+            return { status: "rejected", code: "home_billing_batch_conflict" } as const;
+        }
+        const batch = existing ?? await tx.usageGrantBatch.create({ data: {
+            id: input.batchId,
+            meter: input.meter, amount: input.amount, status: "running",
+            selection, issuedByAccountId: input.actorAccountId,
+        } });
+        return { status: "ok", batchId: batch.id, meter: input.meter } as const;
+    });
+    if (admitted.status === "rejected") return admitted;
+    const batchId = admitted.batchId;
+    while (true) {
+        const step = await inTx(async (tx) => {
+            const batch = await tx.usageGrantBatch.findUniqueOrThrow({ where: { id: batchId } });
+            if (batch.status === "completed") {
+                return { status: "done", affectedCount: await tx.usageGrant.count({ where: { batchId } }) } as const;
+            }
+            const rows = await readAccountEntitlementPageInTx(tx, {
+                env: input.env, now: input.now, take: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE,
+                ...(input.filter.planId ? { planId: input.filter.planId } : {}),
+                ...(input.filter.source ? { source: input.filter.source } : {}),
+                ...(batch.cursor ? { afterAccountId: batch.cursor } : {}),
+            });
+            if (rows.length === 0) {
+                const affectedCount = await tx.usageGrant.count({ where: { batchId } });
+                const completed = await tx.usageGrantBatch.updateMany({ where: { id: batchId, status: "running" },
+                    data: { status: "completed", completedAt: input.now } });
+                if (completed.count === 1) {
+                    await recordHomeAdministrationEventInTx(tx, {
+                        actor: { kind: "account", accountId: input.actorAccountId }, target: null,
+                        detail: { action: "billing.bulk.apply", summary: {
+                            meter: input.meter, amount: input.amount, affectedCount, note: input.note,
+                        } },
+                    });
+                }
+                return { status: "done", affectedCount } as const;
+            }
+            if (rows.some((row) => !row.planConfigAvailable)) {
+                return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+            }
+            const accountOwnerIds = new Set<string>();
+            const teamOwnerIds = new Set<string>();
+            for (const row of rows) {
+                if (row.ownerKind === 'team') teamOwnerIds.add(row.ownerId);
+                else accountOwnerIds.add(row.ownerId);
+            }
+            await applyUsageGrantsInTx(tx, {
+                owners: [
+                    ...[...accountOwnerIds].map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
+                    ...[...teamOwnerIds].map((ownerId) => ({ ownerKind: "team" as const, ownerId })),
+                ], meter: admitted.meter,
+                amount: input.amount, now: input.now, batchId,
+            });
+            await tx.usageGrantBatch.update({ where: { id: batchId }, data: { cursor: rows.at(-1)!.accountId } });
+            return { status: "next" } as const;
+        });
+        if (step.status === "rejected") return step;
+        if (step.status === "done") return { status: "ok", result: { batchId, affectedCount: step.affectedCount } };
+    }
+}
+
+/** One owner-authorized reset and one audit event commit together. */
+export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    meter: string;
+    amount: number;
+    reason?: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ grantId: string; expiresAt: number }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    if (!isResettableUsageMetric(input.meter)) {
+        return { status: "rejected", code: "home_billing_invalid_meter" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const limits = await readHostedAccountLimitsInTx(tx, target.id, input.env, input.now, { includeVoiceBilling: false });
+    if (!limits.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const pooledTeamId = input.meter === "voice_seconds" ? null : limits.team?.id ?? null;
+    const grant = await applyUsageGrantInTx(tx, {
+        ownerKind: pooledTeamId ? "team" : "account", ownerId: pooledTeamId ?? target.id,
+        meter: input.meter, amount: input.amount, now: input.now,
+    });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.reset.grant", summary: {
+            meter: input.meter, amount: input.amount, reason: input.reason,
+        } },
+    });
+    return { status: "ok", result: { grantId: grant.id, expiresAt: grant.expiresAt!.getTime() } };
+}
+
+/** Local grant and effective Billing state are one Account transaction. */
+export async function setHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    planId: string;
+    effectiveAt?: "now" | "renewal";
+    reason?: string;
+    endsAt?: number | null;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const catalog = readPlansConfig(input.env);
+    if (!catalog.ok || !catalog.config?.plans.some((plan) => plan.id === input.planId)
+        || (input.endsAt !== undefined && input.endsAt !== null && input.endsAt <= input.now.getTime())) {
+        return { status: "rejected", code: "home_billing_invalid_plan" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId },
+        select: { id: true, planSource: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    if (input.effectiveAt === "renewal" && target.planSource !== "polar") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    const provider = await readProviderPlanCandidatesInTx(tx, target.id);
+    if ((provider?.verified ? provider.candidates : provider?.fallback ?? []).some((candidate) => candidate.source === "polar")) {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (!provider?.verified && target.planSource === "polar") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (!provider?.verified && (target.planSource === "app_store" || target.planSource === "play"
+        || (provider?.fallback ?? []).some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
+        return { status: "rejected", code: "home_billing_provider_unavailable" };
+    }
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const order = table.planOrder;
+    if (provider?.verified && provider.candidates.some((candidate) =>
+        (candidate.source === "app_store" || candidate.source === "play")
+        && order.indexOf(candidate.planId) >= order.indexOf(input.planId))) {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
+        data: { revokedAt: input.now } });
+    const grant = await tx.planGrant.create({ data: {
+        accountId: target.id, planId: input.planId, source: "home_admin", startsAt: input.now,
+        endsAt: input.endsAt == null ? null : new Date(input.endsAt),
+    } });
+    const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.plan.set", summary: {
+            planId: input.planId, reason: input.reason, grantId: grant.id, effectiveAt: "now",
+        } },
+    });
+    return { status: "ok", result: { kind: "grant", grantId: grant.id,
+        providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
+}
+
+export async function cancelHomeBillingPlanGrantInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    reason?: string;
+    timing?: "now" | "period_end";
+    refundLastOrder?: boolean;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+}>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; revoked: number; providerRecoveryNeeded: boolean }>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
+    if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const active = await tx.planGrant.count({ where: { accountId: target.id, revokedAt: null,
+        startsAt: { lte: input.now }, OR: [{ endsAt: null }, { endsAt: { gt: input.now } }] } });
+    if (active === 0 && target.planSource !== "manual") {
+        return { status: "rejected", code: "home_billing_provider_managed" };
+    }
+    if (input.refundLastOrder || (input.timing === "period_end" && active > 0)) {
+        return { status: "rejected", code: "home_billing_operation_unsupported" };
+    }
+    if (input.timing === "period_end") {
+        return { status: "rejected", code: "home_billing_operation_unsupported" };
+    }
+    const revoked = await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
+        data: { revokedAt: input.now } });
+    const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: target.id },
+        detail: { action: "billing.plan.cancel", summary: { reason: input.reason, revoked: revoked.count } },
+    });
+    return { status: "ok", result: { kind: "grant", revoked: revoked.count,
+        providerRecoveryNeeded: reconciled.providerRecoveryNeeded === true } };
+}
+
+export async function adjustHomeBillingCreditsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    accountId: string;
+    meter: PrepaidCreditMeter;
+    amount: number;
+    key: string;
+    reason?: string;
+}>): Promise<HomeGovernanceResult<Readonly<{ balance: number }>>> {
+    const authorized = await authorizeHomeBillingPersonInTx(tx, input);
+    if (authorized.status === "rejected") return authorized;
+    let created: boolean;
+    try {
+        ({ created } = await adjustPrepaidCreditsInTx(tx, {
+            accountId: input.accountId, meter: input.meter, amount: input.amount, key: input.key,
+        }));
+    } catch (error) {
+        if (error instanceof RangeError) return { status: "rejected", code: "home_billing_credit_conflict" };
+        throw error;
+    }
+    if (created) await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: "account", accountId: input.actorAccountId },
+        target: { kind: "account", id: input.accountId },
+        detail: { action: "billing.credits.adjust", summary: {
+            meter: input.meter, amount: input.amount, reason: input.reason, key: input.key,
+        } },
+    });
+    return { status: "ok", result: { balance: await readPrepaidBalanceInTx(tx, {
+        accountId: input.accountId, meter: input.meter,
+    }) } };
+}
+
+/** Called only after an authorized plan mutation reports provider management. */
+export async function hasHomeBillingPolarPayerInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const [account, provider] = await Promise.all([
+        tx.account.findUnique({ where: { id: accountId }, select: { planSource: true } }),
+        readProviderPlanCandidatesInTx(tx, accountId),
+    ]);
+    if (account?.planSource === 'polar') return true;
+    const candidates = provider?.verified ? provider.candidates : provider?.fallback ?? [];
+    return candidates.some((candidate) => candidate.source === 'polar');
 }
 
 /**

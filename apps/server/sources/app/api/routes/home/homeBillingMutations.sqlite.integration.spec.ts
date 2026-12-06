@@ -1,0 +1,536 @@
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+
+import { auth } from "@/app/auth/auth";
+import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { enableAuthentication } from "../../utils/enableAuthentication";
+import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
+
+let harness: LightSqliteHarness;
+
+beforeAll(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: "happier-home-billing-mutations-",
+        initAuth: true, initEncrypt: true, initFiles: true });
+});
+afterAll(async () => { if (harness) await harness.close(); });
+
+describe("Home billing mutations", () => {
+    it("reports an unavailable last-order refund beside a completed Polar cancellation", async () => {
+        const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
+        const savedToken = process.env.POLAR_ACCESS_TOKEN;
+        const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => ({ ...plan,
+                prices: plan.prices.map((price) => ({ ...price, polarProductId: productId })),
+            })),
+        });
+        process.env.POLAR_ACCESS_TOKEN = "test-token";
+        const target = await db.account.create({ data: { publicKey: "billing-refund-no-order-target", encryptionMode: "plain",
+            plan: "lite", planSource: "polar" } });
+        const calls: string[] = [];
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            calls.push(`${init?.method ?? "GET"} ${path}`);
+            if (path === "/v1/subscriptions/") return Response.json({ items: [{ id: "polar-no-order", status: "active",
+                product_id: productId, recurring_interval: "month", product: { metadata: { happier_kind: "lite" } },
+                metadata: { reference_id: target.id },
+            }], pagination: { max_page: 1, total_count: 1 } });
+            if (path === "/v1/subscriptions/polar-no-order" && init?.method === "DELETE") return new Response(null, { status: 204 });
+            if (path === "/v1/orders/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            throw new Error(`unexpected Polar call: ${path}`);
+        });
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = fetchImpl;
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-refund-no-order-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, refundLastOrder: true },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-no-order",
+                refund: { status: "refused", reason: "no_verified_order" },
+            });
+            expect(calls).toContain("DELETE /v1/subscriptions/polar-no-order");
+            expect(calls.some((call) => call.startsWith("POST /v1/refunds"))).toBe(false);
+        } finally {
+            globalThis.fetch = originalFetch;
+            await app.close();
+            if (savedConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = savedConfig;
+            if (savedToken === undefined) delete process.env.POLAR_ACCESS_TOKEN;
+            else process.env.POLAR_ACCESS_TOKEN = savedToken;
+        }
+    });
+
+    it("does not grant over a store payer before underlying provider facts are verified", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-store-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-store-target", encryptionMode: "plain",
+                plan: "plus", planSource: "app_store" } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, planId: "lite" },
+            });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "home_billing_provider_unavailable" });
+            expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
+            await inTx((tx) => writeProviderPlanCandidatesInTx(tx, target.id, [{
+                planId: "plus", source: "app_store", endsAt: new Date(Date.now() + 86_400_000),
+                renews: true, voiceBillingBlocked: false,
+            }], true));
+            const raised = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, planId: "pro" },
+            });
+            expect(raised.statusCode).toBe(200);
+            expect(raised.json().kind).toBe("grant");
+            expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(1);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("changes a Polar payer's plan through the live subscription", async () => {
+        const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
+        const savedToken = process.env.POLAR_ACCESS_TOKEN;
+        const liteProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
+        const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
+        const orderId = "billing-polar-last-order";
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => ({ ...plan,
+                prices: plan.prices.map((price) => ({ ...price, polarProductId: plan.id === "lite" ? liteProduct : plusProduct })),
+            })),
+        });
+        process.env.POLAR_ACCESS_TOKEN = "test-token";
+        const target = await db.account.create({ data: { publicKey: "billing-polar-target", encryptionMode: "plain", plan: "lite", planSource: "polar" } });
+        let liveProduct = liteProduct;
+        let liveKind = "lite";
+        let rejectNextPatch: number | null = null;
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") return Response.json({ items: [{
+                id: "polar-live", status: "active", product_id: liveProduct, recurring_interval: "month",
+                product: { metadata: { happier_kind: liveKind } }, metadata: { reference_id: target.id },
+            }], pagination: { total_count: 1, max_page: 1 } });
+            if (path === "/v1/subscriptions/polar-live" && init?.method === "PATCH") {
+                if (rejectNextPatch !== null) {
+                    const status = rejectNextPatch;
+                    rejectNextPatch = null;
+                    return Response.json({ detail: "provider-private" }, { status });
+                }
+                if (JSON.parse(String(init.body)).cancel_at_period_end === true) {
+                    return Response.json({ id: "polar-live", status: "active", cancel_at_period_end: true });
+                }
+                const body = JSON.parse(String(init.body));
+                if (body.proration_behavior !== "next_period") {
+                    liveProduct = body.product_id;
+                    liveKind = liveProduct === liteProduct ? "lite" : "plus";
+                }
+                return Response.json({ id: "polar-live", status: "active", product_id: liveProduct });
+            }
+            if (path === "/v1/subscriptions/polar-live" && init?.method === "DELETE") return new Response(null, { status: 204 });
+            if (path === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+                net_amount: 1200, tax_amount: 200, refundable_amount: 1200, refundable_tax_amount: 200,
+                refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
+                metadata: { reference_id: target.id }, customer: { external_id: target.id },
+            });
+            if (path === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            if (path === "/v1/refunds" && init?.method === "POST") return Response.json({ id: "polar-refund-last", order_id: orderId,
+                status: "pending", amount: 1400, currency: "usd", created_at: "2026-12-06T00:00:00Z" }, { status: 201 });
+            if (path === "/v1/orders/") return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            throw new Error(`unexpected Polar call: ${path}`);
+        });
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = fetchImpl;
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-polar-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const other = await db.account.create({ data: { publicKey: "billing-polar-other", homeRole: "member", encryptionMode: "plain" } });
+            const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { accountId: target.id, planId: "plus", reason: "Owner correction" },
+            });
+            expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
+            expect(fetchImpl).not.toHaveBeenCalled();
+            expect((await post(await token(owner.id))).statusCode).toBe(200);
+            expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH")).toBe(true);
+            expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
+            const renewal = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { accountId: target.id, planId: "lite", effectiveAt: "renewal" },
+            });
+            expect(renewal.statusCode).toBe(200);
+            expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
+                && init?.method === "PATCH" && JSON.parse(String(init.body)).proration_behavior === "next_period")).toBe(true);
+            const periodEnd = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { accountId: target.id, timing: "period_end" },
+            });
+            expect(periodEnd.statusCode).toBe(200);
+            expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
+                && init?.method === "PATCH" && JSON.parse(String(init.body)).cancel_at_period_end === true)).toBe(true);
+            await db.billingRevenueEntry.create({ data: { id: `polar:order:${orderId}`, accountId: target.id,
+                provider: "polar", kind: "order", externalId: orderId, grossCents: 1200, netCents: 1200,
+                currency: "usd", occurredAt: new Date("2026-12-01T00:00:00Z"),
+            } });
+            const cancelled = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { accountId: target.id, reason: "Owner correction", refundLastOrder: true },
+            });
+            expect(cancelled.statusCode).toBe(200);
+            expect(cancelled.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-live",
+                refund: { status: "submitted", orderId, refundId: "polar-refund-last", amountCents: 1400, providerStatus: "pending" },
+            });
+            expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "DELETE")).toBe(true);
+            expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")).toHaveLength(1);
+            expect(fetchImpl.mock.calls.find(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")?.[1]?.body)
+                .toContain('"amount":1400');
+            for (const providerStatus of [402, 409]) {
+                rejectNextPatch = providerStatus;
+                const rejected = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                    headers: { authorization: `Bearer ${await token(owner.id)}` },
+                    payload: { accountId: target.id, planId: "lite" },
+                });
+                expect(rejected.statusCode).toBe(providerStatus === 402 ? 402 : 409);
+                expect(rejected.json()).toEqual({ error: "home_billing_provider_rejected", providerStatus });
+            }
+        } finally {
+            globalThis.fetch = originalFetch;
+            await app.close();
+            if (savedConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = savedConfig;
+            if (savedToken === undefined) delete process.env.POLAR_ACCESS_TOKEN;
+            else process.env.POLAR_ACCESS_TOKEN = savedToken;
+        }
+    });
+    it("only the Home owner can resync another person from Billing", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-resync-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const other = await db.account.create({ data: { publicKey: "billing-resync-other", homeRole: "member", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-resync-target", encryptionMode: "plain" } });
+            const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/resync",
+                headers: { authorization: `Bearer ${bearer}` }, payload: { accountId: target.id },
+            });
+            expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
+            expect((await post(await token(owner.id))).json()).toMatchObject({ changed: false });
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("the owner adjusts purchased voice credits with a stable movement key", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-credit-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const other = await db.account.create({ data: { publicKey: "billing-credit-other", homeRole: "member", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-credit-target", encryptionMode: "plain" } });
+            const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/credits/adjust",
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { accountId: target.id, meter: "voice_seconds", amount: 120, key: "support-120", reason: "Correction" },
+            });
+            expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
+            expect((await post(await token(owner.id))).json()).toMatchObject({ balance: 120 });
+            expect((await post(await token(owner.id))).json()).toMatchObject({ balance: 120 });
+            expect(await db.homeAdministrationEvent.count({ where: {
+                action: "billing.credits.adjust", targetId: target.id,
+            } })).toBe(1);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("the owner cancels a manual grant and reconciles the effective plan", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-cancel-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: {
+                publicKey: "billing-cancel-target", encryptionMode: "plain", plan: "pro", planSource: "manual",
+            } });
+            await db.planGrant.create({ data: { accountId: target.id, planId: "pro", source: "home_admin", startsAt: new Date() } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const unsupportedRefund = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, refundLastOrder: true },
+            });
+            expect(unsupportedRefund.statusCode).toBe(409);
+            expect(unsupportedRefund.json()).toEqual({ error: "home_billing_operation_unsupported" });
+            expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(1);
+            const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, reason: "Requested by member" },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(0);
+            expect((await db.account.findUniqueOrThrow({ where: { id: target.id } })).planEndsAt).not.toBeNull();
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("the owner grants a current-period usage reset to one Account", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-reset-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-reset-target", encryptionMode: "plain" } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const response = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, meter: "hosted_ingress_events", amount: 25_000, reason: "Outage" },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(await db.usageGrant.count({ where: { accountId: target.id, meter: "hosted_ingress_events", status: "applied" } })).toBe(1);
+            const team = await db.team.create({ data: { name: "Billing reset pooled Team", paidSeats: 2 } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id,
+                role: "member", status: "active" } });
+            const pooled = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, meter: "hosted_ingress_events", amount: 25_000 },
+            });
+            expect(pooled.statusCode).toBe(200);
+            expect(await db.usageGrant.count({ where: { ownerKind: "team", ownerId: team.id,
+                meter: "hosted_ingress_events", status: "applied" } })).toBe(1);
+            const voice = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { accountId: target.id, meter: "voice_seconds", amount: 60 },
+            });
+            expect(voice.statusCode).toBe(200);
+            expect(await db.usageGrant.count({ where: { ownerKind: "account", ownerId: target.id,
+                meter: "voice_seconds", status: "applied" } })).toBe(1);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("the requester owner grants a non-payer Pro while another person cannot", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: { publicKey: "billing-mutation-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const outsider = await db.account.create({ data: { publicKey: "billing-mutation-outsider", homeRole: "member", encryptionMode: "plain" } });
+            const target = await db.account.create({ data: { publicKey: "billing-mutation-target", encryptionMode: "plain" } });
+            const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { accountId: target.id, planId: "pro", reason: "Support grant" },
+            });
+            expect((await post(await token(outsider.id))).json()).toEqual({ error: "home_governance_forbidden" });
+            expect((await post(await token(owner.id))).statusCode).toBe(200);
+            expect(await db.account.findUnique({ where: { id: target.id }, select: { plan: true, planSource: true } }))
+                .toEqual({ plan: "pro", planSource: "manual" });
+            const withoutReason = await db.account.create({ data: { publicKey: "billing-mutation-optional-note", encryptionMode: "plain" } });
+            const optionalNote = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { accountId: withoutReason.id, planId: "lite" },
+            });
+            expect(optionalNote.statusCode).toBe(200);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("previews and applies the whole filtered selection with one batch audit event", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: {
+                publicKey: "billing-bulk-owner", homeRole: "owner", encryptionMode: "plain",
+            } });
+            const outsider = await db.account.create({ data: {
+                publicKey: "billing-bulk-outsider", homeRole: "member", encryptionMode: "plain",
+            } });
+            await db.account.createMany({ data: Array.from({ length: 5 }, (_, i) => ({
+                publicKey: `billing-bulk-${i}`, plan: "plus", planSource: "manual",
+            })) });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const payload = { filter: { planId: "plus", source: "manual" },
+                grant: { meter: "hosted_ingress_events", amount: 25_000 }, note: "Outage recovery" };
+            const applyPayload = { ...payload, batchId: "billing-bulk-batch-one" };
+            const post = (action: "preview" | "apply") => app.inject({
+                method: "POST", url: `/v1/home/billing/bulk/${action}`,
+                headers: { authorization: `Bearer ${token}` }, payload: action === "apply" ? applyPayload : payload,
+            });
+            expect((await post("preview")).json()).toMatchObject({ matchCount: 5 });
+            const missingKey = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect(missingKey.statusCode).toBe(400);
+            const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const denied = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${outsiderToken}` }, payload: applyPayload,
+            });
+            expect(denied.json()).toEqual({ error: "home_governance_forbidden" });
+            const hiddenMeter = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${outsiderToken}` },
+                payload: { ...applyPayload, grant: { ...applyPayload.grant, meter: "not_a_meter" } },
+            });
+            expect(hiddenMeter.json()).toEqual({ error: "home_governance_forbidden" });
+            const applied = await post("apply");
+            expect(applied.json()).toMatchObject({ affectedCount: 5 });
+            const replay = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` },
+                payload: applyPayload,
+            });
+            expect(replay.json()).toMatchObject({ batchId: applied.json().batchId, affectedCount: 5 });
+            const conflicting = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { ...applyPayload, grant: { ...applyPayload.grant, amount: 25_001 } },
+            });
+            expect(conflicting.statusCode).toBe(409);
+            expect(conflicting.json()).toEqual({ error: "home_billing_batch_conflict" });
+            const changedSelection = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { ...applyPayload, filter: { planId: "lite", source: "manual" } },
+            });
+            expect(changedSelection.statusCode).toBe(409);
+            expect(changedSelection.json()).toEqual({ error: "home_billing_batch_conflict" });
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(1);
+
+            // The same Team owner appears on opposite sides of the provider-derived 76-recipient page.
+            const crossIds = Array.from({ length: 77 }, (_, i) => `billing-bulk-cross-${String(i).padStart(3, "0")}`);
+            await db.account.createMany({ data: crossIds.map((id) => ({
+                id, publicKey: id, plan: "lite", planSource: "bulk_fixture",
+            })) });
+            const team = await db.team.create({ data: { name: "Billing bulk shared Team", paidSeats: 2 } });
+            await db.teamMembership.createMany({ data: [crossIds[0]!, crossIds.at(-1)!].map((accountId) => ({
+                teamId: team.id, accountId, role: "member", status: "active",
+            })) });
+            const unavailableId = "billing-bulk-cross-077";
+            await db.account.create({ data: { id: unavailableId, publicKey: unavailableId,
+                plan: "not_in_catalog", planSource: "bulk_fixture",
+            } });
+            const crossPayload = { ...payload, batchId: "billing-bulk-batch-cross", filter: { source: "bulk_fixture" } };
+            const partial = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` }, payload: crossPayload,
+            });
+            expect(partial.json()).toEqual({ error: "home_billing_quota_unavailable" });
+            expect((await db.usageGrantBatch.findUniqueOrThrow({ where: { id: crossPayload.batchId } })).cursor).toBe(crossIds[75]);
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(1);
+            await db.account.update({ where: { id: unavailableId }, data: { plan: "lite" } });
+            const cross = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` },
+                payload: crossPayload,
+            });
+            expect(cross.statusCode).toBe(200);
+            expect(cross.json().affectedCount).toBe(77);
+            expect(await db.usageGrant.count({ where: { batchId: cross.json().batchId, ownerKind: "team", ownerId: team.id } })).toBe(1);
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(2);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+});

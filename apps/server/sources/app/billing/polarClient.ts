@@ -147,9 +147,10 @@ type PolarAccountSessionClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
     createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number }>): Promise<string>;
     createCustomerSession(accountId: string): Promise<string>;
-    changeSubscriptionProduct(subscriptionId: string, productId: string): Promise<void>;
+    changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
+    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
 }>;
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient {
@@ -267,15 +268,21 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             return parsed.data;
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
-        async changeSubscriptionProduct(subscriptionId, productId) {
+        async changeSubscriptionProduct(subscriptionId, productId, effectiveAt = 'now') {
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                method: "PATCH", body: { product_id: productId },
+                version: POLAR_API_VERSION, method: "PATCH",
+                body: { product_id: productId, proration_behavior: effectiveAt === 'renewal' ? 'next_period' : 'prorate' },
             });
         },
         changeSubscriptionUnits,
         async revokeSubscription(subscriptionId) {
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
                 version: POLAR_API_VERSION, method: "DELETE",
+            });
+        },
+        async cancelSubscriptionAtPeriodEnd(subscriptionId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                version: POLAR_API_VERSION, method: "PATCH", body: { cancel_at_period_end: true },
             });
         },
     };

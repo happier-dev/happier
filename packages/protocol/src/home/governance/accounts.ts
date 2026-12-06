@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
+import { AccountPlanQuotaV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { HomeAdministrationEventV1Schema } from './audit.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
@@ -123,6 +124,7 @@ export const HomeBillingPeopleListInputV1Schema = lazyZodSchema(() => z.strictOb
   filter: z.strictObject({
     planId: z.optional(z.string().check(z.minLength(1))),
     source: z.optional(z.string().check(z.minLength(1))),
+    nearLimit: z.optional(z.boolean()),
   }),
   cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1)))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
@@ -139,6 +141,150 @@ export const HomeBillingPeopleListResultV1Schema = lazyZodSchema(() => z.strictO
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1))),
 }));
 export type HomeBillingPeopleListResultV1 = z.infer<typeof HomeBillingPeopleListResultV1Schema>;
+
+export const HomeBillingQueueListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1)))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
+  issuesOnly: z.optional(z.boolean()),
+}));
+const HomeBillingQueueProviderHealthV1Schema = lazyZodSchema(() => z.strictObject({
+  lastVerifiedAt: z.string(), statuses: z.nullable(z.array(z.string())),
+  livePlanSubscriptionCount: z.nullable(z.number().check(z.int(), z.minimum(0))),
+  pastDue: z.nullable(z.boolean()), cancelling: z.nullable(z.boolean()),
+  cancelAt: z.nullable(z.string()),
+}));
+export const HomeBillingQueueListResultV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    accountId: z.string().check(z.minLength(1)),
+    planId: z.nullable(z.string()), source: z.nullable(z.string()),
+    provider: z.strictObject({
+      state: z.enum(['verified', 'unobserved', 'recovery_needed']),
+      polar: z.nullable(HomeBillingQueueProviderHealthV1Schema),
+      revenueCat: z.nullable(HomeBillingQueueProviderHealthV1Schema),
+    }),
+    vault: z.strictObject({ state: z.enum(['none', 'lapsed', 'unknown']), lapsedAt: z.nullable(z.string()) }),
+    graceEndsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
+    issueReasons: z.array(z.enum(['provider_recovery', 'duplicate_subscriptions', 'past_due', 'cancelling', 'vault_lapsed', 'grace', 'near_limit', 'quota_unavailable'])),
+  })),
+  nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1))),
+}));
+
+export const HomeBillingPersonGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+}));
+export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  effective: z.strictObject({
+    planId: z.nullable(z.string()), source: z.nullable(z.string()),
+    endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
+  }),
+  providerFactsVerified: z.boolean(),
+  providerPlans: z.array(z.strictObject({
+    planId: z.string(), source: z.string(),
+    endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
+    renews: z.boolean(),
+  })),
+  quota: z.nullable(AccountPlanQuotaV1Schema),
+}));
+
+/** A Home grant changes an Account's effective plan through Billing reconciliation. */
+export const HomeBillingPlanSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  planId: z.string().check(z.minLength(1)),
+  effectiveAt: z.optional(z.enum(['now', 'renewal'])),
+  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  endsAt: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
+}));
+export const HomeBillingPlanSetResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('grant'), grantId: z.string().check(z.minLength(1)), providerRecoveryNeeded: z.boolean() }),
+  z.strictObject({ kind: z.literal('polar'), subscriptionId: z.string().check(z.minLength(1)), providerRecoveryNeeded: z.boolean() }),
+]));
+
+export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  timing: z.optional(z.enum(['now', 'period_end'])),
+  refundLastOrder: z.optional(z.boolean()),
+}));
+export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('grant'), revoked: z.number().check(z.int(), z.minimum(0)), providerRecoveryNeeded: z.boolean() }),
+  z.strictObject({ kind: z.literal('polar'), subscriptionId: z.string().check(z.minLength(1)), providerRecoveryNeeded: z.boolean(),
+    refund: z.discriminatedUnion('status', [
+      z.strictObject({ status: z.literal('not_requested') }),
+      z.strictObject({ status: z.literal('submitted'), orderId: z.string(), refundId: z.string(),
+        amountCents: z.number().check(z.int(), z.positive()), providerStatus: z.enum(['pending', 'succeeded']) }),
+      z.strictObject({ status: z.literal('refused'), reason: z.enum(['no_verified_order', 'already_refunded',
+        'provider_mismatch', 'attempt_already_started', 'provider_unavailable', 'provider_rejected']),
+        providerStatus: z.optional(z.number().check(z.int(), z.minimum(400), z.maximum(499))) }),
+      z.strictObject({ status: z.literal('outcome_unknown'), orderId: z.string() }),
+    ]),
+  }),
+]));
+
+export const HomeBillingCreditsAdjustInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  meter: z.enum(['voice_seconds', 'sandbox_credits']),
+  amount: z.number().check(z.int(), z.refine((value) => value !== 0)),
+  key: z.string().check(z.minLength(1)),
+  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export const HomeBillingCreditsAdjustResultV1Schema = lazyZodSchema(() => z.strictObject({
+  balance: z.number().check(z.int()),
+}));
+
+export const HomeBillingResyncInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+}));
+export const HomeBillingResyncResultV1Schema = lazyZodSchema(() => z.strictObject({
+  changed: z.boolean(),
+}));
+
+export const HomeBillingResetGrantInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  meter: z.string().check(z.minLength(1)),
+  amount: z.number().check(z.int(), z.positive()),
+  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export const HomeBillingResetGrantResultV1Schema = lazyZodSchema(() => z.strictObject({
+  grantId: z.string().check(z.minLength(1)),
+  expiresAt: z.number().check(z.int(), z.minimum(0)),
+}));
+
+export const HomeBillingResetTokenIssueInputV1Schema = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  meter: z.string().check(z.minLength(1)),
+  amount: z.number().check(z.int(), z.positive()),
+  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.strictObject({
+  token: z.string().check(z.minLength(1)),
+  grantId: z.string().check(z.minLength(1)),
+  claimExpiresAt: z.number().check(z.int(), z.minimum(0)),
+}));
+
+export const HomeBillingBulkInputV1Schema = lazyZodSchema(() => z.strictObject({
+  filter: z.strictObject({
+    planId: z.optional(z.string().check(z.minLength(1))),
+    source: z.optional(z.string().check(z.minLength(1))),
+  }),
+  grant: z.strictObject({
+    meter: z.string().check(z.minLength(1)),
+    amount: z.number().check(z.int(), z.positive()),
+  }),
+  note: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export const HomeBillingBulkApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...HomeBillingBulkInputV1Schema.shape,
+  /** Caller-generated identity survives a dropped response and resumes the same batch. */
+  batchId: z.string().check(z.minLength(1)),
+}));
+export const HomeBillingBulkPreviewResultV1Schema = lazyZodSchema(() => z.strictObject({
+  matchCount: z.number().check(z.int(), z.minimum(0)),
+}));
+export const HomeBillingBulkApplyResultV1Schema = lazyZodSchema(() => z.strictObject({
+  batchId: z.string().check(z.minLength(1)),
+  affectedCount: z.number().check(z.int(), z.minimum(0)),
+}));
 
 /**
  * Search is authorized against one exact scope. Team scope is authorized by

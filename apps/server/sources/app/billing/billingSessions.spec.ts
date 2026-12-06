@@ -192,7 +192,9 @@ describe("authenticated billing sessions", () => {
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toEqual({ url: "https://app.happier.dev/settings/plan" });
             const calls = fetchImpl.mock.calls.map(([input, init]) => [new URL(String(input)).pathname, init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : null]);
-            expect(calls).toContainEqual(["/v1/subscriptions/sub-live-lite", "PATCH", { product_id: productId }]);
+            expect(calls).toContainEqual(["/v1/subscriptions/sub-live-lite", "PATCH", {
+                product_id: productId, proration_behavior: "prorate",
+            }]);
             expect(calls.some(([path]) => path === "/v1/checkouts/")).toBe(false);
         });
     });
@@ -217,6 +219,26 @@ describe("authenticated billing sessions", () => {
             expect(response.json()).toEqual({ error: "provider_unavailable" });
             expect(fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname))
                 .toEqual(["/v1/subscriptions/", "/v1/subscriptions/sub-live-plus"]);
+        });
+    });
+
+    it("refuses an ambiguous live plan subscription instead of choosing one payer contract", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: ["first", "second"].map((id) => ({
+                    id, status: "active", product_id: productId, recurring_interval: "month",
+                    product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: accountId },
+                })), pagination: { total_count: 2, max_page: 1 } });
+            }
+            throw new Error(`unexpected Polar mutation: ${path}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "provider_unavailable" });
+            expect(fetchImpl).toHaveBeenCalledTimes(1);
         });
     });
 
