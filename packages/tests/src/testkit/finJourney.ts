@@ -13,6 +13,7 @@ import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '.
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { fetchJson } from './http';
+import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { reserveAvailablePort } from './network/reserveAvailablePort';
 import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
 import { startServerLight, resolveServerStartLaunchSpec, type TestDbProvider } from './process/serverLight';
@@ -21,15 +22,27 @@ import { runLoggedCommand } from './process/spawnProcess';
 /** FIN composition of committed server/auth/daemon fixtures, with its own database.
  * Provider executables are the only substituted boundary. Account B is a real
  * second Account; no shared QA data or foreign in-flight fixture is consumed. */
-export async function startFinJourneyFixture(params: Readonly<{ testDir: string; dbProvider?: TestDbProvider; serverEnv?: NodeJS.ProcessEnv }>) {
+export async function startFinJourneyFixture(params: Readonly<{
+  testDir: string;
+  dbProvider?: TestDbProvider;
+  serverEnv?: Record<string, string | undefined>;
+  requestObservation?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
+}>) {
   const dbProvider = params.dbProvider ?? 'sqlite';
   const port = await reserveAvailablePort();
   const sourceOptions = withWorkspaceSourceRuntime(process.env).NODE_OPTIONS;
+  const requestProxy = params.requestObservation
+    ? await startHttpRequestRecordingProxy({ targetBaseUrl: `http://127.0.0.1:${port}`, ...params.requestObservation })
+    : undefined;
   // Native requester custody resolves this Home through its published descriptor.
   const serverEnv = { ...process.env, NODE_OPTIONS: sourceOptions, HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
     HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1', ...params.serverEnv,
-    HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}` };
-  const server = await startServerLight({ testDir: params.testDir, dbProvider, port, extraEnv: serverEnv });
+    HAPPIER_PUBLIC_SERVER_URL: requestProxy?.baseUrl ?? `http://127.0.0.1:${port}` };
+  // The published ingress is also the Home audience used by UI key challenges.
+  const startedServer = await startServerLight({ testDir: params.testDir, dbProvider, port,
+    extraEnv: { ...serverEnv, HAPPIER_CANONICAL_SERVER_URL: serverEnv.HAPPIER_PUBLIC_SERVER_URL } })
+    .catch(async error => { await requestProxy?.stop(); throw error; });
+  const server = requestProxy ? { ...startedServer, baseUrl: requestProxy.baseUrl } : startedServer;
   const daemons: StartedDaemon[] = [];
   try {
     const features = await fetchJson<unknown>(`${server.baseUrl}/v1/features`);
@@ -51,8 +64,8 @@ export async function startFinJourneyFixture(params: Readonly<{ testDir: string;
         },
       };
     }
-    async function enrollDaemon(account: Awaited<ReturnType<typeof createAccount>>, options: Readonly<{
-      env?: NodeJS.ProcessEnv;
+    async function enrollDaemon(account: Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>, options: Readonly<{
+      env?: Record<string, string | undefined>;
       prepareHome?: (homeDir: string) => Promise<void>;
       credentialMode?: Parameters<typeof seedCliAuthForTestAccount>[0]['mode'];
     }> = {}) {
@@ -76,7 +89,7 @@ export async function startFinJourneyFixture(params: Readonly<{ testDir: string;
       return { daemon, homeDir, workspaceDir, cliServerId: seeded.serverId,
         target: { serverId, machineId: seeded.machineId } };
     }
-    async function claimHomeOwner(account: Awaited<ReturnType<typeof createAccount>>) {
+    async function claimHomeOwner(account: Pick<Awaited<ReturnType<typeof createAccount>>, 'auth'>) {
       const launch = resolveServerStartLaunchSpec({ provider: dbProvider, env: { ...process.env, ...serverEnv } });
       const stdoutPath = join(server.dataDir, 'fin-claim.stdout.log');
       await runLoggedCommand({ ...launch, args: [...launch.args,
@@ -90,10 +103,17 @@ export async function startFinJourneyFixture(params: Readonly<{ testDir: string;
       });
       if (!output) throw new Error('FIN Home owner claim did not return its structured result');
     }
-    return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl,
+    return { server, serverId, sourceOptions, actionServerApiUrl: server.baseUrl, requestProxy,
       createAccount, enrollDaemon, claimHomeOwner,
-      async stop() { try { await Promise.all(daemons.map(daemon => daemon.stop())); } finally { await server.stop(); } },
+      async stop() {
+        try { await Promise.all(daemons.map(daemon => daemon.stop())); } finally {
+          try { await server.stop(); } finally { await requestProxy?.stop(); }
+        }
+      },
     };
-  } catch (error) { await server.stop(); throw error; }
+  } catch (error) {
+    try { await server.stop(); } finally { await requestProxy?.stop(); }
+    throw error;
+  }
 }
 export type FinJourneyFixture = Awaited<ReturnType<typeof startFinJourneyFixture>>;
