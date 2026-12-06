@@ -106,7 +106,6 @@ export function resealSecretsDeep<T>(
   params: Readonly<{
     readKeys: ReadonlyArray<Uint8Array | null | undefined>;
     writeKey: Uint8Array;
-    contentRoot?: Uint8Array;
   }>,
 ): { value: T; changed: boolean } {
   return resealSecretsDeepV1(input, { ...params, randomBytes: getRandomBytes });

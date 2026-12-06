@@ -30,6 +30,8 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
@@ -281,7 +283,7 @@ export class Encryption {
     });
     private dataKeyOpeningRecipient: Uint8Array | undefined;
     private readonly accountMaterialLifetime = new AbortController();
-    private rotatedContentRoot: Promise<Uint8Array | undefined> | undefined;
+    private rotatedContentRoot: Uint8Array | Promise<Uint8Array | undefined> | undefined;
     private accountMaterialCurrentness: () => boolean = () => true;
     private cache: EncryptionCache;
     private aesBatchConcurrencyLimit = DEFAULT_AES_BATCH_CONCURRENCY_LIMIT;
@@ -346,7 +348,7 @@ export class Encryption {
     retireAccountMaterial(): void {
         this.accountMaterialLifetime.abort();
         this.pairedContentRoot?.fill(0);
-        void this.rotatedContentRoot?.then(root => root?.fill(0), () => {});
+        if (this.rotatedContentRoot instanceof Uint8Array) this.rotatedContentRoot.fill(0);
         this.rotatedContentRoot = undefined;
         this.dataKeyOpenings.clear();
         this.machineEncryptionContexts.clear();
@@ -425,6 +427,15 @@ export class Encryption {
     getContentPrivateKey(): Uint8Array {
         if (!this.contentKeyPair) throw new AccountEncryptionMaterialUnavailableError('The current Account has no legacy content write key');
         return this.contentKeyPair.privateKey;
+    }
+
+    openStoredAccountSettingsSecret(input: SecretStringV1): string | null {
+        if (!this.isAccountMaterialCurrent()) return null;
+        const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;
+        return this.deriveFromContentRoot(
+            contentRoot => decryptSecretValueForAccount(input, { type: 'contentRoot', contentRoot }),
+            rotatedRoot,
+        ) ?? null;
     }
 
     openStoredAccountSettings(ciphertext: string) {
@@ -1105,7 +1116,10 @@ export class Encryption {
     private async readRotatedContentRoot(): Promise<Uint8Array | undefined> {
         if (!this.loadRotatedContentRoot || !this.isAccountMaterialCurrent()) return undefined;
         return await (this.rotatedContentRoot ??= this.loadRotatedContentRoot().then(root => {
-            if (this.isAccountMaterialCurrent()) return root;
+            if (this.isAccountMaterialCurrent()) {
+                this.rotatedContentRoot = root;
+                return root;
+            }
             root.fill(0);
             return undefined;
         }).catch(error => {

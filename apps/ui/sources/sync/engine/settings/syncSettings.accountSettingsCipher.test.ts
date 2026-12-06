@@ -69,8 +69,10 @@ const initialState = storage.getState();
 const persistence = getPersistenceStorage();
 const initialSettingsVersion = 0;
 
-async function createEncryption(machineKey: Uint8Array = TEST_MACHINE_KEY): Promise<Encryption> {
-    const encryption = await Encryption.createFromContentKeyPair({ publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey });
+async function createEncryption(machineKey: Uint8Array = TEST_MACHINE_KEY, contentRoot?: Uint8Array): Promise<Encryption> {
+    const encryption = await Encryption.createFromContentKeyPair({
+        publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey, contentRoot,
+    });
     // Observe the retired raw-cipher route without replacing cryptographic behavior.
     vi.spyOn(encryption, 'encryptRaw');
     vi.spyOn(encryption, 'decryptRaw');
@@ -882,7 +884,7 @@ describe('syncSettings account settings ciphertext', () => {
             _isSecretValue: true as const,
             encryptedValue: encryptSecretStringV1('settings-api-key', settingsKey, mocks.getRandomBytes),
         };
-        const encryptionStub = await createEncryption();
+        const encryptionStub = await createEncryption(TEST_MACHINE_KEY, contentRoot);
         const serverCiphertext = sealAccountScopedBlobCiphertext({
             kind: 'account_settings',
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
@@ -958,9 +960,15 @@ describe('syncSettings account settings ciphertext', () => {
         expect(outgoingSecret?.encryptedValue?.t).toBe(inner);
         expect(decryptSecretValueForAccount(outgoingSecret!, { type: 'dataKey', machineKey: TEST_MACHINE_KEY, contentRoot }))
             .toBe('settings-api-key');
-        const localSecret = storage.getState().settings.secrets[0]?.encryptedValue.encryptedValue;
-        expect(localSecret?.t).toBe('enc-v1');
-        expect(localSecret?.t && localSecret.t === 'enc-v1' && decryptSecretStringV1(localSecret, settingsKey))
+        const localSecret = storage.getState().settings.secrets[0]?.encryptedValue;
+        expect(localSecret?.encryptedValue?.t).toBe(inner);
+        if (inner === 'enc-v2') {
+            expect(localSecret).toEqual(outgoingSecret);
+            expect(encryptionStub.openStoredAccountSettingsSecret(localSecret!)).toBe('settings-api-key');
+            encryptionStub.retireAccountMaterial();
+            expect(encryptionStub.openStoredAccountSettingsSecret(localSecret!)).toBeNull();
+        }
+        expect(decryptSecretValueForAccount(localSecret!, { type: 'dataKey', machineKey: TEST_MACHINE_KEY, contentRoot }))
             .toBe('settings-api-key');
 
         expect((encryptionStub.encryptRaw as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();

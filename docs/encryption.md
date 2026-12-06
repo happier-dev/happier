@@ -3509,6 +3509,9 @@ the matching Home's Account observation. If the observation has no held mode,
 including on predecessor Homes, a Plain envelope goes through the same admission
 decision with the socket's existing credentials. A refusal leaves the current
 Settings in place and records its reason through the existing sync log.
+Local Settings persistence keeps authenticated `enc-v2` secret strings in
+their original framing. A consumer opens them with the current scoped
+Account content root. Predecessor `enc-v1` values use the existing read keys.
 
 Interactive Settings history restore also applies this decision to the chosen
 Plain snapshot before merging it into live Settings. Active custody returns

@@ -568,7 +568,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             mode: params.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
-            contentRoot: writeMaterial?.material?.contentRoot,
             localSettings,
             normalizeServerRaw: stripMigratedSessionOrganizationSettingsForImportedScope,
         });

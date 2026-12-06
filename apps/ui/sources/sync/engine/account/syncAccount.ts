@@ -1,4 +1,3 @@
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { Platform } from 'react-native';
 import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
@@ -337,9 +336,6 @@ export async function handleUpdateAccountSocketUpdate(params: {
             mode: opened.mode,
             settingsSecretsKey,
             settingsSecretsReadKeys,
-            contentRoot: opened.format === 'account_scoped_v2'
-                ? resolveAccountScopedCryptoMaterialFromCredentials(credentials, true).contentRoot
-                : undefined,
             localSettings,
         });
         const settingsSchemaVersion = normalizedSettings.schemaVersion ?? 1;

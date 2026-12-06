@@ -4097,6 +4097,7 @@ class Sync {
      * Prefer this over adding per-field helpers unless a field needs special handling.
      */
     public decryptSecretValue(input: import('./encryption/secretSettings').SecretString | null | undefined): string | null {
+        if (input?.encryptedValue?.t === 'enc-v2') return this.encryption?.openStoredAccountSettingsSecret(input) ?? null;
         return decryptSecretValueWithKeys(input, this.settingsSecretsReadKeys);
     }
 
