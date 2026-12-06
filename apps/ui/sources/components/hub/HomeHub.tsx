@@ -72,7 +72,6 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useAccountInventoryDemand } from '@/sync/store/hooks';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -520,8 +519,6 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const accountScope = useActiveServerAccountScope();
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
-    // Home draws the Account's Sessions, Machines and Projects: a launch to Home reads them with it.
-    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], focused && presented);
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
     // The getting-started guidance is Home only while none of the Home's machines runs; with no machine
     // yet, Home itself is shown and its widgets carry the first steps (58d AF1).

@@ -53,6 +53,9 @@ export function useSessionGettingStartedGuidanceBaseModel(drawn = true): Session
     ]);
     const model = useMachineLaunchInventorySelection(select);
     // Guidance that cannot decide yet is waiting for the Session list or the Machines roster.
-    useAccountInventoryDemand(['sessions', 'machines'], drawn && model.kind === 'loading');
+    useAccountInventoryDemand(
+        ['machines'],
+        drawn && sessionSummary.sessionsReady && sessionSummary.sessionCount === 0 && model.kind === 'loading',
+    );
     return model;
 }

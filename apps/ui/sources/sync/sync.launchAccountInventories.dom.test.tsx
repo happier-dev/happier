@@ -19,6 +19,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSessionListSummaryState';
 import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
@@ -123,6 +124,11 @@ function LoadingSessionList() {
     return React.createElement('LoadingSessionList', { ready: summary.sessionsReady });
 }
 
+function GettingStartedGuidance() {
+    const { kind } = useSessionGettingStartedGuidanceBaseModel();
+    return React.createElement('GettingStartedGuidance', { kind });
+}
+
 /** Settings Overview's Machines section (and the Machines widget): it draws this Home's Machines roster. */
 function MachineFleet() {
     const { settled, machineCount } = useMachineFleetModel();
@@ -163,6 +169,22 @@ describe('launch Account inventories', () => {
         expect(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
         await launch.mount(<LoadingSessionList />);
         await launch.onlyRead('sessions');
+    });
+
+    it('waits for the initial Session page before requesting Machines for empty-roster guidance', async () => {
+        const roster = Promise.withResolvers<Response>();
+        const launch = await coldLaunch(<GettingStartedGuidance />, async input => {
+            if (new URL(input).pathname === '/v2/sessions') return roster.promise;
+            return undefined;
+        });
+        try {
+            await vi.waitFor(() => expect(launch.counts.get('/v2/sessions')).toBe(1));
+            await launch.bootReachedInventories();
+            expect(readInventoryReads(launch.counts).machines).toBe(0);
+        } finally {
+            roster.resolve(createEmptyAccountBootstrapHttpResponse('/v2/sessions')!);
+        }
+        await vi.waitFor(() => expect(readInventoryReads(launch.counts).machines).toBeGreaterThan(0));
     });
 
     it('reads the Machines roster alone at boot for a destination that draws it', async () => {
