@@ -11,6 +11,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../.
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
+import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as HomeApp } from '../../../../../server/sources/app/api/types';
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
@@ -31,6 +32,10 @@ const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/a
 const { prepareAccountEncryptionMigrateToE2eeKey } = await import('@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey');
 const { buildAccountEncryptionMigrateToE2eeRequest } = await import('@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest');
 const { migrateAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMigrate');
+const { buildAccountEncryptionMigrationStorageDirectives } = await import('@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives');
+const { fetchAccountEncryptionMigrationArtifactInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory');
+const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+const { createArtifactAccessApi } = await import('@/sync/api/artifacts/apiArtifacts');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { AccountModeDowngradeUnverifiedError } = await import('@happier-dev/sync-client');
@@ -58,7 +63,7 @@ const requests: Array<{ origin: string; path: string; method: string; status: nu
 const integrationTimeout = 120_000;
 
 beforeAll(async () => {
-    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-r36-restore-', initAuth: true, initEncrypt: true,
+    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-r36-restore-', initAuth: true, initEncrypt: true, initFiles: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeIdentity } });
@@ -67,6 +72,7 @@ beforeAll(async () => {
     featuresRoutes(app);
     // Arrival switches the real Sync runtime, which also reads Profile/Settings.
     accountRoutes(app);
+    artifactsRoutes(app);
     await app.ready();
 });
 
@@ -198,28 +204,47 @@ it.each([
         screen = await renderScreen(<AuthProvider initialCredentials={reloaded}><Screen /></AuthProvider>);
         const active = getCurrentAuth()!.credentials!;
         const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: home.id, credentials: active });
+        const scope = {
+            scope: { accountId: originalAccount!.userId, serverId: home.id },
+            isCurrent: () => getActiveServerSnapshot().serverId === homeIdentity && getCurrentAuth()?.credentials?.token === active.token,
+        };
+        const fetchArtifacts = (encryptionMode: 'plain' | 'e2ee') =>
+            fetchAccountEncryptionMigrationArtifactInventory({ credentials: active, request, scope, encryptionMode });
+        // The real initial sign-in and the restored sign-in both publish Notices after their transactions.
+        const artifacts = await vi.waitFor(async () => {
+            const rows = await fetchArtifacts('plain');
+            expect(rows).toHaveLength(2);
+            return rows;
+        });
         const currentness = await fetchAccountEncryptionCurrentness(active, { request });
         expect(currentness.mode).toBe('plain');
+        if (currentness.settingsVersion === undefined) throw new Error('Expected the Home Settings revision');
         const prepared = await prepareAccountEncryptionMigrateToE2eeKey({ credentials: active,
             expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
             expectedContentKeyFingerprint: currentness.contentKeyFingerprint });
+        const storageDirectives = await buildAccountEncryptionMigrationStorageDirectives({
+            sourceAccountCurrentness: currentness, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetEncryption: await createEncryptionFromAuthCredentials(prepared.credentials),
+            scope, artifacts, machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
+            sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
+            sessionSourceCredentials: active, sessionTargetCredentials: prepared.credentials,
+            readArtifactRecipients: createArtifactAccessApi(active, { request }).readRecipients,
+        });
         const migration = await buildAccountEncryptionMigrateToE2eeRequest({ credentials: prepared.credentials,
             accountId: originalAccount!.userId, keyProof: prepared.keyProof,
-            expectedAccountVersion: currentness.version, expectedSettingsVersion: 0,
+            expectedAccountVersion: currentness.version, expectedSettingsVersion: currentness.settingsVersion,
             expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
             expectedContentKeyFingerprint: currentness.contentKeyFingerprint,
             rawSettings: null, settings: settingsParse({}), connectedServiceProfiles: [], automations: [],
             fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); },
-            storageDirectives: { machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
-                artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
-                reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' },
-                pets: { action: 'assert_empty' } } });
+            storageDirectives });
         const converted = await migrateAccountEncryptionMode(active, migration, { request, retry: 'none' });
         expect(converted.mode).toBe('e2ee');
         expect(requests.filter(row => row.path === '/v1/account/encryption/migrate')).toEqual([
             { origin: homeUrl, path: '/v1/account/encryption/migrate', method: 'POST', status: 200 },
         ]);
         expect((await fetchAccountEncryptionCurrentness(active, { request })).mode).toBe('e2ee');
+        expect((await fetchArtifacts('e2ee')).map(row => row.id).sort()).toEqual(artifacts.map(row => row.id).sort());
     }
     expect(retained).toEqual({ token: retained!.token, secret: restoredKey,
         ...(mode === 'plain' ? { custody: 'historical' } : {}) });
