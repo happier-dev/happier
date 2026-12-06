@@ -410,13 +410,18 @@ export function enableAuthentication(app: Fastify) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
             }
             for (const sessionId of sessionIds) {
-                const granted = isApiTokenSessionRouteGranted({
-                    principal: apiTokenPrincipal, sessionId, actionId: sessionAction,
-                    targetMachineId: await app.resolveCurrentSessionMachine?.({
-                        accountId: apiTokenPrincipal.accountId, sessionId,
-                    }),
-                });
-                if (!granted) return reply.code(403).send({ error: "credential_scope_denied" });
+                const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
+                if (isApiTokenSessionRouteGranted(grantInput)) continue;
+                // Only a Machine grant can make placement relevant after the
+                // exact Session operand has failed the grant check on its own.
+                if (!apiTokenPrincipal.grant.targets?.machines.length
+                    || !isApiTokenSessionRouteGranted({
+                        ...grantInput, targetMachineId: await app.resolveCurrentSessionMachine?.({
+                            accountId: apiTokenPrincipal.accountId, sessionId,
+                        }),
+                    })) {
+                    return reply.code(403).send({ error: "credential_scope_denied" });
+                }
             }
         }
         captureAccountStoredContentCompatibilityForHttpRequest(request);

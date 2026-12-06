@@ -1,10 +1,15 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol";
+import type { Server } from "socket.io";
 
 import { auth } from "@/app/auth/auth";
+import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
+import { resolveCurrentSessionMachineFromServer } from "@/app/api/socket/externalActionDispatcher";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
 import { enableAuthentication } from "./enableAuthentication";
 import type { Fastify as AppFastify } from "../types";
@@ -39,6 +44,7 @@ describe("enableAuthentication API-token admission (integration)", () => {
             env: {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+                HAPPIER_SQL_TELEMETRY: "1",
             },
         });
     }, 120_000);
@@ -50,6 +56,70 @@ describe("enableAuthentication API-token admission (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("resolves live placement only for PAT operands that rely on a Machine grant", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, metadata: '{}' } });
+        const presence = createSessionPublisherPresence();
+        const sockets = new Map<string, { data: Record<string, unknown> }>();
+        const makeSession = async () => {
+            const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId: machine.id, data: 'opaque' } });
+            const socket = { data: {} };
+            const registration = await presence.registerPublisher({ socket,
+                binding: { accountId: account.id, sessionId: session.id, machineId: machine.id },
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            expect(registration.status).toBe('registered');
+            sockets.set(getAccountSessionSocketRoom(account.id, session.id), socket);
+            return session.id;
+        };
+        const ids = await Promise.all([makeSession(), makeSession(), makeSession()]);
+        const io = { in: (room: string) => ({ fetchSockets: async () => {
+            const socket = sockets.get(room);
+            return socket ? [socket] : [];
+        } }) } as unknown as Server;
+        const app = createApp();
+        const resolveMachine: NonNullable<AppFastify['resolveCurrentSessionMachine']> =
+            input => resolveCurrentSessionMachineFromServer({ ...input, io, presence });
+        app.decorate('resolveCurrentSessionMachine', resolveMachine);
+        app.post<{ Params: { sessionId: string } }>('/session/:sessionId', {
+            config: { apiTokenSessionAction: 'session.manager.set', restrictedCredentialBinding: {
+                scope: 'session', session: 'params.sessionId',
+                additionalSessions: [{ field: 'body.managerSessionId', nullable: true },
+                    { field: 'body.expectedManagerSessionId', nullable: true }],
+            } },
+            preHandler: app.authenticate,
+        }, async () => ({ ok: true }));
+        const label = await preparePlainAccountApiTokenLabel(account.id, "PAT admission");
+        const mint = (sessions: string[], machines: string[]) => auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(), label,
+            grant: { v: 1, actions: { families: [], ids: ['session.manager.set'] }, targets: { sessions, machines },
+                approve: false, origins: [], models: null, permissionModes: null, create: null },
+        });
+        try {
+            const signed = await mint(ids, []);
+            const byMachine = await mint([], [machine.id]);
+            const inject = (token: string, managerSessionId: string | null, expectedManagerSessionId: string | null) =>
+                app.inject({ method: 'POST', url: `/session/${ids[0]}`, headers: { authorization: `Bearer ${token}` },
+                    payload: { managerSessionId, expectedManagerSessionId } });
+            expect((await inject(signed.token, null, null)).statusCode).toBe(200);
+            const single = await captureSqlTelemetry(() => inject(signed.token, null, null));
+            const multi = await captureSqlTelemetry(() => inject(signed.token, ids[1], ids[2]));
+            const accepted = await inject(byMachine.token, ids[1], ids[2]);
+            const refused = await inject(byMachine.token, ids[1], 'unavailable');
+            expect([single.result.statusCode, multi.result.statusCode, accepted.statusCode]).toEqual([200, 200, 200]);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toEqual({ error: 'credential_scope_denied' });
+            console.info('PAT direct Session scope SQL', [single.summary, multi.summary]);
+            expect(single.summary?.sqlCount).toBeGreaterThan(0);
+            expect(multi.summary?.sqlCount).toBe(single.summary?.sqlCount);
+        } finally {
+            await app.close();
+            await db.accessKey.deleteMany({ where: { accountId: account.id } });
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.machine.delete({ where: { id: machine.id } });
+        }
     });
 
     it("denies PATs from legacy routes while retaining terminal access and allowing explicit API-token entrypoints", async () => {
