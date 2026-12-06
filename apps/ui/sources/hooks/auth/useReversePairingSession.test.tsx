@@ -311,6 +311,22 @@ describe('useReversePairingSession', () => {
         await hook.unmount();
     });
 
+    it('shows recovery guidance when the approving CLI lacks the current content root', async () => {
+        const hook = await mount();
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());
+        await act(async () => heldResponses[0]!.resolve(json(200, { state: 're_link_required' })));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({
+            phase: 'invalid', descriptor, reason: 're_link_required',
+        }));
+        const outcome = hook.getCurrent().presentation;
+        if (outcome.phase !== 'invalid') throw new Error('Expected the invalid pairing outcome');
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: outcome.phase, failure: outcome.reason }))
+            .toMatchObject({ primaryTranslationKey: 'connect.pairingApproverRelinkRequiredBody', recoveryAction: 'create_new_qr' });
+        await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
+            .resolves.toBeNull();
+        await hook.unmount();
+    });
+
     it('presents a wrong-format response as unsupported and leaves credentials untouched', async () => {
         const hook = await mount();
         await vi.waitFor(() => expect(http.poll).toHaveBeenCalledOnce());

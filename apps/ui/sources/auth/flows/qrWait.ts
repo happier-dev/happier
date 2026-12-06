@@ -9,7 +9,7 @@ import {
     type HomeQrProvisioningContextV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import tweetnacl from 'tweetnacl';
-import type { PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
     ENROLLMENT_POLL_IDLE_DELAY_MS,
     enrollmentPollingBackoffMs,
@@ -23,6 +23,7 @@ export type { HomeQrEnrollmentTarget } from './qrStart';
 export type AuthQrWaitTerminalReason =
     | 'cancelled'
     | PairingProvisioningFailure
+    | typeof PAIRING_CONTENT_RELINK_REQUIRED
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
@@ -209,9 +210,9 @@ export async function authQRWait(
                 if (record.state === 'requested') {
                     if (!hasExactKeys(record, ['state'])) return terminal('malformed_response');
                     transientFailures = 0;
-                } else if (record.state === 'rejected') {
+                } else if (record.state === 'rejected' || record.state === PAIRING_CONTENT_RELINK_REQUIRED) {
                     if (!hasExactKeys(record, ['state'])) return terminal('malformed_response');
-                    return terminal('rejected');
+                    return terminal(record.state);
                 } else if (record.state === 'authorized') {
                     if (!hasExactKeys(record, ['state', 'tokenEncrypted', 'response'])) {
                         return terminal('malformed_response');

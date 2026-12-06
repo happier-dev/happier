@@ -4181,6 +4181,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         deviceApprovalExpiresIn: ({ time }: { time: string }) => `驗證碼將在 ${time} 後到期`,
         thisDevice: '此裝置',
         startAgain: '重新開始',
+        pairingApproverRelinkRequiredBody: '核准此請求的 CLI 尚未完成安全升級。請開啟 Happier 應用程式完成升級，或使用復原金鑰登入此 CLI。',
         pairingRejectedBody: '受信任裝置拒絕了此要求。準備好後請提出新要求。',
         wrongHomeBody: '此要求送達了另一個 Home。請掃描要加入的 Home 的 QR 碼。',
         unsupportedEnrollmentResponseBody: '此 Home 傳回了目前版本 Happier 無法使用的回應。請更新 Happier 或掃描其他 Home。',

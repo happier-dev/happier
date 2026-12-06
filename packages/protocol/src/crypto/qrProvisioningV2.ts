@@ -18,6 +18,7 @@ import {
   sealPairingProvisioningResponse,
   type PairingProvisioningResponse,
   type PairingProvisioningClaim,
+  PAIRING_CONTENT_RELINK_REQUIRED,
 } from './pairingProvisioning.js';
 
 /**
@@ -62,6 +63,9 @@ const HOME_QR_BINDING_PROTOCOL_VERSION_V2 = 'v2';
 const HOME_QR_BINDING_INTENT_V2 = 'home_device';
 
 /** Strict display direction; the value is required and bound into the HMAC input. */
+export const HOME_QR_CONSUME_INTENTS = ['reject', 'cancel', PAIRING_CONTENT_RELINK_REQUIRED] as const;
+export type HomeQrConsumeIntent = typeof HOME_QR_CONSUME_INTENTS[number];
+
 export const HOME_QR_INVITE_DIRECTIONS_V2 = ['trusted_home_displays', 'requester_displays'] as const;
 export type HomeQrInviteDirectionV2 = (typeof HOME_QR_INVITE_DIRECTIONS_V2)[number];
 

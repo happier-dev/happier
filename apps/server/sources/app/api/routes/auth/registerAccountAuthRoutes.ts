@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { FastifyReply } from "fastify";
 import * as privacyKit from "privacy-kit";
 import { db } from "@/storage/db";
@@ -82,6 +83,7 @@ function decodeCanonicalRequesterPublicKey(value: string): Uint8Array<ArrayBuffe
 export function registerAccountAuthRoutes(app: Fastify): void {
     const requestedSchema = z.strictObject({ state: z.literal('requested') });
     const rejectedSchema = z.strictObject({ state: z.literal('rejected') });
+    const relinkRequiredSchema = z.strictObject({ state: z.literal(PAIRING_CONTENT_RELINK_REQUIRED) });
     const invalidKeySchema = z.strictObject({ error: z.literal('Invalid public key') });
     const requestNotFoundSchema = z.strictObject({ error: z.literal('Request not found') });
     const responseSuccessSchema = z.strictObject({ success: z.literal(true) });
@@ -165,12 +167,15 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                             id: pairId,
                             flow: "direct_qr",
                             requestedPublicKey: request.body.publicKey,
-                            approvalStatus: "rejected",
+                            approvalStatus: { in: ["rejected", PAIRING_CONTENT_RELINK_REQUIRED] },
                             decidedAt: { not: null },
                             expiresAt: { gt: new Date() },
                         },
-                        select: { id: true },
+                        select: { approvalStatus: true },
                     });
+                    if (rejectedPairing?.approvalStatus === PAIRING_CONTENT_RELINK_REQUIRED) {
+                        return reply.send({ state: PAIRING_CONTENT_RELINK_REQUIRED });
+                    }
                     if (rejectedPairing) return reply.send({ state: 'rejected' });
                 }
             }
@@ -248,7 +253,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 }),
             ]),
             response: {
-                200: z.union([requestedSchema, rejectedSchema, authorizedV2Schema]),
+                200: z.union([requestedSchema, rejectedSchema, relinkRequiredSchema, authorizedV2Schema]),
                 401: invalidKeySchema,
                 409: provisioningErrorSchema,
                 426: provisioningErrorSchema,

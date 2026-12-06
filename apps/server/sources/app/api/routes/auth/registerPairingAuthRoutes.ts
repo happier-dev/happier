@@ -2,7 +2,8 @@ import { z } from "zod/mini";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
-import { HomeQrPairingStatusV2Schema, verifyHomeQrRendezvousSecretV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { HOME_QR_CONSUME_INTENTS, HomeQrPairingStatusV2Schema, verifyHomeQrRendezvousSecretV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { db } from "@/storage/db";
 import { isPrismaUniqueConstraintError } from "@/storage/prisma";
@@ -309,7 +310,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
     const consumePairId = z.string().check(z.minLength(1), z.maxLength(128));
     const consumeBody = z.union([
         z.strictObject({ pairId: consumePairId }),
-        z.strictObject({ pairId: consumePairId, intent: z.enum(["reject", "cancel"]) }),
+        z.strictObject({ pairId: consumePairId, intent: z.enum(HOME_QR_CONSUME_INTENTS) }),
     ]);
     const consumeOk = z.strictObject({ success: z.literal(true) });
     const alreadyDecided = z.strictObject({ error: z.literal("already_decided") });
@@ -377,7 +378,9 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                 }).catch(() => {});
                 return reply.code(404).send({ error: "not_found" });
             }
-            if (current.approvalStatus === "rejected") return reply.send({ success: true });
+            if (current.approvalStatus === "rejected" || current.approvalStatus === PAIRING_CONTENT_RELINK_REQUIRED) {
+                return reply.send({ success: true });
+            }
             if (current.approvalStatus === "approved") {
                 return reply.code(409).send({ error: "already_decided" });
             }
@@ -413,7 +416,9 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                     },
                 });
                 if (!current) return reply.code(404).send({ error: "not_found" });
-                if (current.approvalStatus === "rejected") return reply.send({ success: true });
+                if (current.approvalStatus === "rejected" || current.approvalStatus === PAIRING_CONTENT_RELINK_REQUIRED) {
+                    return reply.send({ success: true });
+                }
                 if (current.approvalStatus === "approved") {
                     return reply.code(409).send({ error: "already_decided" });
                 }
@@ -435,7 +440,10 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                     requestedPublicKey: { not: null },
                     requestedBindingProof: { not: null },
                 },
-                data: { approvalStatus: "rejected", decidedAt: now },
+                data: {
+                    approvalStatus: intent === PAIRING_CONTENT_RELINK_REQUIRED ? PAIRING_CONTENT_RELINK_REQUIRED : "rejected",
+                    decidedAt: now,
+                },
             });
             if (rejected.count === 1) return reply.send({ success: true });
             return reply.code(409).send({ error: "already_decided" });

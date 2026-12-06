@@ -1,4 +1,4 @@
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -326,7 +326,8 @@ function createCliHomeQrAdapters(runtime: CliHomeQrTarget):
         if (error instanceof AccountCompletionError) {
           throw new DirectHomeQrCompletionError(error.retryable ? 'retryable' : 'failed');
         }
-        if (error instanceof TerminalProvisioningMaterialInvalidError) {
+        if (error instanceof TerminalProvisioningMaterialInvalidError
+          || (context.direction === 'requester_displays' && error instanceof PairingContentRelinkRequiredError)) {
           throw new DirectHomeQrCompletionError('invalid', { cause: error });
         }
         throw error;
@@ -408,6 +409,12 @@ export async function approveCliDirectHomeQr(input: Readonly<{
     if (outcome.kind !== 'completed' && outcome.kind !== 'already_completed') {
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INCOMPLETE', `Device-code pairing did not complete (${outcome.kind}).`);
     }
+  } catch (error) {
+    if (error instanceof PairingContentRelinkRequiredError) {
+      throw new CliHomeQrApprovalError(PAIRING_CONTENT_RELINK_REQUIRED,
+        "This CLI hasn't finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.");
+    }
+    throw error;
   } finally {
     await runtime.acquired.close().catch(() => undefined);
   }

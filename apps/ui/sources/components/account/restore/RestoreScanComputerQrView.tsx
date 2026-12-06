@@ -13,6 +13,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { generateAuthKeyPair, authQRStart } from '@/auth/flows/qrStart';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { authQRWait } from '@/auth/flows/qrWait';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { openTerminalConnectApproval, type TerminalConnectHomeFailure } from '@/auth/terminal/terminalConnectContinuation';
@@ -1008,6 +1009,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         publishTerminalResult('expired');
                     } else if (
                         result.reason === 'rejected'
+                        || result.reason === PAIRING_CONTENT_RELINK_REQUIRED
                         || result.reason === 'wrong_target'
                         || result.reason === 'malformed_response'
                         || result.reason === 'unknown_pairing_envelope'

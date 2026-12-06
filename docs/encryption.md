@@ -8744,7 +8744,11 @@ in the existing Home credential. Plain Accounts use a one-byte token-only marker
 device whose credential predates the root must re-link from a trusted device with current custody.
 
 Current pairing clients distinguish unsupported envelope formats, failures to authenticate the
-pairing transcript, and expired provisioning responses.
+pairing transcript, and expired provisioning responses. When an approving CLI has a
+pre-upgrade data-key credential without the content root, it reports `re_link_required`
+and records that outcome on the bound Home pairing. The waiting requester sees the same
+outcome. Finish the security upgrade in the Happier app or sign the CLI in with the recovery
+key before requesting a fresh pairing code.
 `auth request --json` persists the terminal's complete private pairing context for `auth wait`.
 An in-flight request using the retired format needs a fresh pairing link.
 

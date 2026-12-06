@@ -1,4 +1,5 @@
-import { deriveHomeQrRendezvousVerifierV2, parseHomeQrPairingStatusV2, verifyHomeQrRequesterProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { deriveHomeQrRendezvousVerifierV2, parseHomeQrPairingStatusV2, verifyHomeQrRequesterProofV2, type HomeQrConsumeIntent } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeaturesResponse, HomeConnectionDescriptorV1, HomeQrInviteV2, HomeQrPairingStatusV2 } from '@happier-dev/protocol';
@@ -48,7 +49,7 @@ export type DirectHomeQrLifecycleAdapters = Readonly<{
     | Readonly<{ ok: true; status: unknown }>
     | Readonly<{ ok: false; reason: 'not_found' | 'invalid' | 'transient'; status: number }>
   >;
-  consume(input: Readonly<{ pairId: string; intent: 'cancel' | 'reject'; signal: AbortSignal; timeoutMs: number }>): Promise<DirectHomeQrCancellationResult>;
+  consume(input: Readonly<{ pairId: string; intent: HomeQrConsumeIntent; signal: AbortSignal; timeoutMs: number }>): Promise<DirectHomeQrCancellationResult>;
   complete(input: Readonly<{
     context: Readonly<{
       direction: HomeQrInviteV2['direction'];
@@ -255,9 +256,9 @@ export function runDirectHomeQrCompletion(input: Readonly<{
 }>): DirectHomeQrCompletionRun {
   const { adapters, pairId, qrSecret, issuedAtMs, expiresAtMs } = input;
   const cleanupTimeoutMs = () => Math.min(DIRECT_HOME_QR_CLEANUP_TIMEOUT_MS, Math.max(1, expiresAtMs - adapters.now()));
-  const reject = async (): Promise<void> => {
+  const reject = async (intent: Exclude<HomeQrConsumeIntent, 'cancel'> = 'reject'): Promise<void> => {
     const timeoutMs = cleanupTimeoutMs();
-    await adapters.consume({ pairId, intent: 'reject', signal: timeoutSignal(timeoutMs), timeoutMs }).catch(handleCleanupFailure);
+    await adapters.consume({ pairId, intent, signal: timeoutSignal(timeoutMs), timeoutMs }).catch(handleCleanupFailure);
   };
 
   let controller = new AbortController();
@@ -393,7 +394,7 @@ export function runDirectHomeQrCompletion(input: Readonly<{
                 completionMayHaveWon = true;
                 transientFailures += 1;
               } else if (error instanceof DirectHomeQrCompletionError && error.classification === 'invalid') {
-                await reject();
+                await reject(error.cause instanceof PairingContentRelinkRequiredError ? PAIRING_CONTENT_RELINK_REQUIRED : 'reject');
                 if (error.cause !== undefined) throw error.cause;
                 return { kind: 'invalid_request' };
               } else {

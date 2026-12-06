@@ -1233,6 +1233,31 @@ describe("authRoutes (account auth request) (integration)", () => {
         }
     });
 
+    it("returns the approver's re-link requirement to the bound direct-QR requester", async () => {
+        const requester = createAccountKeypair();
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const pairId = await createDirectQrContext({ accountId: account.id, publicKeyBase64: requester.publicKeyBase64 });
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        try {
+            const rejected = await app.inject({
+                method: "POST", url: "/v1/auth/pairing/consume", headers: { authorization: `Bearer ${token}` },
+                payload: { pairId, intent: "re_link_required" },
+            });
+            expect(rejected.statusCode).toBe(200);
+            const poll = (key: string) => app.inject({
+                method: "POST", url: "/v2/auth/account/request",
+                payload: { publicKey: key, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
+            });
+            expect((await poll(requester.publicKeyBase64)).json()).toEqual({ state: "re_link_required" });
+            expect((await poll(createAccountKeypair().publicKeyBase64)).json()).toEqual({ state: "requested" });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("makes direct-QR approval and explicit rejection mutually exclusive under a race", async () => {
         const requester = createAccountKeypair();
         const account = await db.account.create({

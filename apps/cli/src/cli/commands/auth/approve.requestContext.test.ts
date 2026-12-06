@@ -222,7 +222,7 @@ describe('auth approve request pairing context', () => {
     }
   });
 
-  it.each(['interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'other Account', 'wrong Home', 'decline', 'non-interactive'] as const)(
+  it.each(['interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'rootless data-key', 'other Account', 'wrong Home', 'decline', 'non-interactive'] as const)(
     'handles a requester-displayed app invite with %s',
     async (scenario) => {
       const origin = 'https://happier-auth.test';
@@ -261,8 +261,11 @@ describe('auth approve request pairing context', () => {
         HAPPIER_HOME_CARRIER_POLICY: 'standard_only',
       });
       vi.resetModules();
-      const { writeCredentialsLegacy, writeCredentialsTokenOnly } = await import('@/persistence');
+      const { writeCredentialsLegacy, writeCredentialsDataKey, writeCredentialsTokenOnly } = await import('@/persistence');
       if (scenario === 'keyless') await writeCredentialsTokenOnly({ token });
+      else if (scenario === 'rootless data-key') {
+        await writeCredentialsDataKey({ token, machineKey: key, publicKey: tweetnacl.box.keyPair.fromSecretKey(key).publicKey });
+      }
       else await writeCredentialsLegacy({ token, secret });
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
         const target = new URL(String(url));
@@ -303,7 +306,9 @@ describe('auth approve request pairing context', () => {
           });
         }
         if (target.pathname === '/v1/auth/pairing/consume') {
-          expect(JSON.parse(String(init?.body))).toEqual({ pairId: invite.pairId, intent: 'reject' });
+          expect(JSON.parse(String(init?.body))).toEqual({
+            pairId: invite.pairId, intent: scenario === 'rootless data-key' ? 're_link_required' : 'reject',
+          });
           return Response.json({ success: true });
         }
         if (target.pathname === '/v1/auth/account/response') {
@@ -330,6 +335,7 @@ describe('auth approve request pairing context', () => {
       const args = ['--json', link, ...(!interactive && scenario !== 'non-interactive' ? ['--confirm'] : [])];
       const refusals: Partial<Record<typeof scenario, string>> = {
         keyless: 'TERMINAL_PROVISIONING_MATERIAL_INVALID',
+        'rootless data-key': 're_link_required',
         'other Account': 'pair_id_conflict',
         'wrong Home': 'HOME_AUTHORITY_MISMATCH',
         decline: 'HOME_QR_APPROVAL_DECLINED',
@@ -345,9 +351,12 @@ describe('auth approve request pairing context', () => {
         expect(stdout.json()).toMatchObject({ success: false, error: { code } });
         expect(posts).toEqual([]);
       } else if (code) {
-        await expect(handleAuthApprove(args)).rejects.toMatchObject({ code });
+        await expect(handleAuthApprove(args)).rejects.toMatchObject({
+          code,
+          ...(scenario === 'rootless data-key' ? { message: expect.stringContaining('sign this CLI in with the recovery key') } : {}),
+        });
         expect(posts).toEqual(scenario === 'other Account' ? ['/v1/auth/pairing/start']
-          : scenario === 'keyless' ? ['/v1/auth/pairing/start', '/v1/auth/pairing/consume'] : []);
+          : scenario === 'keyless' || scenario === 'rootless data-key' ? ['/v1/auth/pairing/start', '/v1/auth/pairing/consume'] : []);
       } else {
         const stdout = captureStdoutJsonOutput();
         await expect(handleAuthApprove(args)).resolves.toBeUndefined();

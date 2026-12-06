@@ -4313,6 +4313,7 @@ export const ja: TranslationStructure = {
     deviceApprovalExpiresIn: ({ time }: { time: string }) => `コードの有効期限まであと ${time}`,
     thisDevice: "このデバイス",
     startAgain: "最初からやり直す",
+    pairingApproverRelinkRequiredBody: 'このリクエストを承認する CLI のセキュリティアップグレードが完了していません。Happier アプリで完了するか、リカバリーキーでこの CLI にサインインしてください。',
     pairingRejectedBody: "信頼済みデバイスがこのリクエストを拒否しました。準備ができたら新しいリクエストを開始してください。",
     wrongHomeBody: "このリクエストは別のHomeに届きました。追加するHomeのQRコードをスキャンしてください。",
     unsupportedEnrollmentResponseBody: "このHomeから、現在のHappierでは使用できない応答が返されました。Happierを更新するか、別のHomeをスキャンしてください。",

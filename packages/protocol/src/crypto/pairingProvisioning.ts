@@ -18,8 +18,10 @@ export type PairingProvisioningClaim =
   | Readonly<{ ok: true; material: PairingProvisioningResponse }>
   | Readonly<{ ok: false; reason: PairingProvisioningFailure }>;
 
+export const PAIRING_CONTENT_RELINK_REQUIRED = 're_link_required';
+
 export class PairingContentRelinkRequiredError extends Error {
-  readonly code = 're_link_required';
+  readonly code = PAIRING_CONTENT_RELINK_REQUIRED;
 
   constructor() {
     super('Re-link this device from a trusted device with the current Account content key.');

@@ -3531,6 +3531,7 @@ const enConnect = {
   deviceApprovalExpiresIn: ({ time }: { time: string }) => `Code expires in ${time}`,
   thisDevice: 'This device',
   startAgain: 'Start again',
+  pairingApproverRelinkRequiredBody: 'The CLI approving this request hasn’t finished the security upgrade. Open the Happier app to complete it, or sign this CLI in with the recovery key.',
   pairingRejectedBody:
     'A trusted device rejected this request. Start a new request when you are ready.',
   wrongHomeBody:

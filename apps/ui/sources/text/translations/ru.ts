@@ -3683,6 +3683,7 @@ export const ru: TranslationStructure = {
     deviceApprovalExpiresIn: ({ time }: { time: string }) => `Срок действия кода истекает через ${time}`,
     thisDevice: "Это устройство",
     startAgain: "Начать заново",
+    pairingApproverRelinkRequiredBody: 'В CLI, одобряющем этот запрос, ещё не завершено обновление безопасности. Откройте приложение Happier, чтобы завершить обновление, или войдите в этот CLI с помощью ключа восстановления.',
     pairingRejectedBody: "Доверенное устройство отклонило этот запрос. Создайте новый запрос, когда будете готовы.",
     wrongHomeBody: "Этот запрос попал в другой Home. Отсканируйте QR-код Home, который хотите добавить.",
     unsupportedEnrollmentResponseBody: "Этот Home вернул ответ, который данная версия Happier не может использовать. Обновите Happier или отсканируйте другой Home.",

@@ -1,4 +1,4 @@
-import type { PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 export type HomeEnrollmentPresentationPhase =
@@ -26,6 +26,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.homeEnrollmentRetryBody'
         | 'connect.legacyPairingUpdateRequiredBody'
         | 'connect.pairingAlreadyRequestedBody'
+        | 'connect.pairingApproverRelinkRequiredBody'
         | 'connect.pairingInvalidTitle'
         | 'connect.pairingRejectedBody'
         | 'connect.pairingQrExpired'
@@ -65,6 +66,7 @@ export type HomeEnrollmentScannerResult =
     | 'wrong_target'
     | 'malformed_response'
     | Exclude<PairingProvisioningFailure, 'expired'>
+    | typeof PAIRING_CONTENT_RELINK_REQUIRED
     | 'legacy_pairing'
     | 'update_required';
 
@@ -77,7 +79,7 @@ type HomeEnrollmentPresentationSource =
         kind: 'requester_display';
         phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'succeeded';
         partialCommit?: boolean;
-        failure?: Exclude<PairingProvisioningFailure, 'expired'>;
+        failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
         canRetryRetainedHome?: boolean;
     }>
     | Readonly<{
@@ -146,6 +148,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         primaryTranslationKey: 'connect.pairingRejectedBody',
         contextualFacts: 'target',
         recoveryAction: 'retry',
+        liveRegion: 'assertive',
+        activity: false,
+    },
+    [PAIRING_CONTENT_RELINK_REQUIRED]: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.pairingApproverRelinkRequiredBody',
+        contextualFacts: 'target',
+        recoveryAction: 'scan_new_code',
         liveRegion: 'assertive',
         activity: false,
     },

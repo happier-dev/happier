@@ -3758,6 +3758,7 @@ export const zhHans: TranslationStructure = {
     deviceApprovalExpiresIn: ({ time }: { time: string }) => `验证码将在 ${time} 后过期`,
     thisDevice: "此设备",
     startAgain: "重新开始",
+    pairingApproverRelinkRequiredBody: '批准此请求的 CLI 尚未完成安全升级。请打开 Happier 应用完成升级，或使用恢复密钥登录此 CLI。',
     pairingRejectedBody: "受信任设备拒绝了此请求。准备好后请发起新请求。",
     wrongHomeBody: "此请求到达了另一个 Home。请扫描要添加的 Home 的二维码。",
     unsupportedEnrollmentResponseBody: "此 Home 返回了当前版本 Happier 无法使用的响应。请更新 Happier 或扫描其他 Home。",
