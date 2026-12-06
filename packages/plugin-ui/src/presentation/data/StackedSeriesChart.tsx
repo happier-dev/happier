@@ -534,6 +534,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     hitReach: HappierHitReach, key: string | number = bucket.id, withDatum = false, decoration?: ReactNode) => {
     const datum = defaultDatum && withDatum;
     const exactReading = nativeDense ? datumOf(bucket) : null;
+    // The tooltip wrapper sizes to its trigger, so the control needs the column's resolved height.
     const control: ChartDatumControl = ({ interaction, accessibilityLabel, testID }: ChartControlOptions = {}) => <HappierPressable
     hitReach={hitReach}
     testID={testID ?? (props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined)}
@@ -548,7 +549,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       const id = selectByKey(index, key);
       if (id === null) return false;
       controls.current.get(id)?.focus(); return true;
-    }} style={withDatum && (datum || props.renderBucket) ? { height: '100%' } : style}>
+    }} style={withDatum && (datum || props.renderBucket) ? { height } : style}>
       {props.renderBucket ? null : decoration}{visual}
     </HappierPressable>;
     if (withDatum && props.renderBucket) return <View key={key} style={style}>{decoration}{props.renderBucket(bucket, visual, () => select(bucket.id), control)}</View>;
