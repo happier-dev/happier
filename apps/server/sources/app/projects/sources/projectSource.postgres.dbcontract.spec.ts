@@ -65,6 +65,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         } finally { await client.$disconnect(); }
     });
 
+    it('reads each visible Source list page once and reuses the Account status from Team admission', async () => {
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const prefix = randomUUID();
+        const [first, , last] = await Promise.all(['a', 'b', 'c'].map(suffix => db.projectSource.create({
+            data: { id: `${prefix}-${suffix}`, name: suffix, repository, createdByAccountId: suffix === 'b' ? other.id : actor.id,
+                audience: [], attachments: [] },
+        })));
+        const statements: Prisma.QueryEvent[] = [];
+        const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => statements.push(event));
+        try {
+            const readPage = async (cursor?: string) => {
+                statements.length = 0;
+                const page = await client.$transaction(tx => listProjectSourcesInTx(tx, actor.id, { serverId: 'home', limit: 1, cursor }));
+                expect(statements.filter(({ query }) => /\bFROM\s+(?:"public"\.)?"ProjectSource"/.test(query))).toHaveLength(1);
+                expect(statements.filter(({ query }) => /\bFROM\s+(?:"public"\.)?"Account"/.test(query))).toHaveLength(1);
+                return page;
+            };
+            await expect(readPage()).resolves.toMatchObject({ ok: true, sources: [{ id: first.id, repository, createdAt: first.createdAt.getTime() }],
+                coverage: { complete: false, nextCursor: first.id } });
+            await expect(readPage(first.id)).resolves.toMatchObject({ ok: true, sources: [{ id: last.id }],
+                coverage: { complete: true, nextCursor: null } });
+            const team = await db.team.create({ data: { name: 'Source list Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'member' } });
+            await db.projectSource.update({ where: { id: last.id }, data: { owner: { kind: 'team', teamId: team.id } } });
+            await expect(readPage(first.id)).resolves.toMatchObject({ ok: true, sources: [{ id: last.id, owner: { kind: 'team', teamId: team.id } }],
+                coverage: { complete: true, nextCursor: null } });
+        } finally { await client.$disconnect(); }
+    });
+
     it('uses the exact current managed Team credential in one captured statement', async () => {
         process.env.HANDY_MASTER_SECRET ??= 'source-capture-disposable-contract';
         await initEncrypt();

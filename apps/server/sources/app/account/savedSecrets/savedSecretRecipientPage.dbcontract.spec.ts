@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, initDbPostgres, initDbMysql } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { createDbMaintenanceClient, getDbProviderFromEnv, onDbClientQuery } from '@/storage/prisma';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { SavedSecretResourceEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { listSavedSecretResourceEnvelopeCensusInTx } from './savedSecretResourceService';
+import { listOwedSavedSecretResourceEnvelopesInTx, listSavedSecretResourceEnvelopeCensusInTx } from './savedSecretResourceService';
 import { readSavedSecretAuthorizedAccountIdsInTx } from './savedSecretRecipientAudience';
 
 describe('Saved Secret recipient SQL page contract', () => {
@@ -23,6 +25,31 @@ describe('Saved Secret recipient SQL page contract', () => {
         } else sqlite = await createLightSqliteHarness({ tempDirPrefix: 'happier-recipient-page-' });
     }, 120_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); else await db.$disconnect(); });
+
+    it('captures owed recipient metadata and matches fingerprints in two data statements', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const recipient = await db.account.create({ data: { name: 'Recipient', encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const resource = await db.savedSecretResource.create({ data: { ownerAccountId: owner.id, displayName: 'Synthetic',
+            kind: 'token', encryptionMode: 'e2ee', storedContent: '{}',
+            accountGrants: { create: { accountId: recipient.id, createdByAccountId: owner.id } } } });
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient(getDbProviderFromEnv(process.env, 'sqlite'), undefined, {
+            log: [{ emit: 'event', level: 'query' }],
+        });
+        onDbClientQuery(client, event => statements.push(event.query));
+        try {
+            const read = () => client.$transaction(tx => listOwedSavedSecretResourceEnvelopesInTx(tx, { accountId: owner.id }));
+            const owed = await read();
+            expect(owed).toHaveLength(1);
+            expect(owed[0]).toMatchObject({ resourceId: resource.id, recipients: expect.arrayContaining([
+                expect.objectContaining({ account: expect.objectContaining({ accountId: recipient.id, name: 'Recipient' }),
+                    readiness: expect.objectContaining({ status: 'available' }), envelopeStatus: 'missing' }),
+            ]) });
+            expect(statements.filter(query => /^\s*(SELECT|WITH)\b/i.test(query))).toHaveLength(2);
+            await db.account.update({ where: { id: recipient.id }, data: { status: 'suspended' } });
+            expect((await read())[0]?.recipients.map(row => row.account.accountId)).toEqual([owner.id]);
+        } finally { await client.$disconnect(); }
+    });
 
     it('returns only page plus lookahead IDs, deduplicates grant arms and uses the same cursor order on every engine', async () => {
         const prefix = randomUUID();

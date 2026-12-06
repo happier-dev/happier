@@ -86,9 +86,6 @@ export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: 
     qualifiedTeamIds?: ReadonlySet<string>,
 ) {
     const admittedByTeam = new Map(admittedTeamActors.map(context => [context.team.id, context]));
-    const accountStatus = admittedTeamActors[0] ? admittedTeamActors[0].accountStatus
-        : (await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } }))?.status;
-    const active = accountStatus === 'active';
     const teamIds = [...new Set([...grants.map(grant => grant.principal), ...owners]
         .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
     const contexts = new Map(await resolveTeamActorContextsInTx(tx, {
@@ -98,6 +95,9 @@ export async function resolveProjectSourceAdmissionInTx(tx: Tx, actorAccountId: 
         const admitted = admittedByTeam.get(teamId);
         if (admitted) contexts.set(teamId, admitted);
     }
+    const accountStatus = admittedTeamActors[0]?.accountStatus ?? contexts.values().next().value?.accountStatus
+        ?? (await tx.account.findUnique({ where: { id: actorAccountId }, select: { status: true } }))?.status;
+    const active = accountStatus === 'active';
     const unverifiedContexts = [...contexts.values()].filter(context => !qualifiedTeamIds?.has(context.team.id));
     const qualified = new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>>(unverifiedContexts.length
         ? await qualifyTeamOperationAuthenticationsInTx(tx, { contexts: unverifiedContexts, ...authentication })
@@ -644,11 +644,10 @@ export async function listProjectSourcesInTx(tx: Tx, actorAccountId: string, inp
     if (!scope.ok) return scope;
     const table = prismaRuntime.raw(getDbProviderFromEnv(process.env, 'postgres') === 'mysql' ? '`ProjectSource`' : '"ProjectSource"');
     const limit = parsed.data.limit === undefined ? prismaRuntime.empty : prismaRuntime.sql`LIMIT ${parsed.data.limit + 1}`;
-    const candidates = await tx.$queryRaw<Readonly<{ id: string }>[]>(prismaRuntime.sql`SELECT s.id FROM ${table} s
+    const candidates = await tx.$queryRaw<SourceRow[]>(prismaRuntime.sql`SELECT s.* FROM ${table} s
         WHERE ${scope.where} AND ${projectSourceListFiltersSql(parsed.data)} ORDER BY s.id ASC ${limit}`);
     const complete = parsed.data.limit === undefined || candidates.length <= parsed.data.limit;
-    const ids = (complete ? candidates : candidates.slice(0, parsed.data.limit)).map(row => row.id);
-    const rows = ids.length ? await tx.projectSource.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' } }) : [];
+    const rows = complete ? candidates : candidates.slice(0, parsed.data.limit);
     const sources: ProjectSourceListItemV1[] = [];
     for (const row of rows) {
         const source = sourceFromRow(row);

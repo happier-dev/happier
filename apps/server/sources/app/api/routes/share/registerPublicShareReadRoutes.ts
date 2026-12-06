@@ -29,9 +29,10 @@ import {
 } from "./publicShareMessageAccessGrant";
 import {
     createSessionMetadataPrivacyUpgradeRequiredResponse,
+    deriveSessionMetadataOwnerAccountMode,
     isSessionMetadataPrivacyUpgradeRequiredError,
     projectSessionMetadataForRecipient,
-    readSessionMetadataOwnerAccountMode,
+    sessionMetadataOwnerAccountCurrentnessSelect,
     SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
     SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_MESSAGE,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
@@ -192,7 +193,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     active: true,
                     lastActiveAt: true,
                     account: {
-                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                        select: { ...ACCOUNT_DISPLAY_PROFILE_SELECT, ...sessionMetadataOwnerAccountCurrentnessSelect },
                     },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 }),
@@ -220,10 +221,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
             try {
                 const ownerAccountMode = session.metadataLayoutVersion
                     === SESSION_METADATA_LAYOUT_VERSION_V1
-                    ? await readSessionMetadataOwnerAccountMode(
-                        tx,
-                        session.accountId,
-                    )
+                    ? deriveSessionMetadataOwnerAccountMode(session.account)
                     : undefined;
                 metadataProjection = projectSessionMetadataForRecipient({
                     session,
@@ -426,9 +424,6 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 where: { id: publicShare.sessionId },
                 select: withSessionContentSelect({
                     encryptionMode: true,
-                    account: {
-                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-                    },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 }),
             }).then(decodeSessionStoredContent);
@@ -444,11 +439,15 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
 
             // Check consent requirement
             if (publicShare.isConsentRequired && !consent) {
+                const owner = await tx.account.findUniqueOrThrow({
+                    where: { id: session.accountId },
+                    select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                });
                 return {
                     error: 'Consent required',
                     requiresConsent: true,
                     sessionId: publicShare.sessionId,
-                    owner: toShareUserProfile(session.account),
+                    owner: toShareUserProfile(owner),
                 };
             }
             const useLimit = resolvePublicShareUseLimit(publicShare.maxUses);

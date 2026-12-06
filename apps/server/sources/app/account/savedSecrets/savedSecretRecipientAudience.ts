@@ -1,5 +1,6 @@
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 
+import { RESOURCE_RECIPIENT_ACCOUNT_SELECT, type ResourceRecipientAccountRow } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -96,16 +97,17 @@ export async function hasSavedSecretEnvelopeRepairCandidatesInTx(tx: Tx, account
         select: { id: true } })) !== null;
 }
 
-export async function readOwedSavedSecretCandidateAccountIdsInTx(tx: Tx, accountId: string): Promise<readonly string[]> {
+export async function readOwedSavedSecretCandidateAccountsInTx(tx: Tx, accountId: string): Promise<readonly ResourceRecipientAccountRow[]> {
     const { id, audience, ownedEncrypted } = savedSecretAudienceQuery();
-    const rows = await tx.$queryRaw<{ recipient_id: string }[]>(prismaRuntime.sql`
+    const fields = Object.keys(RESOURCE_RECIPIENT_ACCOUNT_SELECT).map(field => prismaRuntime.sql`a.${id(field)}`);
+    return await tx.$queryRaw<ResourceRecipientAccountRow[]>(prismaRuntime.sql`
         WITH resources AS (${ownedEncrypted(accountId)}), candidates AS (
             SELECT id AS recipient_id FROM ${id("Account")}
             WHERE status = 'active' AND ${id("encryptionMode")} = 'e2ee'
                 AND ${id("contentPublicKey")} IS NOT NULL AND ${id("contentPublicKeySig")} IS NOT NULL
         ), audience AS (${audience("candidates")})
-        SELECT DISTINCT recipient_id FROM audience`);
-    return rows.map(row => row.recipient_id);
+        SELECT ${prismaRuntime.join(fields)} FROM ${id("Account")} a
+        JOIN (SELECT DISTINCT recipient_id FROM audience) admitted ON admitted.recipient_id = a.id`);
 }
 
 export type OwedSavedSecretRecipient = Readonly<{

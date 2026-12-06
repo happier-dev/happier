@@ -108,7 +108,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
-    readOwedSavedSecretCandidateAccountIdsInTx,
+    readOwedSavedSecretCandidateAccountsInTx,
     readOwedSavedSecretRecipientsInTx,
     readSavedSecretAuthorizedAccountIdsInTx,
     readSavedSecretAuthorizedAccountIdPageInTx,
@@ -1141,16 +1141,12 @@ export async function listOwedSavedSecretResourceEnvelopesInTx(
     tx: Tx,
     input: Readonly<{ accountId: string }>,
 ): Promise<readonly Readonly<{ resourceId: string; revision: number; recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[] }>[]> {
-    const ids = await readOwedSavedSecretCandidateAccountIdsInTx(tx, input.accountId);
     const candidatesById = new Map<string, ResourceRecipientAccountRow>();
     const fingerprints: { accountId: string; fingerprint: string }[] = [];
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
-        const accounts = await tx.account.findMany({ where: { id: { in: [...chunk] } }, select: RESOURCE_RECIPIENT_ACCOUNT_SELECT });
-        for (const account of accounts) {
-            if (account.contentPublicKey === null) continue;
-            candidatesById.set(account.id, account);
-            fingerprints.push({ accountId: account.id, fingerprint: computeContentPublicKeyFingerprint(account.contentPublicKey) });
-        }
+    for (const account of await readOwedSavedSecretCandidateAccountsInTx(tx, input.accountId)) {
+        if (account.contentPublicKey === null) continue;
+        candidatesById.set(account.id, account);
+        fingerprints.push({ accountId: account.id, fingerprint: computeContentPublicKeyFingerprint(account.contentPublicKey) });
     }
     if (fingerprints.length === 0) return [];
     // A fingerprint match can only eliminate work. Never disclose a candidate
