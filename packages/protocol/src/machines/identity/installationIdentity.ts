@@ -56,6 +56,7 @@ export const RequesterSessionCurrentnessPurposeV1Schema = lazyZodSchema(() => z.
 export type RequesterSessionCurrentnessPurposeV1 = z.infer<typeof RequesterSessionCurrentnessPurposeV1Schema>;
 
 export const MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE = "machine_sign_in_re_pair_unavailable";
+export const MACHINE_REGISTRATION_SIGN_IN_REQUIRED = "machine_registration_sign_in_required";
 
 /** Named declaration boundary; runtime validation below remains the complete strict proof grammar. */
 export interface MachineInstallationProofPayloadV1 {

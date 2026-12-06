@@ -11,7 +11,7 @@ import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableE
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -160,6 +160,7 @@ import {
   MachineIdConflictError,
   MachineReplacedError,
   MachineRevokedError,
+  MachineSignInRePairRequiredError,
   MachineSignInRePairUnavailableError,
 } from './machine/machineRegistrationErrors';
 import {
@@ -1659,6 +1660,10 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
+        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED) {
+        throw new MachineSignInRePairRequiredError();
+      }
       if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
         && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
         throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');

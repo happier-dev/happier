@@ -31,7 +31,7 @@ import {
     MachineRegistrationReplacementError,
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
-import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
@@ -154,7 +154,7 @@ export function assertLegacyMachineRegistrationAllowed(
         !machine || credential.managedEnrollment || identity?.replacesMachineId
         || (identity && !matchesMachineInstallationIdentity(machine, identity))
     )) {
-        throw new MachineRegistrationReplacementError(403, "machine_registration_sign_in_required");
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
     }
 }
 
@@ -168,7 +168,7 @@ export async function requireCurrentMachineInstallationSignInInTx(
     if (!credential.currentSignInId || !await auth.isSignedCredentialCurrent(tx, {
         accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.currentSignInId,
     })) {
-        throw new MachineRegistrationReplacementError(403, "machine_registration_sign_in_required");
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
     }
     return credential.currentSignInId;
 }

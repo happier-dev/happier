@@ -31,7 +31,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   let registered = true;
   let machineReplacement: unknown;
   let registrationBody: unknown;
-  let registrationRefusal: string | undefined;
+  let registrationRefusal: { reason: string; status: number } | undefined;
   let afterMachine = () => {};
   const metadata = { host: 'private-host', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
   const row = { id: 'machine', storageMode: initialMode,
@@ -52,7 +52,10 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   });
   app.post('/v1/machines', async (request, reply) => {
     registrationBody = request.body; writes++;
-    if (registrationRefusal) return reply.code(400).send({ error: 'invalid-params', reason: registrationRefusal });
+    if (registrationRefusal) return reply.code(registrationRefusal.status).send({
+      error: 'invalid-params',
+      reason: registrationRefusal.reason,
+    });
     if (!registered) {
       const { metadata, dataEncryptionKey } = request.body as { metadata?: unknown; dataEncryptionKey?: unknown };
       if (typeof metadata !== 'string' || (dataEncryptionKey != null && typeof dataEncryptionKey !== 'string')) {
@@ -81,7 +84,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     markUnregistered() { registered = false; },
     registration: () => registrationBody,
     publish(value: Record<string, unknown>) { Object.assign(row, value); },
-    refuseRegistration(reason: string) { registrationRefusal = reason; },
+    refuseRegistration(reason: string, status = 400) { registrationRefusal = { reason, status }; },
     change(change: 'mode' | 'epoch') { if (change === 'mode') mode = initialMode === 'plain' ? 'e2ee' : 'plain'; else revoked = true; },
     counts: () => ({ modeReads, identityReads, writes }),
   };
@@ -104,6 +107,19 @@ it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch
       .rejects.toMatchObject({ name: 'MachineContentPublicKeyMismatchError', machineId: 'machine', reason });
   },
 );
+
+it('tells a restored predecessor how to re-pair and settles its registration retry', async () => {
+  const f = await fixture();
+  f.refuseRegistration('machine_registration_sign_in_required', 409);
+  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({
+    name: 'MachineSignInRePairRequiredError',
+    message: expect.stringContaining('happier auth login --force --keep-machine-id'),
+  });
+  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+});
 
 it('keeps ordinary Machine opening on the connected observed identity', async () => {
   const f = await fixture('plain');

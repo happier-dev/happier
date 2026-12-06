@@ -1,4 +1,4 @@
-import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
@@ -218,7 +218,7 @@ async function serializeMachineRowForRequestInTx(
 ) {
     if (storageMode === "e2ee" && request.authLegacySignIn
         && await requiresLegacyMachineRegistrationRePairInTx(tx, row.accountId, row.id)) {
-        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_required");
+        throw new MachineRegistrationReplacementError(409, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
     }
     const machine = row.managedResource !== undefined
         ? {
