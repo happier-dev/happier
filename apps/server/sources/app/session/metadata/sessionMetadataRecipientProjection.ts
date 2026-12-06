@@ -82,10 +82,22 @@ export const SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE = {
     metadataLayoutVersion: 0, ownerMetadata: null,
 } as const;
 
+const potentiallySharedLegacyMetadata = {
+    ...SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE,
+    OR: [{ grants: { some: {} } }, { publicShare: { isNot: null } }],
+} satisfies Prisma.SessionWhereInput;
+
+export async function hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await tx.session.findFirst({
+        where: { accountId, ...potentiallySharedLegacyMetadata },
+        select: { id: true },
+    })) !== null;
+}
+
 /** Pending owner upgrades include archived/offscreen Sessions, but never private-only rows. */
 export async function listSessionMetadataPrivacyUpgradeIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
     const rows = await tx.session.findMany({
-        where: { accountId, ...SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE },
+        where: { accountId, ...potentiallySharedLegacyMetadata },
         select: { id: true, publicShare: { select: { expiresAt: true } } },
         orderBy: { id: "asc" },
     });

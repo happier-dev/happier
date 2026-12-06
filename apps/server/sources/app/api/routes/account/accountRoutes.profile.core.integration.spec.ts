@@ -200,7 +200,7 @@ describe("Account profile (integration)", () => {
             const response = await app.inject({ url: '/v1/account/profile?includeRepairCandidates=1',
                 headers: { 'x-test-user-id': owner.id } });
             expect(response.statusCode).toBe(200);
-            expect(response.json().repairCandidates).toMatchObject({ artifacts: false, tasks: false });
+            expect(response.json().repairCandidates).toMatchObject({ artifacts: false, tasks: false, sessionMetadataUpgrades: false });
         });
     });
 
@@ -227,13 +227,22 @@ describe("Account profile (integration)", () => {
             const query = { method: "GET" as const, url: "/v1/account/profile?includeRepairCandidates=1", headers };
             const empty = await app.inject(query);
             expect(empty.statusCode).toBe(200);
-            const candidates = { artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false };
+            const candidates = { artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false,
+                sessionMetadataUpgrades: false };
             expect(empty.json().repairCandidates).toEqual(candidates);
+            const legacy = await db.session.create({ data: {
+                accountId: account.id, tag: crypto.randomUUID(), metadata: 'legacy', metadataLayoutVersion: 0,
+            } });
+            const privateOnly = await app.inject(query);
+            expect(privateOnly.json().repairCandidates).toEqual(candidates);
+            await db.publicSessionShare.create({ data: {
+                sessionId: legacy.id, createdByUserId: account.id, tokenHash: Buffer.alloc(32, 0x3e),
+            } });
             await db.savedSecretResource.create({ data: { ownerAccountId: account.id, displayName: "Retained secret",
                 kind: "token", encryptionMode: "e2ee", storedContent: "opaque-fixture" } });
             const populated = await app.inject(query);
             expect(populated.statusCode).toBe(200);
-            expect(populated.json().repairCandidates).toEqual({ ...candidates, savedSecrets: true });
+            expect(populated.json().repairCandidates).toEqual({ ...candidates, savedSecrets: true, sessionMetadataUpgrades: true });
         });
     });
 

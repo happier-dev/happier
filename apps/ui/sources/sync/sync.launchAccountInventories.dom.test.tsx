@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
@@ -234,7 +235,7 @@ describe('launch Account inventories', () => {
         await vi.waitFor(() => expect(pages).toEqual([null, 'next-page', null, 'next-page']));
     });
 
-    it('defers metadata upgrades until the route is usable and performs no PATCHes on reopen', async () => {
+    it('defers metadata upgrades until usable and skips discovery on a certified-empty cold Account', async () => {
         // The app shell's rail badge is mounted on every destination and waits for none of them either.
         const legacyIds = ['legacy-layout-a', 'legacy-layout-b'];
         const sessionStore = createSessionMetadataHttpBoundary(() => ({}));
@@ -263,8 +264,19 @@ describe('launch Account inventories', () => {
             }
             return createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
         });
-        const handleSession = (url: string, init?: RequestInit) => new URL(url).pathname.startsWith('/v2/sessions')
-            ? sessionHttp(url, init) : Promise.resolve(undefined);
+        let metadataKnownEmpty = false;
+        let certifiedProfilesRead = 0;
+        const handleSession = async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile' && metadataKnownEmpty && new URL(url).searchParams.has('includeRepairCandidates')) {
+                certifiedProfilesRead++;
+                return Response.json(AccountProfileSchema.parse({ id: accountId, name: null, repairCandidates: {
+                    artifacts: false, tasks: false, savedSecrets: false, teamLabels: false,
+                    machinePresets: false, sessionMetadataUpgrades: false,
+                } }));
+            }
+            return path.startsWith('/v2/sessions') ? sessionHttp(url, init) : undefined;
+        };
         const home = 'https://launch-legacy-session-metadata.test';
         const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider>, handleSession, home);
         await launch.bootReachedInventories();
@@ -284,12 +296,16 @@ describe('launch Account inventories', () => {
         expect(discovered[0]).toEqual(legacyIds);
         await dispose?.();
 
-        // Start another Sync lifetime against the persisted tuple, with no
-        // device-side knowledge of the previous repair.
-        const returned = await coldLaunch(<LoadingSessionList />, handleSession, home);
+        // An independent cold Account receives its own certificate for the
+        // fixture's now-empty owner set; it has no prior feed cursor to recover.
+        metadataKnownEmpty = true;
+        const returned = await coldLaunch(<LoadingSessionList />, handleSession);
         await returned.sessionListRead();
+        finishLaunchCurtain();
         await returned.bootReachedInventories();
-        await vi.waitFor(() => expect(discovered.at(-1)).toEqual([]));
+        expect(certifiedProfilesRead).toBe(1);
+        expect(returned.counts.get('/v2/sessions/metadata-upgrades') ?? 0).toBe(0);
+        expect(discovered).toEqual([legacyIds]);
         expect(sessionStore.writes.toSorted()).toEqual(legacyIds);
         expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
     });

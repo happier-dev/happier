@@ -159,6 +159,7 @@ const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
   savedSecrets: z.boolean(),
   machinePresets: z.boolean(),
   teamLabels: z.boolean(),
+  sessionMetadataUpgrades: z.optional(z.boolean()),
 }));
 export type AccountEnvelopeRepairCandidatesV1 = z.infer<typeof AccountEnvelopeRepairCandidatesV1Schema>;
 

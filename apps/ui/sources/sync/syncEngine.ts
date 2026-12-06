@@ -1506,6 +1506,7 @@ class Sync {
     private bootstrapEnvelopeRepairProfile: {
         isCurrent: () => boolean;
         acceptsProfile: boolean;
+        ready: Promise<unknown>;
         changes: Partial<Record<keyof AccountEnvelopeRepairCandidatesV1, true>>;
         candidates?: AccountEnvelopeRepairCandidatesV1;
     } | null = null;
@@ -8192,6 +8193,8 @@ class Sync {
         const maintain = (sessionIds: readonly string[]) => ensureSessionDisplayProjectionsForRead({
             serverId: target.serverId, credentials, request, prefetched, sessionIds, isCurrent,
             processingConcurrencyLimit: this.syncTuning.resumeConcurrencyLimit });
+        const repairProfile = this.bootstrapEnvelopeRepairProfile;
+        if (!force && repairProfile?.isCurrent()) await repairProfile.ready;
         await this.metadataUpgradeDiscovery.refresh({
             request, token: credentials.token, isCurrent, log,
             migrate: async sessionIds => {
@@ -9459,17 +9462,15 @@ class Sync {
           void routeReady.then(() => {
               if (this.bootstrapForegroundReady === routeReady) this.bootstrapForegroundReady = null;
           });
+          const profileReady = initialBaseReady.then(() => {
+              if (!isCurrent()) return;
+              return this.profileSync.invalidateAndAwait({ settleOnFirstAttempt: true });
+          });
           const repairProfile: NonNullable<Sync['bootstrapEnvelopeRepairProfile']> = {
-              isCurrent, acceptsProfile: true, changes: {},
+              isCurrent, acceptsProfile: true, ready: profileReady.catch(() => undefined), changes: {},
           };
-          const coreFirstAttempts = await Promise.allSettled([
-              settingsReady,
-              initialBaseReady.then(() => {
-                  if (!isCurrent()) return;
-                  this.bootstrapEnvelopeRepairProfile = repairProfile;
-                  return this.profileSync.invalidateAndAwait({ settleOnFirstAttempt: true });
-              }),
-          ]);
+          this.bootstrapEnvelopeRepairProfile = repairProfile;
+          const coreFirstAttempts = await Promise.allSettled([settingsReady, profileReady]);
           repairProfile.acceptsProfile = false;
           if (!isCurrent()) return;
           // A failed Settings attempt must not make core ready before Profile's
@@ -11789,6 +11790,9 @@ class Sync {
                 if (repairProfile?.isCurrent() && this.bootstrapEnvelopeRepairProfile === repairProfile
                     && profile.repairCandidates && profile.id === getActiveServerAccountScope()?.accountId) {
                     repairProfile.candidates = profile.repairCandidates;
+                    if (profile.repairCandidates.sessionMetadataUpgrades === false) {
+                        this.metadataUpgradeDiscovery.satisfyEmptyBootstrap();
+                    }
                 }
                 this.wakeSelectedAccountReseal(profile);
                 if (profileScope) {

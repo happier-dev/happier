@@ -32,16 +32,25 @@ export function socketRequiresSessionMetadataUpgradeDiscovery(body: ApiUpdateCon
 /** Account-scoped migration demand, independent of ordinary list invalidation. */
 export class SessionMetadataUpgradeDiscovery {
     private pending = true;
+    private initialDiscovery = true;
     private inFlight: Promise<void> | null = null;
     private changedDuringFlight = false;
 
+    satisfyEmptyBootstrap(): void {
+        if (this.initialDiscovery) this.pending = false;
+    }
+
     invalidate(): void {
+        this.initialDiscovery = false;
         this.pending = true;
         if (this.inFlight) this.changedDuringFlight = true;
     }
 
     requestRefresh(): void {
-        if (!this.inFlight) this.pending = true;
+        if (!this.inFlight) {
+            this.initialDiscovery = false;
+            this.pending = true;
+        }
     }
 
     refresh(context: DiscoveryContext, force = false): Promise<void> {
@@ -54,7 +63,8 @@ export class SessionMetadataUpgradeDiscovery {
             await whenLaunchUsable();
             do {
                 await yieldToEventLoop();
-                if (!context.isCurrent()) return;
+                if (!this.pending || !context.isCurrent()) return;
+                this.initialDiscovery = false;
                 this.pending = false;
                 this.changedDuringFlight = false;
                 await this.discoverAndMigrate(context);

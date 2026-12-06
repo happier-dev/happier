@@ -19,12 +19,13 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
+import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvelopes";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 
 async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<AccountEnvelopeRepairCandidatesV1> {
     const membership = { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE };
-    const [artifacts, tasks, savedSecrets, teamLabels, presetTeam] = await Promise.all([
+    const [artifacts, tasks, savedSecrets, teamLabels, presetTeam, sessionMetadataUpgrades] = await Promise.all([
         hasArtifactEnvelopeRepairCandidatesInTx(tx, accountId),
         hasTaskEnvelopeRepairCandidatesInTx(tx, accountId),
         hasSavedSecretEnvelopeRepairCandidatesInTx(tx, accountId),
@@ -32,8 +33,9 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Prom
         tx.teamMembership.findFirst({ where: { ...membership, team: { ...membership.team,
             managedMachinePresets: { some: { archivedAt: null } },
         } }, select: { id: true } }),
+        hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId),
     ]);
-    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null };
+    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades };
 }
 
 export function registerAccountProfileRoute(app: Fastify): void {
