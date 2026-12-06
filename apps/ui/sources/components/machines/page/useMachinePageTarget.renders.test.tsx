@@ -50,7 +50,7 @@ it('keeps the enrolled Machine name when its admitted managed record stays opaqu
     } finally { await hook.unmount(); await homes.dispose(); store.setState(previous); }
 });
 
-it('pulls a known Machine last-active time once on page open without following later activity', async () => {
+it('skips read-batch on open for a hydrated Machine by default and pulls lastSeenAtOnOpen only when requested', async () => {
     const store = getStorage();
     const previous = store.getState();
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://page-last-seen.test', accountId: 'owner' }],
@@ -60,13 +60,47 @@ it('pulls a known Machine last-active time once on page open without following l
     const serverId = homes.homes.a!.id;
     const machine = createMachineFixture({ id: 'page-machine', active: true, activeAt: 1_000 });
     store.getState().applyMachines([machine], true, { sourceServerId: serverId });
-    const hook = await renderHook(useMachinePageTarget);
+    const readBatches = () => homes.requests.filter(request => request.path === '/v1/machines/read-batch');
+
     try {
-        await waitForHomeGovernance(() => expect(homes.requests.filter(request => request.path === '/v1/machines/read-batch')).toHaveLength(1));
-        expect(hook.getCurrent()).toMatchObject({ lastSeenAtOnOpen: 42_000 });
-        await act(async () => store.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: 90_000 }], { sourceServerId: serverId }));
-        expect(hook.getCurrent()).toMatchObject({ lastSeenAtOnOpen: 42_000 });
-        expect(homes.requests.filter(request => request.path === '/v1/machines/read-batch')).toHaveLength(1);
+        const defaultPage = await renderHook(() => useMachinePageTarget('facts'));
+        const defaultSubPage = await renderHook(() => useMachinePageTarget('full'));
+        try {
+            await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+            expect(readBatches()).toHaveLength(0);
+        } finally {
+            await defaultPage.unmount();
+            await defaultSubPage.unmount();
+        }
+
+        const detailsPage = await renderHook(() => useMachinePageTarget('full', { captureLastSeenOnOpen: true }));
+        try {
+            await waitForHomeGovernance(() => expect(readBatches()).toHaveLength(1));
+            expect(detailsPage.getCurrent()).toMatchObject({ lastSeenAtOnOpen: 42_000 });
+            await act(async () => store.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: 90_000 }], { sourceServerId: serverId }));
+            expect(detailsPage.getCurrent()).toMatchObject({ lastSeenAtOnOpen: 42_000 });
+            expect(readBatches()).toHaveLength(1);
+        } finally { await detailsPage.unmount(); }
+    } finally { await homes.dispose(); store.setState(previous); }
+});
+
+it('hydrates an omitted offline Machine with a single read-batch request instead of two', async () => {
+    const store = getStorage();
+    const previous = store.getState();
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://page-omitted.test', accountId: 'owner' }],
+        route: request => request.path === '/v1/machines/read-batch'
+            ? createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({ id, accountId: 'owner', machine: createMachineFixture({ id, active: false, activeAt: 42_000 }) }))
+            : undefined });
+    const serverId = homes.homes.a!.id;
+    const omitted = { ...createMachineFixture({ id: 'page-machine', active: false, activeAt: 1_000 }), offlineDaemonStateOmitted: true as const };
+    store.getState().applyMachines([omitted], true, { sourceServerId: serverId });
+    const readBatches = () => homes.requests.filter(request => request.path === '/v1/machines/read-batch');
+    const hook = await renderHook(() => useMachinePageTarget('facts'));
+    try {
+        await waitForHomeGovernance(() => expect(hook.getCurrent().isHydratingMachine).toBe(false));
+        await waitForHomeGovernance(() => expect(readBatches().length).toBeGreaterThanOrEqual(1));
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(readBatches()).toHaveLength(1);
     } finally { await hook.unmount(); await homes.dispose(); store.setState(previous); }
 });
 

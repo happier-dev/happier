@@ -45,11 +45,11 @@ import { useMachinePagePresenceTarget } from './machinePagePresence';
  */
 export function MachineSubPageScreen() {
     const language = usePreferredLanguage();
-    const target = useMachinePageTarget();
-    const door = useMachinesDoor();
-    const router = useRouter();
     const params = useLocalSearchParams<{ page?: string }>();
     const page = params.page;
+    const target = useMachinePageTarget('full', { captureLastSeenOnOpen: page === 'details' });
+    const door = useMachinesDoor();
+    const router = useRouter();
     const hostedInCollection = useHappierCollectionLayout() !== null;
     // Under a phone's title chrome the head keeps the shorter top inset; the head drops its crumb when that bar draws a Back.
     const underChrome = useNavigationTitleChromeShowsTitle();

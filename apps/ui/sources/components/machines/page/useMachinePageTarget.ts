@@ -37,6 +37,7 @@ function resolveListedMachineHome(state: StorageState, activeServerId: string, m
 
 const noopServerIdSubscribe = () => () => {};
 const readEmptyServerId = () => '';
+const EMPTY_LAST_SEEN_TARGETS: readonly { serverId: string; machineId: string }[] = [];
 
 /**
  * The page's Home and on-screen name, read as strings from the machine inventory: another
@@ -123,7 +124,10 @@ export type MachinePageTarget = Readonly<{
  * belongs to, focusing that Home when the link names another, and reading its row
  * when the machine is not known yet. Every page of one machine resolves it the same way.
  */
-export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePageTarget {
+export function useMachinePageTarget(
+    view: 'facts' | 'full' = 'full',
+    options?: Readonly<{ captureLastSeenOnOpen?: boolean }>,
+): MachinePageTarget {
     const language = usePreferredLanguage();
     const params = useLocalSearchParams<{ id: string; serverId?: string }>();
     const machineId = typeof params.id === 'string' ? params.id : '';
@@ -133,8 +137,12 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
     const serverId = naming.serverId;
     // The Home that lists the machine owns its row, whether or not that Home is the focused one.
     const machine = useServerScopedMachinePresentation(serverId, machineId, view);
+    const captureLastSeenOnOpen = options?.captureLastSeenOnOpen === true;
     const hasMachine = Boolean(machine);
-    const lastSeenTargets = React.useMemo(() => hasMachine ? [{ serverId, machineId }] : [], [hasMachine, machineId, serverId]);
+    const lastSeenTargets = React.useMemo(
+        () => captureLastSeenOnOpen && hasMachine ? [{ serverId, machineId }] : EMPTY_LAST_SEEN_TARGETS,
+        [captureLastSeenOnOpen, hasMachine, machineId, serverId],
+    );
     const lastSeenOnOpen = useMachineLastSeenSnapshotOnOpen(lastSeenTargets);
     const lastSeenAtOnOpen = lastSeenOnOpen.get(resolveServerProfileScopeIdForIdentifier(serverId))?.get(machineId) ?? machine?.activeAt ?? null;
     const [isServerSwitching, setIsServerSwitching] = React.useState(false);
