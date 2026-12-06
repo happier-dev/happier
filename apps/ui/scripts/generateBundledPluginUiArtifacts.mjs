@@ -198,9 +198,9 @@ export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
     const root = resolve(dirname(path), ...segments.slice(1).map(() => '..'));
     if (resolve(root, ...segments) === path) roots.set(pluginId, root);
   };
-  const rows = /pluginId: ("(?:[^"\\]|\\.)*"),[\s\S]*?files: Object.freeze\(\[\s*Object.freeze\(\{\s*relativePath: ("(?:[^"\\]|\\.)*"),\s*asset: BUNDLED_PLUGIN_UI_APP_ASSET_(\d+),/g;
-  for (const [, pluginId, relativePath, assetIndex] of retained.source.matchAll(rows)) {
-    retainRoot(JSON.parse(pluginId), JSON.parse(relativePath), assetIndex);
+  const rows = /pluginId: ("(?:[^"\\]|\\.)*"),[\s\S]*?files: Object.freeze\(\[\s*Object.freeze\(\{\s*relativePath: ("(?:[^"\\]|\\.)*"),\s*(?:asset: BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)|get asset\(\) \{ return (?:readLazyAsset\()?BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)(?:\)\(\)|\(\)|\)); \}),/g;
+  for (const [, pluginId, relativePath, eagerAssetIndex, lazyAssetIndex] of retained.source.matchAll(rows)) {
+    retainRoot(JSON.parse(pluginId), JSON.parse(relativePath), eagerAssetIndex ?? lazyAssetIndex);
   }
   for (const [, json] of retained.source.matchAll(/^const BUNDLED_PLUGIN_UI_APP_DECLARATION_\d+ = (.+);$/gm)) {
     try {
@@ -215,8 +215,9 @@ export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
       declarations.set(declaration.pluginId, declaration);
     } catch { return { roots, declarations }; }
   }
-  const resources = /^  Object.freeze\(\{\n    pluginId: ("(?:[^"\\]|\\.)*"),\n    resourceId: ("(?:[^"\\]|\\.)*"),\n    releaseVersion: [^\n]+\n    digest: [^\n]+\n    asset: BUNDLED_PLUGIN_UI_APP_ASSET_(\d+),/gm;
-  for (const [, encodedPluginId, encodedResourceId, assetIndex] of retained.source.matchAll(resources)) {
+  const resources = /^  Object.freeze\(\{\n    pluginId: ("(?:[^"\\]|\\.)*"),\n    resourceId: ("(?:[^"\\]|\\.)*"),\n    releaseVersion: [^\n]+\n    digest: [^\n]+\n    (?:asset: BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)|get asset\(\) \{ return (?:readLazyAsset\()?BUNDLED_PLUGIN_UI_APP_ASSET_(\d+)(?:\)\(\)|\(\)|\)); \}),/gm;
+  for (const [, encodedPluginId, encodedResourceId, eagerAssetIndex, lazyAssetIndex] of retained.source.matchAll(resources)) {
+    const assetIndex = eagerAssetIndex ?? lazyAssetIndex;
     const pluginId = JSON.parse(encodedPluginId);
     const resourceId = JSON.parse(encodedResourceId);
     const resource = declarations.get(pluginId)?.normalizedManifest?.contributes?.resources?.find(entry => entry.id === resourceId);
@@ -581,7 +582,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     pluginFailures, artifactRoots: publishedArtifactRoots, compilerRoots };
 }
 
-async function renderBundledPluginUiArtifactInventory(sources, declarations, packagedResources, declarationPaths, targetedDeclarationPaths, artifactRoots) {
+async function renderBundledPluginUiArtifactInventory(sources, declarations, packagedResources, declarationPaths, targetedDeclarationPaths, artifactRoots, brandMarks = [], brandMarkAssetPaths = new Map()) {
   const lines = [
     '/**',
     ' * GENERATED FILE CONTRACT (APP-BUNDLED-PLUGIN-UI-ARTIFACTS)',
@@ -594,25 +595,37 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
     ' * packaged byte availability does not admit plugin declarations.',
     ' */',
     '',
-    "import { readBundledPluginUiDeclarationAsset, readBundledPluginUiTargetedDeclarationAsset } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';",
+    "import { readBundledPluginUiAppArtifactAssetBytes, readBundledPluginUiDeclarationAsset, readBundledPluginUiTargetedDeclarationAsset } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';",
     '',
   ];
   lines.push(`// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = ${JSON.stringify(artifactRoots)};`, '');
   const assetSymbolBySpecifier = new Map();
   const targetedAssets = new Set([...targetedDeclarationPaths.values()].flatMap(rows => rows.map(({ path }) => path)));
-  // Keep literal requires in the Metro graph. Only register declaration assets
-  // with the runtime when the mounted consumer asks for their bodies.
+  const brandMarkAssets = [...brandMarkAssetPaths.values()].map(specifier => ({ specifier }));
+  // Keep literal requires in the Metro graph while deferring every asset
+  // registration until a mounted consumer actually reads that asset.
   for (const files of [...sources.map(source => source.files), packagedResources,
-    [...targetedAssets].map(specifier => ({ specifier }))]) {
+    [...targetedAssets].map(specifier => ({ specifier })), brandMarkAssets]) {
     for (const file of files) {
       const specifier = file.specifier;
       if (assetSymbolBySpecifier.has(specifier)) continue;
       const symbol = `BUNDLED_PLUGIN_UI_APP_ASSET_${assetSymbolBySpecifier.size}`;
       assetSymbolBySpecifier.set(specifier, symbol);
-      lines.push(`const ${symbol} = ${targetedAssets.has(specifier) ? '() => ' : ''}require(${JSON.stringify(specifier)});`);
+      lines.push(`const ${symbol} = () => require(${JSON.stringify(specifier)});`);
     }
   }
-  if (assetSymbolBySpecifier.size > 0) lines.push('');
+  if (assetSymbolBySpecifier.size > 0) {
+    lines.push(
+      '',
+      'const BUNDLED_PLUGIN_UI_APP_ASSET_CACHE = new Map();',
+      '/** @template T @param {() => T} load @returns {T} */',
+      'function readLazyAsset(load) {',
+      '  if (!BUNDLED_PLUGIN_UI_APP_ASSET_CACHE.has(load)) BUNDLED_PLUGIN_UI_APP_ASSET_CACHE.set(load, load());',
+      '  return BUNDLED_PLUGIN_UI_APP_ASSET_CACHE.get(load);',
+      '}',
+      '',
+    );
+  }
   const declarationSymbolByPluginId = new Map();
   for (const declaration of declarations) {
     const symbol = `BUNDLED_PLUGIN_UI_APP_DECLARATION_${declarationSymbolByPluginId.size}`;
@@ -658,7 +671,7 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
       lines.push(
         '      Object.freeze({',
         `        relativePath: ${JSON.stringify(file.relativePath)},`,
-        `        asset: ${assetSymbolBySpecifier.get(specifier)},`,
+        `        get asset() { return readLazyAsset(${assetSymbolBySpecifier.get(specifier)}); },`,
         '      }),',
       );
     }
@@ -673,11 +686,11 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
       `    resourceId: ${JSON.stringify(resource.resourceId)},`,
       `    releaseVersion: ${JSON.stringify(resource.releaseVersion)},`,
       `    digest: ${JSON.stringify(resource.digest)},`,
-      `    asset: ${assetSymbolBySpecifier.get(resource.specifier)},`,
+      `    get asset() { return readLazyAsset(${assetSymbolBySpecifier.get(resource.specifier)}); },`,
       '  }),');
   }
   lines.push(']);', '');
-  return lines.join('\n');
+  return lines.join('\n') + renderBundledPluginBrandMarks(brandMarks, brandMarkAssetPaths, assetSymbolBySpecifier);
 }
 
 async function collectBundledPluginBrandMarks(repoRoot, pluginManifests, excludedPackageNames) {
@@ -724,16 +737,15 @@ async function collectBundledPluginBrandMarks(repoRoot, pluginManifests, exclude
   return { marks, pluginFailures };
 }
 
-function renderBundledPluginBrandMarks(marks) {
+function renderBundledPluginBrandMarks(marks, brandMarkAssetPaths, assetSymbolBySpecifier) {
   return [
-    ...(marks.length > 0 ? ["import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';", ''] : []),
     '/** Manifest-declared packaged identity bytes, admitted by the shared image owner before rendering. */',
     "/** @type {ReadonlyArray<import('./bundledPluginUiArtifactInventory').BundledPluginBrandMark>} */",
     'export const BUNDLED_PLUGIN_BRAND_MARKS = Object.freeze([',
     ...marks.flatMap((mark) => [
       '  Object.freeze({',
       ...Object.entries(mark).filter(([key]) => key !== 'bytes').map(([key, value]) => `    ${key}: ${JSON.stringify(value)},`),
-      `    bytes: decodeBase64(${JSON.stringify(Buffer.from(mark.bytes).toString('base64'))}),`,
+      `    loadBytes: () => readBundledPluginUiAppArtifactAssetBytes(${assetSymbolBySpecifier.get(brandMarkAssetPaths.get(mark.pluginId))}()),`,
       '  }),',
     ]),
     ']);', '',
@@ -827,8 +839,15 @@ export async function generateBundledPluginUiArtifacts({
     }
     targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);
   }
+  const brandMarkAssetPaths = new Map();
+  for (const mark of brands.marks) {
+    brandMarkAssetPaths.set(
+      mark.pluginId,
+      await publishBundledDataAsset('hosted-ui-files', 'brand-mark.bundle', mark.bytes),
+    );
+  }
   const output = await renderBundledPluginUiArtifactInventory(sources, collected.declarations, collected.packagedResources, declarationPaths,
-    targetedDeclarationPaths, collected.compilerRoots) + renderBundledPluginBrandMarks(brands.marks);
+    targetedDeclarationPaths, collected.compilerRoots, brands.marks, brandMarkAssetPaths);
   if (mode === 'check') {
     let current = null;
     try {

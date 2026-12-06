@@ -7,7 +7,7 @@ import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/g
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { hasAgentIconMark, type AgentId } from '@/agents/catalog/catalog';
 import {
-  readBundledPluginBrandPresentation,
+  hasBundledPluginBrandMark,
   useBundledPluginBrandPresentation,
 } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { SkillKindGlyph } from '@/components/settings/skills/SkillKindGlyph';
@@ -114,10 +114,10 @@ export function storeItemHasArtwork(facts: StoreMarkFacts): boolean {
     Boolean(facts.providerContributionKey) ||
     Boolean(facts.agentId) ||
     hasArtwork(facts.brand) ||
-    readBundledPluginBrandPresentation(
+    hasBundledPluginBrandMark(
       facts.bundledPluginId ?? null,
       facts.title,
-    ) !== null
+    )
   );
 }
 

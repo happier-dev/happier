@@ -3,6 +3,7 @@ import type { ActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/a
 import {
     applyPluginAccountAvailabilityProjectionRefresh,
     canMergePluginAccountAvailabilityRows,
+    ensureBundledPluginUiDeclarationsLoaded,
     failPluginAccountAvailabilityProjection,
 } from './projection';
 import { isPluginAvailabilityResponseFailure } from './responseFailure';
@@ -13,7 +14,10 @@ export async function refreshPluginAccountAvailabilityProjection(
     options: Readonly<{ onlyPending?: boolean; pluginIds?: readonly string[] }> = {},
 ): Promise<void> {
     try {
-        const projection = await hydrator.refresh({ ...options, canMergePlugins: canMergePluginAccountAvailabilityRows });
+        const [projection] = await Promise.all([
+            hydrator.refresh({ ...options, canMergePlugins: canMergePluginAccountAvailabilityRows }),
+            ensureBundledPluginUiDeclarationsLoaded(),
+        ]);
         if (options.pluginIds === undefined && projection?.pluginIds && !canMergePluginAccountAvailabilityRows(projection.scope)) {
             // The held projection changed while the row-level read was in
             // flight; the Sync owner's retry reads the whole inventory.

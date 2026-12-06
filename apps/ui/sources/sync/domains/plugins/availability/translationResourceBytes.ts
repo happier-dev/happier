@@ -15,7 +15,7 @@ import {
 } from '../ui/projectionOrigins';
 import { readBundledPluginUiAppArtifactAssetBytes } from './bundledPluginUiArtifactAssetReader';
 import type { BundledPluginPackagedResource } from './bundledPluginUiArtifactInventory';
-import * as bundledPluginUiInventory from './generatedBundledPluginUiArtifacts';
+import { loadBundledPluginUiArtifacts } from './bundledPluginUiArtifactsLoader';
 import { acquirePluginSelectedPackageAssetLease, type PluginProtectedAccountPackageAssetSource } from './packageAssetLease';
 import type { PluginAccountAvailabilityReader } from './reader';
 
@@ -49,7 +49,10 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
                 if (!areServerAccountScopesEqual(accountOrigin, input.accountLifetime.scope)
                     || accountOrigin.custodyId !== installed.occurrenceId) return null;
                 if (accountOrigin.sourceCustody.kind === 'bundled_first_party') {
-                    const exact = (input.bundledResources ?? bundledPluginUiInventory.BUNDLED_PLUGIN_PACKAGED_RESOURCES ?? []).find(candidate =>
+                    const bundledResources = input.bundledResources
+                        ?? (await loadBundledPluginUiArtifacts()).BUNDLED_PLUGIN_PACKAGED_RESOURCES
+                        ?? [];
+                    const exact = bundledResources.find(candidate =>
                         candidate.pluginId === pluginId && candidate.releaseVersion === installed.version
                         && candidate.resourceId === resourceId && (!resource.digest || candidate.digest === resource.digest));
                     if (!exact) return null;

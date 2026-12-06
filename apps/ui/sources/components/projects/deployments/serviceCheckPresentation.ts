@@ -26,7 +26,12 @@ import { formatHappierDuration } from '@happier-dev/plugin-ui/presentation';
 import type { ConfiguredHealthResultsState } from '@/components/store/inventory/configuredHealthResults';
 import type { ConfiguredCheckDefinitionFacts } from '@/components/store/inventory/useConfiguredCheckDefinitions';
 import type { HealthCheckMonitorPlacementEditSeed, PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
-import { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
+import {
+  markBundledPluginUiArtifactsConsumerLoaded,
+  peekLoadedBundledPluginUiArtifacts,
+} from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
+
+markBundledPluginUiArtifactsConsumerLoaded();
 import { getPreferredLanguage, t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -261,7 +266,7 @@ export function projectServiceCheckDefinition(
     else if (source?.subject.kind === 'environment') titleTarget = { kind: 'environment', id: source.subject.environmentId };
   }
   const name = options.kindName?.(check.kind)
-    ?? BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(plugin => plugin.pluginId === check.kind.pluginId)
+    ?? peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS?.find(plugin => plugin.pluginId === check.kind.pluginId)
       ?.healthCheckKindTitles?.find(kind => kind.id === check.kind.localId)?.title
     ?? null;
   return {

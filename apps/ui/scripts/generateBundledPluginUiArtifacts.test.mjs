@@ -578,10 +578,11 @@ function readEmittedPluginUiInventory(output, requireAsset = () => 1, registerDe
     declarationAssetReaders = module.exports;
   }
   // Native assets are the external boundary; the generated data stays real.
-  const source = output.replace(/^import \{ readBundledPluginUiDeclarationAsset(?:, readBundledPluginUiTargetedDeclarationAsset)? \} from .+;$/m, '')
+  const source = output.replace(/^import \{ (?:readBundledPluginUiAppArtifactAssetBytes, )?readBundledPluginUiDeclarationAsset(?:, readBundledPluginUiTargetedDeclarationAsset)? \} from .+;$/m, '')
     .replace(/^import \{ decodeBase64 \} from .+;$/m, '');
   return runInNewContext(`${source.replaceAll('export const ', 'const ').replaceAll('import(', 'loadDeclarationModule(')}\n({ BUNDLED_PLUGIN_UI_APP_DECLARATIONS, BUNDLED_PLUGIN_UI_APP_ARTIFACTS, BUNDLED_PLUGIN_BRAND_MARKS, BUNDLED_PLUGIN_PACKAGED_RESOURCES: typeof BUNDLED_PLUGIN_PACKAGED_RESOURCES === 'undefined' ? [] : BUNDLED_PLUGIN_PACKAGED_RESOURCES });`, {
     require: asset => {
+      if (/(?:^|[/-])brand-mark\.bundle$/.test(asset)) return asset;
       if (!/(?:^|[/-])declaration\.json\.bundle$/.test(asset)) return requireAsset(asset);
       registerDeclarationAsset(asset);
       return asset;
@@ -1190,10 +1191,12 @@ test('the UI byte publisher projects declared packaged brand marks, including pa
     assert.match(output, /resourceId: "brand-icon"/);
     assert.match(output, /monochrome: true/);
     assert.ok(!/bytes: Uint8Array\.from\(\[/.test(output), 'brand bytes must avoid numeric-array expansion');
+    assert.ok(!/decodeBase64\(/.test(output), 'brand bytes must stay externalized out of JS literals');
     assert.ok(output.includes(`digest: ${JSON.stringify(computePluginUiArtifactSha256DigestV1(bytes))}`));
     assert.doesNotMatch(output, /require\([^)]*brand\.png/);
     const emitted = readEmittedPluginUiInventory(output);
-    assert.deepEqual(emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].bytes, new Uint8Array(bytes));
+    assert.equal(emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].bytes, undefined);
+    assert.deepEqual(await emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].loadBytes(), new Uint8Array(bytes));
     assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_ARTIFACTS.length, 0);
     assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.length, 1);
     assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0].declaredExecution.daemonActions, true);
@@ -1240,11 +1243,14 @@ test('all packaged brand marks retain exact runtime bytes without numeric-array 
     const result = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, publicationMode: 'artifact' });
     const output = await readFile(result.outputPath, 'utf8');
     assert.ok(!/bytes: Uint8Array\.from\(\[/.test(output), 'brand bytes must avoid numeric-array expansion');
+    assert.ok(!/decodeBase64\(/.test(output), 'brand bytes must stay externalized out of JS literals');
     const marks = readEmittedPluginUiInventory(output).BUNDLED_PLUGIN_BRAND_MARKS;
     assert.equal(marks.length, expected.size);
     for (const mark of marks) {
-      assert.deepEqual(mark.bytes, expected.get(mark.pluginId), mark.pluginId);
-      assert.equal(mark.digest, computePluginUiArtifactSha256DigestV1(mark.bytes));
+      assert.equal(mark.bytes, undefined, `${mark.pluginId} must not eagerly pin bytes in JS heap`);
+      const loadedBytes = await mark.loadBytes();
+      assert.deepEqual(loadedBytes, expected.get(mark.pluginId), mark.pluginId);
+      assert.equal(mark.digest, computePluginUiArtifactSha256DigestV1(loadedBytes));
     }
     const numericArrayBytes = [...expected.values()].reduce((total, bytes) => total + Buffer.byteLength(JSON.stringify([...bytes])), 0);
     const emittedBrandBytes = Buffer.byteLength(output.slice(output.indexOf('export const BUNDLED_PLUGIN_BRAND_MARKS')));

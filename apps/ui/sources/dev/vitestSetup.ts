@@ -13,6 +13,10 @@ import { resetPersistentUiStateForTest } from './testkit/cleanup/persistentUiSta
 import { createReanimatedModuleMock } from './testkit/mocks/reanimated';
 import { createReactNavigationNativeMock } from './testkit/mocks/reactNavigation';
 import { installShippedNativeFrameScheduler } from './testkit/legend/shippedNativeLegendRuntime';
+import {
+    hasBundledPluginUiArtifactsConsumer,
+    loadBundledPluginUiArtifacts,
+} from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
 
 // Native lists and frame-deferred controls need the same timer-backed platform
 // boundary in every Node suite, before their modules or effects can schedule work.
@@ -316,6 +320,12 @@ beforeEach(async () => {
     // stable in-memory implementation for tests.
     vi.stubGlobal('localStorage', createMemoryStorage(localStorageBacking) as unknown as Storage);
     vi.stubGlobal('sessionStorage', createMemoryStorage(sessionStorageBacking) as unknown as Storage);
+
+    // Ensure each test's mocked or aliased bundled plugin UI inventory is loaded
+    // when a synchronous availability/brand consumer is in the test graph.
+    if (hasBundledPluginUiArtifactsConsumer()) {
+        await loadBundledPluginUiArtifacts();
+    }
 
     // Process-global state a prior test left behind (for example Machine presence its
     // real Socket teardown withdrew) is reset by the modules that loaded it.

@@ -8,7 +8,10 @@ import { registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries/r
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import { MARKETPLACE_CAPABILITY_ID } from '@/components/settings/plugins/model/pluginMarketplaceModel';
-import { applyPluginAccountAvailabilityProjectionRefresh } from '@/sync/domains/plugins/availability/projection';
+import {
+    applyPluginAccountAvailabilityProjectionRefresh,
+    ensureBundledPluginUiDeclarationsLoaded,
+} from '@/sync/domains/plugins/availability/projection';
 import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import { applyPromptLibraryCatalogSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import type { DemoBackend } from './demoBackend';
@@ -46,6 +49,7 @@ export async function registerDemoPlugins(backend: DemoBackend, story: DemoStory
             trustState: 'trusted', observedAt: story.nowMs,
         })),
     });
+    await ensureBundledPluginUiDeclarationsLoaded();
     applyPluginAccountAvailabilityProjectionRefresh({
         scope, failedPluginIds: [],
         snapshot: { availabilityCursor: 0, intentReads: [], snapshots: [snapshot], materializations: snapshot.materializations },

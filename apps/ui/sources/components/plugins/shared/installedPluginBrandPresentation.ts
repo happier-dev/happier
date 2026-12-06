@@ -16,10 +16,18 @@ import {
 import { getActivePluginAccountPackageAssetSource } from '@/sync/api/plugins/availability/activePluginAccountPackageAssetRead';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
-import { BUNDLED_PLUGIN_BRAND_MARKS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
+import type { BundledPluginBrandMark } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactInventory';
+import {
+    loadBundledPluginUiArtifacts,
+    markBundledPluginUiArtifactsConsumerLoaded,
+    peekLoadedBundledPluginUiArtifacts,
+} from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
+
+markBundledPluginUiArtifactsConsumerLoaded();
 import { getAgentUiConfig } from '@/agents/registry/registryUi';
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
+import { LruMap } from '@/utils/cache/lruMap';
 
 /** A host-safe packaged brand fact: name is always projection-owned; bytes are optional. */
 export type InstalledPluginBrandPresentation = HostCatalogMark;
@@ -106,16 +114,85 @@ function readBundledAgentArtwork(pluginId: string | null | undefined, displayNam
     return artwork && displayName ? Object.freeze({ displayName, ...artwork }) : null;
 }
 
+const MAX_ADMITTED_BUNDLED_BRANDS = 128;
+const admittedBundledBrands = new LruMap<string, InstalledPluginBrandPresentation>({ maxEntries: MAX_ADMITTED_BUNDLED_BRANDS });
+const pendingBundledBrandBytes = new Map<string, Promise<Uint8Array | null>>();
+const bundledBrandKey = (pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null) =>
+    JSON.stringify([pluginId ?? null, displayName ?? null, iconAgentId ?? null]);
+
+/** Test boundary: resets admitted bundled brand cache between isolated tests. */
+export function clearAdmittedBundledBrandsForTests(): void {
+    admittedBundledBrands.clear();
+    pendingBundledBrandBytes.clear();
+}
+
+function findUniqueBundledBrandMark(
+    marks: readonly BundledPluginBrandMark[] | undefined,
+    pluginId: string | null | undefined,
+): BundledPluginBrandMark | null {
+    if (!marks || !pluginId) return null;
+    const matches = marks.filter((mark) => mark.pluginId === pluginId);
+    return matches.length === 1 ? matches[0]! : null;
+}
+
+async function readBundledBrandMarkBytes(mark: BundledPluginBrandMark): Promise<Uint8Array | null> {
+    if (mark.bytes) return mark.bytes;
+    if (!mark.loadBytes) return null;
+    const inflightKey = `${mark.pluginId}\u001f${mark.digest}`;
+    const existing = pendingBundledBrandBytes.get(inflightKey);
+    if (existing) return existing;
+    const pending = Promise.resolve()
+        .then(() => mark.loadBytes!())
+        .then(async (bytes) => {
+            if (!bytes || bytes.byteLength === 0) return null;
+            if (mark.digest) {
+                const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
+                if (computePluginUiArtifactSha256DigestV1(bytes) !== mark.digest) return null;
+            }
+            return bytes;
+        })
+        .catch(() => null)
+        .finally(() => {
+            if (pendingBundledBrandBytes.get(inflightKey) === pending) {
+                pendingBundledBrandBytes.delete(inflightKey);
+            }
+        });
+    pendingBundledBrandBytes.set(inflightKey, pending);
+    return pending;
+}
+
+export function hasBundledPluginBrandMark(pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null): boolean {
+    if (readBundledPluginBrandPresentation(pluginId, displayName, iconAgentId) !== null) return true;
+    return findUniqueBundledBrandMark(peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_BRAND_MARKS, pluginId) !== null;
+}
+
 export function readBundledPluginBrandPresentation(pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null): InstalledPluginBrandPresentation | null {
-    const matches = BUNDLED_PLUGIN_BRAND_MARKS.filter((mark) => mark.pluginId === pluginId);
-    const mark = matches.length === 1 ? matches[0] : null;
-    return (mark ? admittedBrandPresentation(mark.displayName, mark.bytes, mark.monochrome, mark.opticalScale) : null)
+    const cached = admittedBundledBrands.get(bundledBrandKey(pluginId, displayName, iconAgentId));
+    if (cached) return cached;
+    const mark = findUniqueBundledBrandMark(peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_BRAND_MARKS, pluginId);
+    return (mark?.bytes ? admittedBrandPresentation(mark.displayName, mark.bytes, mark.monochrome, mark.opticalScale) : null)
         ?? readBundledAgentArtwork(pluginId, displayName, iconAgentId);
 }
 
-const admittedBundledBrands = new Map<string, InstalledPluginBrandPresentation>();
-const bundledBrandKey = (pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null) =>
-    JSON.stringify([pluginId ?? null, displayName ?? null, iconAgentId ?? null]);
+async function loadBundledPluginBrandPresentation(
+    pluginId: string | null | undefined,
+    displayName?: string,
+    iconAgentId?: string | null,
+): Promise<InstalledPluginBrandPresentation | null> {
+    const key = bundledBrandKey(pluginId, displayName, iconAgentId);
+    const cached = admittedBundledBrands.get(key);
+    if (cached) return cached;
+    const loaded = await loadBundledPluginUiArtifacts().catch(() => null);
+    const mark = findUniqueBundledBrandMark(loaded?.BUNDLED_PLUGIN_BRAND_MARKS, pluginId);
+    let presentation: InstalledPluginBrandPresentation | null = null;
+    if (mark) {
+        const bytes = await readBundledBrandMarkBytes(mark);
+        presentation = admittedBrandPresentation(mark.displayName, bytes, mark.monochrome, mark.opticalScale);
+    }
+    presentation ??= readBundledAgentArtwork(pluginId, displayName, iconAgentId);
+    if (presentation) admittedBundledBrands.set(key, presentation);
+    return presentation;
+}
 
 /**
  * Admission stays off the render path, including chrome without a machine projection. A mark already admitted
@@ -126,29 +203,71 @@ export function useBundledPluginBrandPresentation(pluginId: string | null | unde
     const [state, setState] = React.useState<Readonly<{ pluginId: typeof pluginId; displayName: typeof displayName; iconAgentId: typeof iconAgentId; presentation: InstalledPluginBrandPresentation | null }> | null>(null);
     const cached = admittedBundledBrands.get(bundledBrandKey(pluginId, displayName, iconAgentId)) ?? null;
     React.useEffect(() => {
+        let cancelled = false;
         const key = bundledBrandKey(pluginId, displayName, iconAgentId);
         // Already admitted: the render drew that same mark, so a remount neither re-admits nor re-renders.
         if (cached) return;
         // A sibling may have admitted it since this consumer rendered without the mark.
-        const presentation = admittedBundledBrands.get(key) ?? readBundledPluginBrandPresentation(pluginId, displayName, iconAgentId);
-        if (!presentation) return;
-        admittedBundledBrands.set(key, presentation);
-        setState({ pluginId, displayName, iconAgentId, presentation });
+        const immediate = admittedBundledBrands.get(key) ?? readBundledPluginBrandPresentation(pluginId, displayName, iconAgentId);
+        if (immediate) {
+            admittedBundledBrands.set(key, immediate);
+            setState({ pluginId, displayName, iconAgentId, presentation: immediate });
+            return;
+        }
+        if (!pluginId) return;
+        void loadBundledPluginBrandPresentation(pluginId, displayName, iconAgentId).then((presentation) => {
+            if (cancelled || !presentation) return;
+            setState({ pluginId, displayName, iconAgentId, presentation });
+        });
+        return () => {
+            cancelled = true;
+        };
     }, [pluginId, displayName, iconAgentId, cached]);
     const held = state && state.pluginId === pluginId && state.displayName === displayName && state.iconAgentId === iconAgentId ? state.presentation : null;
     return held ?? cached;
 }
 
-function readInstalledBundledBrandPresentation(installedPackage: PluginProjectionInstalledPackageV2): InstalledPluginBrandPresentation | null {
-    const mark = BUNDLED_PLUGIN_BRAND_MARKS.find((entry) => entry.pluginId === installedPackage.id);
-    const artwork = readBundledAgentArtwork(installedPackage.id, installedPackage.displayName);
-    if (!mark || installedPackage.version !== mark.releaseVersion) return artwork;
+function matchesInstalledBundledBrandMark(
+    installedPackage: PluginProjectionInstalledPackageV2,
+    mark: BundledPluginBrandMark,
+): boolean {
+    if (installedPackage.version !== mark.releaseVersion) return false;
     const brand = installedPackage.brand;
     if (brand && (brand.state !== 'available'
         || brand.resource.pluginId !== mark.pluginId
         || brand.resource.localId !== mark.resourceId
-      || brand.digest !== mark.digest)) return artwork;
-    const presentation = readBundledPluginBrandPresentation(installedPackage.id);
+        || brand.digest !== mark.digest)) return false;
+    return true;
+}
+
+function readImmediateInstalledBundledBrandPresentation(
+    installedPackage: PluginProjectionInstalledPackageV2,
+): InstalledPluginBrandPresentation | null | undefined {
+    const loaded = peekLoadedBundledPluginUiArtifacts();
+    const artwork = readBundledAgentArtwork(installedPackage.id, installedPackage.displayName);
+    if (!loaded) {
+        // Bundled inventory chunk is not loaded yet; built-in agent artwork still resolves immediately.
+        return artwork ?? undefined;
+    }
+    const mark = loaded.BUNDLED_PLUGIN_BRAND_MARKS?.find((entry) => entry.pluginId === installedPackage.id);
+    if (!mark || !matchesInstalledBundledBrandMark(installedPackage, mark)) return artwork;
+    const cached = admittedBundledBrands.get(bundledBrandKey(installedPackage.id));
+    if (cached) return Object.freeze({ ...cached, displayName: installedPackage.displayName });
+    if (mark.bytes) {
+        const presentation = readBundledPluginBrandPresentation(installedPackage.id);
+        return presentation ? Object.freeze({ ...presentation, displayName: installedPackage.displayName }) : null;
+    }
+    return mark.loadBytes ? undefined : artwork;
+}
+
+async function loadInstalledBundledBrandPresentation(
+    installedPackage: PluginProjectionInstalledPackageV2,
+): Promise<InstalledPluginBrandPresentation | null> {
+    const loaded = await loadBundledPluginUiArtifacts().catch(() => null);
+    const artwork = readBundledAgentArtwork(installedPackage.id, installedPackage.displayName);
+    const mark = loaded?.BUNDLED_PLUGIN_BRAND_MARKS?.find((entry) => entry.pluginId === installedPackage.id);
+    if (!mark || !matchesInstalledBundledBrandMark(installedPackage, mark)) return artwork;
+    const presentation = await loadBundledPluginBrandPresentation(installedPackage.id);
     return presentation ? Object.freeze({ ...presentation, displayName: installedPackage.displayName }) : null;
 }
 
@@ -170,7 +289,8 @@ function readImmediateInstalledPluginBrandPresentation(
     }
     if (!installedPackage || !fallback) return null;
     if (installedPackage.source.kind === 'bundled') {
-        return readInstalledBundledBrandPresentation(installedPackage) ?? fallback;
+        const immediate = readImmediateInstalledBundledBrandPresentation(installedPackage);
+        return immediate === undefined ? undefined : (immediate ?? fallback);
     }
     return installedPackage.brand?.state === 'available' ? undefined : fallback;
 }
@@ -394,8 +514,15 @@ export async function readInstalledPluginBrandPresentation(
     const immediate = readImmediateInstalledPluginBrandPresentation(input);
     if (immediate !== undefined) return immediate;
     const fallback = neutralFallback(input);
-    const brand = input.installedPackage?.brand;
-    if (!fallback || brand?.state !== 'available') return fallback;
+    const installedPackage = input.installedPackage;
+    if (!fallback || !installedPackage) return fallback;
+    if (installedPackage.source.kind === 'bundled') {
+        const resolved = await loadInstalledBundledBrandPresentation(installedPackage);
+        if (!isCurrent(input)) return null;
+        return resolved ?? fallback;
+    }
+    const brand = installedPackage.brand;
+    if (brand?.state !== 'available') return fallback;
     if (input.packageAssets && !readDeclaredPortableBrandPath({
         packageAssets: input.packageAssets,
         pluginId: input.installedPackage!.id,

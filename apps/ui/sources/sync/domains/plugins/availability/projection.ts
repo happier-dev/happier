@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } from './generatedBundledPluginUiArtifacts';
+import {
+    loadBundledPluginUiArtifacts,
+    markBundledPluginUiArtifactsConsumerLoaded,
+    peekLoadedBundledPluginUiArtifacts,
+} from './bundledPluginUiArtifactsLoader';
+
+markBundledPluginUiArtifactsConsumerLoaded();
 
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginAvailabilityResponseFailure } from './responseFailure';
@@ -35,6 +41,15 @@ import {
     type PluginAccountUiProjectionInputs,
 } from './reader';
 
+/** Loads the generated bundled plugin UI declaration inventory chunk on demand before Account Availability publishes. */
+export async function ensureBundledPluginUiDeclarationsLoaded() {
+    const mod = await loadBundledPluginUiArtifacts();
+    if (!mod.BUNDLED_PLUGIN_UI_APP_DECLARATIONS) {
+        throw new Error('Bundled Plugin UI declarations are not prepared');
+    }
+    return mod.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+}
+
 const readerStore = createPluginAccountAvailabilityReaderStore({
     loadExactMaterializations: async (scope, pluginId, signal) => {
         const { sync } = await import('@/sync/sync');
@@ -51,8 +66,9 @@ const readerStore = createPluginAccountAvailabilityReaderStore({
         return sync.readPluginEventDeclarationIntent(scope, pluginId);
     },
     loadHostBundledUi: () => {
-        if (!BUNDLED_PLUGIN_UI_APP_DECLARATIONS) throw new Error('Bundled Plugin UI declarations are not prepared');
-        return BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+        const declarations = peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+        if (!declarations) throw new Error('Bundled Plugin UI declarations are not prepared');
+        return declarations;
     },
 });
 

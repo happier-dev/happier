@@ -89,7 +89,10 @@ export type BundledPluginBrandMark = Readonly<{
     resourceId: string;
     releaseVersion: string;
     digest: PluginUiArtifactDigestV1;
-    bytes: Uint8Array;
+    /** Inline bytes (test fixtures); generated inventory uses `loadBytes` to keep PNGs off JS heap. */
+    bytes?: Uint8Array;
+    /** Demand-loaded packaged PNG bytes, acquired through the shared Asset reader and verified against `digest`. */
+    loadBytes?: () => Promise<Uint8Array>;
     monochrome?: boolean;
     /** How much smaller this mark draws in its box so a solid mark weighs what an open one does (producer-measured). */
     opticalScale?: number;

@@ -8,7 +8,7 @@ import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
 import { deploymentDataTargetOperands } from '@happier-dev/deployments';
-import { isPrivateServiceExport } from './privateServiceExport';
+import { isPrivateServiceExport } from './privateServiceExportFacts';
 
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import type { DeploymentRetainedBackupSummary } from './useDeploymentReads';

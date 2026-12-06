@@ -4,7 +4,10 @@ import { isMap, isSeq, parseDocument } from 'yaml';
 import { DeploymentEnvironmentContentPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
+import { isPrivateServiceExport } from './privateServiceExportFacts';
 import { storedComposeDocumentText } from './storedComposeDocumentText';
+
+export { isPrivateServiceExport };
 
 /** How other Machines reach the shared service: Happier's own network, or a network this Machine joined. */
 export type PrivateServiceExportReach =
@@ -15,13 +18,7 @@ export type PrivateServiceExportSelection = Readonly<{
   key: string; service: string; containerPort: number; scheme: string; hostPort?: number; reach: PrivateServiceExportReach;
 }>;
 
-type ServiceExport = NonNullable<NonNullable<DeploymentEnvironmentContentV1['ownServer']>['serviceExports']>[number];
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
-
-/** A private export is shared through a joined network or the Happier network; every surface reads it here. */
-export function isPrivateServiceExport(entry: ServiceExport): boolean {
-  return entry.exposure === 'privateNetwork' || entry.transport?.kind === 'iroh';
-}
 
 export type PrivateServiceExportAuthoring =
   | Readonly<{ kind: 'ready'; machineIds: readonly string[] }>
