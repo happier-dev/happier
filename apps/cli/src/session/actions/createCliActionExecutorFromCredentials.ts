@@ -929,6 +929,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   /** Explicit CLI machine selector for public Action transport. */
   machineId?: string;
   readCredentials?: () => Promise<StoredCredentials | null>;
+  /** In-process observation admitted by this host with its installed credentials and live Account policy. */
+  installedAccountActionSignal?: AbortSignal;
   readOwnedMachine?: Parameters<typeof createCliActionDeps>[0]['readOwnedMachine'];
   resolveAutomationEventAdoptedDefinitionSet?: ResolveAutomationEventAdoptedDefinitionSetV1;
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
@@ -1794,7 +1796,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     let fixedExecutor: CliActionExecutor | null = null;
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
-      routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>) => {
+      routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
+      usesFixedCredentials = !params.readCredentials) => {
       // Resolve at the invocation boundary, not during synchronous composition.
       // Caller context never supplies dependency Home authority.
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
@@ -1806,9 +1809,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
           readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials), routing.prepareApprovalExecutionOriginContext);
       }
-      if (!fixedExecutor || sessionMemoryEnabled !== undefined) {
+      if (!usesFixedCredentials || !fixedExecutor || sessionMemoryEnabled !== undefined) {
         const executor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
-        if (!params.readCredentials && sessionMemoryEnabled === undefined) {
+        if (usesFixedCredentials && sessionMemoryEnabled === undefined) {
           fixedExecutor = executor;
           fixedExecutorServerIdentityId = serverIdentityId;
         }
@@ -2743,11 +2746,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = actionId === 'approval.request.decide'
           ? await trace('cli.credentials', () => readApprovalReplayCredentials(rawContext?.runtimeAccountId)) : null;
         if (selection && !selection.ok) return selection;
-        const current = selection?.ok ? null : await trace('cli.credentials', readCredentialSelection);
+        const usesInstalledAccount = !selection && params.installedAccountActionSignal !== undefined
+          && rawContext?.signal === params.installedAccountActionSignal;
+        const current = selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
         }
-        const credentials = selection?.ok ? selection.credentials : current?.credentials;
+        const credentials = usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials;
         if (!credentials) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
@@ -2799,7 +2804,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
         }
         if (
-          !params.actionsSettingsProvider
+          !usesInstalledAccount
+          && !params.actionsSettingsProvider
           && !context?.externalActionExecutionAuthorization
           && actionId !== 'machines.managed.acquire'
         ) {
@@ -2808,7 +2814,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               () => ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl())));
         }
         const executor = await measureActionStartPhaseV1(originalContext, 'credentialed_factory',
-          () => resolveExecutor(credentials, sessionMemoryEnabled, routing));
+          () => resolveExecutor(credentials, sessionMemoryEnabled, routing, usesInstalledAccount || !params.readCredentials));
         return await executor.execute(actionId, preparedSessionInput ?? input, {
           ...originalContext,
           ...(params.machineId && !originalContext?.executionRunTargetMachineId

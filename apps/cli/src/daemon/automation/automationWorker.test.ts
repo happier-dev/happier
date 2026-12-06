@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as pauseForHttp } from 'node:timers/promises';
 import {
+  AccountSettingsSchema,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
   createWorkflowAccountRunActionOwner,
   FeaturesResponseSchema,
@@ -16,6 +17,9 @@ import {
   type AutomationDefinitionReconcileRequest,
 } from '@happier-dev/protocol';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import * as actionExecutorFactory from '@/session/actions/createCliActionExecutorFromCredentials';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
@@ -58,7 +62,7 @@ const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockE
   mockDebug: vi.fn(),
 }));
 const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredentials | null,
-  list: vi.fn(), get: vi.fn(), reconcile: vi.fn() }));
+  list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
 
@@ -84,7 +88,7 @@ async function confirmGuestTriggerPublication(input: Parameters<typeof reconcile
 // The credential store and Automation HTTP adapters are system boundaries;
 // the worker, Account Actions and predecessor converter remain real.
 vi.mock('@/persistence', async importOriginal => ({ ...await importOriginal<typeof import('@/persistence')>(),
-  readStoredCredentials: async () => migrationBoundary.credentials }));
+  readStoredCredentials: async () => migrationBoundary.readCredentials() }));
 // These scheduler cases have no installation registered on disk. Keep that
 // storage result deterministic while fake time controls the request deadlines.
 vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOriginal => ({
@@ -227,6 +231,7 @@ describe('automationWorker', () => {
 
   beforeEach(() => {
     migrationBoundary.credentials = { token: 'token-1', encryption: null };
+    migrationBoundary.readCredentials.mockReset().mockImplementation(() => migrationBoundary.credentials);
     freshSpawnBoundary.mockReset();
     mockLifecycleGet.mockReset().mockResolvedValue({ data: { sources: [] } });
     mockExecutionRunRpc.mockReset();
@@ -1202,41 +1207,80 @@ describe('automationWorker', () => {
     }
   });
 
-  it('shares one Account settings read across backup freshness checks on each assignment snapshot', async () => {
-    const now = Date.now();
-    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
-    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-backup-freshness-${now}-${Math.random()}`);
-    reloadCapacityConfiguration();
-    const credentials: StoredCredentials = { token: 'backup-freshness-account', encryption: null };
-    const assignments = Array.from({ length: 12 }, (_, index) => ({ machineId: 'machine-1',
-      automationId: `backup-freshness-${index}`, nextClaimAt: null, executionRecipeVersion: 2 as const }));
-    const settingsReads = () => mockGet.mock.calls.filter(([url]) => url.endsWith('/v2/account/settings')).length;
-    mockGet.mockClear().mockImplementation(async (url: string) => {
-      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-      if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS } };
-      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
-      throw createAxios404(url);
-    });
-    migrationBoundary.get.mockImplementation(async ({ automationId }: { automationId: string }) => ({
-      id: automationId, name: 'Future schedule', description: null, enabled: true, targetType: null,
-      existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: now, updatedAt: now,
-      workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
-    } satisfies AutomationDefinitionDetail));
-    const worker = startCapacityAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1' });
-    try {
-      await worker.refreshAssignments();
-      await waitForCondition(() => migrationBoundary.get.mock.calls.length >= assignments.length);
-      expect(settingsReads()).toBe(1);
-      const initialDefinitionIds = migrationBoundary.get.mock.calls.map(([input]) => input.automationId);
-      expect(initialDefinitionIds.sort()).toEqual(assignments.map(row => row.automationId).sort());
+  it.each(['installed', 'absent', 'different Account'] as const)(
+    'checks backup freshness across two wakes with %s Account settings', async (settingsState) => {
+      const now = Date.now();
+      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-backup-freshness-${now}-${Math.random()}`);
+      reloadCapacityConfiguration();
+      const credentials: StoredCredentials = { token: 'backup-freshness-account', encryption: null };
+      const assignments = Array.from({ length: 12 }, (_, index) => ({ machineId: 'machine-1',
+        automationId: `backup-freshness-${index}`, nextClaimAt: null, executionRecipeVersion: 2 as const }));
 
-      await worker.catchUp();
-      await waitForCondition(() => migrationBoundary.get.mock.calls.length >= 2 * assignments.length);
-      expect(settingsReads()).toBe(2);
-    } finally {
-      worker.stop();
-    }
-  });
+      if (settingsState !== 'absent') {
+        setActiveAccountSettingsSnapshot({
+          scopeKey: resolveAccountSettingsScopeKey(settingsState === 'installed' ? credentials : { ...credentials, token: 'another-account' }),
+          source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+          loadedAtMs: 1, settingsSecretsReadKeys: [],
+        });
+      }
+      const builds = vi.spyOn(actionExecutorFactory, 'createCliActionExecutorFromCredentials');
+      const settingsReads = () => mockGet.mock.calls.filter(([url]) =>
+        url.endsWith('/v2/account/settings') || url.endsWith('/v1/account/settings')).length;
+      mockGet.mockClear().mockImplementation(async (url: string) => {
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, legacyBackfillPending: false, runLifecycleSources: [] } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
+        throw createAxios404(url);
+      });
+      migrationBoundary.get.mockImplementation(async ({ automationId }: { automationId: string }) => ({
+        id: automationId, name: 'Future schedule', description: null, enabled: true, targetType: null,
+        existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: now, updatedAt: now,
+        workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
+        executionRecipe: {
+          v: 2, templateVersion: 1, triggerEvidence: null,
+          workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
+        },
+      } satisfies AutomationDefinitionDetail));
+      const worker = startCapacityAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1' });
+      try {
+        await worker.refreshAssignments();
+        await waitForCondition(() => migrationBoundary.get.mock.calls.length >= assignments.length);
+        const initialDefinitionIds = migrationBoundary.get.mock.calls.map(([input]) => input.automationId);
+        expect(initialDefinitionIds.sort()).toEqual(assignments.map(row => row.automationId).sort());
+
+        await worker.catchUp();
+        await waitForCondition(() => migrationBoundary.get.mock.calls.length >= 2 * assignments.length);
+        expect(migrationBoundary.get.mock.calls.slice(assignments.length).map(([input]) => input.automationId).sort())
+          .toEqual(initialDefinitionIds.sort());
+        const expected = settingsState === 'installed' ? 0 : 2;
+        const wakeCosts = () => ({
+          credentialReads: migrationBoundary.readCredentials.mock.calls.length,
+          settingsGets: settingsReads(),
+          wakeExecutorBuilds: builds.mock.calls.length - 1,
+        });
+        expect(wakeCosts()).toEqual({ credentialReads: expected, settingsGets: expected, wakeExecutorBuilds: expected });
+        if (settingsState === 'installed') {
+          // A newer publication from the live settings owner must affect the next wake.
+          setActiveAccountSettingsSnapshot({
+            scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settingsVersion: 2,
+            loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+            settings: AccountSettingsSchema.parse({
+              actionsSettingsV1: { v: 1, actions: { 'workflow.trigger.list': { disabledSurfaces: ['cli'] } } },
+            }),
+          });
+          const refusals = () => mockWarn.mock.calls.filter(([message, fields]) =>
+            message === '[DAEMON AUTOMATION] Backup freshness notice unavailable' && fields?.errorCode === 'action_disabled');
+          await worker.catchUp();
+          await waitForCondition(() => refusals().length === assignments.length);
+          expect(migrationBoundary.get.mock.calls).toHaveLength(2 * assignments.length);
+          expect(wakeCosts()).toEqual({ credentialReads: 0, settingsGets: 0, wakeExecutorBuilds: 0 });
+        }
+      } finally {
+        await worker.stop();
+        clearActiveAccountSettingsSnapshot();
+      }
+    });
 
   it.each([
     { retainedCount: 0, pastDeadline: 'none' },

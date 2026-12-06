@@ -29,6 +29,8 @@ import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, isTerminalAutomation
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -219,6 +221,7 @@ export function startAutomationWorker(params: {
   const actionExecutor = createCliActionExecutorFromCredentials({
       credentials: params.credentials,
       readCredentials: async () => await readStoredCredentials().catch(() => null),
+      installedAccountActionSignal: workerCancellation.signal,
       machineId: params.machineId,
       isAutomationRunCurrent: (caller) => {
         const active = activeExecutions.get(caller.runId);
@@ -230,23 +233,30 @@ export function startAutomationWorker(params: {
     });
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
   const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
+  const freshnessAccountScope = resolveAccountSettingsScopeKey(params.credentials);
   const backupFreshnessAutomationIds = new Set<string>();
   const knownFreshnessRecipeVersions = new Map<string, 2 | null | undefined>();
   const publishBackupFreshness = (automationIds: readonly string[]) => {
     const signal = workerCancellation.signal;
     if (!automationIds.length || signal.aborted) return;
     void runWithServerHttpBaseUrl(freshnessHome.serverHttpBaseUrl, async () => {
-      const credentials = await readStoredCredentials();
-      if (!credentials || !sameStoredCredentials(params.credentials, credentials) || signal.aborted) return;
-      // All checks in this wake use the same Account policy. A later wake reads it afresh.
-      const settings = await bootstrapAccountSettingsContext({ credentials, signal, mode: 'blocking', publication: 'invocation' });
-      if (signal.aborted) return;
-      const executor = createCliActionExecutorFromCredentials({
-        credentials,
-        machineId: params.machineId,
-        actionsSettingsProvider: createSnapshotActionSettingsProvider(() => settings),
-        ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}),
-      });
+      const snapshot = getActiveAccountSettingsSnapshot();
+      let credentials = params.credentials;
+      let executor = actionExecutor;
+      if (snapshot?.scopeKey !== freshnessAccountScope || snapshot.source !== 'network') {
+        // Startup can observe assignments before the daemon has installed live Account policy.
+        const stored = await readStoredCredentials();
+        if (!stored || !sameStoredCredentials(params.credentials, stored) || signal.aborted) return;
+        credentials = stored;
+        const settings = await bootstrapAccountSettingsContext({ credentials, signal, mode: 'blocking', publication: 'invocation' });
+        if (signal.aborted) return;
+        executor = createCliActionExecutorFromCredentials({
+          credentials,
+          machineId: params.machineId,
+          actionsSettingsProvider: createSnapshotActionSettingsProvider(() => settings),
+          ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}),
+        });
+      }
       await Promise.all(automationIds.map(automationId => createBackupFreshnessObserver({
         ...freshnessHome,
         credentials,
