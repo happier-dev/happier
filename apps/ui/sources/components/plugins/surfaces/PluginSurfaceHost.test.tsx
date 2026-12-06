@@ -16732,35 +16732,13 @@ describe('Composer physical surface mount', () => {
         const contribution = Object.freeze({ pluginId: 'acme.browser', localId: 'entries' });
         const rendererIdentity = Object.freeze({ pluginId: 'acme.browser', localId: 'native-panel' });
         const composerRef = Object.freeze({ kind: 'newSession' as const, instanceId: 'compact-composer' });
-        const physicalTarget = Object.freeze({ kind: 'app' as const });
-        const parentLifetime = Object.freeze({
-            isCurrent: () => true,
-            onRetire: () => Object.freeze({ dispose() {} }),
-        });
-        let snapshot: ComposerSnapshotV1 = Object.freeze({
-            revision: 1,
-            ref: composerRef,
-            text: 'initial Composer draft',
-            references: Object.freeze([]),
-            attachments: Object.freeze([]),
-            layout: 'wrap' as const,
-            capabilities: Object.freeze({ text: true, references: true, attachments: true, submit: true }),
-            state: Object.freeze({
-                focused: false,
-                editable: true,
-                submittable: true,
-                submitting: false,
-                running: false,
-            }),
-        });
-        const scopeAvailable = true;
-        const presentationTarget = {
-            readScope: () => scopeAvailable ? scope : null,
-            readRevision: () => snapshot.revision,
-            replace: () => snapshot.revision,
-            readSnapshot: () => snapshot,
-        };
-        const unregister = registerComposerPresentationTarget(composerRef, presentationTarget);
+        const { useNewSessionComposerDocument } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument');
+        const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+        const { writeNewSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const promptStore = createNewSessionPromptStore('initial Composer draft');
+        let attachments: import('@happier-dev/protocol/runtime/input/composerAttachmentV1').ComposerAttachmentDraftV1[] = [];
         const rawProjectionFor = (projectionGeneration: number) => PluginProjectionV2Schema.parse({
             v: 2,
             generation: projectionGeneration,
@@ -16820,7 +16798,6 @@ describe('Composer physical surface mount', () => {
                 },
             })
         );
-        const { useComposerScopePluginPresentation } = await import('@/components/sessions/presentation/useComposerScopePluginPresentation');
         const rawProjection = rawProjectionFor(44);
         const projection = PluginProjectionV2Schema.parse({ ...rawProjection, familiesById: {
             composerControls: { family: 'composerControls', entriesById: {
@@ -16836,28 +16813,50 @@ describe('Composer physical surface mount', () => {
         const inputs = publishDaemonMergedProjectionInputs({ projection,
             composerSurfaceCatalog: [catalogEntryFor('composer-generation-a', 44)] });
         let projectionInputs = { ...inputs, pluginProjectionById: {}, pluginProjectionV2: projection };
-        function CompactComposer() {
-            const presentation = useComposerScopePluginPresentation({ composer: composerRef, physicalTarget,
-                resourceContext: { kind: 'global' }, machineId: 'machine-compose', serverId: scope.serverId,
-                projectionPhase: 'ready', projectionInputs, accountLifetime: pluginSurfaceAccountLifetime.value,
-                isScopeCurrent: parentLifetime.isCurrent, attachmentsEnabled: true, includeSessionActions: false });
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('./pluginSurfaceDestinationNavigation');
+        const createNavigation = () => createPluginSurfaceDestinationNavigationBinding({
+            placements: [], projection: inputs.pluginUiProjection, targetKind: 'app',
+            accountLifetime: pluginSurfaceAccountLifetime.value,
+        });
+        let navigation = createNavigation();
+        function PresentedCompactComposer() {
+            const presentation = useNewSessionComposerDocument({
+                draftId: composerRef.instanceId, draftScope: scope, promptStore,
+                persistedAttachments: [], composerAttachmentEntriesById: inputs.pluginUiProjection.composerAttachmentsById,
+                scopeKey: `${scope.serverId}/${scope.accountId}`, canSubmitRef: { current: true }, isSubmitting: false,
+                composerPluginProjection: { machineId: 'machine-compose', serverId: scope.serverId, phase: 'ready', inputs: projectionInputs },
+            });
             const chip = presentation.extraActionChips.find(chip => chip.key === 'plugin-composer-control:acme.browser/entries');
             return <>{chip?.render({ chipStyle: () => ({}), iconColor: '#fff', showLabel: true, textStyle: {} })}</>;
+        }
+        function CompactComposer() {
+            return <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+                <PresentedCompactComposer />
+            </PluginSurfaceDestinationNavigationBindingProvider>;
         }
         const screen = await renderScreen(<CompactComposer />);
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('PRs & Issues'));
             await flushHookEffects();
-            snapshot = Object.freeze({ ...snapshot, revision: 2, attachments: [{
+            attachments = [{
                 instanceId: 'issue-1', attachment: { pluginId: 'happier.triage', localId: 'entry' }, key: 'issue-1',
-                value: { v: 1, entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '42' }, sourceInstance: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, sourceInstanceId: '11111111-1111-4111-8111-111111111111' } }, v: 1, presentation: { label: 'Attached issue', typeLabel: 'Issue' }, availability: { status: 'ready' as const },
-            }] });
-            await act(async () => { notifyComposerPresentationTargetChanged(composerRef); });
+                value: { v: 1, entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '42' }, sourceInstance: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, sourceInstanceId: '11111111-1111-4111-8111-111111111111' } }, v: 1, presentation: { label: 'Attached issue', typeLabel: 'Issue' },
+            }];
+            await act(async () => { writeNewSessionDraft({ scope, draftId: composerRef.instanceId, patch: { attachments }, materializationIntent: 'userEdit' }); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Attached issue'));
-            snapshot = Object.freeze({ ...snapshot, revision: 3, attachments: [...snapshot.attachments, { ...snapshot.attachments[0]!, instanceId: 'issue-2', key: 'issue-2' }] });
-            await act(async () => { notifyComposerPresentationTargetChanged(composerRef); });
+            // The navigation owner can replace the controller while this exact
+            // Composer occurrence remains mounted. Its successor must acquire
+            // live handlers, rather than reuse the retired controller's bundle.
+            navigation = createNavigation();
             await screen.update(<CompactComposer />);
+            await flushHookEffects();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Attached issue'));
+            attachments = [...attachments, { ...attachments[0]!, instanceId: 'issue-2', key: 'issue-2' }];
+            await act(async () => { writeNewSessionDraft({ scope, draftId: composerRef.instanceId, patch: { attachments }, materializationIntent: 'userEdit' }); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('2 PRs & Issues'));
+            attachments = attachments.slice(0, 1);
+            await act(async () => { writeNewSessionDraft({ scope, draftId: composerRef.instanceId, patch: { attachments }, materializationIntent: 'userEdit' }); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Attached issue'));
             // A daemon admission refusal must stay visible inside this same chip, not impersonate
             // its healthy zero-attachment state. The unavailable code comes from the real catalog.
             rendererAvailable = false;
@@ -16871,7 +16870,7 @@ describe('Composer physical surface mount', () => {
             expect(screen.getTextContent()).not.toContain('PRs & Issues');
             expect(screen.findAll(node => typeof node.type === 'string'
                 && typeof node.props.onPress === 'function')).toHaveLength(1);
-        } finally { unregister(); await screen.unmount(); }
+        } finally { await screen.unmount(); resetSessionDraftRepositoryForTests(); }
     });
 
     it.each(['standalone', 'overview', 'footer'] as const)('keeps equivalent %s Composer requests on one physical RN controller across Machine Ask hide/reveal and retires on occurrence replacement', async placement => {

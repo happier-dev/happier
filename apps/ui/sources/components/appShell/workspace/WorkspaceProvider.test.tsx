@@ -1143,11 +1143,14 @@ describe('consumed workspace navigation owner', () => {
         expect(commits.at(-1)).toEqual({ pressed: true, session: 'A2' });
     });
 
-    it('moves to another hosted route pattern with no Expo navigator update, and every current-route reader follows', async () => {
-        boundary.platform = 'web'; boundary.pathname = '/session/A1'; boundary.params = { id: 'A1', serverId: 'home-a' };
-        boundary.segments = ['(app)', 'session', '[id]']; onTestFinished(() => { boundary.segments = null; });
-        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
-        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/session/A1?serverId=home-a' }];
+    it.each(['/session/A1?serverId=home-a', '/'])('moves from %s to another hosted route pattern with no Expo navigator update, and every current-route reader follows', async initialHref => {
+        const initialUrl = new URL(initialHref, 'https://workspace.test');
+        boundary.platform = 'web'; boundary.pathname = initialUrl.pathname;
+        boundary.params = initialUrl.search ? { id: 'A1', serverId: 'home-a' } : {};
+        boundary.segments = initialUrl.search ? ['(app)', 'session', '[id]'] : ['(app)'];
+        onTestFinished(() => { boundary.segments = null; });
+        const location = { pathname: boundary.pathname, search: initialUrl.search, hash: '' };
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
         let index = 0;
         const show = (href: string) => {
             const url = new URL(href, 'https://workspace.test');
@@ -1192,7 +1195,10 @@ describe('consumed workspace navigation owner', () => {
 
         await act(async () => { history.go(-1); });
         expect({ mirrors: boundary.mirrors, shell: seen.shell.at(-1)?.pathname, hosted: seen.hosted.at(-1)?.pathname })
-            .toEqual({ mirrors: [], shell: '/session/A1', hosted: '/session/A1' });
+            .toEqual({ mirrors: [], shell: initialUrl.pathname, hosted: initialUrl.pathname });
+        const state = navigation().state;
+        const selected = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+        expect(hrefForDestinationRef(catalog, selected.target)).toBe(initialHref);
     });
 
     it.each([

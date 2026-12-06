@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PluginUiIconTokenV1, RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
+    ErrorState,
     Icon,
     Row,
     Text,
@@ -70,7 +71,16 @@ export function TriageEntriesControlCompact(context: RenderContext): React.React
     const mount = readTriageComposerControlMount(context.launchInput);
     const handle = useTriageBoundComposer(mount.status === 'bound' ? mount.composer : null);
     const { error, result } = useComposerView(handle);
-    const state = projectTriageEntriesCompactState(error === null ? result : null);
+    if (error !== null) {
+        return (
+            <ErrorState
+                layout="line"
+                title={text('happier.plugin-ui.state.error', 'Something went wrong')}
+                details={error.code}
+            />
+        );
+    }
+    const state = projectTriageEntriesCompactState(result);
     const label = compactLabel(state, text);
 
     return (

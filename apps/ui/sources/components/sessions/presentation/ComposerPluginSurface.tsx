@@ -13,7 +13,10 @@ import {
     subscribeComposerPresentationTarget,
     type ComposerPresentationTransactionApplier,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import type { BoundPluginSurfaceMountLifetime } from '@/components/plugins/surfaces/boundPluginSurfaceController';
+import type {
+    BoundPluginSurfaceMountedHostApiHandlersFactory,
+    BoundPluginSurfaceMountLifetime,
+} from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import {
     PluginSurfaceHost,
@@ -175,9 +178,10 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
             ? Object.freeze({ serverId: props.serverId, machineId: props.machineId })
             : undefined
     ), [props.machineId, props.serverId]);
-    const handlers = React.useMemo(() => {
-        if (!mount) return null;
-        return createComposerPresentationHostHandlers({
+    // A replacement controller must not reuse the bundle its predecessor retired.
+    const createMountedHostApiHandlers = React.useCallback<BoundPluginSurfaceMountedHostApiHandlersFactory>(({ isCurrent }) => {
+        if (!mount) return { handlers: {} };
+        const handlers = createComposerPresentationHostHandlers({
             scope: props.scope,
             mountedComposer: mount.mount.composer,
             owner: {
@@ -187,28 +191,26 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
             },
             transactionApplier: props.transactionApplier,
             ...(composerMediaExecutionTarget ? { executionTarget: composerMediaExecutionTarget } : {}),
-            isCurrent: props.parentLifetime.isCurrent,
+            isCurrent,
             ...(publisherCapable ? { publishComposerSnapshot } : {}),
         });
+        return { handlers, dispose: handlers.dispose };
     }, [
         composerMediaExecutionTarget,
         mount,
-        props.parentLifetime,
         props.scope,
         props.transactionApplier,
         publishComposerSnapshot,
         publisherCapable,
     ]);
-    React.useEffect(() => () => handlers?.dispose(), [handlers]);
     const openSurface = props.openSurface;
-    const binding = React.useMemo(() => handlers
+    const binding = React.useMemo(() => mount
         ? Object.freeze({
-            mountedHostApiHandlers: handlers,
-            disposeMountedHostApiHandlers: handlers.dispose,
+            createMountedHostApiHandlers,
             ...(openSurface === undefined ? {} : { openSurface }),
         })
         : undefined,
-    [handlers, openSurface]);
+    [createMountedHostApiHandlers, mount, openSurface]);
     const setComposerSubscriptionPublisher = React.useCallback((publisher: PluginSurfaceComposerSubscriptionPublisher | undefined): void => {
         publisherRef.current = publisher ?? null;
     }, []);

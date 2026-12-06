@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { renderScreen } from '@/dev/testkit';
+import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createComposerPresentationTransactionApplier, registerComposerPresentationTarget } from './sessionComposerPresentationTargets';
 
@@ -164,15 +165,17 @@ describe('ComposerPluginSurface', () => {
         const hostProps = pluginSurfaceHostSpy.mock.calls.at(-1)?.[0] as Readonly<{
             composerMount?: Readonly<{
                 binding?: Readonly<{
-                    mountedHostApiHandlers?: Readonly<Record<string, unknown>>;
+                    createMountedHostApiHandlers?: BoundPluginSurfaceMountedHostApiHandlersFactory;
                 }>;
             }>;
         }>;
-        expect(hostProps.composerMount?.binding?.mountedHostApiHandlers).toEqual(expect.objectContaining({
+        const bundle = hostProps.composerMount?.binding?.createMountedHostApiHandlers?.({ isCurrent: () => true });
+        expect(bundle?.handlers).toEqual(expect.objectContaining({
             pickComposerMedia: expect.any(Function),
             inspectComposerContent: expect.any(Function),
             releaseComposerContent: expect.any(Function),
         }));
+        bundle?.dispose?.();
     });
 
     it('passes the existing mount/catalog identity to the host for boundary recovery', async () => {

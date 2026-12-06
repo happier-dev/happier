@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ComposerSnapshotV1Schema } from '@happier-dev/plugin-sdk/ui';
@@ -81,7 +82,7 @@ async function mountControl(options: Readonly<{
     attachments?: readonly unknown[];
     launchInput?: unknown;
     unavailable?: boolean;
-    watchUnavailable?: boolean;
+    watchError?: PluginError;
     translations?: Readonly<Record<string, string>>;
 }> = {}): Promise<PluginUiTestkit> {
     const launchInput = options.launchInput ?? {
@@ -107,10 +108,10 @@ async function mountControl(options: Readonly<{
             launchInput: launchInput as never,
             handlers: {
                 readComposer: () => (options.unavailable === true
-                    ? { status: 'unavailable', reason: 'scope_closed' }
+                    ? { status: 'unavailable', reason: 'scopeClosed' }
                     : { status: 'ready', snapshot: snapshot(options.attachments ?? []) }) as never,
                 watchComposer: () => {
-                    if (options.watchUnavailable) throw new Error('Composer observation transport disconnected');
+                    if (options.watchError) throw options.watchError;
                 },
             },
         }) as PluginUiTestkit;
@@ -218,14 +219,21 @@ describe('the Triage entries compact control', () => {
         await expect(control.getByText('PRs & Issues')).resolves.toEqual({ content: 'PRs & Issues' });
     });
 
-    it('falls back after observation transport fails even when the baseline read still has attachments', async () => {
+    it('shows the typed observation failure instead of a healthy label when the baseline read still has attachments', async () => {
         const control = await mountControl({
             attachments: [attachmentView({ instanceId: 'a1', label: 'Unobserved entry', entryId: '42' })],
-            watchUnavailable: true,
+            watchError: new PluginError({ code: 'stale_surface' }),
+            translations: { 'happier.plugin-ui.state.error': 'The composer could not be observed' },
         });
 
         await expect(control.queryByText('Unobserved entry')).resolves.toBeUndefined();
-        await expect(control.getByText('PRs & Issues')).resolves.toEqual({ content: 'PRs & Issues' });
+        await expect(control.queryByText('PRs & Issues')).resolves.toBeUndefined();
+        await expect(control.getByText('The composer could not be observed')).resolves.toBeDefined();
+        await expect(control.queryByText('stale_surface')).resolves.toBeUndefined();
+        await act(async () => {
+            await control.press(await control.findByRole('button', { name: 'Details' }));
+        });
+        await expect(control.getByText('stale_surface')).resolves.toBeDefined();
     });
 
     it('renders nothing but the plain title when it was not mounted on its own control', async () => {

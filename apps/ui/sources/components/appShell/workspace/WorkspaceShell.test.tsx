@@ -16,8 +16,10 @@ import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from 
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
 
-const route = vi.hoisted(() => ({ pathname: '/' }));
+const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
 
 // Observe the React SDK boundary without replacing any shell, selector or title logic.
 // A tab row has exactly one external-store hook, in useDocumentTabItem.
@@ -93,7 +95,7 @@ function PresetRouteProbe() { return React.createElement('PresetRouteProbe', { d
 let nextBodyMount = 0;
 let bodyUnmounts = 0;
 const bodyRenders = new Map<string | null, number>();
-function StatefulRouteBody() {
+function StatefulRouteBody(props: Readonly<{ plugin?: true }> = {}) {
     const tabId = useDestinationInstanceKey();
     bodyRenders.set(tabId, (bodyRenders.get(tabId) ?? 0) + 1);
     const focused = useDestinationFocus();
@@ -105,10 +107,16 @@ function StatefulRouteBody() {
     const [mount] = React.useState(() => ++nextBodyMount);
     const [draft, setDraft] = React.useState('');
     const [viewport, setViewport] = React.useState(0);
-    return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible });
+    return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible, plugin: props.plugin === true });
 }
 // The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
 vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody) }));
+// Match the existing route-module loader boundary while keeping the retained shell and instance host real.
+vi.mock('@/components/appShell/plugins/PluginAppPageScreen', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/components/appShell/plugins/PluginAppPageScreen')>();
+    return { ...actual, PluginAppPageScreen: (props: React.ComponentProps<typeof actual.PluginAppPageScreen>) => route.fixturePluginBody
+        ? React.createElement(StatefulRouteBody, { plugin: true }) : React.createElement(actual.PluginAppPageScreen, props) };
+});
 // Recipient-envelope HTTP/process APIs are outside this deterministic workspace owner harness.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
     const unavailable = () => { throw new Error('Unexpected recipient-envelope API in workspace owner test'); };
@@ -164,6 +172,7 @@ let baseline: ReturnType<(Awaited<ReturnType<typeof loadProduction>>)[7]['storag
 }
 beforeEach(() => {
     route.pathname = '/';
+    route.fixturePluginBody = false;
     baseline = production[7].storage.getState();
     window.history.replaceState(null, '', '/');
     vi.mocked(production[8].Modal.alertAsync).mockClear();
@@ -227,7 +236,7 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
 
 async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
     seed: (serverId: string) => void;
-}>) {
+}>, additionalDestinations: readonly CompactAppDestination[] = []) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
@@ -242,13 +251,14 @@ async function renderWorkspace(initial: WorkspaceState, horizontalArea?: Horizon
     const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
     workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: WINDOW_ID }), serializeWorkspaceLayout(initial));
     storage.setState({ isDataReady: true });
-    const catalog = production[3].resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+    const catalog = [...production[3].resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } }), ...additionalDestinations];
     const activeTab = initial.tabs[initial.groups[initial.focusedGroupId].activeTabId];
     const href = production[3].hrefForDestinationRef(catalog, activeTab.target);
     if (!href) throw new Error('Shell fixture requires a catalog-admitted initial route');
     window.history.replaceState(null, '', href);
     if (scale) route.pathname = new URL(href, window.location.origin).pathname;
-    const screen = await renderScreen(<Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />);
+    const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />;
+    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element);
     await settle(() => { expect(Object.keys(stateOf(screen).tabs)).toEqual(Object.keys(initial.tabs)); });
     await measureContentSlots(screen);
     return screen;
@@ -667,6 +677,48 @@ describe('WorkspaceShell tab scale', () => {
 });
 
 describe('WorkspaceShell', () => {
+    it('presents the retained Home body after browser Back from a public plugin open without remounting either scene', async () => {
+        route.fixturePluginBody = true;
+        const plugin: CompactAppDestination = { kind: 'plugin', container: 'appPage', id: 'plugin:happier.triage:triage',
+            destination: { pluginId: 'happier.triage', localId: 'triage' }, title: 'PRs & Issues', icon: 'note',
+            placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', order: 10,
+            routePath: '/plugins/happier.triage/triage', availability: 'available' };
+        const detailHref = '/plugins/happier.triage/triage/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2C0749f3d7-3607-4d64-988a-eb78311506d2';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'home', target: { kind: 'sessions', params: {} }, pinned: false, preview: false }), undefined, undefined, [plugin]);
+        const body = () => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === 'home')!;
+        await settle(() => { expect(body()).toBeDefined(); });
+        await act(async () => { body().props.setDraft('Retained Home'); body().props.setViewport(387); });
+        const mount = body().props.mount;
+        const unmounted = bodyUnmounts;
+        await act(async () => {
+            await openWorkspaceHrefOrElse(detailHref, () => { throw new Error('Public open must reach the mounted workspace'); });
+        });
+        await measureContentSlots(screen);
+        await settle(() => { expect(window.location.pathname).toBe(detailHref); });
+        const pluginTabId = stateOf(screen).groups[stateOf(screen).focusedGroupId].activeTabId;
+        const detailBody = () => screen.root.findAllByType('StatefulRouteBodyProbe').find(node => node.props.tabId === pluginTabId)!;
+        await settle(() => { expect(detailBody()).toBeDefined(); });
+        const detailMount = detailBody().props.mount;
+        const layerIsHidden = (tabId: string) => screen.findHostByTestId(`split-canvas-retained-content-${tabId}`)!
+            .findAll(node => node.props.inert === true && node.props['aria-hidden'] === true
+                && flattenTestStyle(node.props.style).display === 'none').length > 0;
+        expect(body().props.focused).toBe(false);
+        expect(layerIsHidden('home')).toBe(true);
+        expect(detailBody().props.plugin).toBe(true);
+        expect(layerIsHidden(pluginTabId)).toBe(false);
+        await act(async () => { window.history.back(); });
+        await settle(() => {
+            expect(window.location.pathname).toBe('/');
+            expect(body().props).toMatchObject({ mount, draft: 'Retained Home', viewport: 387, focused: true, plugin: false });
+            expect(layerIsHidden('home')).toBe(false);
+            expect(layerIsHidden(pluginTabId)).toBe(true);
+        });
+        expect(bodyUnmounts).toBe(unmounted);
+        await act(async () => { window.history.forward(); });
+        await settle(() => { expect(detailBody().props).toMatchObject({ mount: detailMount, focused: true }); });
+        expect(bodyUnmounts).toBe(unmounted);
+    });
+
     it.each(['sessions', 'project'] as const)('keeps the %s destination and sidebar across New open, picker and close', async kind => {
         const target: DestinationRef = kind === 'project'
             ? { kind, params: { workspaceRefId: 'project-fixture' } }
