@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
+import type { Prisma } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
@@ -340,7 +341,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
                 plan: "retired-plan", planSource: "manual" } }),
         ]);
         const team = await db.team.create({ data: { name: `Quota Page ${randomUUID()}`, paidSeats: 2 } });
-        await db.teamMembership.createMany({ data: accounts.slice(1, 4).map(account => ({
+        await db.teamMembership.createMany({ data: accounts.slice(1, 4).map<Prisma.TeamMembershipCreateManyInput>(account => ({
             teamId: team.id, accountId: account.id, role: "member", status: "active",
         })).concat([{ teamId: team.id, accountId: accounts[4]!.id, role: "guest", status: "active" }]) });
         const graceTeam = await db.team.create({ data: { name: `Grace Team ${randomUUID()}`,
