@@ -653,6 +653,26 @@ totals), long-task `blockedMs` and the most-rendered components; `--attribution`
 adds the probe's update roots. The probe counts from the next document load, so
 in-app flows need a load flow (`cold`/`revisit`) after attaching.
 
+Run a single named flow in a signed-in disposable browser and save its
+request rows as JSON with the same command that prints the tables:
+
+```sh
+node apps/stack/scripts/perf/request-census.mjs --flows=settings --requests \
+  --cdp="$QA_CDP" --page-id="$QA_PAGE" --ui="$QA_UI" --server="$QA_HOME" --out=settings.json
+```
+
+A named in-app flow loads authenticated Home before starting the measured
+window. `cold` includes the document load. `--requests` adds one row per
+HTTP request or observed outgoing WebSocket RPC in observation order. The
+JSON rows are under `flows.<name>.requestDetails`. They include the
+normalized endpoint, process, declared owner and purpose, and code-only
+call site. The browser attempts a project-relative CDP frame for undeclared
+calls. The phase marks the action or its settling window. CDP's initiator
+type (for example `script`) records how the HTTP request started. Collectors
+that observe a causal trigger can pass its code separately as `trigger`,
+along with an observed `phase` and `initiator` in `--observations` rows.
+Missing evidence appears as `unobserved` or `unattributed`.
+
 Flows: `cold` (cache disabled), `revisit` (reload), `idle60` (Home, 60 s), the
 screens `settings`, `notifications`, `store` (`/plugins`), `projects`, `inbox`,
 `newSession`, `session`, `home` (in-app return), then on the Session `turn`

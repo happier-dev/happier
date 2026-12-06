@@ -206,6 +206,33 @@ test('projects multi-process observations through the existing census without re
   assert.equal(rows.find(row => row.process === 'session-host').repeated, 0);
 });
 
+test('the per-request census projects trigger, phase and caller without private request data', async t => {
+  const temp = await createTempFixture(t, { prefix: 'happier-census-rows-' });
+  const script = fileURLToPath(new URL('./request-census.mjs', import.meta.url));
+  const observations = temp.path('observations.json');
+  const output = temp.path('run.json');
+  const endpoint = '/v2/changes?after=private-cursor';
+  await writeFile(observations, JSON.stringify({ flows: { birth: { requests: [
+    { method: 'GET', url: endpoint, phase: 'settle', trigger: 'account-change', initiator: 'script', timestamp: 2,
+      origin: { process: 'ui', owner: 'session-list', purpose: 'read-page', callSite: 'sessionsHttp.ts#fetchPage' } },
+    { method: 'GET', url: endpoint, phase: 'private/bad-phase', trigger: 'private/bad-trigger', timestamp: 1 },
+  ], frames: [
+    { direction: 'sent', opcode: 1, payload: '42["rpc-call",{"method":"fixture:regression"}]', phase: 'action', timestamp: 1.5 },
+  ] } } }));
+  const result = await runNodeCapture([script, `--observations=${observations}`, '--requests', `--out=${output}`]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /birth \| 3 \| settle \| account-change \| script \| GET \/v2\/changes.*sessionsHttp.ts#fetchPage/);
+  const projected = await readFile(output, 'utf8');
+  assert.doesNotMatch(projected, /private-/);
+  const flow = JSON.parse(projected).flows.birth;
+  assert.equal(flow.requests, 2);
+  assert.deepEqual(flow.requestDetails.map(({ order, endpoint, phase, trigger }) => [order, endpoint, phase, trigger]), [
+    [1, 'GET /v2/changes', 'unobserved', 'unobserved'],
+    [2, 'RPC other', 'action', 'unobserved'],
+    [3, 'GET /v2/changes', 'settle', 'account-change'],
+  ]);
+});
+
 test('attributes an identical request to the second caller within the same journey', () => {
   const request = (owner, timestamp, journeyId) => ({
     method: 'GET', url: '/v2/changes?after=13', timestamp, journeyId,
