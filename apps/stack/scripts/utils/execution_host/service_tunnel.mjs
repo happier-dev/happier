@@ -354,7 +354,6 @@ function defaultBoundary() {
     },
     async listListeners(port, { candidatePids, signal } = {}) {
       return await listListenPidsWithStatus(port, {
-        timeoutMs: PROCESS_OBSERVATION_TIMEOUT_MS,
         candidatePids,
         signal,
       });
