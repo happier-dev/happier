@@ -36,7 +36,7 @@ import { t } from '@/text';
 import { HomePendingRestartAttentionRow, useHomeServerRelease } from '../runtime/HomeRuntimeSections';
 import { useHomeRuntimeExecutor } from '../runtime/homeRuntimeExecutor';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
-import { HomeConsoleBackScope, useHomeConsoleNavigation } from './HomeConsoleNavigation';
+import { HomeConsoleBackScope, useHomeConsoleFeatures, useHomeConsoleNavigation } from './HomeConsoleNavigation';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import { homeInvitePeopleAction } from './HomeInvitePeopleDialog';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
@@ -619,7 +619,8 @@ const HomeConsoleIndex = React.memo(function HomeConsoleIndex(props: Readonly<{
     projection: HomeGovernanceProjectionV1;
 }>) {
     const router = useRouter();
-    const destinations = resolveHomeConsoleDestinations(props.projection)
+    const features = useHomeConsoleFeatures(props.serverId);
+    const destinations = resolveHomeConsoleDestinations(props.projection, features)
         .flat()
         .filter((destination) => destination.id !== 'overview');
     if (destinations.length === 0) return null;

@@ -1806,6 +1806,7 @@ export { HappierRegistrySourcesUnavailable, type RegistrySourceFailure, type Reg
 export { HappierPoliteAccessibilityStatus } from './feedback/PoliteAccessibilityStatus.js';
 
 export { UsageMeterRow, UsageMeterStack, UsageMeterGrid, USAGE_METER_METRICS, USAGE_METER_GRID_ONE_COLUMN_BELOW_PX, type UsageMeterRowProps, type UsageMeterStackProps, type UsageMeterGridProps, type UsageMeterSize, type UsageMeterTone } from './data/UsageMeterRow.js';
+export { AlignedStatementList, AlignedStatementRow, ALIGNED_STATEMENT_METRICS, type AlignedStatementListProps, type AlignedStatementRowProps } from './data/AlignedStatement.js';
 
 export { OfferedChoices, OfferedChoiceFeedbackInput, type OfferedChoice, type OfferedChoicesProps, type OfferedChoiceButtonProps, type OfferedChoiceFeedbackInputProps, type OfferedChoiceFeedbackInputHostProps, type OfferedChoiceStandingMenuInput } from './interaction/OfferedChoices.js';
 export { resolveHappierFieldTextColors } from './form/fieldColors.js';

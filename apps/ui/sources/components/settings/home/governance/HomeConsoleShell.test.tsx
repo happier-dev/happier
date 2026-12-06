@@ -70,7 +70,9 @@ const LIST_PATH = '/v1/home/accounts/list';
 /** The page beside the rail and a 280px column at a 1100 window. */
 const MID_PANE_PX = 764;
 
-const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id));
+// Every page an owner reaches on a Home that sells no plans (this fixture's Home).
+const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id))
+    .filter((id) => id !== 'economics');
 
 async function addHome(projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture()): Promise<string> {
     const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });

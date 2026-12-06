@@ -81,7 +81,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
     /** `virtualized-list`: the child draws the page with a `VirtualizedItemList` and places the header in its list header. */
     presentation?: 'item-list' | 'virtualized-list';
     /** The page's own actions in its header once the Home has answered (Invite people on People and Teams). */
-    pageActions?: (context: HomeAdministrationContext) => Pick<PageHeaderProps, 'actions' | 'primaryAction'>;
+    pageActions?: (context: HomeAdministrationContext) => Pick<PageHeaderProps, 'actions' | 'primaryAction' | 'actionsPlacement'>;
     children: (context: HomeAdministrationContext, header?: React.ReactNode) => React.ReactNode;
 }>) {
     const navigation = useNavigation();
@@ -136,13 +136,14 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
     // line where the header names the Home, and otherwise sits after the title, so the header never
     // grows a line for it (nor keeps an empty one waiting for it).
     const updating = 'state' in binding && binding.state.kind === 'ready' && binding.state.updating;
-    const renderPlainHeader = (actions?: Pick<PageHeaderProps, 'actions' | 'primaryAction'>) => (
+    const renderPlainHeader = (actions?: Pick<PageHeaderProps, 'actions' | 'primaryAction' | 'actionsPlacement'>) => (
         <PageHeader
             testID="home-admin-page-header"
             title={props.title}
             description={props.description}
             actions={actions?.actions}
             primaryAction={actions?.primaryAction}
+            actionsPlacement={actions?.actionsPlacement}
             titleAccessory={updating && !namesHome ? (
                 <View testID="home-admin-updating">
                     {renderPageHeaderText({ role: 'meta', text: t('homeGovernance.updating'), header: false })}

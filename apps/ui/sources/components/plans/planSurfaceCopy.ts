@@ -196,8 +196,12 @@ export function nextPlanUp(ladder: readonly PlanLadderColumn[]): PlanLadderColum
     return next && next.price ? next : null;
 }
 
-export function formatMinorAmount(amountMinor: number, currency: string, locale?: string): string {
-    const whole = amountMinor % 100 === 0;
+/**
+ * A price or amount in its currency. A whole price drops its cents ("$12"); `exact` keeps them on every figure
+ * ("$765.00") so a statement's amounts line up in their column.
+ */
+export function formatMinorAmount(amountMinor: number, currency: string, locale?: string, options: Readonly<{ exact?: boolean }> = {}): string {
+    const whole = !options.exact && amountMinor % 100 === 0;
     return new Intl.NumberFormat(locale, {
         style: 'currency',
         currency: currency.toUpperCase(),

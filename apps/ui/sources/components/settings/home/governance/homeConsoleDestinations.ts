@@ -6,6 +6,7 @@ import type { TranslationKeyNoParams } from '@/text';
 import {
     homeAdministrationActivityPath,
     homeAdministrationDataPath,
+    homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
     homeAdministrationFeaturesPath,
     homeAdministrationOverviewPath,
@@ -25,6 +26,7 @@ export type HomeConsoleDestinationId =
     | 'teams'
     | 'policies'
     | 'sign-in-providers'
+    | 'economics'
     | 'reach'
     | 'email'
     | 'features'
@@ -37,13 +39,20 @@ export type HomeConsoleDestinationId =
 /** What the console's navigation reads of the viewer: its role, capabilities and whether the Home has an owner. */
 export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' | 'capabilities' | 'setupState'>;
 
+/**
+ * The Home's server features a console page exists for, from the canonical feature decision. A page
+ * whose feature is off is not offered at all; nothing is known means off.
+ */
+export type HomeConsoleFeatures = Readonly<{ plans: boolean }>;
+export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ plans: false });
+
 export type HomeConsoleDestination = Readonly<{
     id: HomeConsoleDestinationId;
     titleKey: TranslationKeyNoParams;
     icon: IconName;
     path: (serverId: string) => string;
-    /** Whether this viewer's projected capabilities back the page. */
-    available: (projection: HomeConsoleViewerAccess) => boolean;
+    /** Whether this viewer's projected capabilities, and the Home's features, back the page. */
+    available: (projection: HomeConsoleViewerAccess, features: HomeConsoleFeatures) => boolean;
 }>;
 
 const always = () => true;
@@ -63,6 +72,10 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'teams', titleKey: 'homeGovernance.teams', icon: 'users', path: homeAdministrationTeamsPath, available: (p) => p.capabilities.manageAllTeams },
         { id: 'policies', titleKey: 'homeGovernance.policies', icon: 'shield-check', path: homeAdministrationPoliciesPath, available: (p) => p.capabilities.manageTeamCreationPolicy || p.capabilities.manageAuthentication },
         { id: 'sign-in-providers', titleKey: 'homeGovernance.signInProviders.title', icon: 'key', path: homeAdministrationSignInProvidersPath, available: viewsAdministration },
+    ],
+    [
+        // Happier Cloud's money: only a Home that sells plans has any, and only its owners read it (the route's own check).
+        { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.plans && p.capabilities.manageHomeSettings },
     ],
     [
         // Owners change these; admins read them.
@@ -87,10 +100,11 @@ const OVERVIEW_ONLY: readonly (readonly HomeConsoleDestination[])[] = [[HOME_CON
  */
 export function resolveHomeConsoleDestinations(
     projection: HomeConsoleViewerAccess | null,
+    features: HomeConsoleFeatures = NO_HOME_CONSOLE_FEATURES,
 ): readonly (readonly HomeConsoleDestination[])[] {
     if (!projection || projection.setupState === 'setup_required') return OVERVIEW_ONLY;
     return HOME_CONSOLE_DESTINATION_GROUPS
-        .map((group) => group.filter((destination) => destination.available(projection)))
+        .map((group) => group.filter((destination) => destination.available(projection, features)))
         .filter((group) => group.length > 0);
 }
 
@@ -106,6 +120,7 @@ export function resolveHomeConsoleViewer(input: Readonly<{
     answered: boolean;
     setupRequired: boolean;
     access: HomeConsoleViewerAccess | null;
+    features?: HomeConsoleFeatures;
 }>): Readonly<{
     role: Extract<HomeRoleV1, 'owner' | 'admin'> | 'noOwner' | 'pending' | null;
     destinations: readonly (readonly HomeConsoleDestination[])[];
@@ -114,7 +129,7 @@ export function resolveHomeConsoleViewer(input: Readonly<{
     const homeRole = input.access?.viewer.homeRole ?? null;
     const role = homeRole === 'owner' || homeRole === 'admin' ? homeRole
         : input.access || input.answered ? null : 'pending';
-    return { role, destinations: resolveHomeConsoleDestinations(input.access) };
+    return { role, destinations: resolveHomeConsoleDestinations(input.access, input.features) };
 }
 
 /**

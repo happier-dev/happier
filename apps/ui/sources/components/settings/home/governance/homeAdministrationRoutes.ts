@@ -88,6 +88,11 @@ export function homeAdministrationActivityPath(serverId: string): `/settings/hom
     return `${homeAdministrationOverviewPath(serverId)}/activity`;
 }
 
+/** What a Happier Cloud Home earned, what it cost to run and what is left, one month at a time (owners only). */
+export function homeAdministrationEconomicsPath(serverId: string): `/settings/home/${string}/economics` {
+    return `${homeAdministrationOverviewPath(serverId)}/economics`;
+}
+
 export function homeAdministrationUsagePath(serverId: string): `/settings/home/${string}/usage` {
     return `${homeAdministrationOverviewPath(serverId)}/usage`;
 }

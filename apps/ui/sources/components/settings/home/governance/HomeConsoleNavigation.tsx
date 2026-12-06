@@ -29,6 +29,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeGovernanceViewerAccess } from '@/hooks/home/useHomeGovernanceSnapshot';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -42,6 +43,7 @@ import {
     HOME_CONSOLE_DESTINATION_GROUPS,
     resolveActiveHomeConsoleDestination,
     resolveHomeConsoleViewer,
+    type HomeConsoleFeatures,
 } from './homeConsoleDestinations';
 
 /** Which rail stands beside the console's pages: its own, or People's while a person is open. */
@@ -125,6 +127,12 @@ type HomeConsoleIdentity = Readonly<{
     destinations: ReturnType<typeof resolveHomeConsoleViewer>['destinations'];
 }>;
 
+/** This Home's features that decide which console pages exist, from the canonical feature decision. */
+export function useHomeConsoleFeatures(serverId: string): HomeConsoleFeatures {
+    const plans = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId });
+    return React.useMemo(() => ({ plans }), [plans]);
+}
+
 /** Which Home this is and as whom, as the rail header and the header menu name it. */
 function useHomeConsoleIdentity(serverId: string): HomeConsoleIdentity {
     const binding = useHomeAdministration(serverId);
@@ -137,7 +145,9 @@ function useHomeConsoleIdentity(serverId: string): HomeConsoleIdentity {
     const projection = state?.kind === 'ready' ? state.projection : null;
     const setupRequired = state?.kind === 'setup_required' || projection?.setupState === 'setup_required';
     const viewerAccess = useHomeGovernanceViewerAccess(binding.kind === 'bound' ? binding.scope : null);
+    const features = useHomeConsoleFeatures(serverId);
     const viewer = resolveHomeConsoleViewer({
+        features,
         answered: binding.kind !== 'bound' || (state !== null && state.kind !== 'unobserved' && state.kind !== 'loading'),
         setupRequired,
         access: viewerAccess?.access ?? null,
