@@ -182,13 +182,14 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(events).toEqual([['promptLibrary'], 4]);
   });
 
-  it('keeps a full live page of Session rows from refreshing unrelated Account catalogs', async () => {
+  it.each([{ reason: 'live', full: true }, { reason: 'connect', full: false }] as const)(
+    'keeps a $reason page of Session rows from refreshing unrelated Account catalogs', async ({ reason, full }) => {
     const refresh = vi.fn(async () => {});
-    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, full: true, changes: [
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, full, changes: [
       { cursor: 4, kind: 'session', entityId: 'other-session', changedAt: 100 },
     ] } });
     await runSessionChangesSyncOnConnect({
-      reason: 'live', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      reason, token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
       getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
       writeChangesCursor: async () => {},
       catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
@@ -198,7 +199,7 @@ describe('runSessionChangesSyncOnConnect', () => {
   });
 
   it('re-observes a changed skill-rules row before acknowledging the Account recovery cursor', async () => {
-    const events: string[] = [];
+    const events: unknown[] = [];
     fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [
       { cursor: 4, kind: 'account', entityId: buildPromptLibraryPhysicalKeyV1('skill-rules'), changedAt: 100 },
     ] } });
@@ -207,9 +208,9 @@ describe('runSessionChangesSyncOnConnect', () => {
       getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
       writeChangesCursor: async () => { events.push('cursor'); },
       catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
-      refreshDemandedAccountCatalogs: async () => { events.push('catalog'); }, onDebug: vi.fn(),
+      refreshDemandedAccountCatalogs: async catalogs => { events.push(catalogs); }, onDebug: vi.fn(),
     });
-    expect(events).toEqual(['catalog', 'cursor']);
+    expect(events).toEqual([['promptLibrary'], 'cursor']);
   });
 
   it('refreshes the highest self-account settings version before publishing Pending and advancing the cursor', async () => {

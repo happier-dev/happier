@@ -344,8 +344,9 @@ export async function runSessionChangesSyncOnConnect(params: {
     } else if (params.reason === 'reconnect' || pageFull) {
         await params.refreshAccountSettingsForMinimumVersion?.(null);
     }
-    const catalogPlan = params.reason !== 'live' || highestAccountSettingsVersion !== null
-        ? ACCOUNT_CATALOGS : readAccountCatalogChangePlan(changes);
+    const needsCatalogRecovery = params.reason === 'reconnect' || (params.reason === 'connect' && pageFull)
+        || highestAccountSettingsVersion !== null;
+    const catalogPlan = needsCatalogRecovery ? ACCOUNT_CATALOGS : readAccountCatalogChangePlan(changes);
     const catalogsSucceeded = await refreshDemandedAccountCatalogs(catalogPlan);
     if (pageFull) {
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
