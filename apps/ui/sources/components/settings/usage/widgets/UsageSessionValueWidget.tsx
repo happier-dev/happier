@@ -240,7 +240,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
             unknownLabel={format(null)}
             testID={`${props.testID}.${group.id}`}
             leads={Object.fromEntries(
-              group.rows.map((row): [string, React.ReactNode] => [
+              lead.rows.map((row): [string, React.ReactNode] => [
                 row.sessionId,
                 <UsageWorkMarks
                   agentIds={row.agentIds}

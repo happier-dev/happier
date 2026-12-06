@@ -1531,6 +1531,19 @@ describe('Work and Coach widget bodies', () => {
     await screen.pressByTestIdAsync('coach.digest.configure');
     expect(screen.findByTestId('coach.digest.editor')).toBeNull();
   });
+  it('builds Session value rank marks only for the rows the ranking renders', async () => {
+    const contributions = Array.from({ length: 60 }, (_, index) => contribution(`rank-${index}`, `s${index}`, `t${index}`));
+    const work = allocateFixtureWork({ contributions, evidence: [] });
+    const screen = await renderScreen(<UsageSessionValueWidget {...props}
+      query={normalizeUsageQuery({ ...query, metric: 'tokens' })} slice={withFixtureWorkAccounting({ ...slice, work })}
+      id="usage_session_value" testID="value" />);
+    try {
+      const ranked = screen.findAllByType(RankedRows).find(node => node.props.testID === 'value.unlinked')!;
+      const rows = ranked.props.rows as readonly { id: string }[];
+      expect(rows.length).toBeLessThan(contributions.length);
+      expect(Object.keys(ranked.props.leads)).toEqual(rows.map(row => row.id));
+    } finally { await screen.unmount(); }
+  });
   // USAGE-ACCEPT 1121 #13: the qualifier is said once for the group, never on its rows.
   it.each([true, false])('says the Session value token qualifier once for its group, never per row (all from parts: %s)', async allFromParts => {
     const parts = { ...contribution('parts', 's1', 't1'),
