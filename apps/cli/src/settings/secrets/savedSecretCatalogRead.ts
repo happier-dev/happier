@@ -84,6 +84,7 @@ async function accountContentPrivateKey(token: string, suppliedCredentials?: Sto
 /** Hydrates through the admitted Account publication owner, active or invocation-local. */
 export async function hydrateSavedSecretCatalog(input: Readonly<{
   token: string;
+  credentials?: StoredCredentials;
   includeReferenceCensus?: boolean;
   /** A finite operation's selected batch: only these rows are read, opened and replaced. */
   resourceIds?: readonly string[];
@@ -164,7 +165,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     const materialRows = parsed.resources.filter(isHealthySavedSecretResourceMaterialV1)
       .filter(row => !selected || selected.includes(row.resourceId));
     const privateKey = materialRows.some((row) => row.encryptionMode === 'e2ee')
-      ? await accountContentPrivateKey(input.token, context?.credentials)
+      ? await accountContentPrivateKey(input.token, context?.credentials ?? input.credentials)
       : null;
     const resources: SavedSecretCatalogResourceInputV1[] = materialRows.map((row) => {
       const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && privateKey

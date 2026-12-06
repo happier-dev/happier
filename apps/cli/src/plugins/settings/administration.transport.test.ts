@@ -1,6 +1,6 @@
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createActionExecutor, type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import type { Credentials } from '@/persistence';
+import type { TokenOnlyCredentials } from '@/persistence';
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { fetchServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
@@ -21,6 +21,8 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { applyAccountSettingsSavedSecretMutation, resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { handlePluginsSettingsCommand } from '@/cli/commands/pluginsSettings';
@@ -104,10 +106,11 @@ import { executePluginSettingsAdministrationAction } from './administration';
 // Keep its cold manifest/schema preparation in collection, not the first RPC's lifetime.
 getResolvedContributionRegistry();
 
-const credentials: Credentials = {
+const credentials: TokenOnlyCredentials = {
   token: 'account-token',
-  encryption: { type: 'legacy', secret: new Uint8Array([1]) },
+  encryption: null,
 };
+const daemonAccount = { credentials, serverUrl: 'https://api.example.test' };
 const localAccount = {
   credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null },
   serverUrl: 'https://api.example.test',
@@ -135,6 +138,7 @@ const target = {
 
 const listRequest = {
   actionId: 'plugins.settings.list' as const,
+  account: daemonAccount,
   input: {
     pluginId: 'acme.settings',
     scope: { kind: 'daemon' as const },
@@ -288,6 +292,7 @@ describe('Plugin Settings administration daemon transport', () => {
 
     await expect(executePluginSettingsAdministrationAction({
       actionId: 'plugins.settings.secret.unbind',
+      account: daemonAccount,
       happyHomeDir,
       input: {
         pluginId: 'acme.settings',
@@ -316,10 +321,10 @@ describe('Plugin Settings administration daemon transport', () => {
     });
     const actionId = operation === 'status' ? 'plugins.settings.secret.status' : 'plugins.settings.secret.delete';
     const input = { pluginId: 'acme.settings', localId: 'daemon-token', secretDaemonTarget: target };
-    const routed = await executePluginSettingsAdministrationAction({ actionId, happyHomeDir,
+    const routed = await executePluginSettingsAdministrationAction({ actionId, account: daemonAccount, happyHomeDir,
       input: { ...input, canonicalOrigin } });
     expect(routed.ok ? routed.data.revision : routed).toBe('selected-revision');
-    await expect(executePluginSettingsAdministrationAction({ actionId, happyHomeDir, input }))
+    await expect(executePluginSettingsAdministrationAction({ actionId, account: daemonAccount, happyHomeDir, input }))
       .resolves.toMatchObject({ ok: true, data: { revision: 'default-revision' } });
   });
 
@@ -327,6 +332,7 @@ describe('Plugin Settings administration daemon transport', () => {
     const happyHomeDir = await installDeclaredPlugin({ secrets: [{ id: 'account-token', custody: 'account' }] });
     await expect(executePluginSettingsAdministrationAction({
       actionId: operation === 'status' ? 'plugins.settings.secret.status' : 'plugins.settings.secret.delete',
+      account: daemonAccount,
       happyHomeDir, input: { pluginId: 'acme.settings', localId: 'account-token', canonicalOrigin: 'https://selected.example' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_arguments' });
     expect(daemonReply).not.toHaveBeenCalled();
@@ -483,6 +489,7 @@ describe('Plugin Settings administration declaration defaults', () => {
     const controller = new AbortController();
     const pending = executePluginSettingsAdministrationAction({
       actionId: kind === 'settings' ? 'plugins.settings.set' : 'plugins.settings.secret.delete',
+      account: daemonAccount,
       ...(happyHomeDir ? { happyHomeDir } : {}),
       input: kind === 'settings'
         ? { ...listRequest.input, localId: 'retries', value: 5 }
@@ -512,6 +519,7 @@ describe('Plugin Settings administration declaration defaults', () => {
     });
     await expect(executePluginSettingsAdministrationAction({
       actionId: 'plugins.settings.set',
+      account: daemonAccount,
       input: { ...listRequest.input, localId: 'retries', value: 5 },
       signal: controller.signal,
     })).resolves.toMatchObject({ ok: true, kind: 'plugins.settings.set', data: { revision: '8', application: { kind: 'live' } } });
@@ -525,6 +533,7 @@ describe('Plugin Settings administration declaration defaults', () => {
   ] as const)('gets %s', async (_contract, localId, value) => {
     await expect(executePluginSettingsAdministrationAction({
       actionId: 'plugins.settings.get',
+      account: daemonAccount,
       input: {
         pluginId: 'acme.settings',
         scope: { kind: 'daemon' as const },
@@ -540,6 +549,9 @@ describe('Plugin Settings administration declaration defaults', () => {
 });
 
 it('gets and sets a disabled Account-only release with the admitted requester, refusing another person', async () => {
+  resetInMemoryAccountSettingsContextForTests();
+  onTestFinished(resetInMemoryAccountSettingsContextForTests);
+  const happyHomeDir = await installDeclaredPlugin({ secrets: [{ id: 'account-token', custody: 'account' }] });
   const pluginId = 'acme.account-only-settings';
   const requester = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
   const custodian = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
@@ -553,18 +565,55 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   }] } });
   let value = false;
   let revision = 7;
+  let secretSettingsVersion = 3;
+  const savedSecret = {
+    id: 'existing-saved-secret', name: 'Existing', kind: 'apiKey',
+    encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: 'fixture' } },
+    createdAt: 1, updatedAt: 1,
+  };
+  const secretInput = { pluginId: 'acme.settings', localId: 'account-token' };
+  let custodianSettings = accountSettingsParse(applyAccountSettingsSavedSecretMutation(
+    accountSettingsParse({ secrets: [savedSecret] }), {
+      kind: 'bindPluginSecret', target: secretInput, expectedSecretId: null,
+      expectedSecretUpdatedAt: null, secretId: savedSecret.id,
+    },
+  ).settings);
   const checkRequester = (url: string, config: { headers: { Authorization: string } }) => {
     expect(new URL(url).origin).toBe(serverUrl);
     expect(config.headers.Authorization).toBe(`Bearer ${requester.token}`);
   };
   axiosGet.mockImplementation(async (url: string, config: { headers: { Authorization: string } }) => {
+    const requestPath = new URL(url).pathname;
+    if (requestPath === '/v2/account/settings' || requestPath === '/v1/account/saved-secrets/resources/materials') {
+      expect(new URL(url).origin).toBe(daemonAccount.serverUrl);
+      expect(config.headers.Authorization).toBe(`Bearer ${custodian.token}`);
+      return { status: 200, data: requestPath === '/v2/account/settings'
+        ? { content: { t: 'plain', v: custodianSettings }, version: secretSettingsVersion } : { resources: [] } };
+    }
+    const capture = emptyAccountSettingsHistoryCaptureResponse(requestPath);
+    if (capture) return capture;
+    if (requestPath === `/v1/machines/${target.machineId}`) return { status: 200, data: { machine: {
+      id: target.machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    } } };
+    if (requestPath === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     checkRequester(url, config);
-    if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-    expect(new URL(url).pathname).toBe(path);
+    expect(requestPath).toBe(path);
     return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: { enabled: value } } } } };
   });
   axiosPost.mockReset();
-  axiosPost.mockImplementation(async (url: string, body: unknown, config: { headers: { Authorization: string } }) => {
+  axiosPost.mockImplementation(async (url: string, body: { pluginIds?: readonly string[] }, config: { headers: { Authorization: string } }) => {
+    if (new URL(url).pathname === '/v2/account/settings') {
+      expect(new URL(url).origin).toBe(daemonAccount.serverUrl);
+      expect(config.headers.Authorization).toBe(`Bearer ${custodian.token}`);
+      const { content, expectedVersion } = AccountSettingsV2UpdateRequestSchema.parse(body);
+      expect(expectedVersion).toBe(secretSettingsVersion);
+      if (content?.t !== 'plain') throw new Error('Expected plain Settings');
+      custodianSettings = accountSettingsParse(content.v);
+      return { status: 200, data: { success: true, version: ++secretSettingsVersion } };
+    }
+    if (new URL(url).pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+      return emptyAvailabilityRead(url, body);
+    }
     checkRequester(url, config);
     if (new URL(url).pathname === intentPath) return { status: 200, data: {
       availabilityCursor: 42, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
@@ -579,14 +628,15 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     value = true;
     return { status: 200, data: { status: 'updated', revision: ++revision } };
   });
-  const cli = createCliPluginAdministrationActionDeps({ credentials: custodian, serverHttpBaseUrl: 'https://custodian.example.test' }, {
+  const cli = createCliPluginAdministrationActionDeps({ credentials: custodian, serverHttpBaseUrl: daemonAccount.serverUrl, happyHomeDir }, {
     approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
     readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
   });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
   const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
   const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
-  function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set', accountId: string) {
+  function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set'
+    | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind', accountId: string) {
     const requestId = `settings-${actionId}`;
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
       accountId, custodianAccountId: 'custodian', serverIdentityId: 'requester-home', machineId: 'custodian-machine',
@@ -610,11 +660,32 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     ...admittedContext('plugins.settings.set', 'requester'), bypassApprovals: true,
   });
   expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { data: { revision: '8' } } });
+  await expect(executor.execute('plugins.settings.secret.status', secretInput, admittedContext('plugins.settings.secret.status', 'custodian')))
+    .resolves.toMatchObject({ ok: true, result: { data: { state: 'configured' } } });
   const requests = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
-  await expect(executor.execute('plugins.settings.get', input, admittedContext('plugins.settings.get', 'someone-else')))
-    .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  const socketCount = sockets.length;
+  const denied = [];
+  for (const [actionId, actionInput] of [
+    ['plugins.settings.get', input],
+    ['plugins.settings.secret.status', secretInput],
+    ['plugins.settings.secret.unbind', secretInput],
+    ['plugins.settings.get', { ...listRequest.input, localId: 'retries' }],
+  ] as const) {
+    denied.push(await executor.execute(actionId, actionInput, {
+      ...admittedContext(actionId, 'someone-else'), bypassApprovals: true,
+    }));
+  }
+  expect(denied).toMatchObject(Array.from({ length: 4 }, () => ({ ok: false, errorCode: 'permission_denied' })));
   expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(requests);
+  expect(sockets).toHaveLength(socketCount);
   expect(value).toBe(true);
+  expect(secretSettingsVersion).toBe(3);
+  await expect(executor.execute('plugins.settings.secret.unbind', secretInput, {
+    ...admittedContext('plugins.settings.secret.unbind', 'custodian'), bypassApprovals: true,
+  })).resolves.toMatchObject({ ok: true });
+  expect(resolveAccountSettingsPluginSecretBinding(custodianSettings, secretInput)).toBeNull();
+  expect(custodianSettings.secrets).toEqual([expect.objectContaining({ id: savedSecret.id })]);
+  expect(secretSettingsVersion).toBe(4);
 });
 
 it('reads a required Account setting from a committed plugin with no executable entrypoint', async () => {
@@ -775,7 +846,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
   it('captures a standalone Settings command as an approval through the credentialed executor', async () => {
     const previousHome = configuration.happyHomeDir;
     Object.assign(configuration, { happyHomeDir });
-    const credentials = { token: 'plain-settings-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    const credentials = { ...localAccount.credentials, credentialProvenance: 'stored_session' as const };
     const actionsSettingsProvider = createActionSettingsProvider({ accountSettings: accountSettingsParse({
       actionsSettingsV1: { v: 1, actions: { 'plugins.settings.set': { approvalRequiredSurfaces: ['cli'] } } },
     }) });

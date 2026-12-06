@@ -4077,6 +4077,11 @@ Settings even while the release is disabled. Execution requires enablement.
 CLI Account Settings administration reads the selection and binds the Settings
 record with the admitted requester's Home and credentials. A selected portable
 release supplies its Settings declaration without a Machine installation.
+CLI Settings and secret Actions also use the admitted Account for Machine
+target checks and RPCs. Account secret administration uses that Account's active
+Settings publication. If the requester cannot use that publication, the Action
+returns `permission_denied`. The shared Machine's sign-in supplies no custody
+for a guest's request.
 
 Portable artifacts use the SDK's existing universal CommonJS compiler (including
 its Node-builtin rejection), the UI's existing client executable module host,

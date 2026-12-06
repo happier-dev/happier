@@ -5,16 +5,17 @@ import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdminis
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { selectPluginAccountReleaseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
-import type { PluginProjectedSettingsFieldV2, PluginProjectedSettingsV2, PluginSettingFieldV2, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1, PluginSettingsAdministrationTargetV1, ActionExecutorContext, ActionExecuteFailure } from '@happier-dev/protocol';
+import type { PluginProjectedSettingsFieldV2, PluginProjectedSettingsV2, PluginSettingFieldV2, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1, PluginSettingsAdministrationTargetV1, ActionExecuteFailure } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isPluginError, PluginError, type JsonValue, type PluginSettingDescriptor } from '@happier-dev/plugin-sdk';
 import type { ScopedSettingsService, SettingsSnapshot } from '@happier-dev/plugin-sdk/settings';
 
 import { resolvePluginInvocationLogTarget } from '@/cli/commands/pluginInvocationLogsMachine';
-import { readStoredCredentials } from '@/persistence';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
+import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCurrentAccountPluginIntent, type AccountReadBinding } from '@/plugins/availability/accountReads';
 import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
@@ -26,6 +27,7 @@ import { resolveMergedContributionRegistry } from '@/plugins/projection/registry
 import { resolveNotificationChannelSettingsContributions } from '@/plugins/settings/notificationChannelSettings';
 import { admitLocalSettingsDeclarations } from '@/plugins/settings/localSettingsContributions';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import {
   callMachineRpc,
@@ -50,15 +52,14 @@ type PluginSettingsAdministrationActionParams = Readonly<{
   input: unknown;
   happyHomeDir?: string;
   account?: AccountSettingsBinding;
-  context?: SettingsRequesterContext;
+  context?: Parameters<typeof canUseLocalRuntimeAccount>[0];
   signal?: AbortSignal;
 }>;
 
 type AccountSettingsBinding = Omit<AccountReadBinding, 'signal'> & Readonly<{
   isCurrent?: () => boolean | Promise<boolean>;
 }>;
-type SettingsRequesterContext = Pick<ActionExecutorContext,
-  'externalActionExecutionAuthorization' | 'externalActionCredential' | 'runtimeAccountId'>;
+type RequestingAccount = AccountSettingsBinding & Readonly<{ canUseActiveSecretPublication: boolean }>;
 
 export type ExecutePluginSettingsAdministrationAction = (
   (params: PluginSettingsAdministrationActionParams) => Promise<PluginSettingsAdministrationActionOutputV1>
@@ -157,22 +158,50 @@ async function normalizeFailure(error: unknown): Promise<Readonly<{ code: string
   }
 }
 
-async function currentCredentials(signal?: AbortSignal) {
-  assertCurrent(signal);
-  const credentials = await readStoredCredentials();
-  assertCurrent(signal);
-  if (!credentials) {
-    administrationError('not_authenticated', 'Authentication is required.');
+async function resolveRequestingAccount(
+  params: PluginSettingsAdministrationActionParams,
+  administersSecrets = false,
+): Promise<RequestingAccount> {
+  const context = params.context;
+  const authorization = context?.externalActionExecutionAuthorization ?? context?.callerInputAuthorization;
+  const requester = readRequesterAccountActionTransportContext(authorization);
+  const local = params.account;
+  const account = requester ? {
+    credentials: requester.credentials,
+    serverUrl: normalizeServerHttpBaseUrl(requester.serverHttpBaseUrl),
+    isCurrent: () => requester.isCurrent(),
+  } : local;
+  if (!account) administrationError('not_authenticated', 'Authentication is required.');
+  // Only an eligible runtime Account may use its process-wide secret publication.
+  const usesLocalCredentials = !!local && (!requester || (administersSecrets
+    && local.credentials.token === account.credentials.token && normalizeServerHttpBaseUrl(local.serverUrl) === account.serverUrl))
+    && (!context || await canUseLocalRuntimeAccount(
+      context, readAccountIdFromToken(local.credentials.token), authorization?.binding.serverIdentityId ?? configuration.activeServerId,
+    ));
+  assertCurrent(params.signal);
+  if (!requester && !usesLocalCredentials) {
+    administrationError('permission_denied', 'Account credentials do not belong to the requester.');
   }
-  return credentials;
+  if (await account.isCurrent?.() === false) {
+    administrationError('plugin_settings_target_not_current', 'The requesting Account is no longer current.');
+  }
+  assertCurrent(params.signal);
+  return { ...account, canUseActiveSecretPublication: administersSecrets && usesLocalCredentials
+    && normalizeServerHttpBaseUrl(account.serverUrl) === resolveActiveHomeHttpBaseUrl() };
+}
+
+function accountStorageDependencies(account: AccountSettingsBinding) {
+  return { readCredentials: async () => account.credentials, resolveBaseUrl: () => account.serverUrl };
 }
 
 async function revalidateDaemonTarget(
+  account: AccountSettingsBinding,
   target: PluginSettingsAdministrationDaemonTargetV1,
   signal?: AbortSignal,
 ): Promise<void> {
   assertCurrent(signal);
   const resolution = await resolvePluginInvocationLogTarget({
+    account,
     requestedMachineId: target.machineId,
     ...(signal ? { signal } : {}),
   });
@@ -187,6 +216,7 @@ async function revalidateDaemonTarget(
 }
 
 async function callDaemonRpc(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   method: string;
   request: unknown;
@@ -194,10 +224,11 @@ async function callDaemonRpc(params: Readonly<{
   outcomeUnknownCode?: string;
   signal?: AbortSignal;
 }>): Promise<unknown> {
-  const credentials = await currentCredentials(params.signal);
+  assertCurrent(params.signal);
   try {
     const response = await callMachineRpc({
-      credentials,
+      credentials: params.account.credentials,
+      serverUrl: params.account.serverUrl,
       machineId: params.target.machineId,
       method: params.method,
       request: params.request,
@@ -231,13 +262,15 @@ type DaemonSettingsProjection = Readonly<{
 }>;
 
 async function daemonSettingsProjection(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   pluginId: string;
   scope: Readonly<{ kind: 'account' | 'daemon' }>;
   signal?: AbortSignal;
 }>): Promise<DaemonSettingsProjection> {
-  await revalidateDaemonTarget(params.target, params.signal);
+  await revalidateDaemonTarget(params.account, params.target, params.signal);
   const raw = await callDaemonRpc({
+    account: params.account,
     target: params.target,
     method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
     request: DaemonContributionRegistryProjectionDescribeRequestSchema.parse({
@@ -297,13 +330,15 @@ function effectiveDaemonFieldValue(
 }
 
 async function daemonSnapshot(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   pluginId: string;
   scope: Readonly<{ kind: 'daemon' }>;
   signal?: AbortSignal;
 }>) {
-  await revalidateDaemonTarget(params.target, params.signal);
+  await revalidateDaemonTarget(params.account, params.target, params.signal);
   const raw = await callDaemonRpc({
+    account: params.account,
     target: params.target,
     method: RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET,
     request: DaemonPluginSettingsGetRequestSchema.parse({
@@ -326,6 +361,7 @@ async function daemonSnapshot(params: Readonly<{
 }
 
 async function daemonMutation(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   pluginId: string;
   scope: Readonly<{ kind: 'daemon' }>;
@@ -334,8 +370,9 @@ async function daemonMutation(params: Readonly<{
   expectedRevision?: string;
   signal?: AbortSignal;
 }>) {
-  await revalidateDaemonTarget(params.target, params.signal);
+  await revalidateDaemonTarget(params.account, params.target, params.signal);
   const raw = await callDaemonRpc({
+    account: params.account,
     target: params.target,
     method: RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET,
     request: DaemonPluginSettingsSetRequestSchema.parse({
@@ -365,14 +402,16 @@ async function daemonMutation(params: Readonly<{
 }
 
 async function daemonSecretStatus(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   pluginId: string;
   localId: string;
   canonicalOrigin?: string;
   signal?: AbortSignal;
 }>) {
-  await revalidateDaemonTarget(params.target, params.signal);
+  await revalidateDaemonTarget(params.account, params.target, params.signal);
   const raw = await callDaemonRpc({
+    account: params.account,
     target: params.target,
     method: RPC_METHODS.DAEMON_PLUGIN_SECRET_STATUS,
     request: DaemonPluginSecretStatusRequestSchema.parse({
@@ -396,6 +435,7 @@ async function daemonSecretStatus(params: Readonly<{
 }
 
 async function daemonSecretDelete(params: Readonly<{
+  account: AccountSettingsBinding;
   target: PluginSettingsAdministrationDaemonTargetV1;
   pluginId: string;
   localId: string;
@@ -403,8 +443,9 @@ async function daemonSecretDelete(params: Readonly<{
   expectedRevision?: string;
   signal?: AbortSignal;
 }>) {
-  await revalidateDaemonTarget(params.target, params.signal);
+  await revalidateDaemonTarget(params.account, params.target, params.signal);
   const raw = await callDaemonRpc({
+    account: params.account,
     target: params.target,
     method: RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE,
     request: DaemonPluginSecretDeleteRequestSchema.parse({
@@ -475,8 +516,7 @@ function projectAccountSettingsAdministrationSnapshot(params: Readonly<{
 
 async function accountSettingsService(params: Readonly<{
   pluginId: string;
-  account?: AccountSettingsBinding;
-  context?: SettingsRequesterContext;
+  account: AccountSettingsBinding;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{
@@ -485,35 +525,19 @@ async function accountSettingsService(params: Readonly<{
   fieldsById: ReadonlyMap<string, PluginSettingFieldV2>;
 }>> {
   assertCurrent(params.signal);
-  const authorization = params.context?.externalActionExecutionAuthorization;
-  const requester = readRequesterAccountActionTransportContext(authorization);
-  const account = requester ? {
-    credentials: requester.credentials, serverUrl: requester.serverHttpBaseUrl, isCurrent: () => requester.isCurrent(),
-  } : params.account;
-  if (!account) administrationError('not_authenticated', 'Authentication is required.');
-  const requesterId = authorization?.binding.accountId ?? params.context?.externalActionCredential?.accountId
-    ?? params.context?.runtimeAccountId;
-  if (requesterId && requesterId !== (requester?.authorization.binding.accountId ?? readAccountIdFromToken(account.credentials.token))) {
-    administrationError('permission_denied', 'Account credentials do not belong to the requester.');
-  }
-  if (await account.isCurrent?.() === false) {
-    administrationError('plugin_settings_target_not_current', 'The requesting Account is no longer current.');
-  }
+  const { account } = params;
   const intentRead = await readCurrentAccountPluginIntent({ ...account, pluginId: params.pluginId,
     omitDeclarations: true, ...(params.signal ? { signal: params.signal } : {}) });
   const release = selectPluginAccountReleaseV1({ pluginId: params.pluginId, intentRead, purpose: 'declaration' });
   if (typeof release === 'string') {
     administrationError('plugin_settings_unavailable', 'The selected plugin declaration is unavailable.');
   }
-  const accountStorageDependencies = {
-    readCredentials: async () => account.credentials,
-    resolveBaseUrl: () => account.serverUrl,
-  };
+  const dependencies = accountStorageDependencies(account);
   const source = release ? {
     version: release.normalizedManifest.version,
     settings: (release.normalizedManifest.contributes.settings ?? [])
       .map(definition => ({ pluginId: params.pluginId, definition })),
-  } : await readLocalAccountSettingsDeclaration(params, accountStorageDependencies);
+  } : await readLocalAccountSettingsDeclaration(params, dependencies);
   assertCurrent(params.signal);
   const admission = admitLocalSettingsDeclarations({ settings: source.settings, pluginId: params.pluginId });
   if (admission.declarations.length === 0 && admission.errors[0]) throw admission.errors[0];
@@ -530,7 +554,7 @@ async function accountSettingsService(params: Readonly<{
   const host = createProductionPluginSettingsHostFactory({
     accountScoped: true,
     accountSettingsRecordAdapter: createAccountPluginSettingsRecordStorage({
-      ...accountStorageDependencies,
+      ...dependencies,
       isCurrentAccount: () => account.isCurrent?.() ?? true,
     }),
     broker: createStablePluginEventsBroker(),
@@ -575,6 +599,7 @@ async function readLocalAccountSettingsDeclaration(
 }
 
 async function currentSecretDeclaration(params: Readonly<{
+  account: AccountSettingsBinding;
   pluginId: string;
   localId: string;
   happyHomeDir?: string;
@@ -583,6 +608,8 @@ async function currentSecretDeclaration(params: Readonly<{
   assertCurrent(params.signal);
   const registry = await resolveMergedContributionRegistry({
     ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
+    accountStorageDependencies: accountStorageDependencies(params.account),
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   assertCurrent(params.signal);
   // The collection spans every installed plugin, so another plugin's
@@ -610,6 +637,7 @@ async function currentSecretDeclaration(params: Readonly<{
 type CurrentPluginSecretDeclaration = Awaited<ReturnType<typeof currentSecretDeclaration>>;
 
 async function accountSecretCustody(params: Readonly<{
+  account: RequestingAccount;
   pluginId: string;
   declaration: CurrentPluginSecretDeclaration;
   signal?: AbortSignal;
@@ -617,18 +645,25 @@ async function accountSecretCustody(params: Readonly<{
   if (params.declaration.custody !== 'account') {
     administrationError('plugin_secret_custody_unavailable', 'Account secret custody was not declared for this secret.');
   }
-  const credentials = await currentCredentials(params.signal);
+  // The binding writer owns the active Settings publication. A private
+  // requester transport cannot replace a different Account's publication.
+  if (!params.account.canUseActiveSecretPublication) {
+    administrationError('permission_denied', 'The requesting Account has no active secret publication.');
+  }
+  const { credentials } = params.account;
   await bootstrapAccountSettingsContext({
     credentials,
     mode: 'blocking',
     refresh: 'force',
     honorAccountSettingsModeEnv: false,
     shouldCommit: () => !params.signal?.aborted,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   assertCurrent(params.signal);
   try {
     await hydrateSavedSecretCatalog({
       token: credentials.token,
+      credentials,
       ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch {
@@ -637,7 +672,10 @@ async function accountSecretCustody(params: Readonly<{
     // administrable; shared bind/use will fail closed through the materializer.
     assertCurrent(params.signal);
   }
-  const router = createAccountPluginSecretCustodyRouter();
+  const router = createAccountPluginSecretCustodyRouter({
+    readCredentials: async () => credentials,
+    accountScopeKey: resolveAccountSettingsScopeKey(credentials),
+  });
   const custody = router.resolve({
     pluginId: params.pluginId,
     declaration: params.declaration,
@@ -699,8 +737,7 @@ function requireDaemonSecretTarget(input: ParsedActionInput): PluginSettingsAdmi
 
 async function resolveSettingsOwner(params: Readonly<{
   input: ParsedActionInput;
-  account?: AccountSettingsBinding;
-  context?: SettingsRequesterContext;
+  account: AccountSettingsBinding;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>) {
@@ -710,6 +747,7 @@ async function resolveSettingsOwner(params: Readonly<{
       administrationError('invalid_arguments', 'Server binding applies only to Account Settings.');
     }
     const projection = await daemonSettingsProjection({
+      account: params.account,
       target: scoped.target,
       pluginId: params.input.pluginId,
       scope: scoped.scope,
@@ -719,8 +757,7 @@ async function resolveSettingsOwner(params: Readonly<{
   }
   const account = await accountSettingsService({
     pluginId: params.input.pluginId,
-    ...(params.account ? { account: params.account } : {}),
-    ...(params.context ? { context: params.context } : {}),
+    account: params.account,
     ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -757,8 +794,7 @@ function requireNonSecretAccountField(
 async function executeSettingsAction(params: Readonly<{
   actionId: PluginSettingsAdministrationActionIdV1;
   input: ParsedActionInput;
-  account?: AccountSettingsBinding;
-  context?: SettingsRequesterContext;
+  account: AccountSettingsBinding;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>): Promise<PluginSettingsAdministrationActionOutputV1> {
@@ -767,6 +803,7 @@ async function executeSettingsAction(params: Readonly<{
     const { projection, scoped } = owner;
     if (params.actionId === 'plugins.settings.list') {
       const snapshot = await daemonSnapshot({
+        account: params.account,
         target: scoped.target,
         pluginId: params.input.pluginId,
         scope: scoped.scope,
@@ -790,6 +827,7 @@ async function executeSettingsAction(params: Readonly<{
     const field = requireNonSecretDaemonField(projection, params.input);
     if (params.actionId === 'plugins.settings.get') {
       const snapshot = await daemonSnapshot({
+        account: params.account,
         target: scoped.target,
         pluginId: params.input.pluginId,
         scope: scoped.scope,
@@ -807,6 +845,7 @@ async function executeSettingsAction(params: Readonly<{
       ? { kind: 'set' as const, value: params.input.value! }
       : { kind: 'delete' as const };
     const next = await daemonMutation({
+      account: params.account,
       target: scoped.target,
       pluginId: params.input.pluginId,
       scope: scoped.scope,
@@ -898,11 +937,13 @@ async function executeSettingsAction(params: Readonly<{
 async function executeSecretAction(params: Readonly<{
   actionId: PluginSettingsAdministrationActionIdV1;
   input: ParsedActionInput;
+  account: RequestingAccount;
   happyHomeDir?: string;
   signal?: AbortSignal;
 }>): Promise<PluginSettingsAdministrationActionOutputV1> {
   const localId = requireLocalId(params.input);
   const declaration = await currentSecretDeclaration({
+    account: params.account,
     pluginId: params.input.pluginId,
     localId,
     ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
@@ -913,6 +954,7 @@ async function executeSecretAction(params: Readonly<{
       administrationError('invalid_arguments', 'Native origin routing does not apply to Account secret custody.');
     }
     const resolved = await accountSecretCustody({
+      account: params.account,
       pluginId: params.input.pluginId,
       declaration,
       ...(params.signal ? { signal: params.signal } : {}),
@@ -982,6 +1024,7 @@ async function executeSecretAction(params: Readonly<{
   const target = requireDaemonSecretTarget(params.input);
   if (params.actionId === 'plugins.settings.secret.status') {
     const status = await daemonSecretStatus({
+      account: params.account,
       target,
       pluginId: params.input.pluginId,
       localId,
@@ -997,6 +1040,7 @@ async function executeSecretAction(params: Readonly<{
     }));
   }
   const next = await daemonSecretDelete({
+    account: params.account,
     target,
     pluginId: params.input.pluginId,
     localId,
@@ -1022,14 +1066,14 @@ export const executePluginSettingsAdministrationAction: ExecutePluginSettingsAdm
   const input = parsed.data as ParsedActionInput;
   try {
     const isSecretAction = params.actionId.startsWith('plugins.settings.secret.');
-    return await (isSecretAction ? executeSecretAction : executeSettingsAction)({
+    const account = await resolveRequestingAccount(params, isSecretAction);
+    return await runWithServerHttpBaseUrl(account.serverUrl, () => (isSecretAction ? executeSecretAction : executeSettingsAction)({
       actionId: params.actionId,
       input,
-      ...(params.account ? { account: params.account } : {}),
-      ...(params.context ? { context: params.context } : {}),
+      account,
       ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
-    });
+    }));
   } catch (error) {
     const code = readSafePluginErrorCode(error);
     if (params.signal?.aborted && code !== 'plugin_settings_outcome_unknown' && code !== 'plugin_secret_outcome_unknown') throw error;
@@ -1046,7 +1090,8 @@ export const executePluginSettingsAdministrationAction: ExecutePluginSettingsAdm
     }
     try {
       const input = parsed.data as ParsedActionInput;
-      const owner = await resolveSettingsOwner({ ...params, input });
+      const account = await resolveRequestingAccount(params);
+      const owner = await resolveSettingsOwner({ ...params, input, account });
       if (owner.kind === 'daemon') requireNonSecretDaemonField(owner.projection, input);
       else requireNonSecretAccountField(owner.account, input);
       assertCurrent(params.signal);

@@ -347,6 +347,9 @@ rather than repurposing them to prepare a source candidate.
 In 0.3 development, Account-scoped Settings commands use the release selected
 on the requesting Account's Home. You can read and edit that release's declared
 Settings while it is disabled, including when no Machine has it installed.
+Settings and secret Actions use the requesting Account, including on shared
+Machines. Administer Account secrets from the requesting Account's active CLI
+sign-in. An Action without that custody returns `permission_denied`.
 
 ## Related
 
