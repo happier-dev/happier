@@ -2476,6 +2476,7 @@ class Sync {
             scope: settingsScope,
             endpointUrl: target.serverUrl,
             request: this.createAppliedTransportRequest(target),
+            readTransport: this.createAppliedReadTransport(target),
         };
     }
 

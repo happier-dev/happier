@@ -434,7 +434,6 @@ describe('private catalog Account-change admission', () => {
               machinesSync: InvalidateSync;
               artifactsSync: InvalidateSync;
               pluginAvailabilitySync: InvalidateSync;
-              purchasesSync: InvalidateSync;
               nativeUpdateSync: InvalidateSync;
               friendsSync: InvalidateSync;
               feedSync: InvalidateSync;
@@ -451,7 +450,6 @@ describe('private catalog Account-change admission', () => {
                 bootstrapQueues.machinesSync,
                 bootstrapQueues.artifactsSync,
                 bootstrapQueues.pluginAvailabilitySync,
-                bootstrapQueues.purchasesSync,
                 bootstrapQueues.nativeUpdateSync,
                 bootstrapQueues.friendsSync,
                 bootstrapQueues.feedSync,
@@ -544,6 +542,19 @@ describe('private catalog Account-change admission', () => {
                 ).toBe(0);
                 expect(owner.snapshot()).toBe(before);
 
+                if (domain === 'metadata') {
+                    // This secondary Home wake carries an unrelated Account row
+                    // and a Machine in one envelope, without a focused feed replay.
+                    const beforeMixedWake = new Map(catalogReads);
+                    for (let index = 0; index < 3; index++) {
+                        publishHomeAccountChange(home.id, ['public-profile', 'machine-1'], {
+                            source: 'socket', changeKinds: ['account', 'machine'],
+                        });
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                    }
+                    expect(catalogReads, 'unrelated mixed Account/Machine socket pushes read neither metadata row').toEqual(beforeMixedWake);
+                }
+
                 const route =
                   domain === 'providers'
                     ? '/v1/account/entity-rows/provider-connections'
@@ -572,6 +583,16 @@ describe('private catalog Account-change admission', () => {
                     );
                   await new Promise<void>((resolve) => setImmediate(resolve));
                 };
+                if (domain === 'metadata') {
+                    const reads = catalogReads.get(route) ?? 0;
+                    revision++;
+                    publishHomeAccountChange(home.id, [owner.rowIds[0]!, 'machine-1'], {
+                        source: 'socket', changeKinds: ['account', 'machine'],
+                    });
+                    await settleCatalog();
+                    expect(catalogReads.get(route)).toBe(reads + 1);
+                    before = owner.snapshot();
+                }
                 const positiveCosts: Array<
                   Readonly<{
                     kind: string;

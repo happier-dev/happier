@@ -50,7 +50,8 @@ const loader = createScopedSnapshotLoader<Target>({
     prepareWake: (event, { scope }) => !homeAccountChangeRowsAlreadyHeld(event,
         id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1,
         id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 ? getConnectedMetadataCatalog(scope).presentationRevision
-            : getConnectedMetadataCatalog(scope).acknowledgementsRevision),
+            : getConnectedMetadataCatalog(scope).acknowledgementsRevision)
+        && event.connectedMetadataAffects !== false,
     onCredentialMutation: (_event, { scope }) => {
         applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'unavailable', reason: 'unauthorized' },
             acknowledgements: { status: 'unavailable', reason: 'unauthorized' } }, true);

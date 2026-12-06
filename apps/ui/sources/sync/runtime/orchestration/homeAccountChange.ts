@@ -22,6 +22,7 @@ import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveSer
 import {
     accountChangeKindsAffectMachineResources,
     homeAccountChangeAffectsArtifactKinds,
+    isConnectedMetadataAccountRow,
     accountChangeKindsAffectManagedMachineInventory,
     accountChangeKindsAffectWorkflowTriggers,
     accountChangeKindsAffectWorkflowDefinitions,
@@ -137,6 +138,8 @@ export type HomeAccountChangeEvent = Readonly<{
     profileCatalogAffects?: boolean;
     /** Producer-selected publication/visible Account identity relevance, independent of private catalogs and Usage. */
     publicProfileAffects?: boolean;
+    /** Addressed socket wakes can rule out metadata even when other observers need coarse recovery. */
+    connectedMetadataAffects?: false;
     /** The focused planner's settings decision; unknown/coarse wakes remain conservative. */
     accountSettingsAffects?: boolean;
     /** Producer-admitted resource/source/access relevance; absent events remain conservative. */
@@ -668,6 +671,13 @@ export function publishHomeAccountChangeForRouting(
         && !entityIds.some(isAccountWideEntityId);
     const coarse = unknownKinds || (advisory && (rawKinds === undefined
         || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan && !mixedKnownAccountWake)));
+    // Metadata owns two addressed rows and their legacy Settings source. Even
+    // when other readers need coarse recovery, an addressed socket wake can
+    // exclude both sources. Unknown keys and Account admission remain observable.
+    const excludesConnectedMetadata = coarse && details?.source === 'socket'
+        && !unknownKinds && rawKinds !== undefined && !rawKinds.includes('kv')
+        && entityIds !== undefined && entityIds.length > 0 && !details.settingsDocumentChange
+        && !entityIds.some(id => isAccountCurrentnessEntityIdV1(id) || isConnectedMetadataAccountRow(id));
     const changeKinds = coarse ? undefined : rawKinds;
     const admittedIds = coarse || (advisory && entityIds?.length === 0 && !details?.settingsDocumentChange)
         ? undefined : entityIds;
@@ -693,6 +703,7 @@ export function publishHomeAccountChangeForRouting(
     const event = Object.freeze({
         serverId,
         publicProfileAffects,
+        ...(excludesConnectedMetadata ? { connectedMetadataAffects: false as const } : {}),
         sessionReadinessChanges: sessionReadinessChanges === 'all' ? 'all' as const : Object.freeze({
             sessionIds: Object.freeze([...sessionReadinessChanges.sessionIds]),
             machineIds: Object.freeze([...sessionReadinessChanges.machineIds]),

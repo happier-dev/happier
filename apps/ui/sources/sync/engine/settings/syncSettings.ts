@@ -55,6 +55,7 @@ import {
 } from '@/sync/domains/settings/accountSettingsNormalization';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { hasAccountEncryptionObservationSource, lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
@@ -204,6 +205,7 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         scope: AccountSettingsScope;
         endpointUrl: string;
         request: ServerFetch;
+        readTransport?: CapturedServerReadTransport;
         /** Already opened on this captured transport; fresh identity is verified before sealing. */
         admittedBaseline?: Readonly<{
             accountMode: 'plain' | 'e2ee';
@@ -359,7 +361,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const admittedBaseline = requestContext?.admittedBaseline;
     // The admitted path initializes material at the fresh pre-seal boundary below.
     let writeMaterial!: Awaited<ReturnType<typeof readAccountSettingsWriteMaterial>>;
-    const materialRequest = { credentials, encryption, request, signal: params.signal };
+    const materialRequest = { credentials, encryption, request, readTransport: requestContext?.readTransport, signal: params.signal };
     const openingScope = Object.keys(pendingServerSettings).length === 0
         && !params.accountSettingsMutation && !params.oneShotServerSettingsMutation ? settingsScope : null;
     const resolveAccountMode = async () => {

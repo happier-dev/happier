@@ -805,6 +805,132 @@ it('opens demanded Workflow names with the held Account witness and refuses a re
     } finally { context.dispose(); }
 });
 
+it('serves overlapping cold metadata catalogs with one Account witness per phase and one read per row', async () => {
+    const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+    const { readConnectedMetadataCatalogInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const accountId = 'cold-metadata-catalog-account';
+    const serverUrl = 'https://cold-metadata-catalog.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Cold metadata catalog', serverUrl, accountId, credentials, currentAccount: true });
+    const issued = createDeferred<void>();
+    const releaseIdentity = createDeferred<void>();
+    const releaseRows = createDeferred<void>();
+    const counts = { mode: 0, currentness: 0, presentation: 0, acknowledgements: 0 };
+    setRuntimeFetch(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
+            if (path.endsWith('/currentness')) counts.currentness++;
+            else counts.mode++;
+            if (counts.presentation === 0 && counts.acknowledgements === 0) await releaseIdentity.promise;
+        }
+        if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
+            if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) counts.presentation++;
+            else counts.acknowledgements++;
+            issued.resolve();
+            await releaseRows.promise;
+            return Response.json({ status: 'deleted', revision: 3 });
+        }
+        return home.request(url, init);
+    });
+    const contexts = await Promise.all(Array.from({ length: 3 }, () => captureLazyActionAccountContext(serverId)));
+    const published = vi.fn();
+    const pending = Promise.all(contexts.map((context, index) => index === 0
+        ? readConnectedMetadataCatalogInContext(context, undefined, { onReady: published, hasPendingCleanup: () => true })
+        : readConnectedMetadataCatalogInContext(context, undefined, undefined, false)));
+    const beforeRows = createDeferred<void>();
+    setImmediate(() => beforeRows.resolve());
+    try {
+        await beforeRows.promise;
+        releaseIdentity.resolve();
+        await Promise.race([issued.promise, pending]);
+        await new Promise(resolve => setImmediate(resolve));
+    } finally { releaseRows.resolve(); }
+    try {
+        const catalogs = await pending;
+        for (const catalog of catalogs) expect(catalog).toMatchObject({
+            presentation: { status: 'ready', revision: 3 },
+            acknowledgements: { status: 'ready', revision: 3 },
+        });
+        expect(published).toHaveBeenCalledTimes(1);
+        // A cold read has no socket witness to borrow again at disclosure.
+        expect(counts).toEqual({ mode: 0, currentness: 2, presentation: 1, acknowledgements: 1 });
+    } finally { for (const context of contexts) context.dispose(); }
+});
+
+it('uses one live sealing witness to initialize both absent connected metadata rows', async () => {
+    const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+    const { readConnectedMetadataCatalogInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');
+    const accountId = 'connected-metadata-bootstrap-account';
+    const serverUrl = 'https://connected-metadata-bootstrap.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Connected metadata bootstrap', serverUrl, accountId, credentials, currentAccount: true });
+    vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', serverUrl);
+    const trace: string[] = [];
+    setRuntimeFetch(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') {
+            const origin = new Headers(init?.headers).get('x-happier-request-origin');
+            if (origin?.includes('fresh-authority')) trace.push('fresh');
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        }
+        if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
+            if (init?.method !== 'POST') return Response.json({ status: 'absent' });
+            trace.push(path);
+            expect(JSON.parse(String(init.body))).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 1,
+                content: { t: 'plain', v: { v: 1, entries: [] } } });
+            return Response.json({ status: 'updated', revision: 1, cursor: 1 });
+        }
+        return home.request(url, init);
+    });
+    home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
+    const context = await captureLazyActionAccountContext(serverId);
+    try {
+        const catalog = await readConnectedMetadataCatalogInContext(context);
+        expect(catalog).toMatchObject({ presentation: { status: 'ready', revision: 1 }, acknowledgements: { status: 'ready', revision: 1 } });
+        expect(trace[0]).toBe('fresh');
+        expect(trace.slice(1).sort()).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1].sort());
+    } finally { context.dispose(); }
+});
+
+it('shares overlapping cold Settings projections but admits each Settings writer live', async () => {
+    const { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } = await import('@/sync/engine/settings/accountSettingsWriteMaterial');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const accountId = 'cold-settings-opening-account';
+    const serverUrl = 'https://cold-settings-opening.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Cold Settings opening', serverUrl, accountId, credentials, currentAccount: true });
+    const release = createDeferred<void>();
+    const issued = createDeferred<void>();
+    let reads = 0;
+    let settingsVersion = 4;
+    setRuntimeFetch(async (url, init) => {
+        if (new URL(String(url)).pathname === '/v1/account/encryption/currentness') {
+            reads++;
+            issued.resolve();
+            await release.promise;
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+        }
+        return home.request(url, init);
+    });
+    const contexts = await Promise.all(Array.from({ length: 3 }, () => captureLazyActionAccountContext(serverId)));
+    const requests = contexts.map(({ credentials, request, readTransport }) => ({ credentials, request, readTransport, encryption: null }));
+    try {
+        const openings = Promise.all(requests.map(request => readAccountSettingsOpeningMaterial(request, { accountId, serverId })));
+        try {
+            await Promise.race([issued.promise, openings]);
+            await new Promise(resolve => setImmediate(resolve));
+        } finally { release.resolve(); }
+        expect((await openings).map(opening => opening.settingsVersion)).toEqual([4, 4, 4]);
+        expect.soft(reads).toBe(1);
+        settingsVersion++;
+        await expect(readAccountSettingsWriteMaterial(requests[0])).resolves.toMatchObject({ settingsVersion: 5 });
+        settingsVersion++;
+        await expect(readAccountSettingsWriteMaterial(requests[1])).resolves.toMatchObject({ settingsVersion: 6 });
+        expect(reads).toBe(3);
+    } finally { for (const context of contexts) context.dispose(); }
+});
+
 it('discloses read catalogs under the connection admitted mode while pushed mode changes, credential changes and writes stay fresh', async () => {
     const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
     const { readConnectedMetadataCatalogInContext, setConnectedAcknowledgementInContext } = await import('@/sync/api/account/apiConnectedMetadataCatalog');

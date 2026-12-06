@@ -8,6 +8,7 @@ import { captureEncryptionGenerationCurrentness, type Encryption } from '@/sync/
 import type { ServerFetch } from '@/sync/http/client';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
 
 type AccountSettingsMaterial = Readonly<{
@@ -21,6 +22,7 @@ type AccountSettingsMaterialRequest = Readonly<{
     credentials: AuthCredentials;
     encryption: Encryption | null;
     request: ServerFetch;
+    readTransport?: CapturedServerReadTransport;
     signal?: AbortSignal;
 }>;
 
@@ -55,8 +57,8 @@ async function readAccountSettingsMaterial(
     );
     const options = { request: params.request, signal: params.signal };
     const observed = openingScope && readAccountEncryptionObservationBinding(params.request, params.credentials);
-    const currentness = observed
-        ? await fetchBorrowedAccountEncryptionCurrentness(params.credentials, options)
+    const currentness = openingScope
+        ? await fetchBorrowedAccountEncryptionCurrentness(params.credentials, { ...options, readTransport: params.readTransport })
         : await fetchAccountEncryptionCurrentness(params.credentials, options);
     const identity = projectAccountEncryptionIdentity(currentness);
     // Encryption invalidation and Settings publication are independent push facts.

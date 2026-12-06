@@ -56,6 +56,10 @@ import type { HomeAccountChangeEvent } from './homeAccountChange';
 import type { SessionListRowMembershipFacets } from '@/sync/domains/session/listing/sessionListQuerySelection';
 import { isSessionSystemRecordChangeEntityV1, isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, readSessionSystemRecordChangeV1, SESSION_ROW_ONLY_HINT_KEYS } from '@happier-dev/protocol/sessions/board/changeHint';
 
+export function isConnectedMetadataAccountRow(id: string): boolean {
+    return id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1 || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1;
+}
+
 export type PlannedKvAction =
     | { type: 'none' }
     | { type: 'refresh-feature'; feature: 'todos' }
@@ -642,8 +646,7 @@ export function planSyncActionsFromChanges(
         }
         if (kind === 'account' && (change.entityId === USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1
             || isProfileCatalogAccountChangeEntityIdV1(change.entityId)
-            || change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
-            || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1)) continue;
+            || isConnectedMetadataAccountRow(change.entityId))) continue;
         // Deployment observers consume these exact keys. They change neither
         // Account settings/profile nor Session membership on content-free wakes.
         if (isDeploymentAccountChange(change)) continue;
