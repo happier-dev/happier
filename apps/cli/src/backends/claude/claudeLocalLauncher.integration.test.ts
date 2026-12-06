@@ -321,8 +321,16 @@ describe('claudeLocalLauncher', () => {
           message: { role: 'assistant', content: [{ type: 'text', text: 'First fresh local reply' }] } },
       ].map(row => JSON.stringify(row)).join('\n')}\n`);
       await vi.waitFor(() => {
-        expect(client.sendClaudeSessionMessageCommitted).toHaveBeenCalledWith(expect.objectContaining({ uuid: 'fresh-local-user' }), expect.anything());
-        expect(client.sendClaudeSessionMessageCommitted).toHaveBeenCalledWith(expect.objectContaining({ uuid: 'fresh-local-assistant' }), expect.anything());
+        // The first file read may be the startup snapshot or the live follower;
+        // both paths provide committed custody for the same visible transcript.
+        const committedMessages = [
+          ...vi.mocked(client.sendClaudeSessionMessageCommitted!).mock.calls,
+          ...vi.mocked(client.sendClaudeSessionMessageCommittedExact!).mock.calls,
+        ].map(([message]) => message);
+        expect(committedMessages).toEqual(expect.arrayContaining([
+          expect.objectContaining({ uuid: 'fresh-local-user' }),
+          expect.objectContaining({ uuid: 'fresh-local-assistant' }),
+        ]));
         expect(metadata).toMatchObject({ claudeSessionId: freshId, claudeTranscriptPath: transcriptPath });
       }, { timeout: 5_000 });
     } finally {
