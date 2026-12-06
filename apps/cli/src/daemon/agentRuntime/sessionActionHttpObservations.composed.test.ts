@@ -1306,11 +1306,13 @@ it.each(['usage.query', 'usage.recap.private.compose', 'usage.recap.private.expo
   } finally { await f.close(); }
 });
 
-it.each(['none', 'wait', 'return'] as const)('admits a native message (%s) with the resolved receiver Session under its original Home root', async reply => {
+it.each([['none', 'signer'], ['none', 'other_machine'], ['wait', 'other_machine'], ['return', 'other_machine']] as const)(
+  'admits a native message (%s) with the resolved receiver Session hosted on the %s under its original Home root', async (reply, receiverHost) => {
   const f = await fixture();
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
-    storage.state.sessionAccessKeyIds.add(childId);
+    // A same-Account receiver hosted by another Machine has no Session key on the signing Machine.
+    if (receiverHost === 'signer') storage.state.sessionAccessKeyIds.add(childId);
     f.app.get('/v2/sessions/:sessionId/delivery-mutes', { preHandler: f.app.authenticate,
       config: { apiTokenSessionAction: 'session.delivery.mute.list', restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
     }, async () => ({ scopes: [] }));
@@ -1365,19 +1367,21 @@ it.each(['none', 'wait', 'return'] as const)('admits a native message (%s) with 
       : { status: 'accepted' });
     expect(admitted).toEqual([childId]);
     expect(f.observations.filter(row => row.signed && row.status >= 400)).toEqual([]);
-    storage.state.sessionAccessKeyIds.delete(childId);
-    // Home's typed refusal of the withdrawn Session access reaches the caller unchanged.
-    await expect(send()).rejects.toMatchObject({ code: 'action_forbidden', authorizationRefusal: 'original_target',
-      failure: { failureCause: { phase: 'home.authorization.original_target', httpStatus: 401 } } });
-    expect(admitted).toEqual([childId]);
+    if (receiverHost === 'other_machine' && reply === 'none') {
+      // Requester-Account scope: another person's Session is never an Agent receiver.
+      storage.state.sessionOwners.set(childId, storage.otherAccount.id);
+      const crossAccount = await send().then(result => result, (error: unknown) => error);
+      expect(crossAccount).not.toMatchObject({ status: 'accepted' });
+      expect(admitted).toEqual([childId]);
+    }
+    // Home's typed refusal of a revoked signing Machine reaches the caller unchanged.
     if (reply === 'none') {
-      storage.state.sessionAccessKeyIds.add(childId);
       storage.state.revokedAt = new Date(1);
       await expect(send()).rejects.toMatchObject({ code: 'action_forbidden',
         failure: { failureCause: { phase: 'home.authorization.original_target', httpStatus: 401 } } });
       expect(admitted).toEqual([childId]);
     }
-  } finally { await channel.close(); await f.close(); }
+  } finally { storage.state.sessionOwners.delete(childId); await channel.close(); await f.close(); }
 });
 
 it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-handler'] as const)(

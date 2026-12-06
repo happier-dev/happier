@@ -1244,6 +1244,16 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
             select: { id: true },
         })) !== null;
     }
+    // An Agent root acts for its requester. The source binding proves this
+    // Machine hosts the caller Session, and the source daemon decided Machine
+    // reach before Home signed. Like the Session-action RPC source binding, the
+    // requester's own Machine may address that Account's Sessions hosted elsewhere.
+    if (binding.sessionActionOrigin && binding.sessionActionSource?.machineId === binding.machineId
+        && binding.custodianAccountId === binding.accountId) {
+        if (!await reader.session.findFirst({ where: { id: target.sessionId, accountId: binding.accountId }, select: { id: true } })) return false;
+        return (await reader.machine.findFirst({ where: { id: binding.machineId, accountId: binding.accountId,
+            installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } })) !== null;
+    }
     return hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
         machineId: binding.machineId, sessionId: target.sessionId });
 }
