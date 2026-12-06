@@ -455,37 +455,35 @@ describe('closed startup-failure recovery copy', () => {
         expect(body).not.toBe(ENGLISH_PREVIEW);
     });
 
-    it('preserves every closed code and localized cause at the composer and retained issue in every locale', async () => {
+    it.each(CLOSED_CODES)('preserves %s at the composer and retained issue in every locale', async code => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await useLanguage(language);
-            for (const code of CLOSED_CODES) {
-                const body = presentSessionRuntimeIssue(issue({ code, sanitizedPreview: undefined })).message;
-                expect(body, `${language}:${code}`).toBeTruthy();
-                expect(body).not.toContain('session.startFailure.cause.');
-                expect(presentSessionRuntimeIssue(issue({ code })).message).toBe(body);
-                if (language !== 'en') {
-                    expect(body, `${language}:${code}`).not.toBe(
-                        (SESSION_PREPARATION_FAILURE_PREVIEWS as Record<string, string>)[code]
-                        ?? (AGENT_STARTUP_FAILURE_PREVIEWS as Record<string, string>)[code],
-                    );
-                }
-                const message = resolveSessionSpawnNewResultFailureMessage({
-                    type: 'error', code: 'spawn_failed', retryable: true,
-                    launchError: { kind: 'launch_error', code, message: 'private native response' },
-                });
-                if (code === 'SOURCE_RUNTIME_RELOAD_REQUIRED') {
-                    expect(message).not.toContain(code);
-                    expect(message).toContain(t('workflows.recovery.reloadSourceRuntime'));
-                    expect(body).toContain(t('workflows.recovery.reloadSourceRuntime'));
-                    expect(presentSessionRuntimeIssue(issue({ code })).details).toContain(code);
-                    expect(resolveSessionStartFailureNotice({ issue: issue({ code }), sessionActive: false })?.message).toContain(
-                        t('workflows.recovery.reloadSourceRuntime'),
-                    );
-                } else expect(message).toContain(code);
-                expect(message).toContain(body!);
-                expect(message).not.toContain('private native response');
-                expect(message).not.toContain('spawn_failed');
+            const body = presentSessionRuntimeIssue(issue({ code, sanitizedPreview: undefined })).message;
+            expect(body, `${language}:${code}`).toBeTruthy();
+            expect(body).not.toContain('session.startFailure.cause.');
+            expect(presentSessionRuntimeIssue(issue({ code })).message).toBe(body);
+            if (language !== 'en') {
+                expect(body, `${language}:${code}`).not.toBe(
+                    (SESSION_PREPARATION_FAILURE_PREVIEWS as Record<string, string>)[code]
+                    ?? (AGENT_STARTUP_FAILURE_PREVIEWS as Record<string, string>)[code],
+                );
             }
+            const message = resolveSessionSpawnNewResultFailureMessage({
+                type: 'error', code: 'spawn_failed', retryable: true,
+                launchError: { kind: 'launch_error', code, message: 'private native response' },
+            });
+            if (code === 'SOURCE_RUNTIME_RELOAD_REQUIRED') {
+                expect(message).not.toContain(code);
+                expect(message).toContain(t('workflows.recovery.reloadSourceRuntime'));
+                expect(body).toContain(t('workflows.recovery.reloadSourceRuntime'));
+                expect(presentSessionRuntimeIssue(issue({ code })).details).toContain(code);
+                expect(resolveSessionStartFailureNotice({ issue: issue({ code }), sessionActive: false })?.message).toContain(
+                    t('workflows.recovery.reloadSourceRuntime'),
+                );
+            } else expect(message).toContain(code);
+            expect(message).toContain(body!);
+            expect(message).not.toContain('private native response');
+            expect(message).not.toContain('spawn_failed');
         }
     });
 

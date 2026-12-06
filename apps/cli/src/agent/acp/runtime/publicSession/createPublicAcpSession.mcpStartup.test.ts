@@ -7,12 +7,15 @@ import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import type { RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createAcpRequestFailureLogRecord } from '@/agent/acp/withRetry';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { GEMINI_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/gemini/src/agent/acp/definition';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 // Error captured through the real FX 0.0.14 ACP peer, 2026-10-28:
@@ -38,7 +41,15 @@ function fixture(dir: string, scenario: string) {
       if (r.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { loadSession: true } };
       if (r.method === 'session/new' || r.method === 'session/load') {
         const broken = r.params.mcpServers.some(server => server.name === 'broken');
-        if (scenario === 'unnamed') error = { code: -32602, message: 'Invalid session configuration; token=private-startup-token' };
+        if (scenario === 'gemini-missing-journal' && r.method === 'session/load') {
+          error = { code: -32603, message: 'Internal error', data: {
+            details: 'Invalid session identifier "native-session".\\n  Searched for sessions in /fixture-private-path/.',
+          } };
+        }
+        else if (scenario === 'gemini-internal-error' && r.method === 'session/load') {
+          error = { code: -32603, message: 'Internal error', data: { details: 'An unrelated internal error' } };
+        }
+        else if (scenario === 'unnamed') error = { code: -32602, message: 'Invalid session configuration; token=private-startup-token' };
         else if (scenario === 'unpassed') error = { code: -32602, message: "Required MCP server 'foreign' failed to start: missing" };
         else if (scenario === 'multiple') error = { code: -32602, message: "Required MCP server 'broken' failed to start: MCP server 'keep' failed to start: missing" };
         else if (scenario === 'persistent' || broken) error = { code: -32602, message: ${JSON.stringify(namedFailure)} };
@@ -91,6 +102,32 @@ const mcpServers = { broken: { command: 'not-installed' }, keep: { command: 'kee
 
 describe('public ACP startup recovery', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['gemini-missing-journal', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
+    ['gemini-internal-error', 'acp_session_start_failed'],
+  ])('publishes the startup issue for %s without creating a replacement native session', async (scenario, code) => {
+    await withTempDir('happier-gemini-acp-resume-', async dir => {
+      const f = fixture(dir, scenario);
+      try {
+        const error: unknown = await createPublicAcpSession({ kind: 'resume', sessionId: 'host-session', cwd: dir,
+          providerSessionId: 'native-session' }, { ...options, definition: GEMINI_ACP_RUNTIME_DEFINITION }, f.dependencies)
+          .then(async session => { await session.dispose(); throw new Error('Unrecoverable native session unexpectedly opened'); }, error => error);
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
+          error: sanitizeNativeAgentSessionBoundaryError(error, true) });
+        expect(issue.code).toBe(code);
+        if (scenario === 'gemini-missing-journal') {
+          expect(issue.failureCause).toMatchObject({ phase: 'thread_open', providerErrorCode: -32603, retryable: false });
+          expect(issue.sanitizedPreview).toContain('Start a new Session');
+        }
+        expect(JSON.stringify(issue)).not.toContain('fixture-private-path');
+        expect(f.requests().filter(request => request.method.startsWith('session/')).map(request => request.method))
+          .toEqual(['session/load']);
+        expect(f.transcript()).toEqual([]);
+      } finally { f.publications.dispose(); }
+    });
+  });
+
   it.each(['create', 'resume'] as const)('retries %s once with only the named passed server removed and writes a visible notice', async kind => {
     await withTempDir('happier-acp-mcp-recovery-', async dir => {
       const f = fixture(dir, 'recover');
