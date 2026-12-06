@@ -39,7 +39,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -1140,7 +1140,7 @@ afterEach(async () => {
 });
 
 describe('WorkflowRunScreen', () => {
-    it.each(['session', 'detached_run', 'unconfirmed'] as const)('FIN selected hold preserves the prior result while its requested %s generation runs', async executionKind => {
+    it.each(['session', 'session-disabled', 'detached_run', 'unconfirmed'] as const)('FIN selected hold preserves the prior result while its requested %s generation runs', async executionKind => {
         if (executionKind === 'detached_run') machineRpcSpy.mockImplementation(async ({ method }) =>
             method === RPC_METHODS.CAPABILITIES_DESCRIBE ? EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE : { ok: true });
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
@@ -1169,6 +1169,13 @@ describe('WorkflowRunScreen', () => {
             return { invocation: currentDetail };
         });
         keyInvocationReads([root, prior, current], new Map([[prior.id, priorDetail.progress]]));
+        if (executionKind === 'session-disabled') {
+            const state = getStorage().getState();
+            if (!state.profileScope) throw new Error('Missing Account scope');
+            state.applySettingsForScope(state.profileScope, { ...state.settings,
+                actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.turn.cancel': { enabled: false } } }),
+            }, 2);
+        }
         const credentials = await TokenStorage.getCredentials();
         const screen = await renderRunScreen({ run, invocations: [root, current], invocationDetails: [currentDetail],
             wrap: () => <InjectedAuthProvider credentials={credentials}>{createRunScreenElement()}</InjectedAuthProvider> });
@@ -1179,6 +1186,17 @@ describe('WorkflowRunScreen', () => {
             onStop: executionKind === 'unconfirmed' ? undefined : expect.any(Function) });
         expect(detailActions.getInvocation.mock.calls.filter(([input]) => input.invocationId === prior.id)).toHaveLength(1);
         expect(screen.findHostByTestId('workflow-review-use')).toBeNull();
+        if (executionKind === 'session-disabled') {
+            const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+            try {
+                await screen.pressByTestIdAsync('workflow-review-stop-generation');
+                await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+                const buttons = alert.mock.lastCall?.[2];
+                buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+                expect(alert.mock.lastCall?.[1]).toContain('action_disabled');
+                expect(detailActions.cancelRun).not.toHaveBeenCalled();
+            } finally { alert.mockRestore(); }
+        }
         if (executionKind === 'detached_run') {
             await act(async () => { await card.props.generation.onStop(); });
             expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({

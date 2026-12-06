@@ -53,7 +53,7 @@ import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBl
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useWorkflowRun } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { sessionAbort } from '@/sync/ops/sessions';
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     isWorkflowInvocationFactOlder,
     refreshLoadedAttentionSpan,
@@ -2214,21 +2214,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const stopSelectedGeneration = React.useCallback(async (): Promise<void> => {
         const execution = selectedProgress?.execution;
         const lifetime = accountLifetime;
-        if (!lifetime || !summary || !execution) return;
+        if (!lifetime?.isCurrent() || !summary || !isContentIdentityCurrent(contentIdentity)) return;
+        if (execution?.kind !== 'session' && execution?.kind !== 'session_ready' && execution?.kind !== 'detached_run') return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         try {
-            if (execution.kind === 'session' || execution.kind === 'session_ready') {
-                await sessionAbort(execution.sessionId, { serverId: lifetime.scope.serverId, signal: controller.signal });
-            } else if (execution.kind === 'detached_run') {
-                const response = await executeUiAction('execution.run.stop', { sessionId: null, runId: execution.runId }, {
-                    surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                    executionRunTargetMachineId: summary.machineId, signal: controller.signal,
-                });
-                if (!response.ok) throw new Error(response.error ?? t('errors.operationFailed'));
+            const context = {
+                surface: 'ui' as const, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                signal: controller.signal,
+            };
+            const response = execution.kind === 'detached_run'
+                ? await executeUiAction('execution.run.stop', { sessionId: null, runId: execution.runId }, {
+                    ...context, executionRunTargetMachineId: summary.machineId,
+                })
+                : await executeUiAction('session.turn.cancel', { sessionId: execution.sessionId }, context);
+            if (!controller.signal.aborted && isContentIdentityCurrent(contentIdentity)) {
+                presentActionExecutionResult(response);
             }
         } finally { retirement.dispose(); }
-    }, [accountLifetime, executeUiAction, selectedProgress?.execution, summary]);
+    }, [accountLifetime, contentIdentity, executeUiAction, isContentIdentityCurrent, selectedProgress?.execution, summary]);
     const selectedGeneration = activeGeneration && selectedInvocation ? {
         attempt: selectedInvocation.attempt,
         onStop: whenEvidenceConfirmed(selectedProgress?.execution?.kind === 'session'
