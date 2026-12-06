@@ -48,6 +48,13 @@ export function readDeploymentHomeWake(event: HomeAccountChangeEvent) {
     });
 }
 
+/** Off-route activity arrival watches wake only on explicit deployment activity changes, never generic Account/Source/Team notices. */
+export function hasDeploymentActivityHomeWake(event: HomeAccountChangeEvent): boolean {
+    if (event.changeKinds && !event.changeKinds.includes('account')) return false;
+    return event.entityIds?.some(entityId =>
+        readDeploymentAccountChangeV1({ kind: 'account', entityId })?.activityChanged === true) ?? false;
+}
+
 function findProjectOwner(lifetime: ServerAccountScopeLifetime | null, sourceId: string | undefined) {
     return lifetime?.isCurrent() ? projects.get(lifetime)?.get(sourceId) ?? null : null;
 }
@@ -105,7 +112,7 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
         const wake = readDeploymentHomeWake(event);
         if (wake === 'all') void controller.refreshDemanded();
         else if (wake) controller.invalidate(wake);
-        if (wake === 'all' || wake?.some(hint => hint.activityChanged === true)) {
+        if (hasDeploymentActivityHomeWake(event)) {
             for (const observer of activityObservers) observer();
         }
     };

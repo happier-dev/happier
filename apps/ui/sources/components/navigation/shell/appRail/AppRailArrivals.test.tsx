@@ -18,7 +18,12 @@ import {
 } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import {
+  ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+  TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+} from '@happier-dev/protocol/changes';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readDeploymentProjectOwner } from '@/components/projects/deployments/useDeploymentProject';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -171,6 +176,55 @@ it('uses the scoped bootstrap on a fresh rail and pins the first deployment from
       .toBe('navigationPlacement.moveToMore');
     await act(async () => { await controller.refreshDemanded(); });
     expect(requests).toEqual(['activity']);
+  }, { mode: 'e2ee', async handleRequest(path) {
+    const url = new URL(path, 'https://arrival.test');
+    if (url.pathname !== '/v1/deployments/environments') return null;
+    requests.push(url.searchParams.get('projection') ?? 'collection');
+    return Response.json({ ok: true, items: [], nextCursor: null,
+      activity: { environmentCount, running: false, failed: false, attentionCount: 0 } });
+  } });
+});
+
+it('produces 0 destination activity reads on irrelevant PROJECT_SOURCES, TEAMS, currentness, and reconnect wakes, and 1 read on a real deployment activity change', async () => {
+  const requests: string[] = [];
+  let environmentCount = 0;
+  await withAccount(async (scope) => {
+    storage.getState().applyProfileForScope(scope, { ...storage.getState().profile, deploymentArrival: false });
+    const screen = await renderScreen(<Rail scope={scope} />);
+    expect(requests).toEqual([]);
+    expect(arrivedText(screen)).toBe('');
+
+    // Irrelevant generic Account wakes must produce 0 off-route deployment activity reads.
+    for (const entityIds of [
+      [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1],
+      [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+      ['self'],
+      [ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1],
+      undefined,
+    ]) {
+      await act(async () => {
+        publishHomeAccountChange(scope.serverId, entityIds, entityIds ? { changeKinds: ['account'] } : { source: 'connected' });
+        await Promise.resolve();
+      });
+    }
+    expect(requests, 'irrelevant PROJECT_SOURCES/TEAMS/currentness/reconnect wakes must trigger 0 activity reads').toHaveLength(0);
+    expect(arrivedText(screen)).toBe('');
+
+    // A real deployment activity change (even batched with PROJECT_SOURCES) wakes exactly 1 time.
+    environmentCount = 1;
+    const deploymentActivity = buildDeploymentAccountChangeV1({
+      projectSourceId: 'application',
+      environmentId: 'production',
+      revision: 1,
+      activityChanged: true,
+    });
+    await act(async () => {
+      publishHomeAccountChange(scope.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, deploymentActivity.entityId], {
+        changeKinds: ['account'],
+      });
+    });
+    await vi.waitFor(() => expect(arrivedText(screen)).toBe('deployments'));
+    expect(requests, 'a real deployment activity change wakes exactly 1 time').toEqual(['activity']);
   }, { mode: 'e2ee', async handleRequest(path) {
     const url = new URL(path, 'https://arrival.test');
     if (url.pathname !== '/v1/deployments/environments') return null;

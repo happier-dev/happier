@@ -1793,7 +1793,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         readMachine: (machineId, context) => atHome(() => context.externalActionExecutionAuthorization
             ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal,
                 effectActionId: DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 })
-            : ApiClient.create(host.credentials).then(api => api.getMachine(machineId, { signal: context.signal }))),
+            : readOwnMachine(machineId, context.signal)),
     });
     // Provider teardown and Domain removal are one reviewed effect set.
     async function planTeardownChildren(request: Parameters<typeof prepareOwnServerTeardownDomainReviewedChildren>[0],

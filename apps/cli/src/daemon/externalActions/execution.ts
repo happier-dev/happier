@@ -132,6 +132,7 @@ export function createDaemonExternalActionExecution({
   readGuestHomeHostIdentity?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readGuestHomeHostIdentity'];
   params: Readonly<{
 machineId: string;
+readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
 readDoctorResourceVitals?: () => Readonly<{ sample: MachineVitalsSampleV1 | null }>;
 projectProviderModels?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModels'];
 projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
@@ -700,6 +701,8 @@ resolveServerFeaturesSnapshot?: () =>
           : requesterRuntime ? { savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext } : {}),
         serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
         machineId: params.machineId,
+        ...(params.readMachine && !requesterAccountContext && !requesterRuntime && sameStoredCredentials(credentials, params.credentials)
+          ? { readMachine: params.readMachine } : {}),
         readMachineVitals: () => params.readDoctorResourceVitals?.().sample ?? null,
         ...(apiMachineForSessions ? { ensureServiceObservations: scope => apiMachineForSessions.ensureEnvironmentServices(scope) } : {}),
         runtime: createOwnServerDeploymentRuntimeForHost({
