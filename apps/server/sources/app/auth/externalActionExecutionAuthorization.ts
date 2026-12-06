@@ -1248,14 +1248,34 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
     // Machine hosts the caller Session, and the source daemon decided Machine
     // reach before Home signed. Like the Session-action RPC source binding, the
     // requester's own Machine may address that Account's Sessions hosted elsewhere.
-    if (binding.sessionActionOrigin && binding.sessionActionSource?.machineId === binding.machineId
-        && binding.custodianAccountId === binding.accountId) {
+    if (isAgentRootOnRequesterMachine(binding)) {
         if (!await reader.session.findFirst({ where: { id: target.sessionId, accountId: binding.accountId }, select: { id: true } })) return false;
         return (await reader.machine.findFirst({ where: { id: binding.machineId, accountId: binding.accountId,
             installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } })) !== null;
     }
     return hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
         machineId: binding.machineId, sessionId: target.sessionId });
+}
+
+/** An Agent root signed by the Machine hosting its caller Session, whose custodian is the requester. */
+function isAgentRootOnRequesterMachine(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+    return 'authentication' in binding && binding.sessionActionOrigin !== undefined
+        && binding.sessionActionSource?.machineId === binding.machineId && binding.custodianAccountId === binding.accountId;
+}
+
+/**
+ * Whether a verified Agent Session message may enter a Session its signing
+ * Machine does not host. The original-target owner decides the receiver exactly
+ * as it does for the same root's signed HTTP reads; Pending admission still
+ * owns the Session's runtime Machine.
+ */
+export async function hasCurrentAgentSessionMessageReceiver(
+    verified: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'target'>,
+): Promise<boolean> {
+    const { binding, target } = verified;
+    return binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && target.kind === 'session'
+        && isAgentRootOnRequesterMachine(binding)
+        && await hasCurrentOriginalSessionActionTargetInTx(db, binding, target);
 }
 
 /** Issuance and currentness share FIN's assigned publisher and retained origin proof. */

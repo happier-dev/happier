@@ -18,7 +18,7 @@ import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connec
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, readActionFailureCauseV1,
   projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
-import { ExternalActionAuthorizationRefusalPhaseSchema } from '../externalActionAuthorizationRefusalPhase.js';
+import { ExternalActionAuthorizationRefusalPhaseSchema, HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '../externalActionAuthorizationRefusalPhase.js';
 import { carryActionFailureDiagnostic, withActionFailureCauseDiagnostic } from './actionFailureDiagnostic.js';
 
 /** Read the existing typed carrier, including old daemons' actionException details. */
@@ -50,7 +50,7 @@ export function normalizeActionExecutorThrownError(error: unknown, phase?: strin
   }
   const failure = carried ?? classifyActionExecutorThrownError(error, fallbackErrorCode, phase);
   const failureCause = readCarriedActionFailureCause(error) ?? failure.failureCause ?? projectActionFailureCauseV1(error, phase);
-  const prefix = 'home.authorization.';
+  const prefix = HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1;
   const closedPhase = failureCause.phase.startsWith(prefix)
     ? ExternalActionAuthorizationRefusalPhaseSchema.safeParse(failureCause.phase.slice(prefix.length))
     : undefined;

@@ -52,7 +52,8 @@ import {
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from "./machineSocketInstallationProof";
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, TeamCredentialExternalProviderOperationRetireV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { retireExternalBrokerOperationInTx } from "@/app/teams/credentials/externalBrokerOperation";
-import { verifyExternalActionMachineRpcExecution, verifyExternalActionMachinePublicationRequester } from "@/app/auth/externalActionExecutionAuthorization";
+import { verifyExternalActionMachineRpcExecution, verifyExternalActionMachinePublicationRequester, hasCurrentAgentSessionMessageReceiver } from "@/app/auth/externalActionExecutionAuthorization";
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1, type ExternalActionAuthorizationRefusalPhase } from "@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase";
 import { serializeMachineKeyBasis } from "@/app/machines/machineSerialization";
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
 import { publishManagedGuestActivityAvailable } from '@/app/machines/managed/managedGuestActivity';
@@ -381,25 +382,35 @@ export function machineUpdateHandler(
                     return;
                 }
                 const { externalAction, ...unsignedRequest } = parsed.data;
+                let refusalPhase: ExternalActionAuthorizationRefusalPhase | undefined;
                 const verifiedInvocation = externalAction
                     ? await verifyExternalActionMachineRpcExecution(externalAction, {
                         event, method: event, requestId: externalAction.authorization.binding.requestId,
                         params: unsignedRequest,
                         resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
+                        onRefusal: phase => { refusalPhase ??= phase; },
                     }) : null;
                 // The custodian's socket carries its hosted requester's verified Action as
                 // it carries the unsigned hosted tuple; Pending admission owns the Session.
-                if (externalAction && (!verifiedInvocation
+                const proofRefused = externalAction !== undefined && (!verifiedInvocation
                     || verifiedInvocation.principal.accountId !== userId
                         && (verifiedInvocation.binding.custodianAccountId !== userId
                             || parsed.data.targetMachineId !== sourceMachineId)
                     || verifiedInvocation.binding.machineId !== sourceMachineId
-                    || parsed.data.targetMachineId !== sourceMachineId && !verifiedInvocation.sessionMessageChildInput
                     || verifiedInvocation.effectActionId !== "session.message.send"
                     || verifiedInvocation.target.kind !== "session"
                     || verifiedInvocation.target.sessionId !== parsed.data.sessionId
-                    || readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) !== externalAction.installationId)) {
-                    callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized" } });
+                    || readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) !== externalAction.installationId);
+                // A receiver hosted on another Machine needs a signed child purpose or the Agent root's own receiver.
+                if (!proofRefused && verifiedInvocation && parsed.data.targetMachineId !== sourceMachineId
+                    && !verifiedInvocation.sessionMessageChildInput && !await hasCurrentAgentSessionMessageReceiver(verifiedInvocation)) {
+                    refusalPhase = "original_target";
+                }
+                if (proofRefused || refusalPhase) {
+                    // The owner's closed refusal location reaches the caller as it does over signed HTTP.
+                    callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized",
+                        ...(refusalPhase ? { failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${refusalPhase}`,
+                            errorClass: "Error", errorCode: "action_forbidden", httpStatus: null } } : {}) } });
                     return;
                 }
                 const result = await enqueuePendingMessageByAuthenticatedMachine({

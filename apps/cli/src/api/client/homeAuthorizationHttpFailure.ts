@@ -2,6 +2,7 @@ import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-de
 import { ExternalActionAuthorizationRefusalPhaseSchema, ExternalActionHttpErrorSchema,
     projectExternalActionHttpFailureV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { HttpStatusError } from './httpStatusError';
 
 const verifyPath = new RegExp(`^${EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1.replace(':actionId', '[^/]+')}$`);
@@ -17,7 +18,7 @@ export function readHomeAuthorizationRefusalDetails(phase: string): Readonly<{
 
 const forbidden = (reason: string): ActionExecuteFailure => ({ ok: false, errorCode: 'action_forbidden',
     error: `action_forbidden (${reason})` });
-const homeAuthorizationPhasePrefix = 'home.authorization.';
+const homeAuthorizationPhasePrefix = HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1;
 
 function signedRefusalReason(status: 401 | 403, phase?: ExternalActionAuthorizationRefusalPhase): string {
     return phase ? `home_signed_authorization_rejected:${phase}`

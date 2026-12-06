@@ -25,3 +25,6 @@ export const ExternalActionAuthorizationRefusalPhaseSchema = lazyZodSchema(() =>
   'workflow_run_purpose', 'discussion_candidate_purpose', 'session_subtree_observation_purpose',
 ]));
 export type ExternalActionAuthorizationRefusalPhase = z.infer<typeof ExternalActionAuthorizationRefusalPhaseSchema>;
+
+/** Failure-cause phase namespace under which every carrier reports Home's refusal location. */
+export const HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 = 'home.authorization.';

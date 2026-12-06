@@ -8953,7 +8953,14 @@ Existing-Session drives use the Action's `machineRuntimeDemandForInput`
 declaration rather than a separate Action-id list. Selector sends admit reach
 for each resolved Session; Goal resumes, Workflow Session participants, attached
 Runs, Run ensure-start and Bot Template creation carry resolved Machine placement
-to the same Agent-start policy owner. Role-only writes retain subtree admission
+to the same Agent-start policy owner. An allowed Agent `session.message.send`
+into a Session of its own requester hosted on another Machine is admitted by Home's
+original-target owner for both carriers of that root: its signed HTTP reads and
+the signing Machine's Pending admission event. Another Account's Session, a
+hosted requester and a revoked signing Machine stay refused, and a refusal on
+either carrier names Home's refusal phase as a `home.authorization.<phase>`
+failure cause under the published `session_input_unauthorized` code. Role-only
+writes retain subtree admission
 without requiring Machine execution. Permission-changing Actions require a person
 decision for Agent and unresolved surfaces, and no waiver answers it. External MCP
 requests share that default: they also require a person decision unless the
