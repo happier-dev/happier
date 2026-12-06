@@ -783,6 +783,9 @@ export function startAutomationWorker(params: {
         return;
       }
       pendingKnownQueuedRunIds.delete(claimed.run.id);
+      if (pendingKnownQueuedRunIds.size === 0 && !hasUnknownQueueDepth) {
+        pendingQueuedWake = false;
+      }
 
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claimed.run.id,
         phase: 'claim', timestamp: new Date().toISOString() });
@@ -1038,9 +1041,12 @@ export function startAutomationWorker(params: {
       hasUnknownQueueDepth = true;
     }
     pendingQueuedWake = true;
-    // A prior empty read is superseded by a real recovery edge. Server retry
-    // deadlines and claim fencing remain authoritative.
-    await refreshAssignments('work-catch-up', 'supersede');
+    // A prior empty read is superseded by a real recovery edge. When exact
+    // assignment changes were supplied above, reconcileAssignments already
+    // updated any changed automations; avoid a redundant full assignments read.
+    if (!changes || assignmentReadFailed) {
+      await refreshAssignments('work-catch-up', 'supersede');
+    }
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
     await runTick('work-catch-up');
   };

@@ -831,8 +831,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       // Startup, reload and reconnect reuse this same publication lifecycle.
       // Only Machine materialization publication precedes the configured
       // census. Unrelated Account claims are best effort, not daemon readiness.
-      declarationClaims = Promise.resolve()
-        .then(() => lease.registry.claimReleaseLessDeclarations())
+      declarationClaims = lease.registry.claimReleaseLessDeclarations()
         .catch((error: unknown) => reportAvailabilityFailure(error, inventory?.revision ?? -1));
       // Unknown publication/read state retains the incumbent eager recovery
       // path. It must not strand configured integrations on an older Home.

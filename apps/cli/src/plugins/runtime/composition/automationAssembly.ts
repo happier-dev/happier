@@ -39,6 +39,8 @@ export function assembleAutomationRuntime(input: Readonly<{
         target: Readonly<{ serverId: string; machineId: string }>, signal: AbortSignal): Promise<unknown>;
     watcherTransport?: TeamCredentialWatcherTransport;
     resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
+    isEagerStartupReadReady?: () => boolean;
+    beforeReadStoredDefinitions?: (pluginId: string, signal?: AbortSignal) => Promise<void>;
 }>) {
     const watcherBroker = input.watcherTransport ? createAutomationEventWatcherBroker(input.watcherTransport) : undefined;
     // Native controllers also consume sources assigned to another observer.
@@ -126,11 +128,17 @@ export function assembleAutomationRuntime(input: Readonly<{
                     },
                     revalidateCallerMaterialization: input.revalidateCallerMaterialization,
                     revalidateCallerOccurrence: input.revalidateCallerOccurrence,
+                    ...(input.beforeReadStoredDefinitions
+                        ? {
+                            beforeReadStoredDefinitions: (signal?: AbortSignal) =>
+                                input.beforeReadStoredDefinitions!(target.pluginId, signal),
+                        }
+                        : {}),
                     onAdopted: () => input.onAdopted?.(target.pluginId),
                 });
                 const adopted = Object.freeze({ caller, occurrenceId, transport, owner });
                 adoptedOwners.push(adopted);
-                if (isEagerStartupOwner(target.pluginId, transportKind)) {
+                if (isEagerStartupOwner(target.pluginId, transportKind) && (input.isEagerStartupReadReady?.() ?? true)) {
                     await owner.reconcileCatalog(lifecycle.retirementSignal);
                     await reportNativePresenceObservation(adopted);
                 }

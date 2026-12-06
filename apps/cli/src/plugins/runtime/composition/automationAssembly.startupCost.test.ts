@@ -375,3 +375,88 @@ it('reports native presence after a 2-pass reconcileCatalog returning unchanged 
     await assembly.refreshSourceDefinitions();
     expect(statusReportSuccesses).toBe(2);
 });
+
+it('defers eager startup stored-definitions read until declaration transport is ready and awaits beforeReadStoredDefinitions before reading', async () => {
+    const servicesTarget = createEventPluginTarget('happier.machine.services');
+    const pluginId = servicesTarget.pluginId;
+    const keys = tweetnacl.sign.keyPair();
+    vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({
+        machineId: 'observer',
+        identity: {
+            version: 1,
+            installationId: 'installation',
+            createdAt: 1,
+            publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            privateKey: encodeBase64(keys.secretKey, 'base64url'),
+        },
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+        status: 200,
+        data: String(url).endsWith('/v1/account/profile')
+            ? { id: 'startup-owner' }
+            : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+    }));
+
+    let transportReady = false;
+    let declarationClaimed = false;
+    const events: string[] = [];
+    let readCount = 0;
+
+    vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+        if (String(url).endsWith('/stored-definitions/read')) {
+            readCount += 1;
+            events.push(`read:${declarationClaimed ? 'claimed' : 'unclaimed'}`);
+            if (!declarationClaimed) {
+                throw Object.assign(new Error('409'), {
+                    isAxiosError: true,
+                    response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+                });
+            }
+            return {
+                status: 200,
+                data: {
+                    kind: 'page',
+                    revision: '1',
+                    eventDeclarationRelease: {
+                        release: { pluginId, version: '1.0.0' },
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                    },
+                    definitions: [],
+                    nextCursor: null,
+                },
+            };
+        }
+        return { status: 200, data: {} };
+    });
+
+    const caller = { pluginId, machineId: 'observer', materializationId: `mat-${pluginId}` };
+    const assembly = assembleAutomationRuntime({
+        credentials: { token: 'token', encryption: null },
+        activationTargets: [servicesTarget],
+        activatedPluginIds: new Set([pluginId]),
+        resolveCurrentMaterialization: () => caller,
+        readPluginOccurrenceId: () => 'occ-1',
+        readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'gen-1', installSource: 'archive' }),
+        resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+        revalidateCallerMaterialization: async () => true,
+        revalidateCallerOccurrence: async () => true,
+        isEagerStartupReadReady: () => transportReady,
+        beforeReadStoredDefinitions: async (targetPluginId) => {
+            events.push(`claim:${targetPluginId}`);
+            declarationClaimed = true;
+        },
+    });
+
+    // Cold boot before machine availability / declaration transport is ready:
+    // registers the owner immediately with 0 premature stored-definitions/read calls.
+    await assembly.refreshActivatedPlugin();
+    expect(assembly.resolveAdoptedDefinitionSet(caller, 'occ-1', { kind: 'checkpointedPull' })).not.toBeNull();
+    expect(readCount).toBe(0);
+
+    // Once declaration transport is ready, refreshSourceDefinitions awaits beforeReadStoredDefinitions
+    // BEFORE issuing stored-definitions/read, yielding 0 409s and 1 clean 200.
+    transportReady = true;
+    await assembly.refreshSourceDefinitions();
+    expect(readCount).toBe(1);
+    expect(events).toEqual([`claim:${pluginId}`, 'read:claimed']);
+});

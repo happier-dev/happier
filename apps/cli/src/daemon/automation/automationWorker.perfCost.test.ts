@@ -607,4 +607,137 @@ describe('F14: automationWorker perf cost contracts', () => {
     expect(ran.fallbackListQueries).toBe(0);
     expect(await runBootCase()).toEqual(ran);
   });
+
+  it('skips full assignments refresh and duplicate empty claim when exact catchUp wakes arrive during an in-flight claim for the same Run', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'zb-wf-exec-wave2-worker-'));
+    const fullAssignmentReads: string[] = [];
+    const claimResults: Array<string | null> = [];
+    const firstClaimGate = createDeferred<void>();
+    const firstClaimStarted = createDeferred<void>();
+    const executedRunIds: string[] = [];
+    let claimCount = 0;
+    const claimQueue: unknown[] = [DIRECT_CLAIM('wf-run-1')];
+
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/v3/automations/worker/assignments') {
+        if (!url.searchParams.has('automationId')) fullAssignmentReads.push(req.url ?? '');
+        res.end(JSON.stringify({
+          assignments: [],
+          settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+          legacyBackfillPending: false,
+        }));
+        return;
+      }
+      if (url.pathname === '/v3/automations/runs/claim') {
+        claimCount += 1;
+        const next = claimQueue.shift() as ReturnType<typeof DIRECT_CLAIM> | undefined;
+        claimResults.push(next ? next.run.id : null);
+        if (claimCount === 1) {
+          firstClaimStarted.resolve();
+          void firstClaimGate.promise.then(() => {
+            res.end(JSON.stringify(next ?? { run: null, automation: null, accountCurrentness: null }));
+          });
+          return;
+        }
+        res.end(JSON.stringify(next ?? { run: null, automation: null, accountCurrentness: null }));
+        return;
+      }
+      if (url.pathname.endsWith('/worker/run-lifecycle')) {
+        res.end(JSON.stringify({ sources: [] }));
+        return;
+      }
+      if (url.pathname.endsWith('/succeed') || url.pathname.endsWith('/heartbeat') || url.pathname.endsWith('/fail')) {
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+    const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+
+    const worker = startAutomationWorker({
+      token: 'test-token',
+      credentials,
+      machineId: 'machine-wave2',
+      coordinateWorkflowRun: async (claim) => {
+        executedRunIds.push(claim.runId);
+        return { outcome: 'completed', custodySettled: true };
+      },
+    });
+
+    try {
+      await waitFor(() => fullAssignmentReads.length === 1, 'initial worker-start assignments read');
+
+      // Queue wf-run-1 via socket push so claim #1 starts and stays in flight.
+      worker.handleServerUpdate({
+        id: 'upd-1',
+        seq: 1,
+        createdAt: Date.now(),
+        body: {
+          t: 'automation-run-updated',
+          runId: 'wf-run-1',
+          automationId: null,
+          targetMachineId: 'machine-wave2',
+          state: 'queued',
+        },
+      } as never);
+      await firstClaimStarted.promise;
+
+      // Exact catchUp wakes for the exact same run arrive while claim #1 is in flight
+      // (mirroring #47 on queued change and #50 on claimed change before HTTP response).
+      await worker.catchUp(['wf-run-1'], { automationIds: [], definitionIds: [] });
+      await worker.catchUp(['wf-run-1'], { automationIds: [], definitionIds: [] });
+
+      firstClaimGate.resolve();
+      await waitFor(() => executedRunIds.includes('wf-run-1'), 'wf-run-1 executed');
+      await pause(80);
+
+      // Zero extra full assignments reads beyond initial boot, and zero extra empty claim.
+      expect(fullAssignmentReads).toHaveLength(1);
+      expect(claimResults).toEqual(['wf-run-1']);
+
+      // Verify a genuinely distinct queued run arriving via exact catchUp during an in-flight claim IS still picked up.
+      const secondClaimGate = createDeferred<void>();
+      const secondClaimStarted = createDeferred<void>();
+      claimQueue.push(DIRECT_CLAIM('wf-run-2'), DIRECT_CLAIM('wf-run-3'));
+      // Trigger wf-run-2 via socket, then immediately enqueue wf-run-3 via exact catchUp.
+      worker.handleServerUpdate({
+        id: 'upd-2',
+        seq: 2,
+        createdAt: Date.now(),
+        body: {
+          t: 'automation-run-updated',
+          runId: 'wf-run-2',
+          automationId: null,
+          targetMachineId: 'machine-wave2',
+          state: 'queued',
+        },
+      } as never);
+      await worker.catchUp(['wf-run-3'], { automationIds: [], definitionIds: [] });
+      secondClaimStarted.resolve();
+      secondClaimGate.resolve();
+      await waitFor(() => executedRunIds.includes('wf-run-2') && executedRunIds.includes('wf-run-3'), 'wf-run-2 and wf-run-3 executed');
+      await pause(80);
+
+      expect(fullAssignmentReads).toHaveLength(1);
+      expect(claimResults).toEqual(['wf-run-1', 'wf-run-2', 'wf-run-3']);
+    } finally {
+      firstClaimGate.resolve();
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

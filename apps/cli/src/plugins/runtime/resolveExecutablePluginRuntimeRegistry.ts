@@ -730,6 +730,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
         prepared: Promise.withResolvers<void>(),
         transportReady: Promise.withResolvers<void>(),
     } : undefined;
+    let daemonDeclarationTransportReady = false;
+    let deferredEagerStartupAutomationRefresh = false;
+    const awaitDaemonDeclarationTransportReady = async (signal?: AbortSignal): Promise<void> => {
+        if (!daemonDeclarationPublication || daemonDeclarationTransportReady) return;
+        signal?.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal?.reason ?? new Error('aborted'));
+            if (signal) {
+                if (signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            void daemonDeclarationPublication.transportReady.promise.then(() => {
+                signal?.removeEventListener('abort', onAbort);
+                resolve();
+            });
+        });
+    };
     let pendingDeclarationClaims: Promise<void> | undefined;
     let declarationCensus = params?.declarationPublication?.census;
     let contributes = params?.contributes
@@ -1715,8 +1735,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }
         const conflictKey = `${pluginId}\u0000${occurrenceId}\u0000${materialization.materializationId}`;
         if (configuredEventDemandCallerConflicts.has(conflictKey)) return false;
-        // Let this plugin's own release-less declaration claim settle before
-        // probing stored definitions so cold startups do not hit 409 races.
+        // Let machine availability publication and this plugin's own release-less
+        // declaration claim settle before probing stored definitions so cold
+        // startups do not hit 409 caller_materialization_not_current races.
+        await awaitDaemonDeclarationTransportReady(signal);
+        signal.throwIfAborted();
         await claimReleaseLessDeclaration(pluginId).catch(() => undefined);
         signal.throwIfAborted();
         const credentials = await readSessionCredentials();
@@ -3417,6 +3440,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
         resolveConsumerLifecycle: resolveRuntimeConsumerLifecycle,
         revalidateCallerMaterialization: revalidatePluginActionCallerMaterialization,
         revalidateCallerOccurrence: revalidatePluginActionCallerOccurrence,
+        isEagerStartupReadReady: () => {
+            if (!daemonDeclarationPublication || daemonDeclarationTransportReady) return true;
+            deferredEagerStartupAutomationRefresh = true;
+            return false;
+        },
+        beforeReadStoredDefinitions: async (pluginId, signal) => {
+            await awaitDaemonDeclarationTransportReady(signal);
+            signal?.throwIfAborted();
+            await claimReleaseLessDeclaration(pluginId).catch(() => undefined);
+            signal?.throwIfAborted();
+        },
         onAdopted(pluginId) {
             reconcileAdoptedHealthChecks?.();
             if (pluginId === DATABASE_FINDING_EVENT_REF.pluginId) notifyCollectorDatabaseDemand();
@@ -7211,11 +7245,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     : []
             ))),
         async claimReleaseLessDeclarations(): Promise<void> {
+            daemonDeclarationTransportReady = true;
             daemonDeclarationPublication?.transportReady.resolve();
             await (daemonDeclarationPublication ? prepareDaemonDeclarationClaims() : publishReleaseLessDeclarationClaims());
             if (configuredEventDemandCallerConflicts.size > 0) {
                 configuredEventDemandCallerConflicts.clear();
                 automationAssembly.invalidateSourceDefinitions();
+            }
+            if (deferredEagerStartupAutomationRefresh && consumerAssembly.isOccurrenceCurrent()) {
+                deferredEagerStartupAutomationRefresh = false;
+                void automationAssembly.refreshSourceDefinitions().catch((error: unknown) => {
+                    if (consumerAssembly.isOccurrenceCurrent()) {
+                        logger.debug('[PLUGIN RUNTIME] Deferred eager automation source refresh failed', {
+                            error: projectPluginFailureText(error),
+                        });
+                    }
+                });
             }
         },
         ...(params?.resolveCurrentMachineExecutionOriginContext
