@@ -15,12 +15,26 @@ const CandidateSchema = z.object({
     voiceBillingBlocked: z.boolean(),
 });
 
-const SnapshotSchema = z.object({ v: z.literal(1), verified: z.boolean(), candidates: z.array(CandidateSchema) });
+const QueueProviderHealthSchema = z.object({
+    lastVerifiedAt: z.string(),
+    statuses: z.nullable(z.array(z.string())),
+    livePlanSubscriptionCount: z.nullable(z.number()),
+    pastDue: z.nullable(z.boolean()),
+    cancelling: z.nullable(z.boolean()),
+    cancelAt: z.nullable(z.string()),
+});
+export type QueueProviderHealth = z.infer<typeof QueueProviderHealthSchema>;
+export type QueueProviderFacts = Readonly<{ polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null }>;
+const QueueProviderFactsSchema = z.object({ polar: z.nullable(QueueProviderHealthSchema), revenueCat: z.nullable(QueueProviderHealthSchema) });
+
+const SnapshotSchema = z.object({ v: z.literal(1), verified: z.boolean(), candidates: z.array(CandidateSchema),
+    queue: z.optional(QueueProviderFactsSchema) });
 
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
-export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true): Promise<void> {
+export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
+    queue?: QueueProviderFacts): Promise<void> {
     const key = keyFor(accountId);
-    const value = JSON.stringify({ v: 1, verified, candidates: candidates.map(candidate => ({
+    const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}), candidates: candidates.map(candidate => ({
         planId: candidate.planId,
         source: candidate.source,
         endsAtMs: candidate.endsAt?.getTime() ?? null,
@@ -30,6 +44,27 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
     const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
     if (previous?.value === value) return;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
+export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, Readonly<{
+    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null;
+}>>> {
+    const ids = [...new Set(accountIds)];
+    const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(keyFor) } }, select: { key: true, value: true } });
+    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    const result = new Map<string, Readonly<{ state: "verified" | "recovery_needed";
+        polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null }>>();
+    for (const accountId of ids) {
+        const raw = byKey.get(keyFor(accountId));
+        let parsed: unknown;
+        try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = null; }
+        const snapshot = SnapshotSchema.safeParse(parsed);
+        const queue = snapshot.success && snapshot.data.verified && snapshot.data.queue
+            && (snapshot.data.queue.polar || snapshot.data.queue.revenueCat) ? snapshot.data.queue : null;
+        result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat }
+            : { state: "recovery_needed", polar: null, revenueCat: null });
+    }
+    return result;
 }
 
 /** Null means the provider snapshot has never been verified or cannot be read safely. */

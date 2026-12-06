@@ -19,10 +19,11 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
-import type { RevenueCatClient } from "./revenueCatClient";
+import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
-import { readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx } from "./providerPlanCandidates";
+import { readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
+    type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
 export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscription[], productId: string) {
@@ -211,6 +212,39 @@ export function deriveBillingFacts(input: Readonly<{
     };
 }
 
+/** Queue health comes from the same raw provider response that Billing just reconciled. */
+function deriveQueueProviderFacts(input: Readonly<{
+    subscriptions: readonly PolarSubscription[]; subscriber: RevenueCatSubscriber | null;
+    hasPolar: boolean; hasRevenueCat: boolean; planOrder: readonly string[]; now: Date;
+}>): QueueProviderFacts {
+    const lastVerifiedAt = input.now.toISOString();
+    const earliest = (values: readonly (string | null | undefined)[]) => values
+        .map(toDate).filter((value): value is Date => value !== null)
+        .sort((left, right) => left.getTime() - right.getTime())[0]?.toISOString() ?? null;
+    const planSubscriptions = input.subscriptions.filter(subscription => input.planOrder.includes(productKind(subscription) ?? "")
+        && isMonthlySubscription(subscription));
+    const live = planSubscriptions.filter(subscription => LIVE_SUBSCRIPTION_STATUSES.has(subscription.status));
+    const polar: QueueProviderHealth | null = input.hasPolar ? {
+        lastVerifiedAt, statuses: [...new Set(planSubscriptions.map(subscription => subscription.status))].sort(),
+        livePlanSubscriptionCount: live.length,
+        pastDue: live.some(isPolarSubscriptionPastDue),
+        cancelling: live.some(subscription => subscription.cancel_at_period_end === true),
+        cancelAt: earliest(live.filter(subscription => subscription.cancel_at_period_end === true)
+            .map(subscription => subscription.current_period_end)),
+    } : null;
+    const storeSubscriptions = Object.entries(input.subscriber?.entitlements ?? {})
+        .filter(([kind]) => input.planOrder.includes(kind))
+        .map(([, entitlement]) => input.subscriber?.subscriptions[entitlement.product_identifier])
+        .filter((subscription) => subscription && !subscription.is_sandbox && !subscription.refunded_at);
+    const cancellingStore = storeSubscriptions.filter(subscription => subscription.unsubscribe_detected_at);
+    const revenueCat: QueueProviderHealth | null = input.hasRevenueCat ? {
+        lastVerifiedAt, statuses: null, livePlanSubscriptionCount: null, pastDue: null,
+        cancelling: cancellingStore.length > 0,
+        cancelAt: earliest(cancellingStore.map(subscription => subscription.expires_date)),
+    } : null;
+    return { polar, revenueCat };
+}
+
 /**
  * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
  * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
@@ -348,7 +382,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
         const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, addOns, backupVault, voicePackOrders, orders };
+        const queue = deriveQueueProviderFacts({ subscriptions, subscriber, hasPolar: !!deps.polar,
+            hasRevenueCat: !!deps.revenueCat, planOrder: table.planOrder, now });
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+            addOns, backupVault, voicePackOrders, orders };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -398,7 +435,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, addOns, backupVault, voicePackOrders, orders } of freshEntries) {
+            for (const { id, facts, providerPlans, queue, addOns, backupVault, voicePackOrders, orders } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -415,7 +452,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans);
+                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
                 const backupVaultChanged = backupVault !== undefined

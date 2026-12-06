@@ -8,6 +8,23 @@ const lapseKey = (accountId: string) => `${lapsePrefix}${accountId}`;
 const deletingKey = (accountId: string) => `backup-vault.deleting.v1:${accountId}`;
 const GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** Batch projection of the existing Vault lapse marker for owner Billing views. */
+export async function readBackupVaultLapsesInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, Readonly<{
+    state: 'none' | 'lapsed' | 'unknown'; lapsedAt: string | null;
+}>>> {
+    const ids = [...new Set(accountIds)];
+    const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(lapseKey) } }, select: { key: true, value: true } });
+    const byKey = new Map(rows.map(row => [row.key, row.value]));
+    return new Map(ids.map(accountId => {
+        const raw = byKey.get(lapseKey(accountId));
+        if (raw === undefined) return [accountId, { state: 'none', lapsedAt: null }] as const;
+        const parsed = new Date(raw);
+        return [accountId, Number.isFinite(parsed.getTime())
+            ? { state: 'lapsed', lapsedAt: parsed.toISOString() }
+            : { state: 'unknown', lapsedAt: null }] as const;
+    }));
+}
+
 export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
     const attached = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } });
     if (!attached) return false;
