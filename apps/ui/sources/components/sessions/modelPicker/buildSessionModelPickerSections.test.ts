@@ -172,17 +172,21 @@ describe('buildSessionModelPickerSections', () => {
     });
     it('names the exact bound model while the catalog is unopened', () => {
         const agentTargetKey = 'agent:happier.agent.claude/claude';
-        const selected = { agentTargetKey, providerConnectionId: 'pc_flash', modelId: 'deepseek-v4-flash' };
+        const selected = {
+            agentTargetKey,
+            providerConnectionId: ProviderConnectionIdSchema.parse('pc_flash'),
+            modelId: 'deepseek-v4-flash',
+        };
         const input = {
-            declarationContext: { kind: 'account' as const }, agentTargetKey,
+            declarationContext: { kind: 'account' }, agentTargetKey,
             nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set<string>(),
             providerProjectionAuthoritative: false, selected,
             boundProviderModel: { ref: selected, label: 'DeepSeek V4 Flash' },
             fallbackLabel: 'Unavailable selection', fieldLabel: 'Model',
-        };
+        } satisfies Parameters<typeof buildSessionModelSelectedTriggerPresentation>[0];
         expect(buildSessionModelSelectedTriggerPresentation(input).subtitle).toBe('DeepSeek V4 Flash');
         expect(buildSessionModelSelectedTriggerPresentation({
-            ...input, selected: { ...selected, providerConnectionId: 'pc_other' },
+            ...input, selected: { ...selected, providerConnectionId: ProviderConnectionIdSchema.parse('pc_other') },
         }).subtitle).toBe('deepseek-v4-flash');
     });
     it('uses the Provider catalog descriptor for a declaration-managed native model ref', () => {
