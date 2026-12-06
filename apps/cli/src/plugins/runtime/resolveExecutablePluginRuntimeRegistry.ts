@@ -92,7 +92,11 @@ import {
 import { createCurrentDomainEdgeObservation } from '@/deployments/healthChecks/currentDomainEdgeObservation';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { createAutomationEventStoredDefinitionsHttpTransportV1 } from './automations/automationEventAdoptedDefinitionSetHost';
+import {
+    AutomationEventStoredDefinitionsConflictError,
+    createAutomationEventStoredDefinitionsHttpTransportV1,
+} from './automations/automationEventAdoptedDefinitionSetHost';
+import { isCallerScopedStoredDefinitionsConflictCode } from './automations/automationEventAdoptedDefinitionSet';
 import type { AutomationEventSourcesListTransportV1 } from '@happier-dev/protocol';
 import { attestRetainedManagedProvider } from './composition/retainedProviderAssembly';
 import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authoring/sourceModule';
@@ -1662,6 +1666,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? resolveAdmittedPluginMaterializationRef(pluginId)
             : null;
     };
+    const configuredEventDemandCallerConflicts = new Map<string, string>();
+    const clearConfiguredEventDemandCallerConflicts = (pluginIds?: readonly string[]): void => {
+        if (pluginIds === undefined) {
+            configuredEventDemandCallerConflicts.clear();
+            return;
+        }
+        for (const key of configuredEventDemandCallerConflicts.keys()) {
+            const separator = key.indexOf('\u0000');
+            const pluginId = separator === -1 ? key : key.slice(0, separator);
+            if (pluginIds.includes(pluginId)) configuredEventDemandCallerConflicts.delete(key);
+        }
+    };
     async function readConfiguredAutomationEventSourceDemand(
         pluginId: string,
         signal: AbortSignal,
@@ -1682,6 +1698,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (!occurrenceId || !sourceCustody || !materialization) {
             throw new Error('automation_event_source_demand_unavailable');
         }
+        const conflictKey = `${pluginId}\u0000${occurrenceId}\u0000${materialization.materializationId}`;
+        if (configuredEventDemandCallerConflicts.has(conflictKey)) return false;
+        // Let this plugin's own release-less declaration claim settle before
+        // probing stored definitions so cold startups do not hit 409 races.
+        await claimReleaseLessDeclaration(pluginId).catch(() => undefined);
+        signal.throwIfAborted();
         const credentials = await readSessionCredentials();
         signal.throwIfAborted();
         if (!credentials) throw new Error('automation_event_source_demand_unavailable');
@@ -1712,7 +1734,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
             // declaration's precedence for a positive result or refusal.
             for (const read of reads) {
                 const result = await read;
-                if (!result.ok) throw result.error;
+                if (!result.ok) {
+                    if (
+                        result.error instanceof AutomationEventStoredDefinitionsConflictError
+                        && isCallerScopedStoredDefinitionsConflictCode(result.error.code)
+                    ) {
+                        configuredEventDemandCallerConflicts.set(conflictKey, result.error.code);
+                        return false;
+                    }
+                    throw result.error;
+                }
                 signal.throwIfAborted();
                 if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
                     throw new Error('automation_event_source_demand_unavailable');
@@ -4356,7 +4387,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (event.eventId !== '@happier/automation/event-sources-invalidated') return;
             if (event.payload.reason === 'reconnect') automationAssembly.resetWatcherBrokerOnReconnect();
             if (event.payload.definitionsChanged !== false) {
-                automationAssembly.invalidateSourceDefinitions(event.payload.pluginIds);
+                const preserveCallerConflict = event.payload.reason !== 'reconnect'
+                    && event.payload.pluginIds === undefined;
+                if (!preserveCallerConflict) clearConfiguredEventDemandCallerConflicts(event.payload.pluginIds);
+                automationAssembly.invalidateSourceDefinitions(event.payload.pluginIds, { preserveCallerConflict });
                 await automationAssembly.refreshSourceDefinitions(event.payload.pluginIds);
                 await automationAssembly.replayMachinePresence(event.payload.pluginIds);
             }
@@ -7164,6 +7198,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         async claimReleaseLessDeclarations(): Promise<void> {
             daemonDeclarationPublication?.transportReady.resolve();
             await (daemonDeclarationPublication ? prepareDaemonDeclarationClaims() : publishReleaseLessDeclarationClaims());
+            if (configuredEventDemandCallerConflicts.size > 0) {
+                configuredEventDemandCallerConflicts.clear();
+                automationAssembly.invalidateSourceDefinitions();
+            }
         },
         ...(params?.resolveCurrentMachineExecutionOriginContext
             ? {

@@ -596,4 +596,43 @@ describe('configuration-driven Automation Event activation', () => {
             await fixture.dispose();
         }
     });
+
+    it('latches 409 caller_materialization_not_current on configured Event demand across generic invalidations and recovers on reconnect', async () => {
+        let conflictActive = true;
+        const { fixture, observed, broker } = await createEventDemandFixture({
+            present: () => true,
+            beforeResponse: async () => {
+                if (conflictActive) {
+                    throw Object.assign(new Error('Request failed with status code 409'), {
+                        isAxiosError: true,
+                        response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+                    });
+                }
+            },
+        });
+        try {
+            // Initial probe hit 409 caller_materialization_not_current: must NOT eagerly activate the plugin.
+            expect(observed.requests).toHaveLength(1);
+            expect(observed.activations).toBe(0);
+
+            // Generic catalog invalidation (no reconnect, no pluginIds) must produce 0 additional 409 reads.
+            invalidateSources(broker);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(observed.requests).toHaveLength(1);
+            expect(observed.activations).toBe(0);
+
+            // Reconnect invalidation clears the caller conflict latch and recovers cleanly.
+            conflictActive = false;
+            broker.publishHostEventEnvelope({
+                eventId: '@happier/automation/event-sources-invalidated',
+                scope: { kind: 'account' },
+                payload: { reason: 'reconnect' },
+            });
+            await vi.waitFor(() => expect(observed.activations).toBe(1));
+            expect(observed.requests.length).toBeGreaterThanOrEqual(2);
+        } finally {
+            await fixture.dispose();
+        }
+    });
 });

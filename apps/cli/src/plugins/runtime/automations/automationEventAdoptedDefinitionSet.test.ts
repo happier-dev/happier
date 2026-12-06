@@ -1612,4 +1612,72 @@ describe('createAutomationEventAdoptedDefinitionSetV1', () => {
     })).resolves.toEqual({ kind: 'unavailable' });
     expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
   });
+
+  it('preserves caller-scoped 409 conflicts across generic catalog invalidations while recovering on full invalidation', async () => {
+    let mode: 'callerConflict' | 'accountConflict' | 'recovered' = 'callerConflict';
+    const readStoredDefinitions = vi.fn(async () => {
+      if (mode === 'callerConflict') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'caller_materialization_not_current' } },
+        });
+      }
+      if (mode === 'accountConflict') {
+        throw Object.assign(new Error('Request failed with status code 409'), {
+          response: { status: 409, data: { error: 'account_content_unavailable' } },
+        });
+      }
+      return page('15', [storedDefinition(1)], null);
+    });
+    const owner = createAutomationEventAdoptedDefinitionSetV1({
+      caller,
+      transport: { kind: 'checkpointedPull' },
+      occurrenceSignal: new AbortController().signal,
+      isOccurrenceCurrent: () => true,
+      revalidateCallerMaterialization: async () => true,
+      resolveAccountEncryption: async () => PLAIN_ACCOUNT_ENCRYPTION,
+      readStoredDefinitions,
+      projectStoredDefinition: async ({ storedDefinition: stored }) => projectStoredDefinition(stored),
+    });
+
+    // First read hits 409 caller_materialization_not_current.
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Generic catalog invalidation (preserveCallerConflict: true) must NOT re-fire 409.
+    owner.invalidate({ preserveCallerConflict: true });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'caller_materialization_not_current',
+    });
+    await expect(owner.listPublicProjection({
+      accountId: 'account-1',
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, catalogRefresh: { kind: 'refresh' } },
+    })).resolves.toEqual({
+      kind: 'unavailable',
+      retryable: false,
+      conflictCode: 'caller_materialization_not_current',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+
+    // Full invalidation (reconnect / plugin-scoped availability change) clears the latch.
+    mode = 'accountConflict';
+    owner.invalidate();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({
+      kind: 'discarded',
+      reason: 'conflict',
+      conflictCode: 'account_content_unavailable',
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(2);
+
+    // Non-caller 409 (account_content_unavailable) IS cleared by preserveCallerConflict: true and recovers.
+    mode = 'recovered';
+    owner.invalidate({ preserveCallerConflict: true });
+    await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '15' });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(3);
+  });
 });

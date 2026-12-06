@@ -2,7 +2,10 @@ import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '../../projection/registry/types';
 import type { PluginSourceCustody } from '../sourceAuthority';
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from '../automations/automationEventAdoptedDefinitionSetHost';
-import type { AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 } from '../automations/automationEventAdoptedDefinitionSet';
+import type {
+    AutomationEventAdoptedDefinitionSetInvalidateOptionsV1,
+    AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
+} from '../automations/automationEventAdoptedDefinitionSet';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { AutomationEventSourcesListTransportV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import type { WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -291,10 +294,13 @@ export function assembleAutomationRuntime(input: Readonly<{
             }
         },
         /** Absent `pluginIds` dirties every adopted catalog; present, only those plugins'. */
-        invalidateSourceDefinitions(pluginIds?: readonly string[]) {
+        invalidateSourceDefinitions(
+            pluginIds?: readonly string[],
+            options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1,
+        ) {
             healthSources = null;
             for (const { caller, owner } of adoptedOwners) {
-                if (pluginIds === undefined || pluginIds.includes(caller.pluginId)) owner.invalidate();
+                if (pluginIds === undefined || pluginIds.includes(caller.pluginId)) owner.invalidate(options);
             }
         },
         async refreshSourceDefinitions(pluginIds?: readonly string[]) {

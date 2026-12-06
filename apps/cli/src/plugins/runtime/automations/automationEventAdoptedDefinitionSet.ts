@@ -88,6 +88,11 @@ export class AutomationEventStoredDefinitionsConflictError extends Error {
   }
 }
 
+export function isCallerScopedStoredDefinitionsConflictCode(conflictCode: string): boolean {
+  return conflictCode === 'caller_materialization_not_current'
+    || conflictCode === 'event_contribution_not_current';
+}
+
 export function extractStoredDefinitionsConflictCode(data: unknown): string {
   const rawError = data && typeof data === 'object' && !Array.isArray(data) && 'error' in data
     ? (data as Readonly<{ error?: unknown }>).error
@@ -126,8 +131,12 @@ export type AutomationEventAdmitPreparedRequestSequenceV1 = AsyncIterableIterato
   void
 >;
 
+export type AutomationEventAdoptedDefinitionSetInvalidateOptionsV1 = Readonly<{
+  preserveCallerConflict?: boolean;
+}>;
+
 export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
-  invalidate?(): void;
+  invalidate?(options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1): void;
   refresh(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
   readPublicProjection(request?: Readonly<{
     definitions: readonly AutomationEventAdmitInputV1['definitions'][number][];
@@ -169,7 +178,7 @@ export type AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 = Readonly<{
 
 export type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 =
   AutomationEventAdoptedDefinitionSetV1 & AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 & Readonly<{
-    invalidate(): void;
+    invalidate(options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1): void;
     reconcileCatalog(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
   }>;
 
@@ -1159,7 +1168,14 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   }
 
   const definitionSet: AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 = {
-    invalidate() {
+    invalidate(options) {
+      if (
+        options?.preserveCallerConflict === true
+        && catalogRefreshConflictCode !== null
+        && isCallerScopedStoredDefinitionsConflictCode(catalogRefreshConflictCode)
+      ) {
+        return;
+      }
       catalogInvalidated = true;
       catalogRefreshFailed = false;
       catalogRefreshConflictCode = null;
