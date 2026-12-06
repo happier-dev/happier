@@ -4,12 +4,14 @@ import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, readRpcErrorCode }
 import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { readActionFailureEnvelope } from '../../actions/executor/actionFailureEnvelope.js';
 import { MachineResourceAttentionV1Schema, projectMachineResourceSummaryV1, type MachineResourceAttentionV1, type MachineResourceSummaryV1 } from '../resources/machineResourceSummaryV1.js';
+import { readMachineResourcesPolicyV1, type MachineMonitoringPolicyV1 } from '../resources/machineResourcesPolicyV1.js';
 
 /** Already opened, share-safe synced Machine facts; the publication owner supplies attention. */
 export type MachineVitalsSummaryTargetV1 = Readonly<{
   machineId: string;
   name: string;
   online: boolean;
+  monitoringMode?: MachineMonitoringPolicyV1['mode'] | null;
   resources?: Readonly<{ vitals: Readonly<{ state: 'reporting' | 'unavailable' }>; attention?: MachineResourceAttentionV1; host?: MachineVitalsHostFactsV1 }> | null;
   unavailable?: boolean;
 }>;
@@ -18,11 +20,18 @@ export type MachineVitalsSummaryListItemV1 = Readonly<{
   machineId: string;
   name: string;
   presence: 'online' | 'offline';
-  state: 'reporting' | 'unavailable' | 'not_reporting' | 'offline';
+  state: 'reporting' | 'monitoring_off' | 'unavailable' | 'not_reporting' | 'offline';
   errorCode?: string;
   attention?: MachineResourceAttentionV1;
   summary?: MachineResourceSummaryV1;
 }>;
+
+/** Read monitoring mode from synced Machine metadata through the canonical resources policy owner. */
+export function readMachineVitalsMonitoringModeV1(metadata: unknown): MachineMonitoringPolicyV1['mode'] | null {
+  if (!metadata || typeof metadata !== 'object') return null;
+  const policy = readMachineResourcesPolicyV1(metadata);
+  return policy.status === 'ready' ? policy.policy.monitoring.mode : null;
+}
 
 /** Narrow read projection; the VU3 publication schema remains the complete document owner. */
 export function readMachineVitalsResourcesProjectionV1(daemonState: unknown): MachineVitalsSummaryTargetV1['resources'] {
@@ -48,7 +57,9 @@ export async function listMachineVitalsSummariesV1(input: Readonly<{
     const base = { machineId: machine.machineId, name: machine.name, presence: machine.online ? 'online' as const : 'offline' as const,
       ...(machine.resources?.attention === undefined ? {} : { attention: machine.resources.attention }) };
     if (!machine.online) return { ...base, state: 'offline' };
-    if (machine.unavailable || machine.resources?.vitals.state === 'unavailable') return { ...base, state: 'unavailable' };
+    if (machine.unavailable) return { ...base, state: 'unavailable' };
+    if (machine.monitoringMode === 'off') return { ...base, state: 'monitoring_off' };
+    if (machine.resources?.vitals.state === 'unavailable') return { ...base, state: 'unavailable' };
     if (!machine.resources) return { ...base, state: 'not_reporting' };
     let refusalCode: string | undefined;
     try {

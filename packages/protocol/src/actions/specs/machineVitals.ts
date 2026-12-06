@@ -15,7 +15,7 @@ export const MachineVitalsActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_VI
 export const MachineVitalsSummariesListInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: z.optional(z.string().check(z.trim(), z.minLength(1))) }));
 export const MachineVitalsSummariesListOutputV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   machineId: z.string(), name: z.string(), presence: z.enum(['online', 'offline']),
-  state: z.enum(['reporting', 'unavailable', 'not_reporting', 'offline']),
+  state: z.enum(['reporting', 'monitoring_off', 'unavailable', 'not_reporting', 'offline']),
   errorCode: z.optional(z.string().check(z.refine(code => readActionErrorCodeV1({ code }) === code))),
   attention: z.optional(MachineResourceAttentionV1Schema),
   summary: z.optional(MachineResourceSummaryV1Schema),

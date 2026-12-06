@@ -77,6 +77,7 @@ describe('Machine vitals Action front door', () => {
         { machineId: 'old', name: 'Old', online: true },
         { machineId: 'offline', name: 'Offline', online: false, resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'broken', name: 'Broken', online: true, resources: { vitals: { state: 'unavailable' }, attention } },
+        { machineId: 'monitoring-off', name: 'Monitoring off', online: true, monitoringMode: 'off', resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'unreachable', name: 'Unreachable', online: true, resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'missing-method', name: 'Missing method', online: true, resources: { vitals: { state: 'reporting' }, attention } },
         { machineId: 'empty', name: 'Empty', online: true, resources: { vitals: { state: 'reporting' }, attention } },
@@ -101,6 +102,7 @@ describe('Machine vitals Action front door', () => {
       { machineId: 'old', state: 'not_reporting' },
       { machineId: 'offline', state: 'offline', attention },
       { machineId: 'broken', state: 'unavailable', attention },
+      { machineId: 'monitoring-off', state: 'monitoring_off', attention },
       { machineId: 'unreachable', state: 'unavailable', attention },
       { machineId: 'missing-method', state: 'not_reporting', attention },
       { machineId: 'empty', state: 'reporting', attention },
@@ -109,9 +111,9 @@ describe('Machine vitals Action front door', () => {
     const fleet = MachineVitalsSummariesListOutputV1Schema.parse(result.result);
     expect(fleet[0].summary).not.toHaveProperty('attention');
     expect(fleet[0].summary).not.toHaveProperty('sample');
-    expect(fleet[4]).toEqual({ machineId: 'unreachable', name: 'Unreachable', presence: 'online',
+    expect(fleet[5]).toEqual({ machineId: 'unreachable', name: 'Unreachable', presence: 'online',
       state: 'unavailable', attention, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-    expect(fleet[6]).not.toHaveProperty('summary');
+    expect(fleet[7]).not.toHaveProperty('summary');
     expect(calls).toEqual(['live', 'unreachable', 'missing-method', 'empty']);
   });
 });

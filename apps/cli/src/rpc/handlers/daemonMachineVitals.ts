@@ -1,4 +1,4 @@
-import type { RpcAdmissionPredicate, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
@@ -9,12 +9,12 @@ import {
 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { doesMachineRpcTargetMatchAdmission } from '@/api/machine/machineRpcAuthorization';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
+import { bindMachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
 
 export type DaemonMachineVitalsRoutes = Readonly<{
     sampler: MachineVitalsSampler;
-    target: () => Readonly<{ serverId: string; machineId: string; installationId: string; custodianAccountId: string }> | null;
+    target: () => MachineResourceRpcTarget | null;
     canReadServiceHistory?: (serviceId: string, context: RpcHandlerContext) => Promise<boolean>;
     readAttention?: () => MachineResourceAttentionV1 | undefined;
 }>;
@@ -23,33 +23,10 @@ export function registerDaemonMachineVitalsRpcHandlers(
     rpc: RpcHandlerRegistrar,
     options: DaemonMachineVitalsRoutes & Readonly<{ machineId: string }>,
 ): void {
-    const bindAdmission = (request: Readonly<{ serverId?: string; machineId: string }>, context?: RpcHandlerContext) => {
-        const target = options.target();
-        const deny = (predicate: RpcAdmissionPredicate) => { context?.reportAdmissionDenial?.(predicate); return false; };
-        const matches = () => {
-            const current = options.target();
-            const admission = context?.machineAdmission;
-            if (!target || !current || current.serverId !== target.serverId) return deny('machine_home');
-            if (!admission || admission.actorAccountId.length === 0) return deny('machine_actor');
-            if (context?.signal.aborted) return deny('request_cancelled');
-            if (admission.role !== 'use' && admission.role !== 'manage') return deny('machine_role');
-            return doesMachineRpcTargetMatchAdmission(request, admission, current, context?.reportAdmissionDenial);
-        };
-        if (!matches()) throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
-        const assertLocal = async () => {
-            if (!matches()) {
-                throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
-            }
-        };
-        // The dispatcher admits each request once; returns retain only local binding and cancellation.
-        return assertLocal;
-    };
     const readVitals = async (raw: unknown, context?: RpcHandlerContext) => {
         const request = MachineVitalsGetInputV1Schema.parse(raw);
-        const assertLocal = bindAdmission(request, context);
-        try {
-            return projectMachineVitalsSnapshot(options.sampler, request.view ?? 'summary', options.readAttention?.());
-        } finally { await assertLocal(); }
+        bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
+        return projectMachineVitalsSnapshot(options.sampler, request.view ?? 'summary', options.readAttention?.());
     };
     registerActionSpecRpcHandlers({
         rpcHandlerManager: rpc,
@@ -62,18 +39,18 @@ export function registerDaemonMachineVitalsRpcHandlers(
     });
     rpc.registerHandler(RPC_METHODS.MACHINES_VITALS_HISTORY_GET, async (raw: unknown, context) => {
         const request = MachineVitalsHistoryGetInputV1Schema.parse(raw);
-        const assertLocal = bindAdmission(request, context);
-        try {
-            if (request.serviceId !== undefined && (!context || !await options.canReadServiceHistory?.(request.serviceId, context))) {
+        const admitted = bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
+        if (request.serviceId !== undefined) {
+            if (!await options.canReadServiceHistory?.(request.serviceId, admitted.context)) {
                 throw new RpcError('Service access denied', RPC_ERROR_CODES.FORBIDDEN);
             }
-            return options.sampler.history(request.range, request.serviceId);
+            await admitted.assertCurrent();
         }
-        finally { await assertLocal(); }
+        return options.sampler.history(request.range, request.serviceId);
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_VITALS_WATCH, async (raw: unknown, context) => {
         const request = MachineVitalsWatchInputV1Schema.parse(raw);
-        const assertLocal = bindAdmission(request, context);
+        const admitted = bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
         const { sampler } = options;
         const cursor = request.sinceSampledAt ?? sampler.latest()?.sampledAt ?? 0;
         let evaluated: Readonly<{
@@ -88,19 +65,18 @@ export function registerDaemonMachineVitalsRpcHandlers(
             }
             return evaluated.samples;
         };
-        try {
-            const parked = await parkWatch({
-                isNewer: () => newer().length > 0,
-                read: () => newer().map(sample => projectMachineVitalsSample(sample, request.view)),
-                subscribe(listener) {
-                    const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
-                    const release = request.view === 'overview' ? sampler.demandOverview() : sampler.demand('summary');
-                    return () => { unsubscribe(); release(); };
-                },
-                signal: context?.signal,
-            });
-            return (parked.changed
-                ? { changed: true, samples: parked.snapshot } : { changed: false }) satisfies MachineVitalsWatchResultV1;
-        } finally { await assertLocal(); }
+        const parked = await parkWatch({
+            isNewer: () => newer().length > 0,
+            read: () => newer().map(sample => projectMachineVitalsSample(sample, request.view)),
+            subscribe(listener) {
+                const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
+                const release = request.view === 'overview' ? sampler.demandOverview() : sampler.demand('summary');
+                return () => { unsubscribe(); release(); };
+            },
+            signal: context?.signal,
+        });
+        await admitted.assertCurrent();
+        return (parked.changed
+            ? { changed: true, samples: parked.snapshot } : { changed: false }) satisfies MachineVitalsWatchResultV1;
     });
 }

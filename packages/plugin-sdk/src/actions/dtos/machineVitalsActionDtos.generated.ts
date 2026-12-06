@@ -174,7 +174,7 @@ export type MachineVitalsActionResultById = {
         machineId: string;
         name: string;
         presence: 'offline' | 'online';
-        state: 'not_reporting' | 'offline' | 'reporting' | 'unavailable';
+        state: 'monitoring_off' | 'not_reporting' | 'offline' | 'reporting' | 'unavailable';
         errorCode?: string | undefined;
         attention?: ActionDtoShape_f2b376a6d59169e7;
         summary?: undefined | {

@@ -1,4 +1,4 @@
-import type { RpcAdmissionPredicate, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { StorageService, StorageServiceDeps, StorageOperationActor } from '@/storage/storageService';
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -18,7 +18,11 @@ import {
     MachineStorageScanStartInputV1Schema, MachineStorageScanGetInputV1Schema,
     MachineStorageScanCancelInputV1Schema, MachineStorageScanSkipInputV1Schema, MachineStorageProtectedAddInputV1Schema, MachineStorageProtectedRemoveInputV1Schema,
 } from '@happier-dev/protocol/storage/storageV1';
-import { doesMachineRpcTargetMatchAdmission } from '@/api/machine/machineRpcAuthorization';
+import {
+    bindMachineResourceRpcAdmission,
+    sameMachineResourceRpcTarget,
+    type MachineResourceRpcTarget,
+} from './machineResourceRpcAdmission';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { MachineStorageDockerPruneInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
@@ -33,7 +37,7 @@ import {
     LocalHistoryStatusInputV1Schema, type LocalHistorySessionRowV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
-export type DaemonStorageTarget = Readonly<{ serverId: string; machineId: string; installationId: string; custodianAccountId: string }>;
+export type DaemonStorageTarget = MachineResourceRpcTarget;
 export type DaemonStorageRoutes = Readonly<{
     observeActionExecution?: HostActionOperationRuntime['observeExecution'];
     target: () => DaemonStorageTarget | null;
@@ -43,10 +47,7 @@ export type DaemonStorageRoutes = Readonly<{
     dispose: () => void;
 }>;
 
-function sameTarget(left: DaemonStorageTarget | null, right: DaemonStorageTarget): boolean {
-    return !!left && left.serverId === right.serverId && left.machineId === right.machineId
-        && left.installationId === right.installationId && left.custodianAccountId === right.custodianAccountId;
-}
+const sameTarget = sameMachineResourceRpcTarget;
 
 export function createDaemonStorageRoutes(input: Readonly<{
     target: DaemonStorageRoutes['target'];
@@ -168,38 +169,17 @@ async function callStorageOwner<T>(invoke: () => Promise<T>, beforeDisclosure: (
 
 export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, options: DaemonStorageRoutes): void {
     options.reconcileTarget();
-    const admission = (request: Readonly<{ serverId?: string; machineId: string }>, context?: RpcHandlerContext, manageOnly = false) => {
-        const target = options.target();
-        const admitted = context?.machineAdmission;
-        const canManage = admitted?.role === 'manage';
-        const forbidden = () => new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
-        const deny = (predicate: RpcAdmissionPredicate): never => {
-            context?.reportAdmissionDenial?.(predicate);
-            throw forbidden();
-        };
-        if (!target) return deny('machine_target');
-        if (!admitted) return deny('machine_admission');
-        if (context?.signal.aborted) return deny('request_cancelled');
-        if (admitted.actorAccountId.length === 0) return deny('machine_actor');
-        if (admitted.role !== 'use' && admitted.role !== 'manage' || manageOnly && !canManage) return deny('machine_role');
-        if (!doesMachineRpcTargetMatchAdmission(request, admitted, target, context?.reportAdmissionDenial)) throw forbidden();
-
-        const assertTarget = () => {
-            if (!sameTarget(options.target(), target)) deny('machine_target');
-        };
-        const assertLocalAuthority = async () => { assertTarget(); };
-        const assertCurrent = async () => {
-            assertTarget();
-            if (context?.signal.aborted) deny('request_cancelled');
-        };
-        return { target, canManage, accountId: admitted.actorAccountId, assertCurrent, assertLocalAuthority };
-    };
+    const admission = (request: Readonly<{ serverId?: string; machineId: string }>, context?: RpcHandlerContext, manageOnly = false) =>
+        bindMachineResourceRpcAdmission({ request, context, readTarget: options.target, manageOnly });
     async function readActor(access: ReturnType<typeof admission>, context?: RpcHandlerContext, effect = false): Promise<StorageOperationActor> {
         // Session/Account custody is immutable within this admission. Nested effect
         // hooks still check target retirement and the Storage owner's live path facts.
-        const sessionIds = access.canManage ? undefined : new Set(await options.readOwnSessionIds(access.accountId));
-        await access.assertCurrent();
-        const assertLocal = effect ? access.assertLocalAuthority : access.assertCurrent;
+        let sessionIds: ReadonlySet<string> | undefined;
+        if (!access.canManage) {
+            sessionIds = new Set(await options.readOwnSessionIds(access.accountId));
+            await access.assertCurrent();
+        }
+        const assertLocal = effect ? access.assertTarget : access.assertCurrent;
         return { accountId: access.accountId,
             kind: context?.callerAuthority === 'present_user' && !context.sessionActionOrigin ? 'person' : 'agent',
             custodianAccountId: access.target.custodianAccountId,
@@ -211,7 +191,6 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET, async (raw: unknown, context) => {
         const request = MachineStoragePathCapacityGetInputV1Schema.parse(raw);
         const access = admission(request, context, true);
-        await access.assertCurrent();
         return callStorageOwner(async () => {
             const service = await options.getService(access.target);
             return service.capacityForPath(request.path);
@@ -220,11 +199,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, async (raw: unknown, context) => {
         const request = MachineStorageSummaryGetInputV1Schema.parse(raw);
         const access = admission(request, context);
-        await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
         const summary = await callStorageOwner(async () => {
             const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
             const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
-            await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
             return timeWebLatencyPhase('storage.service.summary', () => service.summary({ actor, signal: context?.signal,
                 ...(access.canManage ? { context: buildActionExecutorContextForRpc({ ...context,
                     actionId: 'machines.storage.summary.get', serverId: access.target.serverId }) } : {}) }));
@@ -234,11 +211,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, async (raw: unknown, context) => {
         const request = MachineStorageCategoryListInputV1Schema.parse(raw);
         const access = admission(request, context, request.categoryId !== 'sessionFolders' && request.categoryId !== 'trash');
-        await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
         const result = await callStorageOwner(async () => {
             const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
             const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
-            await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
             return timeWebLatencyPhase('storage.service.category-list', () => service.categoryList(request.categoryId, { actor, signal: context?.signal, cursor: request.cursor,
                 assertCurrent: actor.assertCurrent, ...(actor.sessionIds ? { sessionIds: actor.sessionIds } : {}) }));
         }, access.assertCurrent);
@@ -247,11 +222,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, async (raw: unknown, context) => {
         const request = MachineStorageSizeRefreshInputV1Schema.parse(raw);
         const access = admission(request, context, true);
-        await access.assertCurrent();
         const summary = await callStorageOwner(async () => {
             const actor = await readActor(access, context);
             const service = await options.getService(access.target);
-            await access.assertCurrent();
             return service.refresh({ actor, categoryId: request.categoryId, signal: context?.signal,
                 context: buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.size.refresh',
                     serverId: access.target.serverId }) });
@@ -261,11 +234,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_WATCH, async (raw: unknown, context) => {
         const request = MachineStorageWatchInputV1Schema.parse(raw);
         const access = admission(request, context);
-        await access.assertCurrent();
         return callStorageOwner(async () => {
             const actor = await readActor(access, context);
             const service = await options.getService(access.target);
-            await access.assertCurrent();
             const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(context?.signal) : undefined;
             try {
                 // Warm only the owner snapshot. The actor projection is disclosed
@@ -291,11 +262,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         rpc.registerHandler(method, async (raw: unknown, context) => {
             const request = requestSchema.parse(raw);
             const access = admission(request, context, manageOnly);
-            await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
             const result = await callStorageOwner(async () => {
                 const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context, effect));
                 const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
-                await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
                 // This dispatch accepts the daemon operation. Closing a sheet or transport
                 // cannot cancel an accepted cleanup; its owner keeps local safety and custody checks.
                 if (removalActionId && options.observeActionExecution && context) {
@@ -312,7 +281,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                     return outcome.result;
                 }
                 return invoke(service, request, { actor, ...(effect ? {} : { signal: context?.signal }) });
-            }, effect ? access.assertLocalAuthority : access.assertCurrent);
+            }, effect ? access.assertTarget : access.assertCurrent);
             return result;
         });
     }
@@ -368,11 +337,9 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE, async (raw: unknown, context) => {
         const request = MachineStorageDockerPruneInputV1Schema.parse(raw);
         const access = admission(request, context, true);
-        await access.assertCurrent();
         const result = await callStorageOwner(async () => {
             const actor = await readActor(access, context, true);
             const service = await options.getService(access.target);
-            await access.assertCurrent();
             const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.docker.prune',
                 serverId: access.target.serverId });
             if (!options.observeActionExecution) return { kind: 'unsupported' as const, reason: 'native_runtime_unavailable' as const,
@@ -383,7 +350,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             }, context);
             if (!outcome.ok) throw new RpcError(outcome.error, outcome.errorCode);
             return outcome.result;
-        }, access.assertLocalAuthority);
+        }, access.assertTarget);
         return result;
     });
     registerOperation(RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY, MachineStorageTrashEmptyInputV1Schema,

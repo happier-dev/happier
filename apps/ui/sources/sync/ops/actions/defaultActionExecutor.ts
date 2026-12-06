@@ -150,7 +150,7 @@ import { readSyncedMachineRoles, readSyncedMachineRolesList } from '@/sync/domai
 import { resolveMachineGuardOperationTimeoutMs } from '@happier-dev/protocol/machines/guard/actionIdsV1';
 import { resolveMachineAgentIsolationOperationTimeoutMs } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { machineResourcesPolicyGet } from '@/sync/ops/machineResourcesPolicy';
-import { listMachineVitalsSummariesV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
+import { listMachineVitalsSummariesV1, readMachineVitalsMonitoringModeV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { filterVisibleMachines, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
@@ -6347,10 +6347,14 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       const opened = omitted.length === 0 ? [] : await readActionMachineRows(account, omitted, signal);
       const openedById = new Map(opened.map(machine => [machine.id, machine]));
       const result = await listMachineVitalsSummariesV1({ machines: visible
-        .map(machine => ({ machineId: machine.id, name: readMachineName(machine) ?? machine.id,
-          online: isMachineReachable(account, machine),
-          resources: readMachineVitalsResourcesProjectionV1((openedById.get(machine.id) ?? machine).daemonState),
-          unavailable: machine.availability?.kind === 'locked' })),
+        .map(machine => {
+          const resolved = openedById.get(machine.id) ?? machine;
+          return { machineId: machine.id, name: readMachineName(machine) ?? machine.id,
+            online: isMachineReachable(account, machine),
+            monitoringMode: readMachineVitalsMonitoringModeV1(resolved.metadata),
+            resources: readMachineVitalsResourcesProjectionV1(resolved.daemonState),
+            unavailable: machine.availability?.kind === 'locked' };
+        }),
         readSummary: machineId => read(machineId, RPC_METHODS.MACHINES_VITALS_GET, { serverId: account.serverId, machineId, view: 'summary' }),
         ...(signal ? { signal } : {}) });
       account.assertCurrent();

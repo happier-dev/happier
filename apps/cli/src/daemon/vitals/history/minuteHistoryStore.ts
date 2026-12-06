@@ -1,4 +1,4 @@
-import { MachineVitalsMinuteRecordV1Schema, MachineVitalsMinuteRecordV1StoredReadSchema,
+import { MachineVitalsMinuteRecordV1StoredReadSchema,
   type MachineVitalsAlertEpisodeV1, type MachineVitalsMinuteRecordV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 
 import { createDayPartitionedJsonl } from '../../persistence/dayPartitionedJsonl';
@@ -73,12 +73,11 @@ export async function createMinuteHistoryStore(input: Readonly<{
   await prune();
   return {
     append: (record) => serialize(async () => {
-      const canonical = MachineVitalsMinuteRecordV1Schema.parse(record);
-      if (canonical.t <= lastMinute) return false;
+      if (record.t <= lastMinute) return false;
       await pruneAtRollover();
-      await journal.append(canonical);
-      lastMinute = canonical.t;
-      records.push(canonical);
+      await journal.append(record);
+      lastMinute = record.t;
+      records.push(record);
       return true;
     }),
     appendAlert: (episode, since) => serialize(async () => {

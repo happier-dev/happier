@@ -194,4 +194,82 @@ describe('Machine resource summary through the real sampler', () => {
             vi.setSystemTime(initialTime);
         }
     });
+
+    it('clears stale vitals attention and republishes when monitoring switches off while preserving guard attention', async () => {
+        let mode: 'always' | 'off' = 'always';
+        const listeners = new Set<() => void>();
+        const setMode = (next: 'always' | 'off') => {
+            mode = next;
+            for (const listener of listeners) listener();
+        };
+        let pressure: 'calm' | 'critical' = 'critical';
+        const historyStore = await createMinuteHistoryStore({ directory });
+        const sampler = createMachineVitalsSampler({
+            historyStore,
+            readPolicy: () => ({
+                v: 1,
+                monitoring: { mode, intervalMs: 2_000 },
+                alerts: {
+                    memory: { enabled: true },
+                    cpu: { enabled: false },
+                    disk: { enabled: true, threshold: { freeFraction: 0.1 } },
+                },
+                processes: { allProcessesVisible: false, toolIdleCloseMs: 300_000, browserMaxConcurrent: null },
+                storage: { wholeDiskEnabled: false, agentSessionCleanup: {} },
+                guard: { keepAwake: 'off', memoryPressure: { enabled: false }, idleSessions: { enabled: false }, leftBehind: { enabled: false } },
+            }),
+            subscribeMonitoring: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            readers: { read: async (input): Promise<MachineVitalsReaderResult> => ({
+                state: 'reporting',
+                host: { logicalCores: 4, effectiveCores: 0.5, memoryTotalBytes: 1000, bootedAt: initialTime - 1000 },
+                sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs,
+                    cpu: { reported: true, busyPct: 10, load1: 0.5 },
+                    memory: { reported: true, totalBytes: 1000, availableBytes: 100, usedBytes: 900, pressure: { level: pressure, source: 'events' } },
+                    disk: { reported: true, volumes: [{ id: 'home', label: 'Home', mount: '/home', totalBytes: 1000, availableBytes: 500 }] },
+                    network: { reported: false, reason: 'unavailable' } },
+                minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+            }) },
+        });
+        const writes: MachinePublishedDaemonStateV1[] = [];
+        let connection!: Parameters<ApiMachineClient['onConnectionStateChange']>[0];
+        const transport: Pick<ApiMachineClient, 'updateDaemonState' | 'onConnectionStateChange'> = {
+            updateDaemonState: async update => {
+                const produced = update(writes.at(-1) ?? { status: 'running' });
+                expect(MachinePublishedDaemonStateV1Schema.parse(produced)).toEqual(produced);
+                writes.push(produced);
+                return 'published';
+            },
+            onConnectionStateChange: listener => { connection = listener; return () => {}; },
+        };
+        await sampler.start();
+        const summary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError: error => { throw error; } });
+        const release = summary.attachPublication(transport, () => false);
+        connection({ phase: 'online' } as Parameters<typeof connection>[0]);
+        try {
+            // Sustain critical memory pressure across ticks so memory_pressure reason is published.
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(writes.at(-1)?.resources?.attention.reasons).toContainEqual(expect.objectContaining({ kind: 'memory_pressure' }));
+            const writesBeforeOff = writes.length;
+
+            // Turning monitoring off must immediately clear stale vitals attention and republish.
+            setMode('off');
+            expect(writes.length).toBe(writesBeforeOff + 1);
+            expect(summary.getSummary()?.attention).toEqual({ level: 'calm', reasons: [] });
+            expect(writes.at(-1)?.resources?.attention).toEqual({ level: 'calm', reasons: [] });
+
+            // Guard-owned out_of_steps attention still survives independently of vitals sampling.
+            summary.setGuardState({
+                v: 1,
+                capabilities: {
+                    memoryPressure: { status: 'available' },
+                    ceiling: { status: 'unavailable', reason: 'not_linux' },
+                    keepAwake: { modes: ['off'] },
+                },
+                keepAwakeHolding: false,
+                episode: { state: 'out_of_steps', since: initialTime },
+            });
+            expect(summary.getSummary()?.attention.reasons.map(r => r.kind)).toEqual(['guard_out_of_steps']);
+            pressure = 'calm';
+        } finally { release(); summary.stop(); await sampler.stop(); }
+    });
 });
