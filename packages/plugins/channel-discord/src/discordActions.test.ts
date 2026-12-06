@@ -145,7 +145,9 @@ describe('Discord Channels provider Actions', () => {
       const b = channelsCallerContext({ execute: vi.fn(async () => ({ [connection.connectionId]: { ...connection,
         authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false } })),
         request: async input => {
-          if (input.method === 'POST') { effects.push(JSON.parse(new TextDecoder().decode(input.body))); return jsonResponse({ id: 'message-1', channel_id: 'channel-1' }); }
+          if (input.method === 'POST') { effects.push(input.headers?.['content-type']?.startsWith('multipart/form-data')
+            ? new TextDecoder().decode(input.body) : JSON.parse(new TextDecoder().decode(input.body)));
+            return jsonResponse({ id: 'message-1', channel_id: 'channel-1' }); }
           return jsonResponse({ id: 'channel-1', type: 0, name: 'Alerts' });
         } });
       const request = { clientRequestId: 'health-test', deliveryId: 'health-test', channelId: 'happier.channel.discord/alerts',
@@ -153,6 +155,10 @@ describe('Discord Channels provider Actions', () => {
           endpoint: { kind: 'shared', audience: 'shared', id: 'discord:channel:channel-1' } } };
       expect(await sender!(request, { ...b.context, caller: undefined })).toMatchObject({ status: 'accepted' });
       expect(effects).toMatchObject([{ content: 'App needs attention\nA saved health check failed.', allowed_mentions: { parse: [] } }]);
+      expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
+        attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] },
+      { ...b.context, caller: undefined })).toMatchObject({ status: 'accepted' });
+      expect(effects[1]).toContain('name="files[0]"; filename="chart.png"');
     } finally { await kit.dispose(); }
   });
   it.each(['sent', 'createRejected', 'createUnknown', 'cancelAfterCreate', 'sendRejected', 'sendUnknown'] as const)(

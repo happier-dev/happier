@@ -270,7 +270,10 @@ export async function deliverEmailMessage(input: unknown, context: PluginInvocat
 }
 
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function deliverEmailHostMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
+export async function deliverEmailHostMessage(input: unknown, context: PluginInvocationContext, rich?: Readonly<{
+  html?: string;
+  attachments?: readonly Readonly<{ cid?: string; filename: string; mime: string; bytes: Uint8Array }>[];
+}>): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   const config = readEmailConnectionConfig(request);
   if ('kind' in config) return { kind: 'notDelivered', retry: 'never' };
@@ -315,7 +318,9 @@ export async function deliverEmailHostMessage(input: unknown, context: PluginInv
       reply = { messageId: mail.messageId, references: mail.references, subject: mail.subject, text: mail.text };
     }
     if (recipients.length === 0 || recipients.some(address => normalizeEmailAddress(address) !== address)) return { kind: 'notDelivered', retry: 'never' };
-    composed = await composeEmail({ mailbox: config.mailbox, recipients, content: request.content,
+    composed = await composeEmail({ mailbox: config.mailbox, recipients,
+      content: { ...request.content, ...(rich?.html === undefined ? {} : { html: rich.html }) },
+      ...(rich?.attachments === undefined ? {} : { attachments: rich.attachments }),
       deliveryKey: request.deliveryKey, ...(request.newThread === undefined ? {} : { subject: request.newThread.subject }),
       ...(reply === undefined ? {} : { reply }) });
     mimeBase64 = Buffer.from(composed.mime).toString('base64');
@@ -439,7 +444,9 @@ export async function sendEmailNotification(request: NotificationSendRequest, co
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverEmailHostMessage({ ...connection, endpoint: selected.data.endpoint,
     ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context);
+    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
+  { ...(request.html === undefined ? {} : { html: request.html }),
+    ...(request.attachments === undefined ? {} : { attachments: request.attachments }) });
   if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
   if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
   return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',

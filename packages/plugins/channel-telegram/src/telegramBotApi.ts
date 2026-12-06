@@ -164,6 +164,8 @@ export type TelegramBotApi = Readonly<{
     replyToMessageId?: string;
     messageThreadId?: string;
   }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
+  sendPhoto(input: Readonly<{ chatId: string; filename: string; mime: string; bytes: Uint8Array;
+    messageThreadId?: string }>, options?: TelegramRequestOptions): Promise<TelegramSendMessageResult>;
 }>;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -477,10 +479,13 @@ export function createTelegramBotApi(input: Readonly<{
     options?: TelegramRequestOptions,
   ): Promise<ReturnType<typeof parseBotApiEnvelope>> {
     try {
+      const multipart = body instanceof FormData ? new Response(body) : undefined;
       const response = await input.http.request({
         url: methodUrl(method),
         method: 'POST',
-        ...(body === undefined ? {} : { body: jsonBody(body), headers: { 'content-type': 'application/json' } }),
+        ...(body === undefined ? {} : multipart === undefined
+          ? { body: jsonBody(body), headers: { 'content-type': 'application/json' } }
+          : { body: new Uint8Array(await multipart.arrayBuffer()), headers: { 'content-type': multipart.headers.get('content-type')! } }),
         redirect: 'error',
       }, options);
       return parseBotApiEnvelope(response.body);
@@ -509,6 +514,21 @@ export function createTelegramBotApi(input: Readonly<{
   }
 
   return {
+    async sendPhoto(sendInput, options) {
+      if (!sendInput.chatId || !sendInput.filename || !sendInput.mime || !sendInput.mime.startsWith('image/')) {
+        return { kind: 'notSent', retry: 'never' };
+      }
+      const form = new FormData();
+      form.set('chat_id', sendInput.chatId);
+      if (sendInput.messageThreadId !== undefined) form.set('message_thread_id', sendInput.messageThreadId);
+      form.set('photo', new Blob([Uint8Array.from(sendInput.bytes).buffer], { type: sendInput.mime }), sendInput.filename);
+      const envelope = await request('sendPhoto', form, options);
+      if (!envelope) return { kind: 'outcomeUnknown' };
+      if (!envelope.ok) return mapSendFailure(envelope);
+      const result = isRecord(envelope.result) ? envelope.result : null;
+      const messageId = result ? readSafeInteger(result.message_id) : null;
+      return messageId === null ? { kind: 'outcomeUnknown' } : { kind: 'sent', messageId: String(messageId) };
+    },
     async downloadFile(file, options) {
       options?.signal?.throwIfAborted();
       const unsupported = { kind: 'notReady', reason: 'unsupported', diagnostic: 'The Telegram attachment is unavailable or exceeds the Cloud Bot API 20 MiB download limit.' } as const;

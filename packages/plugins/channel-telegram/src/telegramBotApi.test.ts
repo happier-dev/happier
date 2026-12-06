@@ -11,6 +11,7 @@ type RecordedRequest = Readonly<{
   url: string;
   method?: string;
   body?: Uint8Array;
+  headers?: Readonly<Record<string, string>>;
   timeoutMs?: number;
 }>;
 
@@ -29,6 +30,21 @@ function jsonResponse(value: unknown, status = 200): Readonly<{
 }
 
 describe('Telegram Bot API adapter', () => {
+  it('uploads a chart as a native sendPhoto multipart request', async () => {
+    const bytes = Uint8Array.from([1, 2, 3]);
+    const request = vi.fn(async (input: RecordedRequest) => {
+      expect(input.url).toMatch(/\/sendPhoto$/u);
+      expect(input.headers?.['content-type']).toMatch(/^multipart\/form-data; boundary=/u);
+      const body = new TextDecoder().decode(input.body);
+      expect(body).toContain('name="chat_id"');
+      expect(body).toContain('name="photo"; filename="chart.png"');
+      return jsonResponse({ ok: true, result: { message_id: 17 } });
+    });
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.sendPhoto({ chatId: '123', filename: 'chart.png', mime: 'image/png', bytes }))
+      .resolves.toEqual({ kind: 'sent', messageId: '17' });
+    expect(request).toHaveBeenCalledOnce();
+  });
   it('sends an enumerated hosted notice once and preserves uncertain delivery', async () => {
     const request = vi.fn(async (_input: RecordedRequest) => jsonResponse({ ok: true, result: { message_id: 7 } }));
     const input = { token: 'fixture-token', http: { request }, chatId: '42', notice: 'wakingMachine',

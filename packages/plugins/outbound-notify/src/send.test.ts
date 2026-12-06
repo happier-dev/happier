@@ -22,6 +22,14 @@ function boundary(options: { status?: number; body?: unknown; settings?: Record<
 }
 
 describe('outbound notification provider contracts', () => {
+  it.each(Object.keys(senders) as (keyof typeof senders)[])('%s refuses an attachment it cannot deliver', async provider => {
+    const { http, context } = boundary();
+    expect(await senders[provider]({ ...request, attachments: [{ filename: 'chart.png', mime: 'image/png',
+      bytes: Uint8Array.from([1, 2, 3]) }] }, context)).toMatchObject({
+        status: 'failed', code: 'notification_attachments_unsupported', retryable: false,
+      });
+    expect(http).not.toHaveBeenCalled();
+  });
   it('admits and activates the contributed senders through the public SDK', async () => {
     const kit = await createPluginTestkit({ manifest: outboundNotifyPlugin.manifest, module: outboundNotifyPlugin });
     try {

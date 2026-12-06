@@ -224,6 +224,13 @@ export type PluginNotificationSendResult =
     | Readonly<{ deliveryId: string; channelId: string; status: 'suppressed'; code: string }>
     | Readonly<{ deliveryId: string; channelId: string; status: 'failed'; code: string; retryable?: boolean }>
     | Readonly<{ deliveryId: string; channelId: string; status: 'outcomeUnknown'; code: 'plugin_notification_outcome_unknown' }>;
+/** Bytes are supplied by the admitted sender and remain private to selected destinations. */
+export type PluginNotificationAttachment = Readonly<{
+    cid?: string;
+    filename: string;
+    mime: string;
+    bytes: Uint8Array;
+}>;
 export type PluginNotificationDeliveryResult = PluginNotificationSendResult;
 export type PluginNotificationBatchResult = Readonly<{
     deliveries: readonly PluginNotificationSendResult[];
@@ -253,7 +260,8 @@ export type PluginNotificationPreferences = Readonly<{
 export interface NotificationsService {
     /** itemId is stable across sends; clientRequestId identifies one immutable send.
      * type also selects attention without an Inbox notice; page/resolved require itemId. */
-    send(request: { clientRequestId: string; categoryId: string; title: string; body?: string; channelIds?: readonly string[]; data?: JsonValue;
+    send(request: { clientRequestId: string; categoryId: string; title: string; body?: string; html?: string;
+        attachments?: readonly PluginNotificationAttachment[]; channelIds?: readonly string[]; data?: JsonValue;
         /** Per-notification operands for declared Action buttons; references remain category-owned. */
         buttonInputs?: Readonly<Record<string, JsonValue>>;
         itemId?: string; type?: 'decision' | 'approval' | 'blocked' | 'update' | 'mention';

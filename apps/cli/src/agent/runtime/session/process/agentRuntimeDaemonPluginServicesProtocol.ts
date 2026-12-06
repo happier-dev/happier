@@ -1088,6 +1088,13 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             data: z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
             itemId: z.optional(z.string().check(z.minLength(1))),
             type: z.optional(lazyZodSchema(() => asHostProtocolZod(AccountNoticeItemTypeV1Schema))),
+            html: z.optional(z.string()),
+            attachments: z.optional(z.array(z.strictObject({
+                cid: z.optional(z.string()),
+                filename: z.string(),
+                mime: z.string(),
+                bytesBase64: z.string().check(z.base64()),
+            }))),
             page: z.optional(lazyZodSchema(() => asHostProtocolZod(PluginNoticePageV1Schema))),
             resolved: z.optional(z.boolean()),
         }),

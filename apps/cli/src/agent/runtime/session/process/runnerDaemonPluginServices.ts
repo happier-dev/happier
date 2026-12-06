@@ -2225,7 +2225,7 @@ export async function prepareRunnerDaemonPluginServices(
         Object.freeze({
             async send(request, options) {
                 assertAvailable('notifications');
-                const { channelIds, data, ...wireRequest } = request;
+                const { channelIds, data, attachments, ...wireRequest } = request;
                 return await dispatch<Awaited<ReturnType<
                     PluginServices['notifications']['send']
                 >>>({
@@ -2264,6 +2264,12 @@ export async function prepareRunnerDaemonPluginServices(
                     },
                 }, options?.signal ? { signal: options.signal } : undefined);
             },
+                        ...(attachments === undefined ? {} : { attachments: attachments.map(attachment => ({
+                            ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                            filename: attachment.filename,
+                            mime: attachment.mime,
+                            bytesBase64: Buffer.from(attachment.bytes).toString('base64'),
+                        })) }),
             async listChannels(options) {
                 assertAvailable('notifications');
                 return await dispatch<Awaited<ReturnType<

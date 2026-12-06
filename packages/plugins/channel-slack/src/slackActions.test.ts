@@ -11,10 +11,10 @@ import * as slackActions from './slackActions.js';
 const credentialRef = { service: { pluginId: 'happier.channel.slack', localId: 'slack-bot' }, accountId: 'slack-test' };
 const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' };
 const connection = { v: 1, connectionId: 'connection-1', providerConnectionKey: 'slack:team:T1:app:A1', providerConfigVersion: 1, providerConfig: identity, credentialRef };
-function boundary(options: { foreignApp?: boolean; foreignUser?: boolean; direct?: boolean; foreignChannel?: boolean } = {}) {
+function boundary(options: { foreignApp?: boolean; foreignUser?: boolean; direct?: boolean; foreignChannel?: boolean; botOnly?: boolean } = {}) {
   const effects: unknown[] = [];
   let closed = false;
-  const materialize = vi.fn(async () => ({ kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' } }));
+  const materialize = vi.fn(async () => ({ kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test', ...(options.botOnly ? {} : { SLACK_APP_TOKEN: 'xapp-test' }) } }));
   const request = vi.fn(async (input: { url: string; body?: Uint8Array }) => {
     const method = new URL(input.url).pathname.split('/').at(-1);
     const body = method === 'auth.test' ? { ok: true, team_id: 'T1', user_id: 'U1', bot_id: 'B1' }
@@ -24,9 +24,12 @@ function boundary(options: { foreignApp?: boolean; foreignUser?: boolean; direct
       : method === 'conversations.info' ? { ok: true, channel: { id: options.foreignChannel ? 'C2' : options.direct ? 'D1' : 'C1', is_im: options.direct ?? false,
         is_mpim: false, is_private: options.direct ?? false, is_archived: false, name: 'deploys' } }
       : method === 'users.info' ? { ok: true, user: { id: 'U2', team_id: options.foreignUser ? 'T2' : 'T1', is_bot: false, deleted: false, profile: { display_name: 'Alice' } } }
-      : method === 'chat.postMessage' || method === 'chat.update' ? { ok: true, channel: 'C1', ts: '1700000000.000002' } : undefined;
+      : method === 'chat.postMessage' || method === 'chat.update' ? { ok: true, channel: 'C1', ts: '1700000000.000002' }
+      : method === 'files.getUploadURLExternal' ? { ok: true, upload_url: 'https://files.slack.com/upload/v1/chart', file_id: 'F1' }
+      : method === 'files.completeUploadExternal' ? { ok: true }
+      : input.url.includes('/upload/v1/chart') ? { ok: true } : undefined;
     if (!body) throw new Error(`Unexpected Slack request ${method}`);
-    if (method === 'chat.postMessage' || method === 'chat.update') effects.push(JSON.parse(new TextDecoder().decode(input.body)));
+    if (method === 'chat.postMessage' || method === 'chat.update' || method === 'files.completeUploadExternal') effects.push(JSON.parse(new TextDecoder().decode(input.body)));
     return { status: 200, finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
   });
   const socket: PluginWebSocketConnection = { url: 'wss://wss.slack.com/link', protocol: '', closed: new Promise(() => {}),
@@ -74,13 +77,17 @@ describe('Slack provider Actions', () => {
       expect(b.request.mock.calls.length).toBe(preparedRequests);
       expect(await sender!(request, context)).toMatchObject({ status: 'accepted' });
       expect(b.effects).toMatchObject([{ channel: 'C1', text: 'App needs attention\nA saved health check failed.' }]);
+      expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
+        attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }, context))
+        .toMatchObject({ status: 'accepted' });
+      expect(b.effects[1]).toMatchObject({ channel_id: 'C1', initial_comment: 'Report\nPlain report', files: [{ id: 'F1' }] });
       expect(execute).toHaveBeenCalledWith(expect.objectContaining({ pluginId: 'happier.channels' }),
         { connectionId: connection.connectionId }, expect.objectContaining({ signal: context.signal }));
       execute.mockResolvedValueOnce({});
       const before = b.materialize.mock.calls.length;
       expect(await sender!(request, context)).toMatchObject({ status: 'failed', code: 'notification_connection_unavailable' });
       expect(b.materialize.mock.calls.length).toBe(before);
-      expect(b.effects).toHaveLength(1);
+      expect(b.effects).toHaveLength(2);
     } finally { await kit.dispose(); }
   });
   it('posts one content-free Session status and edits that same message for subsequent states', async () => {
@@ -153,7 +160,7 @@ describe('Slack provider Actions', () => {
       { title: expect.any(String), externalUrl: expect.any(String) },
       { title: expect.any(String), externalUrl: expect.any(String), copyableValues: [{ label: expect.any(String), value: 'connections:write' }] },
       { title: expect.any(String), externalUrl: expect.any(String), copyableValues: [
-        { label: expect.any(String), value: 'chat:write, files:read, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
+        { label: expect.any(String), value: 'chat:write, files:read, files:write, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
         { label: expect.any(String), value: 'message.channels, message.groups, message.im, message.mpim' },
       ] },
       { title: expect.any(String) },

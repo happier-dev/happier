@@ -520,7 +520,8 @@ export async function deliverDiscordMessage(input: unknown, context: PluginInvoc
 }
 
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function deliverDiscordHostMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
+export async function deliverDiscordHostMessage(input: unknown, context: PluginInvocationContext,
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
     return { kind: 'notReady', reason: 'unsupported' };
@@ -564,7 +565,8 @@ export async function deliverDiscordHostMessage(input: unknown, context: PluginI
     return { kind: 'notDelivered', retry: 'safe' };
   }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
-  return await deliverDiscordText({ api: ready.api, request, channelId, payload, signal: context.signal });
+  return await deliverDiscordText({ api: ready.api, request, channelId, payload, signal: context.signal,
+    ...(attachments === undefined ? {} : { attachments }) });
 }
 
 /** Fetch live bytes only when the core attachment owner consumes an admitted descriptor. */
@@ -676,7 +678,8 @@ export async function sendDiscordNotification(request: NotificationSendRequest, 
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverDiscordHostMessage({ ...connection, endpoint: selected.data.endpoint,
     ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context);
+    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
+  request.attachments);
   if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
   if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
   return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',

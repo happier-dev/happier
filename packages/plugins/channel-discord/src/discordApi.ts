@@ -98,7 +98,8 @@ export type DiscordBotApi = Readonly<{
     options?: DiscordRequestOptions,
   ): Promise<readonly DiscordGuildRolePermissionEvidence[] | DiscordApiFailure>;
   sendMessage(
-    input: Readonly<{ channelId: string; payload: DiscordMessageCreatePayload;  }>,
+    input: Readonly<{ channelId: string; payload: DiscordMessageCreatePayload;
+      attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[] }>,
     options?: DiscordRequestOptions,
   ): Promise<DiscordDeliveryResult>;
 }>;
@@ -386,17 +387,28 @@ export function createDiscordBotApi(input: Readonly<{
     method: 'GET' | 'POST',
     body: unknown | undefined,
     options?: DiscordRequestOptions,
+    attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[],
   ): Promise<Readonly<{ status: number; body: unknown | null }> | null> => {
     try {
+      const files = attachments ?? [];
+      const form = files.length ? new FormData() : undefined;
+      if (form) {
+        form.set('payload_json', JSON.stringify({ ...(body as DiscordMessageCreatePayload),
+          attachments: files.map((attachment, id) => ({ id, filename: attachment.filename })) }));
+        for (const [index, attachment] of files.entries()) {
+          form.set(`files[${index}]`, new Blob([Uint8Array.from(attachment.bytes).buffer], { type: attachment.mime }), attachment.filename);
+        }
+      }
+      const multipart = form ? new Response(form) : undefined;
       const response = await input.http.request({
         url: apiPath(path),
         method,
         headers: {
           authorization: `Bot ${token}`,
           'user-agent': DISCORD_HTTP_USER_AGENT,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(body === undefined ? {} : { 'content-type': multipart?.headers.get('content-type') ?? 'application/json' }),
         },
-        ...(body === undefined ? {} : { body: encodeJson(body) }),
+        ...(body === undefined ? {} : { body: multipart ? new Uint8Array(await multipart.arrayBuffer()) : encodeJson(body) }),
         redirect: 'error',
       }, options);
       return { status: response.status, body: parseJson(response.body) };
@@ -627,6 +639,7 @@ export function createDiscordBotApi(input: Readonly<{
         'POST',
         inputValue.payload,
         options,
+        inputValue.attachments,
       );
       if (!response) return { kind: 'outcomeUnknown' };
       return classifyDiscordDeliveryResponse({

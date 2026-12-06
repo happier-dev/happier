@@ -220,6 +220,8 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
     categoryId: string;
     title: string;
     body?: string;
+    html?: string;
+    attachments?: readonly Readonly<{ cid?: string; filename: string; mime: string; bytes: Uint8Array }>[];
     channelIds?: readonly string[];
     data?: JsonValue;
     buttonInputs?: Readonly<Record<string, JsonValue>>;
@@ -236,11 +238,28 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
         if (!request || typeof request !== 'object' || Array.isArray(request)) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
-        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention', 'noticeActivity']);
+        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'html', 'attachments', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention', 'noticeActivity']);
         if (Object.keys(request).some((key) => !allowedKeys.has(key))) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
         }
-        const { clientRequestId, categoryId, title, body } = request;
+        const { clientRequestId, categoryId, title, body, html } = request;
+        const attachments = request.attachments === undefined ? undefined : (() => {
+            if (!Array.isArray(request.attachments)) throw notificationError('plugin_notification_invalid_request', 'Notification attachments are invalid');
+            return request.attachments.map((attachment) => {
+                if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)
+                    || typeof attachment.filename !== 'string' || !attachment.filename
+                    || typeof attachment.mime !== 'string' || !attachment.mime
+                    || (attachment.cid !== undefined && (typeof attachment.cid !== 'string' || !attachment.cid))
+                    || /[\r\n\x00]/u.test(attachment.filename)
+                    || /[\r\n\x00]/u.test(attachment.mime)
+                    || (attachment.cid !== undefined && /[\r\n\x00]/u.test(attachment.cid))
+                    || !(attachment.bytes instanceof Uint8Array)) {
+                    throw notificationError('plugin_notification_invalid_request', 'Notification attachment is invalid');
+                }
+                return Object.freeze({ ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                    filename: attachment.filename, mime: attachment.mime, bytes: Uint8Array.from(attachment.bytes) });
+            });
+        })();
         const channelIds = readChannelIds(request.channelIds);
         const rawData = request.data;
         const buttonInputs = request.buttonInputs === undefined ? undefined : clonePluginPlainData(request.buttonInputs, {
@@ -261,6 +280,7 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             || typeof title !== 'string'
             || title.length < 1
             || (body !== undefined && typeof body !== 'string')
+            || (html !== undefined && typeof html !== 'string')
             || (itemId !== undefined && (typeof itemId !== 'string' || itemId.trim().length === 0))
             || (resolved !== undefined && typeof resolved !== 'boolean')
             || (healthPhase !== undefined && healthPhase !== 'open' && healthPhase !== 'recovered')
@@ -278,6 +298,8 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             categoryId,
             title,
             ...(body === undefined ? {} : { body }),
+            ...(html === undefined ? {} : { html }),
+            ...(attachments === undefined ? {} : { attachments }),
             ...(channelIds === undefined ? {} : { channelIds }),
             ...(data === undefined ? {} : { data }),
             ...(buttonInputs === undefined ? {} : { buttonInputs }),
@@ -681,6 +703,11 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     categoryId: request.categoryId,
                     title: request.title,
                     ...(request.body === undefined ? {} : { body: request.body }),
+                    ...(request.html === undefined ? {} : { html: request.html }),
+                    ...(request.attachments === undefined ? {} : { attachments: request.attachments.map(attachment => ({
+                        ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                        filename: attachment.filename, mime: attachment.mime, bytesBase64: Buffer.from(attachment.bytes).toString('base64'),
+                    })) }),
                     nativeDefault: request.channelIds === undefined,
                     channelIds: Object.freeze(selected.map((entry) => entry.key)),
                     ...(request.data === undefined ? {} : { data: request.data }),
@@ -842,6 +869,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                             channelId: selectedChannel.key,
                             title: request.title,
                             ...(request.body === undefined ? {} : { body: request.body }),
+                            ...(request.html === undefined ? {} : { html: request.html }),
+                            ...(request.attachments === undefined ? {} : { attachments: request.attachments }),
                             ...(request.data === undefined ? {} : { data: request.data }),
                         });
                         try {

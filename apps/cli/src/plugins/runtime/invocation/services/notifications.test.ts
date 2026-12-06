@@ -62,6 +62,26 @@ const seed = Object.freeze({
 });
 
 describe('stable plugin notifications service', () => {
+    it('sends HTML and image bytes to the selected channel and binds them to replay identity', async () => {
+        const sender = vi.fn(async (request: PluginNotificationSendRequest): Promise<PluginNotificationSendResult> => ({
+            deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted', evidence: 'provider',
+        }));
+        const service = createStablePluginNotificationsService(seed, {
+            categories: [category], channels,
+            activateChannel: async () => undefined,
+            readChannel: () => ({ occurrenceId: '7', isCurrent: () => true, send: sender }),
+        });
+        const request = { clientRequestId: 'report-1', categoryId: 'review-ready', title: 'Report', body: 'Plain report',
+            html: '<img src="cid:chart-1">',
+            attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }],
+            channelIds: ['configured'],
+        };
+        await expect(service.send(request)).resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
+        expect(sender).toHaveBeenCalledWith(expect.objectContaining({ html: request.html, attachments: request.attachments }), expect.any(AbortSignal));
+        await expect(service.send(request)).resolves.toMatchObject({ replayed: true });
+        await expect(service.send({ ...request, attachments: [{ ...request.attachments[0]!, bytes: Uint8Array.from([9]) }] }))
+            .rejects.toMatchObject({ code: 'plugin_notification_request_conflict' });
+    });
     it('applies typed attention without creating a notice and binds type to the request identity', async () => {
         const delivered: PluginNotificationSendRequest[] = [];
         let noticeReads = 0;
@@ -118,8 +138,11 @@ describe('stable plugin notifications service', () => {
         const requests: PluginNotificationSendRequest[] = [];
         const activated: string[] = [];
         let binding: PluginNotificationSenderBinding | null = null;
+        const destinationSetup = { pluginId: 'acme.notifications', localId: 'notifications/setup' };
         const owner = createStablePluginNotificationsOwner({
-            categories: [], channels,
+            categories: [], channels: channels.map(channel => ({ ...channel, definition: {
+                ...channel.definition, metadata: { destinationSetup },
+            } })),
             async activateChannel(ref) {
                 activated.push(`${ref.pluginId}/${ref.localId}`);
                 binding = Object.freeze({
@@ -143,16 +166,16 @@ describe('stable plugin notifications service', () => {
         });
 
         await expect(owner.availableHostChannels()).resolves.toEqual([
-            { value: 'acme.notifications/configured', label: 'Configured', kind: 'plugin' },
+            { value: 'acme.notifications/configured', label: 'Configured', kind: 'plugin', destinationSetup },
         ]);
         expect(activated).toEqual([]);
         await expect(owner.sendHostNotification({
             channelId: 'acme.notifications/configured', title: 'Ready', body: 'Review the result',
-            data: { runId: 'run-1' },
+            data: { runId: 'run-1' }, destination: { connectionId: 'saved-connection', endpoint: { id: 'saved-room' } },
         })).resolves.toBe(true);
         expect(requests).toEqual([expect.objectContaining({
             channelId: 'acme.notifications/configured', title: 'Ready', body: 'Review the result',
-            data: { runId: 'run-1' },
+            data: { runId: 'run-1' }, destination: { connectionId: 'saved-connection', endpoint: { id: 'saved-room' } },
         })]);
         expect(requests[0]).not.toHaveProperty('categoryId');
         expect(activated).toEqual(['acme.notifications/configured']);

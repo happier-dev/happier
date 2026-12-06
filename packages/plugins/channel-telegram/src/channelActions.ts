@@ -1099,7 +1099,8 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
 }
 
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function deliverTelegramHostMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
+export async function deliverTelegramHostMessage(input: unknown, context: PluginInvocationContext,
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
     return { kind: 'notReady', reason: 'unsupported' };
@@ -1120,6 +1121,7 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
       && requestedThreadId !== request.endpoint.id)
   ) {
     return { kind: 'notDelivered', retry: 'never' };
+  if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
   }
   const expectedAudience = chatId.startsWith('-') ? 'shared' : 'direct';
   if (
@@ -1161,9 +1163,29 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
     if (context.signal.aborted) return { kind: 'outcomeUnknown', endpoint };
     const result = await sendTelegramText({ api, request, chatId,
       messageThreadId: created.messageThreadId, signal: context.signal });
-    return result.kind === 'delivered' ? { ...result, endpoint } : { kind: 'outcomeUnknown', endpoint };
+    if (result.kind !== 'delivered') return { kind: 'outcomeUnknown', endpoint };
+    const withPhotos = await sendTelegramNotificationPhotos(api, result, chatId, created.messageThreadId, attachments, context.signal);
+    return withPhotos.kind === 'delivered' ? { ...withPhotos, endpoint } : { kind: 'outcomeUnknown', endpoint };
   }
-  return await sendTelegramText({ api, request, chatId, messageThreadId, signal: context.signal });
+  const textResult = await sendTelegramText({ api, request, chatId, messageThreadId, signal: context.signal });
+  return sendTelegramNotificationPhotos(api, textResult, chatId, messageThreadId, attachments, context.signal);
+}
+
+async function sendTelegramNotificationPhotos(api: TelegramBotApi, textResult: ConversationDeliveryResultV1,
+  chatId: string, messageThreadId: string | undefined,
+  attachments: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[] | undefined,
+  signal: AbortSignal): Promise<ConversationDeliveryResultV1> {
+  if (textResult.kind !== 'delivered' || !attachments?.length) return textResult;
+  const providerMessageIds = [...textResult.providerMessageIds];
+  for (const [index, attachment] of attachments.entries()) {
+    let photo: Awaited<ReturnType<TelegramBotApi['sendPhoto']>>;
+    try { photo = await api.sendPhoto({ chatId, filename: attachment.filename, mime: attachment.mime,
+      bytes: attachment.bytes, ...(messageThreadId === undefined ? {} : { messageThreadId }) }, { signal }); }
+    catch { return { kind: 'partial', providerMessageIds, failedChunk: index + 1 }; }
+    if (photo.kind !== 'sent') return { kind: 'partial', providerMessageIds, failedChunk: index + 1 };
+    providerMessageIds.push(photo.messageId);
+  }
+  return { kind: 'delivered', providerMessageIds };
 }
 
 /** Reads the exact selected connection through the Channels-owned current connection boundary. */
@@ -1203,7 +1225,8 @@ export async function sendTelegramNotification(request: NotificationSendRequest,
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverTelegramHostMessage({ ...connection, endpoint: selected.data.endpoint,
     ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context);
+    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
+  request.attachments);
   if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
   if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
   return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',

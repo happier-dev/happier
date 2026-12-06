@@ -47,6 +47,7 @@ import type {
     PluginMcpTool,
     PluginMcpToolPage,
     PluginNotificationSendResult as NotificationSendResult,
+    PluginNotificationAttachment,
     PluginDynamicResourceRuntime,
 } from './services/resources.js';
 import type { AgentExternalSessionsContribution } from './externalSessions.js';
@@ -212,6 +213,8 @@ export type PluginNotificationSendRequest = Readonly<{
     channelId: string;
     title: string;
     body?: string;
+    html?: string;
+    attachments?: readonly PluginNotificationAttachment[];
     data?: JsonValue;
     /** Provider-owned saved destination, separate from notification content. */
     destination?: JsonValue;

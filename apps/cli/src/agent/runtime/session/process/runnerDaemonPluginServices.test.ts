@@ -3032,6 +3032,7 @@ describe('runner daemon PluginServices proxy', () => {
             kind: RunnerDaemonPluginServiceOperationV1['kind'];
             signal: AbortSignal | undefined;
         }>> = [];
+        let notificationOperation: Extract<RunnerDaemonPluginServiceOperationV1, { kind: 'plugin_notifications.send_v1' }> | undefined;
         const dispatch = vi.fn(async (
             operation: RunnerDaemonPluginServiceOperationV1,
             options?: Readonly<{ signal?: AbortSignal }>,
@@ -3055,6 +3056,7 @@ describe('runner daemon PluginServices proxy', () => {
                 };
             }
             forwarded.push({ kind: operation.kind, signal: options?.signal });
+            if (operation.kind === 'plugin_notifications.send_v1') notificationOperation = operation;
             return undefined;
         });
         const services = await prepareRunnerDaemonPluginServices({
@@ -3099,6 +3101,8 @@ describe('runner daemon PluginServices proxy', () => {
                 clientRequestId: 'notification-1',
                 categoryId: 'updates',
                 title: 'Update',
+                html: '<img src="cid:chart-1">',
+                attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }],
             }, { signal })],
             ['plugin_notifications.list_channels_v1', (signal: AbortSignal) => services.notifications.listChannels({ signal })],
             ['plugin_notifications.list_categories_v1', (signal: AbortSignal) => services.notifications.listCategories({ signal })],
@@ -3114,6 +3118,8 @@ describe('runner daemon PluginServices proxy', () => {
             expect(forwarded[index]?.signal?.aborted).toBe(true);
         }
         expect(forwarded).toHaveLength(calls.length);
+        expect(notificationOperation?.request).toMatchObject({ html: '<img src="cid:chart-1">',
+            attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }] });
     });
 
     it('rejects a legacy caller-selected account before Connected Accounts dispatch', async () => {

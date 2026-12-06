@@ -507,6 +507,14 @@ describe('runner daemon PluginServices v1 protocol', () => {
                 machine: { serverId: 'home', machineId: 'machine' }, service: { kind: 'deployment', machineId: 'machine',
                     environmentId: 'environment', environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } } } }).success).toBe(false);
     });
+    it('carries encoded notification image bytes and HTML through the strict runner operation', () => {
+        const operation = { kind: 'plugin_notifications.send_v1', requestId: 'request-report', invocationId: 'invocation-1',
+            request: { clientRequestId: 'report-1', categoryId: 'reports', title: 'Report', html: '<img src="cid:chart-1">',
+                attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }] } };
+        expect(RunnerDaemonPluginServiceOperationV1Schema.parse(operation)).toEqual(operation);
+        expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({ ...operation,
+            request: { ...operation.request, attachments: [{ ...operation.request.attachments[0], bytesBase64: 'not-base64' }] } }).success).toBe(false);
+    });
 
     it('accepts explicit PluginServices operations and rejects generic authority', () => {
         const witness = {

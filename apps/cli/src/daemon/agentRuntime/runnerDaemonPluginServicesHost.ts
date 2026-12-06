@@ -2594,6 +2594,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     operation,
                     await services.notifications.send({
                         ...operation.request,
+                        attachments: operation.request.attachments?.map(attachment => ({
+                            ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+                            filename: attachment.filename,
+                            mime: attachment.mime,
+                            bytes: Buffer.from(attachment.bytesBase64, 'base64'),
+                        })),
                         data: operation.request.data === undefined ? undefined : decodeJsonValue(operation.request.data),
                     }, operationOptions),
                 );

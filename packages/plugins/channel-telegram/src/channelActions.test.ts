@@ -316,9 +316,11 @@ describe('Telegram Channel provider actions', () => {
       const sender = kit.registration('notificationChannels', 'alerts');
       expect(sender).toBeTypeOf('function');
       const effects: unknown[] = [];
+      const photos: string[] = [];
       const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
         if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
         if (input.url.endsWith('/sendMessage')) { effects.push(JSON.parse(new TextDecoder().decode(input.body))); return response({ ok: true, result: { message_id: 88 } }); }
+        if (input.url.endsWith('/sendPhoto')) { photos.push(new TextDecoder().decode(input.body)); return response({ ok: true, result: { message_id: 89 } }); }
         throw new Error('Unexpected Telegram notification request');
       }) };
       const context = coreContext(http, { executeAction: vi.fn(async () => ({ [connection.connectionId]: { ...connection,
@@ -328,6 +330,11 @@ describe('Telegram Channel provider actions', () => {
           endpoint: { kind: 'direct', audience: 'direct', id: '456' } } };
       expect(await sender!(request, { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
       expect(effects).toMatchObject([{ chat_id: '456', text: 'App needs attention\nA saved health check failed.' }]);
+      expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
+        attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] },
+      { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
+      expect(photos).toHaveLength(1);
+      expect(photos[0]).toContain('name="photo"; filename="chart.png"');
     } finally { await kit.dispose(); }
   });
   it('resolves and sends an ordinary destination without repeating bot identity acquisition', async () => {

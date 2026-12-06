@@ -12,6 +12,31 @@ const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', labe
 const payload = () => createSlackMessagePayload({ channelId: 'C1', text: 'hello', linkPreviewPolicy: 'suppress' });
 
 describe('Slack Web API boundary', () => {
+  it('uploads a notification image through Slack upload v2 and shares it only to the selected channel', async () => {
+    const calls: string[] = [];
+    const bytes = Uint8Array.from([1, 2, 3]);
+    const api = createSlackApi({ credentials, http: { async request(input) {
+      const url = new URL(input.url);
+      calls.push(url.pathname);
+      if (url.pathname === '/api/files.getUploadURLExternal') {
+        expect(input.headers?.Authorization).toBe(`Bearer ${credentials.botToken}`);
+        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ filename: 'chart.png', length: 3 });
+        return response({ ok: true, upload_url: 'https://files.slack.com/upload/v1/chart', file_id: 'F1' });
+      }
+      if (url.pathname === '/upload/v1/chart') {
+        expect(input.body).toEqual(bytes);
+        return response({}, 200);
+      }
+      expect(url.pathname).toBe('/api/files.completeUploadExternal');
+      expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({
+        files: [{ id: 'F1', title: 'chart.png' }], channel_id: 'C1', initial_comment: 'Report',
+      });
+      return response({ ok: true });
+    } } });
+    expect(await api.uploadFilesV2({ channelId: 'C1', text: 'Report', files: [{ filename: 'chart.png', mime: 'image/png', bytes }] }))
+      .toEqual({ kind: 'delivered', providerMessageIds: [] });
+    expect(calls).toEqual(['/api/files.getUploadURLExternal', '/upload/v1/chart', '/api/files.completeUploadExternal']);
+  });
   it('retains a safe send failure cause without replaying an uncertain effect', async () => {
     const privateDetails = 'private-token-and-message';
     const warn = vi.fn();

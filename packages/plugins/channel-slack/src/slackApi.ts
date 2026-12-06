@@ -79,7 +79,8 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
     method: string, parameters: Readonly<Record<string, unknown>>, options?: RequestOptions,
   ): Promise<SlackResponse | null> {
     if (options?.signal?.aborted) return null;
-    const post = method === 'auth.test' || method === 'apps.connections.open' || method === 'chat.postMessage' || method === 'chat.update';
+    const post = method === 'auth.test' || method === 'apps.connections.open' || method === 'chat.postMessage' || method === 'chat.update'
+      || method === 'files.getUploadURLExternal' || method === 'files.completeUploadExternal';
     const url = new URL(`https://slack.com/api/${method}`);
     if (!post) for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, String(value));
     try {
@@ -145,6 +146,33 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
   }
 
   return {
+    async uploadFilesV2(upload: Readonly<{ channelId: string; text: string;
+      files: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]; threadTs?: string }>,
+    options?: RequestOptions): Promise<ConversationDeliveryResultV1> {
+      if (!slackId(upload.channelId) || upload.files.length === 0 || (upload.threadTs !== undefined && !messageTs(upload.threadTs))) {
+        return { kind: 'notDelivered', retry: 'never' };
+      }
+      const files: { id: string; title: string }[] = [];
+      for (const file of upload.files) {
+        if (!file.filename || !file.mime) return { kind: 'notDelivered', retry: 'never' };
+        const prepared = await read('files.getUploadURLExternal', { filename: file.filename, length: file.bytes.byteLength }, options);
+        if (!prepared.ok) return prepared.failure;
+        const url = slackUrl(prepared.body.upload_url, 'https:');
+        const id = text(prepared.body.file_id);
+        if (!url || !id || !slackId(id)) return { kind: 'outcomeUnknown' };
+        try {
+          const uploaded = await input.http.request({ url: url.href, method: 'POST', redirect: 'error',
+            headers: { 'content-type': file.mime }, body: file.bytes }, options);
+          if (uploaded.status < 200 || uploaded.status >= 300) return { kind: 'outcomeUnknown' };
+        } catch { return { kind: 'outcomeUnknown' }; }
+        files.push({ id, title: file.filename });
+      }
+      const completed = await request('files.completeUploadExternal', { files, channel_id: upload.channelId,
+        initial_comment: upload.text, ...(upload.threadTs === undefined ? {} : { thread_ts: upload.threadTs }) }, options);
+      return completed && completed.status >= 200 && completed.status < 300 && record(completed.body) && completed.body.ok === true
+        ? { kind: 'delivered', providerMessageIds: [] }
+        : { kind: 'outcomeUnknown' };
+    },
     async getIdentity(options?: RequestOptions): Promise<SlackIdentity | SlackApiFailure> {
       const auth = await read('auth.test', {}, options);
       if (!auth.ok) return auth.failure;

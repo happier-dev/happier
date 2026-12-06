@@ -163,6 +163,7 @@ function resolveDeliveryResult(result: DiscordDeliveryResult): ConversationDeliv
 export async function deliverDiscordText(input: Readonly<{
   api: DiscordBotApi; request: ConversationDeliveryInputV1;
   channelId: string; payload: DiscordMessageCreatePayload; signal: AbortSignal;
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[];
 }>): Promise<ConversationDeliveryResultV1> {
   let channelId = input.channelId;
   let endpoint: ConversationResolvedEndpointV1 | undefined;
@@ -185,7 +186,8 @@ export async function deliverDiscordText(input: Readonly<{
   try {
     // A normal send may auto-unarchive. Exact native refusal alone requests
     // recovery; no speculative PATCH or unverified MANAGE_THREADS permission.
-    result = await input.api.sendMessage({ channelId, payload: input.payload }, { signal: input.signal });
+    result = await input.api.sendMessage({ channelId, payload: input.payload,
+      ...(input.attachments === undefined ? {} : { attachments: input.attachments }) }, { signal: input.signal });
   } catch {
     return { kind: 'outcomeUnknown', ...(endpoint === undefined ? {} : { endpoint }) };
   }

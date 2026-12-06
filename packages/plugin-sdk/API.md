@@ -2778,6 +2778,7 @@
 | `./mcp` | `McpToolPage` | type | daemon |
 | `./mcp` | `McpToolPageOptions` | type | daemon |
 | `./mcp` | `normalizeDetectedMcpServerV1` | value | daemon |
+| `./notifications` | `NotificationAttachment` | type | daemon |
 | `./notifications` | `NotificationBatchResult` | type | daemon |
 | `./notifications` | `NotificationCategoryContribution` | type | any |
 | `./notifications` | `NotificationCategorySummary` | type | daemon |

@@ -137,7 +137,7 @@ export async function setupSlackChannels(input: unknown, context: PluginInvocati
     ...common, providerConfig: identity,
     supportedTransports: ['socket'], recommendedTransport: 'socket', replayContinuity: 'sessionBound',
     setupGuidance: { externalUrl: 'https://api.slack.com/apps',
-      requiredPermissionsLabel: 'Enable Socket Mode and message events; bot: chat:write, files:read, users:read, conversation read/history scopes; app token: connections:write. Invite the bot to each conversation.',
+      requiredPermissionsLabel: 'Enable Socket Mode and message events; bot: chat:write, files:read, files:write, users:read, conversation read/history scopes; app token: connections:write. Invite the bot to each conversation.',
       steps: [
         { title: 'Create a Slack app in the workspace that will own this connection', externalUrl: 'https://api.slack.com/apps' },
         { title: 'Enable Socket Mode for the app', externalUrl: 'https://docs.slack.dev/apis/events-api/using-socket-mode/' },
@@ -146,7 +146,7 @@ export async function setupSlackChannels(input: unknown, context: PluginInvocati
           copyableValues: [{ label: 'App-level token scope', value: 'connections:write' }] },
         { title: 'Configure bot scopes and subscribe to message events', externalUrl: 'https://docs.slack.dev/reference/app-manifest/',
           copyableValues: [
-            { label: 'Bot scopes', value: 'chat:write, files:read, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
+            { label: 'Bot scopes', value: 'chat:write, files:read, files:write, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
             { label: 'Bot events', value: 'message.channels, message.groups, message.im, message.mpim' },
           ] },
         { title: 'Install the app, invite its bot to each conversation, and save the bot and app-level tokens in a Slack Bot Connected Account' },
@@ -246,7 +246,8 @@ export async function deliverSlackMessage(input: unknown, context: PluginInvocat
 }
 
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function deliverSlackHostMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
+export async function deliverSlackHostMessage(input: unknown, context: PluginInvocationContext,
+  attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (request.newThread !== undefined) return { kind: 'notReady', reason: 'unsupported' };
   const ready = await readyDestination(context, request);
@@ -263,6 +264,10 @@ export async function deliverSlackHostMessage(input: unknown, context: PluginInv
     ...(threadTs === undefined ? {} : { threadTs }), linkPreviewPolicy: request.linkPreviewPolicy }); }
   catch { return { kind: 'notDelivered', retry: 'never' }; }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
+  if (attachments?.length) return ConversationDeliveryResultV1Schema.parse(await ready.api.uploadFilesV2({
+    channelId: selected.channelId, text: payload.text, files: attachments,
+    ...(threadTs === undefined ? {} : { threadTs }),
+  }, { signal: context.signal }));
   return ConversationDeliveryResultV1Schema.parse(await ready.api.postMessage(payload, { signal: context.signal }));
 }
 
@@ -384,7 +389,8 @@ export async function sendSlackNotification(request: NotificationSendRequest, co
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverSlackHostMessage({ ...connection, endpoint: selected.data.endpoint,
     ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context);
+    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
+  request.attachments);
   if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
   if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
   return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',

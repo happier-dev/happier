@@ -18,6 +18,22 @@ function response(value: unknown, status = 200) {
 }
 
 describe('Discord Gateway Bot snapshot', () => {
+  it('creates one multipart message with selected channel text and chart bytes', async () => {
+    const request = vi.fn(async (input: { url: string; headers?: Readonly<Record<string, string>>; body?: Uint8Array }) => {
+      expect(new URL(input.url).pathname).toBe('/api/v10/channels/301/messages');
+      expect(input.headers?.['content-type']).toMatch(/^multipart\/form-data; boundary=/u);
+      const body = new TextDecoder().decode(input.body);
+      expect(body).toContain('name="payload_json"');
+      expect(body).toContain('name="files[0]"; filename="chart.png"');
+      expect(body).toContain('"content":"Report"');
+      return response({ id: '601', channel_id: '301' });
+    });
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.sendMessage({ channelId: '301', payload: { content: 'Report', allowed_mentions: { parse: [] } },
+      attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }))
+      .resolves.toEqual({ kind: 'sent', messageId: '601', channelId: '301' });
+    expect(request).toHaveBeenCalledOnce();
+  });
   it('retains a safe send failure cause without replaying an uncertain effect', async () => {
     const privateDetails = 'private-token-and-message';
     const warn = vi.fn();

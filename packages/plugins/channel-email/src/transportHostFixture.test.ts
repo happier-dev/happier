@@ -48,6 +48,24 @@ describe('email core with an external contributed raw transport', () => {
       expect(message.text).toContain('App needs attention\nA saved health check failed.');
     } finally { await f.dispose(); }
   });
+  it('sends one HTML digest with a CID chart through the registered host channel', async () => {
+    const f = await fixture();
+    try {
+      const setup = await f.invoke('notifications/setup', { connectionId: connection.connectionId, query: 'alice@example.com' });
+      if (!setup || typeof setup !== 'object' || Array.isArray(setup) || !('destinations' in setup) || !Array.isArray(setup.destinations)) {
+        throw new Error('Expected Email destination setup.');
+      }
+      const bytes = Uint8Array.from([137, 80, 78, 71]);
+      const result = await f.notify({ clientRequestId: 'digest-1', deliveryId: 'digest-1', channelId: 'happier.channel.email/alerts',
+        title: 'Report', body: 'Plain report', html: '<img src="cid:chart-1">',
+        attachments: [{ cid: 'chart-1', filename: 'chart.png', mime: 'image/png', bytes }], destination: setup.destinations[0] });
+      expect(result).toMatchObject({ status: 'accepted' });
+      const mime = Buffer.from(f.submissions[0]!.mimeBase64, 'base64');
+      expect(mime.toString('utf8')).toContain('Content-ID: <chart-1>');
+      const message = await simpleParser(mime);
+      expect(message.attachments).toEqual([expect.objectContaining({ content: Buffer.from(bytes), cid: 'chart-1' })]);
+    } finally { await f.dispose(); }
+  });
   it('shapes a retained-thread replay from current bindings without reverse host reads', async () => {
     const f = await fixture();
     try {
