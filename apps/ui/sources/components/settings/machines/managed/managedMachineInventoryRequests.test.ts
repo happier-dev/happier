@@ -1,16 +1,13 @@
+import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { ManagedListInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -20,7 +17,13 @@ import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { useManagedMachineInventory } from './useManagedMachineInventory';
 
-installApprovalCommonModuleMocks();
+installApprovalCommonModuleMocks({
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+        renderCustomModals: true,
+        settleTransientConfirmations: false,
+    }).module,
+});
+const { ModalProvider } = await import('@/modal');
 afterEach(async () => {
     await standardCleanup(); retireActiveServerAccountScopeLifetime(); resetRuntimeFetch();
     invalidateAccountEncryptionModeCache(); vi.restoreAllMocks();
@@ -71,22 +74,19 @@ it('settles only the addressed failed detail after one shared exact-row recovery
     } finally { await hook.unmount(); await homes.dispose(); }
 });
 
-it('keeps a detail approval pending when a shared exact-row read succeeds', async () => {
+it('keeps a detail review pending when a shared exact-row read succeeds', async () => {
     const homeId = 'srv_managed_detail_approval';
     const row = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
         controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'may-exist', creationState: 'active',
         desired: 'start', desiredWhen: 'now', intentRevision: 1,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
-    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://managed-detail-approval.test',
         serverIdentityId: homeId, accountId: 'owner', currentAccount: true,
         settings: { actionsSettingsV1: { v: 1, actions: { 'machines.managed.get': { approvalRequiredSurfaces: ['ui'] } } } },
     }], route: request => {
+        if (request.path === '/v1/auth/ping') return Response.json({ ok: true });
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-        const artifact = artifacts.handle(request.url.pathname + request.url.search, { method: request.method,
-            headers: request.headers, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
-        if (artifact) return artifact;
         if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [row] });
         if (request.path === '/v1/machines/managed/actions/get') return Response.json(row);
         return undefined;
@@ -94,37 +94,28 @@ it('keeps a detail approval pending when a shared exact-row read succeeds', asyn
     const serverId = homes.homes.a!.id;
     const ids = [serverId];
     const execute = createDefaultActionExecutor().execute;
+    const review = await renderScreen(React.createElement(ModalProvider));
     const hook = await renderHook(() => ({ list: useManagedMachineInventory(ids, undefined, execute),
         detail: useManagedMachineInventory(ids, row.id, execute) }), { flushOptions: { cycles: 30 } });
-    const approve = async (registration: ActionApprovalContinuation) => {
-        await expect(decideApprovalAsInbox(serverId, registration.artifactId, 'approve')).resolves.toMatchObject({ ok: true });
-        const account = await captureLazyActionAccountContext(serverId);
-        try {
-            const artifact = await account.fetchArtifact(registration.artifactId);
-            if (!artifact) throw new Error('Expected persisted read approval');
-            await act(async () => { await registration.onExecuted(artifact); });
-        } finally { account.dispose(); }
-    };
     try {
         await vi.waitFor(() => expect(hook.getCurrent().list.entries[serverId]?.status).toBe('ready'));
-        await vi.waitFor(() => expect(hook.getCurrent().detail.entries[serverId]?.approval).toBeDefined());
+        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(1));
+        expect(hook.getCurrent().detail.entries[serverId]).toMatchObject({ status: 'loading' });
+        expect(hook.getCurrent().detail.entries[serverId]?.approval).toBeUndefined();
+        expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toEqual([]);
         const pendingDetail = hook.getCurrent().detail.entries[serverId];
-        const detailApproval = pendingDetail?.approval;
-        if (!detailApproval || typeof detailApproval === 'string') throw new Error('Expected detail read approval');
         await act(async () => publishHomeAccountChange(serverId, [row.id], {
             changeKinds: ['account'], managedMachineChangedIds: [row.id], managedMachineInventoryAffect: true,
         }));
-        await vi.waitFor(() => expect(hook.getCurrent().list.entries[serverId]?.approval).toBeDefined());
-        const sharedApproval = hook.getCurrent().list.entries[serverId]?.approval;
-        if (!sharedApproval || typeof sharedApproval === 'string') throw new Error('Expected shared exact-row approval');
-        expect(sharedApproval.artifactId).not.toBe(detailApproval.artifactId);
-        await approve(sharedApproval);
+        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(2));
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await vi.waitFor(() => expect(hook.getCurrent().list.entries[serverId]?.status).toBe('ready'));
         expect(hook.getCurrent().detail.entries[serverId]).toBe(pendingDetail);
         expect(homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get')).toHaveLength(1);
-        await approve(detailApproval);
+        await vi.waitFor(() => expect(review.findAllHostsByTestId('actions.confirmation-review.decision-approve')).toHaveLength(1));
+        await review.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await vi.waitFor(() => expect(hook.getCurrent().detail.entries[serverId]?.status).toBe('ready'));
-    } finally { await hook.unmount(); await homes.dispose(); }
+    } finally { await hook.unmount(); await review.unmount(); await homes.dispose(); }
 });
 
 it('shares one active/archive inventory and ignores unrelated socket and consumed-page arrivals without losing real changes', async () => {
@@ -294,9 +285,11 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
         const beforeSecondary = exactReads();
         const secondaryId = rows[0]!.id;
         rows[0] = { ...rows[0]!, intentRevision: 2 };
-        await act(async () => publishHomeAccountChangeWake(serverId, {
-            t: 'account-change', changeKinds: ['account'], entityIds: [secondaryId],
-        }, 'socket', undefined, { managedMachineChanges: [secondaryId] }));
+        await act(async () => {
+            publishHomeAccountChangeWake(serverId, {
+                t: 'account-change', changeKinds: ['account'], entityIds: [secondaryId],
+            }, 'socket', undefined, { managedMachineChanges: [secondaryId] });
+        });
         await vi.waitFor(() => expect(hook.getCurrent().first.machinesByServerId[serverId]?.find(row => row.id === secondaryId)?.intentRevision).toBe(2));
         expect({ lists: requests() - before.requests, exact: exactReads() - beforeSecondary }).toEqual({ lists: 0, exact: 1 });
         rows.splice(64, 1);

@@ -74,7 +74,8 @@ export type RecipientFilter =
     | { type: 'all-user-authenticated-connections' }
     // Content-free AccountChange wake. Only V3 stored-content sockets can consume
     // the pluginDomain arm of the canonical change feed.
-    | { type: 'account-stored-content-v3'; exceptSessionCurrentView?: string };
+    // `exceptMachineSocket`: that Machine's own socket already receives the write as `update-machine`.
+    | { type: 'account-stored-content-v3'; exceptSessionCurrentView?: string; exceptMachineSocket?: string };
 
 // === UPDATE EVENT TYPES (Persistent) ===
 
@@ -150,8 +151,8 @@ export type UpdateEvent = {
     latestTurnId?: string | null | undefined;
     latestTurnStatus?: PrimaryTurnStatusV1 | null | undefined;
     latestTurnStatusObservedAt?: number | null | undefined;
-    lastRuntimeIssue?: SessionRuntimeIssueV1 | null | undefined;
     lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
+    lastRuntimeIssue?: SessionRuntimeIssueV1 | null | undefined;
     rollbackEligibleTurnStarts?: readonly number[] | undefined;
     archivedAt?: number | null | undefined;
 } | {
@@ -442,6 +443,9 @@ export interface UpdatePayload {
     discussionSettingsChangedIds?: UpdateContainer['discussionSettingsChangedIds'];
     discussionAppend?: UpdateContainer['discussionAppend'];
     teamSharedResourcesAffect?: UpdateContainer['teamSharedResourcesAffect'];
+    teamIds?: UpdateContainer['teamIds'];
+    deploymentSavedCheckEnvironmentIds?: UpdateContainer['deploymentSavedCheckEnvironmentIds'];
+    managedMachineChanges?: UpdateContainer['managedMachineChanges'];
     id: string;
     seq: number;
     body: {
