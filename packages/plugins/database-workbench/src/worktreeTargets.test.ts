@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -145,7 +145,7 @@ it('discovers the selected launched service from prepared originals, isolates cu
             // Named by the service's own name, never its id (a native service id is a hash).
             label: 'billing-db · CUSTOM_DATABASE', origin: { label: 'billing-db' }, access: { canRead: true, canWrite: true }, target: { ...scope,
             source: { kind: 'service', serviceId: 'postgres', variable: 'CUSTOM_DATABASE' } } }], completeness: { complete: true } });
-        expect(accessReads).toBe(1);
+        expect(accessReads).toBe(0);
         expect(manualScansWhileLaunchedPending).toBe(1);
         expect(JSON.stringify(result)).not.toContain('private-selected');
         expect(JSON.stringify(result)).not.toContain(original);
@@ -340,20 +340,73 @@ it('stores the worktree database agent level on this Machine: Read & write (asks
 
 it('admits a selected network dotenv target and reuses its held demand', async () => {
     const targets = createWorktreeDatabaseTargets();
+    let accessReads = 0;
+    const measuredStorage = { ...storage.daemon, async get() { accessReads++; return null; } };
     const target = { ...scope, source: { kind: 'env_file', path: '.env.local', variable: 'DATABASE_URL' } } as const;
     let dotenvReads = 0;
-    const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
+    const request = { identity, storage: measuredStorage, requester: 'person' as const, access: 'read' as const,
         input: { operation: 'describe' as const, target },
         // The daemon's private prepared input is a system boundary for the plugin.
         worktreeEnvironment: {
             async readDotenv() { dotenvReads++; return 'postgresql://app:private-selected@localhost/selected'; },
             async listDotenv() { return undefined; },
         } };
-    await expect(targets.admit(request)).resolves.toMatchObject({ agentAccess: 'readWriteAsk' });
+    await expect(targets.admit(request)).resolves.toMatchObject({ access: { canRead: true } });
     const heldRead = { ...request, input: { ...request.input, subscriptionId: 'held-demand' } };
     await expect(targets.admit(heldRead)).resolves.toMatchObject({ access: { canRead: true } });
     await expect(targets.admit(heldRead)).resolves.toMatchObject({ access: { canRead: true } });
     expect(dotenvReads).toBe(1);
+    expect(accessReads).toBe(0);
+    await expect(targets.admit({ ...heldRead, requester: 'agent' })).resolves.toMatchObject({ access: { canRead: true } });
+    expect(accessReads).toBe(1);
+});
+
+it('reads ten eligible worktree agent levels in one batch across service and dotenv targets', async () => {
+    const targets = createWorktreeDatabaseTargets();
+    const service = await targets.launch.prepare({
+        workspace: { ...workspace, id: workspace.workspaceId, projectKey: scope.projectKey },
+        project: { serverId: workspace.serverId, projectId: scope.projectKey },
+        requester: { accountId: scope.accountId, installationId: scope.installationId },
+        serviceId: 'postgres', physicalRootIdentity: workspace.rootPath,
+        executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
+        async readEnvironment() {
+            return { projectedEnvironment: { DATABASE_URL: 'postgresql://app@localhost/service', API_URL: 'https://localhost/' }, provenance: {} };
+        },
+    });
+    const readLengths: number[] = [];
+    let pointReads = 0;
+    const { storage: { daemon } } = createMemoryDaemonStorageFixture();
+    const measuredStorage = { ...daemon,
+        async get() { pointReads++; return null; },
+        async getMany<T extends JsonValue>(keys: readonly string[]) {
+            readLengths.push(keys.length);
+            if (keys[0]) await daemon.set(keys[0], 'read');
+            return daemon.getMany<T>(keys);
+        },
+    };
+    try {
+        const request = { input: { scope }, identity, storage: measuredStorage,
+            worktreeEnvironment: {
+                async readDotenv() { return undefined; },
+                async listDotenv() {
+                    return { filesRead: ['.env'], candidates: [
+                        { path: '.env', variable: 'DATABASE_URL', value: 'postgresql://app@localhost/shadowed' },
+                        ...Array.from({ length: 9 }, (_, index) => ({
+                            path: '.env', variable: `DATABASE_${index}`, value: `postgresql://app@localhost/db${index}`,
+                        })),
+                    ] };
+                },
+            } };
+        const result = await targets.list({ ...request, requester: 'agent' });
+        expect(result.targets).toHaveLength(10);
+        expect(readLengths).toEqual([10]);
+        expect(pointReads).toBe(0);
+        expect(result.targets[0]?.access).toMatchObject({ canRead: true, canWrite: false });
+        expect(result.targets.slice(1).every(row => row.access?.canWrite)).toBe(true);
+        expect((await targets.list({ ...request, requester: 'person' })).targets.every(row => row.access?.canWrite)).toBe(true);
+        expect(readLengths).toEqual([10]);
+        expect(pointReads).toBe(0);
+    } finally { if (service.kind === 'unchanged') await service.release?.(); }
 });
 
 it('refuses a cold dotenv file URL addressed directly outside the selected checkout', async () => {

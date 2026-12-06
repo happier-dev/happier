@@ -193,7 +193,7 @@ export const plugin = definePlugin({
                     environmentId: admitted.environment.environmentId, expectedRevision: admitted.environment.revision, access: admitted.access };
             }
             const admitted = input.target.kind === 'worktree'
-                ? await worktreeTargets.admit({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) })
+                ? await worktreeTargets.readAccess({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) })
                 : await manualTargets(context).admit({ target: input.target, access: 'read',
                 requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
             return { setBy: 'machine', agentAccess: admitted.agentAccess, access: admitted.access };

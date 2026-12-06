@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { createCanonicalJsonSigningInput, PluginError, type DatabaseEnginesServiceV1, type PluginServices,
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type {
@@ -19,10 +19,13 @@ import type { DatabaseManualIdentity } from './manualTargets.js';
 type WorktreeScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' }>;
 type Entry = Readonly<{ scope: WorktreeScope; serviceId: string; serviceName?: string; variables: readonly string[];
     readEnvironment: PluginServiceLaunchEnvironmentInputV1['readEnvironment'] }>;
-type LevelStore = Pick<StorageScopeService, 'get' | 'set'>;
+type LevelStore = Pick<StorageService['daemon'], 'get' | 'set'>;
 type Request = Readonly<{ identity: Partial<DatabaseManualIdentity>; requester: DatabaseRequesterKindV1 | undefined;
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
+type ListRequest = Request & Readonly<{ input: DatabaseTargetsListInputV1;
+    storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined }>;
+type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'database_target_unavailable' }); }
 function selectableDotenvConnectionString(value: string | undefined): string | undefined {
@@ -69,13 +72,16 @@ function levelKey(target: DatabaseWorktreeTargetV1): string {
         : target;
     return `worktree-access/v1/${encodeURIComponent(createCanonicalJsonSigningInput(policyTarget))}`;
 }
-function levelStore(request: Request): LevelStore {
+function levelStore<T extends LevelStore>(request: Readonly<{ storage: T | undefined }>): T {
     if (!request.storage) throw new PluginError({ code: 'plugin_service_unavailable' });
     return request.storage;
 }
-async function readLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1> {
-    const stored = DatabaseAgentAccessV1Schema.safeParse(await levelStore(request).get(levelKey(target), { signal: request.signal }));
+function agentLevel(value: unknown): DatabaseAgentAccessV1 {
+    const stored = DatabaseAgentAccessV1Schema.safeParse(value);
     return stored.success ? stored.data : DEFAULT_WORKTREE_AGENT_ACCESS;
+}
+async function readLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1> {
+    return agentLevel(await levelStore(request).get(levelKey(target), { signal: request.signal }));
 }
 function worktreeTarget(target: DatabaseOperationInputV1['target']): DatabaseWorktreeTargetV1 {
     return target.kind === 'worktree' ? target : unavailable();
@@ -84,19 +90,20 @@ function worktreeTarget(target: DatabaseOperationInputV1['target']): DatabaseWor
 /** Prepared originals remain at A's private reader and expire with the existing service release. */
 export function createWorktreeDatabaseTargets(): Readonly<{
     launch: PluginServiceLaunchEnvironmentRuntimeV1;
-    list(request: Request & Readonly<{ input: DatabaseTargetsListInputV1 }>): Promise<DatabaseTargetsListResultV1>;
-    admit(request: Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>): Promise<Readonly<{
+    list(request: ListRequest): Promise<DatabaseTargetsListResultV1>;
+    admit(request: AdmissionRequest): Promise<Readonly<{ access: ReturnType<typeof summarizeDatabaseAccessV1> }>>;
+    readAccess(request: AdmissionRequest): Promise<Readonly<{
         agentAccess: DatabaseAgentAccessV1; access: ReturnType<typeof summarizeDatabaseAccessV1>;
     }>>;
     /** The one writer of a worktree database's agent level, admitted for the worktree's own Account. */
     setAccess(request: Request & Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>): Promise<DatabaseAgentAccessV1>;
-    resolve(request: Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>): Promise<Readonly<{
+    resolve(request: AdmissionRequest): Promise<Readonly<{
         descriptor: DatabaseDescriptorV1; connection: DatabaseWorkbenchConnection;
     }>>;
 }> {
     const entries = new Map<string, Entry>();
     const entryKey = (entry: Pick<Entry, 'scope' | 'serviceId'>) => createCanonicalJsonSigningInput([entry.scope, entry.serviceId]);
-    async function admitTarget(request: Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>) {
+    async function admitTarget(request: AdmissionRequest, readsAgentLevel = false) {
         request.signal?.throwIfAborted();
         const target = worktreeTarget(request.input.target);
         const { source, ...scope } = target;
@@ -106,7 +113,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         if (source.kind === 'service' && !entry) throw new PluginError({ code: 'database_service_stopped',
             message: 'The dev server that provides this database is stopped. Start it, then try again.' });
         if (source.kind === 'service' && !entry?.variables.includes(source.variable)) return unavailable();
-        const agentAccess = await readLevel(request, target);
+        const agentAccess = readsAgentLevel || request.requester === 'agent' ? await readLevel(request, target) : DEFAULT_WORKTREE_AGENT_ACCESS;
         const decision = decideDatabaseAccessV1({ ...accessFacts(target, request.requester, agentAccess), operation: request.access });
         if (!decision.ok) throw new PluginError({ code: decision.refusal });
         if (source.kind === 'sqlite_file') {
@@ -130,13 +137,12 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             return (await entry.readEnvironment()).projectedEnvironment[source.variable];
         } };
     }
-    const descriptor = async (target: DatabaseWorktreeTargetV1, connectionString: string, request: Request,
-        admittedAccess?: DatabaseAgentAccessV1): Promise<DatabaseDescriptorV1 | undefined> => {
+    const descriptor = (target: DatabaseWorktreeTargetV1, connectionString: string, request: Request):
+        (Omit<DatabaseDescriptorV1, 'access' | 'target'> & { target: DatabaseWorktreeTargetV1 }) | undefined => {
         const { source, ...scope } = target;
         const { workspace } = scope;
         const selected = findDatabaseConnectionDescriptor(connectionString, request.databaseEngines);
         if (!selected) return undefined;
-        const agentAccess = admittedAccess ?? await readLevel(request, target);
         // A service reads by its admitted name; its id (a native service's is a hash) only when it has none.
         const origin = source.kind === 'service'
             ? entries.get(entryKey({ scope, serviceId: source.serviceId }))?.serviceName ?? source.serviceId
@@ -145,13 +151,12 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         const label = source.kind === 'sqlite_file' ? source.path : `${origin} · ${source.variable}`;
         return { target, label, ...selected, capabilities: [...selected.capabilities],
             origin: { label: origin, environment: 'development' },
-            access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)),
             placement: { serverId: workspace.serverId, accountId: target.accountId,
                 machineId: machine.machineId, installationId: target.installationId } };
     };
-    const describeCandidate = async (target: DatabaseWorktreeTargetV1, value: string, request: Request) => {
+    const describeCandidate = (target: DatabaseWorktreeTargetV1, value: string, request: Request) => {
         try {
-            return await descriptor(target, value, request);
+            return descriptor(target, value, request);
         }
         catch (error) {
             // Non-database config values are not candidates; failures carry no private URL.
@@ -159,6 +164,14 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             return undefined;
         }
     };
+    async function admitOperation(request: AdmissionRequest, readsAgentLevel: boolean) {
+        const { agentAccess, target, readConnectionString } = await admitTarget(request, readsAgentLevel);
+        // A held demand already owns its credential and validates its captured target.
+        if (target.source.kind !== 'service' && request.input.subscriptionId === undefined) {
+            await readConnectionString();
+        }
+        return { agentAccess, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) };
+    }
     return {
         launch: { providesWorktreeDatabaseMembers: true, async prepare(input) {
             if (!input.requester || !input.workspace.projectKey || input.executionPlacement.machineId !== input.workspace.machineId) return { kind: 'unchanged' };
@@ -205,13 +218,13 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             const [services, dotenvScan] = await Promise.all([
               Promise.all(matching.map(async entry => {
                 const projection = await entry.readEnvironment();
-                return Promise.all(entry.variables.map(variable => {
+                return entry.variables.map(variable => {
                     const value = projection.projectedEnvironment[variable];
                     if (value === undefined) return undefined;
-                    return describeCandidate({ ...entry.scope,
-                        source: { kind: 'service', serviceId: entry.serviceId, variable } }, value, request)
-                        .then(selected => selected && { variable, selected });
-                }));
+                    const selected = describeCandidate({ ...entry.scope,
+                        source: { kind: 'service', serviceId: entry.serviceId, variable } }, value, request);
+                    return selected && { variable, selected };
+                });
               })),
               scope.kind === 'worktree'
                 ? request.worktreeEnvironment?.listDotenv({ workspace: scope.workspace, projectKey: scope.projectKey })
@@ -219,26 +232,31 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             ]);
             const launched = services.flat().filter(item => item !== undefined);
             const launchedVariables = new Set(launched.map(item => item.variable));
-            const dotenv = scope.kind === 'worktree' && dotenvScan ? await Promise.all(
+            const dotenv = scope.kind === 'worktree' && dotenvScan ?
                 dotenvScan.candidates.map(({ path, variable, value }) => {
                     if (launchedVariables.has(variable)) return undefined;
                     const connectionString = selectableDotenvConnectionString(value);
                     return connectionString
                         ? describeCandidate({ ...scope, source: { kind: 'env_file', path, variable } }, connectionString, request)
                         : undefined;
-                }),
-            ) : [];
-            return { targets: [...launched.map(item => item.selected), ...dotenv.filter(item => item !== undefined)],
+                }).filter(item => item !== undefined) : [];
+            const candidates = [...launched.map(item => item.selected), ...dotenv];
+            const levels = request.requester === 'agent' && candidates.length > 0
+                ? await levelStore(request).getMany(candidates.map(candidate => levelKey(candidate.target)), { signal: request.signal })
+                : [];
+            return { targets: candidates.map((candidate, index) => ({ ...candidate,
+                access: summarizeDatabaseAccessV1(accessFacts(candidate.target, request.requester,
+                    request.requester === 'agent' ? agentLevel(levels[index]) : DEFAULT_WORKTREE_AGENT_ACCESS)),
+            })),
                 completeness: { complete: true },
                 ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}) };
         },
         async admit(request) {
-            const { agentAccess, target, readConnectionString } = await admitTarget(request);
-            // A held demand already owns its credential and validates its captured target.
-            if (target.source.kind !== 'service' && request.input.subscriptionId === undefined) {
-                await readConnectionString();
-            }
-            return { agentAccess, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) };
+            const { access } = await admitOperation(request, false);
+            return { access };
+        },
+        readAccess(request) {
+            return admitOperation(request, true);
         },
         async setAccess(request) {
             request.signal?.throwIfAborted();
@@ -254,9 +272,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             const connectionString = await readConnectionString();
             if (connectionString === undefined) return unavailable();
             try {
-                const selected = await descriptor(target, connectionString, request, agentAccess);
+                const selected = descriptor(target, connectionString, request);
                 if (!selected) return unavailable();
-                return { descriptor: selected,
+                return { descriptor: { ...selected, access: summarizeDatabaseAccessV1(accessFacts(target, request.requester, agentAccess)) },
                     connection: await openDatabaseConnection({ connectionString, access: request.access,
                         signal: request.signal, databaseEngines: request.databaseEngines }) };
             } catch (error) {
