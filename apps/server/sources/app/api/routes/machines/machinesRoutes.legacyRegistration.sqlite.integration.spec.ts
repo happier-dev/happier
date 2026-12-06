@@ -30,6 +30,7 @@ import {
 } from "@/app/machines/machinePredecessorInstallations";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { machinesRoutes } from "./machinesRoutes";
 
@@ -265,9 +266,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
                 return;
             }
-            const accepted = await post(ack);
+            let accountFenceStatements = 0;
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (!request.args || typeof request.args !== "object" || !("query" in request.args)) return;
+                const query = request.args.query;
+                if (typeof query === "string" && (
+                    query.includes('SET "settingsVersion" = "settingsVersion"') || query.includes('FROM "Account" WHERE "id" = $1 FOR UPDATE')
+                )) accountFenceStatements++;
+            } });
+            const accepted = await post(ack).finally(stopObserving);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ phase: "ready" });
+            if (outcome === "acknowledgement") expect(accountFenceStatements).toBe(1);
             expect(await readSwitch()).toEqual(outcome === "acknowledgement" ? expect.any(Date) : null);
             if (outcome === "replacement") {
                 await inTx(tx => applyMachineReplacement({

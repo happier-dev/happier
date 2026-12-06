@@ -6,7 +6,6 @@ import { isMachineContentRootUpgradeReady } from "@/app/machines/machineContentR
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from "./accountEncryptionCurrentness";
-import { acquireAccountSessionOwnerMetadataFenceInTx } from "./accountSessionOwnerMetadataFence";
 
 /** The caller acquires exclusive admission at entry, before changing enrollment or reader eligibility. */
 export async function completeAccountContentRootUpgradeInTx(
@@ -17,7 +16,6 @@ export async function completeAccountContentRootUpgradeInTx(
     transition: "initial_enrollment" | "recovery_rotation" = "initial_enrollment",
 ): Promise<boolean> {
     if (!activateWrites) return false;
-    await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
     const account = await tx.account.findUnique({
         where: { id: accountId, status: "active", encryptionMode: "e2ee",
             ...(transition === "initial_enrollment" ? { accountScopedWriteV2At: null } : {}) },
