@@ -10867,7 +10867,11 @@ class Sync {
     ): Promise<TResult> => this.withThemeProfileContext(context => operation(createThemeProfileSourceAdapter(context)), options);
 
     private async withArtifactReadAuthority<TResult>(signal: AbortSignal | undefined,
-        operation: (params: Omit<Parameters<typeof fetchArtifactForViewFromApi>[0], 'artifactId'> & Readonly<{ serverId: string; accountId: string }>) => Promise<TResult>,
+        operation: (params: Omit<Parameters<typeof fetchArtifactForViewFromApi>[0], 'artifactId'> & Readonly<{
+            serverId: string;
+            accountId: string;
+            runKindBackfill: NonNullable<Parameters<typeof fetchAndApplyArtifactsList>[0]['runKindBackfill']>;
+        }>) => Promise<TResult>,
         expectedScope?: AccountSettingsScope | null,
     ): Promise<TResult> {
         if (!this.credentials) throw new Error('Not authenticated');
@@ -10878,10 +10882,9 @@ class Sync {
         const credentials = this.credentials;
         const encryption = this.encryption;
         const staleError = () => new Error('Artifact Account scope changed');
-        return runWithServerAccountScopeRequestGuard({ scope, signal, staleError,
-            isCurrent: () => serverIsCurrent() && this.credentials === credentials && this.encryption === encryption
-                && areServerAccountScopesEqual(scope, getActiveServerAccountScope()),
-        }, async guard => {
+        const isCurrent = () => serverIsCurrent() && this.credentials === credentials && this.encryption === encryption
+            && areServerAccountScopesEqual(scope, getActiveServerAccountScope());
+        return runWithServerAccountScopeRequestGuard({ scope, signal, staleError, isCurrent }, async guard => {
             guard.check();
             const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, activeRequest: this.requestViaConfiguredSocket });
             let result: TResult;
@@ -10892,6 +10895,9 @@ class Sync {
                     serverId: scope.serverId, accountId: scope.accountId,
                     readTransport: authority.readTransport,
                     signal: guard.signal,
+                    runKindBackfill: async write => {
+                        if (isCurrent()) await this.withArtifactReadAuthority(undefined, write, scope);
+                    },
                     request: async (path, init) => {
                         guard.check();
                         const response = await authority.request(path, { ...init, signal: guard.signal });

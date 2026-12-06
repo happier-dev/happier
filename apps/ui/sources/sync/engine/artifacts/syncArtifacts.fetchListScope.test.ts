@@ -21,7 +21,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
-import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { artifactInventorySelectionOptions, type ArtifactInventorySelection } from '@/sync/domains/artifacts/artifactInventory';
 import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -387,15 +387,31 @@ describe('fetchAndApplyArtifactsList', () => {
         for (const row of [...own, ...received]) home.replaceStoredRow(row);
         for (const row of received) home.seedAccountGrant(row.id, 'owner', 'edit');
         const calls: { method: string; path: string; body?: { items: { artifactId: string }[] } }[] = [];
+        const writeStarted = createDeferred<void>();
+        const allowWrite = createDeferred<void>();
+        let published: DecryptedArtifact[] = [];
         const read = () => fetchAndApplyArtifactsList({ kinds: ['prompt_doc.v2'], credentials: { token: 'token' }, encryption: null,
-            artifactDataKeys: new Map(), applyArtifacts: () => {}, request: async (path, init) => {
+            artifactDataKeys: new Map(), applyArtifacts: rows => { published = rows; }, request: async (path, init) => {
                 calls.push({ method: init?.method ?? 'GET', path, ...(init?.method === 'POST' ? { body: JSON.parse(String(init.body)) } : {}) });
+                if (init?.method === 'POST' && path === '/v1/artifacts/query-hints/batch') {
+                    writeStarted.resolve();
+                    await allowWrite.promise;
+                }
                 return await home.handle(path, init) ?? json({ error: 'not_found' });
             } });
         const writes = () => calls.filter(call => call.method === 'POST' && call.path === '/v1/artifacts/query-hints/batch');
         const legacyPages = () => calls.filter(call => call.method === 'GET' && call.path.includes('unclassified='));
 
-        await read();
+        const firstRead = read();
+        try {
+            await writeStarted.promise;
+            expect(writes()).toHaveLength(1);
+            expect(published).toHaveLength(own.length + received.length);
+        } finally {
+            allowWrite.resolve();
+            await firstRead;
+        }
+        await vi.waitFor(() => expect(own.every(row => home.read(row.id)?.kindHint === 'prompt_doc.v2')).toBe(true));
         expect(writes()).toHaveLength(1);
         expect(writes()[0]!.body!.items.map(item => item.artifactId).sort()).toEqual(own.map(row => row.id).sort());
         expect(own.every(row => home.read(row.id)?.kindHint === 'prompt_doc.v2')).toBe(true);

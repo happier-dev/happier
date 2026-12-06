@@ -17,6 +17,7 @@ export type ThemeProfileArtifactContext = Pick<Parameters<typeof createArtifactW
     readArtifacts(): Readonly<Record<string, DecryptedArtifact>>;
     applyArtifacts(rows: DecryptedArtifact[]): void;
     applyInventory?: Parameters<typeof fetchAndApplyArtifactsList>[0]['applyArtifacts'];
+    runKindBackfill?: Parameters<typeof fetchAndApplyArtifactsList>[0]['runKindBackfill'];
     isLoaded(): boolean;
     deleteArtifact(id: string): void;
 }>;

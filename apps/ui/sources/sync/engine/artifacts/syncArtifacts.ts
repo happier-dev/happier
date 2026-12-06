@@ -1,3 +1,5 @@
+import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -680,12 +682,17 @@ function artifactsFromRead(artifacts: DecryptedArtifact[], serverId: string | un
     return serverId ? artifacts.map(artifact => artifact.sourceServerId === serverId ? artifact : { ...artifact, sourceServerId: serverId }) : artifacts;
 }
 
+type ArtifactKindBackfill = (transport: Pick<ArtifactApiOptions, 'request' | 'signal'>) => Promise<void>;
+export type RunArtifactKindBackfill = (write: ArtifactKindBackfill) => Promise<void>;
+
 export async function fetchAndApplyArtifactsList(params: {
     credentials: AuthCredentials | null | undefined;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
     serverId?: string;
     signal?: AbortSignal;
+    /** Background writes reopen the captured Account after the finite read releases its transport. */
+    runKindBackfill?: RunArtifactKindBackfill;
     /** Exact header demand shares decoding/publication with the full inventory, without its checkpoint. */
     kinds?: readonly string[];
     approvalStates?: readonly ApprovalArtifactStateV1[];
@@ -727,6 +734,21 @@ export async function fetchAndApplyArtifactsList(params: {
     if (!shouldContinue()) return;
 
     let finishInventory = () => {};
+    const kindLabels: ArtifactKindWriteBatchInputV1['items'] = [];
+    const backfillPublishedKinds = () => {
+        if (kindLabels.length === 0) return;
+        const write: ArtifactKindBackfill = async transport => {
+            const written = await writeArtifactKindBatchesV1(kindLabels,
+                input => postArtifactKindWriteBatch(credentials, input, transport), transport.signal);
+            if (written !== 'written' && written !== 'retired') {
+                log.log(`📦 fetchArtifactsList: Legacy kind labels not written (${written})`);
+            }
+        };
+        fireAndForget(whenLaunchUsable().then(async () => {
+            if (params.runKindBackfill) await params.runKindBackfill(write);
+            else if (shouldContinue()) await write(params);
+        }), { tag: 'Artifacts.backfillPublishedKinds' });
+    };
     const selected = params.kinds !== undefined || params.browserListed === true
         || params.approvalStates !== undefined || params.approvalSessionIds !== undefined;
     if (params.inventoryScope && !selected) {
@@ -855,7 +877,6 @@ export async function fetchAndApplyArtifactsList(params: {
             }
             log.log('📦 fetchArtifactsList: Fetching artifacts from server');
             const unreadable: DecryptedArtifact[] = [];
-            const kindLabels: ArtifactKindWriteBatchInputV1['items'] = [];
             let windowed = false;
             const selectionOptions = { signal: params.signal, ...(params.kinds ? { kinds: params.kinds } : {}),
                 ...(params.approvalStates ? { approvalStates: params.approvalStates } : {}),
@@ -919,25 +940,23 @@ export async function fetchAndApplyArtifactsList(params: {
                 },
             });
             if (!shouldContinue()) return;
-            if (kindLabels.length > 0) {
-                // A written row leaves the legacy set, so later reads skip both the walk and the write.
-                const written = await writeArtifactKindBatchesV1(kindLabels, input => postArtifactKindWriteBatch(credentials, input,
-                    { request: params.request, signal: params.signal }), params.signal).catch(() => 'write_unavailable' as const);
-                if (written !== 'written' && written !== 'retired') log.log(`📦 fetchArtifactsList: Legacy kind labels not written (${written})`);
-                if (!shouldContinue()) return;
+            if (windowed) {
+                backfillPublishedKinds();
+                return 'windowed';
             }
-            if (windowed) return 'windowed';
             decryptedArtifacts = complete.items.map(item => item.artifact);
             // Exhausted typed selection can render like a full read with locked rows,
             // reconciling structural absence without certifying readable classification.
             if (selected && complete.coverage !== 'complete') {
                 if (complete.kindCoverage && unreadable.length > 0) {
                     applyArtifacts([...decryptedArtifacts, ...unreadable], 'unreadable');
+                    backfillPublishedKinds();
                     if (params.browserListed) throw new HappyError('Artifact header membership is unavailable', false,
                         { code: 'artifact_content_unavailable' });
                     return;
                 }
                 applyArtifacts(decryptedArtifacts, 'partial');
+                backfillPublishedKinds();
                 throw new HappyError('Artifact header membership is unavailable', false, { code: 'artifact_content_unavailable' });
             }
         }
@@ -985,6 +1004,7 @@ export async function fetchAndApplyArtifactsList(params: {
         applyArtifacts(decryptedArtifacts, 'inventory');
         // Membership is usable before independent actionable-body hydration.
         finishInventory();
+        backfillPublishedKinds();
         log.log(`📦 fetchArtifactsList: Applied ${decryptedArtifacts.length} artifact headers`);
 
         // Inbox and transcript consumers demand actionable bodies through the existing Sync
