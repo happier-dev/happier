@@ -9904,10 +9904,6 @@ const machineDetailPageTranslations = { ca: translated({
                 settings: "Configuració",
             },
             thisMachineTitle: "Aquesta màquina",
-            settingsTab: {
-                sessionsTitle: "Sessions aquí",
-                sessionsDescription: ({ machine }) => `Com s’executen les sessions a ${machine}, qui les pot iniciar i què poden abastar.`,
-                workTitle: "Feina aquí",
             toolsTab: {
                 filterLabel: "Mostra",
                 all: "Tot",
@@ -9924,6 +9920,10 @@ const machineDetailPageTranslations = { ca: translated({
                 recipesInPlace: ({ count }) => `${count} aplicades`,
                 signIns: "Inicis de sessió",
             },
+            settingsTab: {
+                sessionsTitle: "Sessions aquí",
+                sessionsDescription: ({ machine }) => `Com s’executen les sessions a ${machine}, qui les pot iniciar i què poden abastar.`,
+                workTitle: "Feina aquí",
                 workDescription: "Què poden fer servir aquí els agents i què executa Happier per tu: els scripts “Qualsevol treballador” s’executen en una còpia neta del seu checkout.",
                 replaceDescription: "Hi trasllada les sessions, la configuració i les comprovacions",
                 healthTitle: "Mantenir-la en bon estat",

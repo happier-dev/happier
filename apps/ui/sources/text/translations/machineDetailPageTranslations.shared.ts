@@ -361,6 +361,8 @@ export const english = {
             setupMenu: "Set up…",
             tools: "Agents & tools",
             settings: "Settings",
+        },
+        thisMachineTitle: "This machine",
         toolsTab: {
             filterLabel: "Show",
             all: "All",
@@ -377,10 +379,8 @@ export const english = {
             recipesInPlace: ({ count }: { count: number }) => `${count} in place`,
             signIns: "Sign-ins",
         },
-        },
-            replaceDescription: "Moves its sessions, settings and checks",
-        thisMachineTitle: "This machine",
         settingsTab: {
+            replaceDescription: "Moves its sessions, settings and checks",
             sessionsTitle: "Sessions here",
             sessionsDescription: ({ machine }: { machine: string }) => `How sessions on ${machine} run, who can start them, and what they can reach.`,
             workTitle: "Work here",

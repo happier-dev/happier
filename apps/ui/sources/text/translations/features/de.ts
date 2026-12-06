@@ -9915,10 +9915,6 @@ const machineDetailPageTranslations = { de: translated({
                 settings: "Einstellungen",
             },
             thisMachineTitle: "Dieser Rechner",
-            settingsTab: {
-                sessionsTitle: "Sitzungen hier",
-                sessionsDescription: ({ machine }) => `Wie Sitzungen auf ${machine} laufen, wer sie starten kann und worauf sie zugreifen.`,
-                workTitle: "Arbeit hier",
             toolsTab: {
                 filterLabel: "Anzeigen",
                 all: "Alle",
@@ -9935,6 +9931,10 @@ const machineDetailPageTranslations = { de: translated({
                 recipesInPlace: ({ count }) => `${count} eingerichtet`,
                 signIns: "Anmeldungen",
             },
+            settingsTab: {
+                sessionsTitle: "Sitzungen hier",
+                sessionsDescription: ({ machine }) => `Wie Sitzungen auf ${machine} laufen, wer sie starten kann und worauf sie zugreifen.`,
+                workTitle: "Arbeit hier",
                 workDescription: "Was Agenten hier nutzen können und was Happier für dich ausführt: „Beliebiger Worker“-Skripte laufen in einer frischen Kopie ihres Checkouts.",
                 replaceDescription: "Verschiebt Sitzungen, Einstellungen und Prüfungen",
                 healthTitle: "Gesund halten",

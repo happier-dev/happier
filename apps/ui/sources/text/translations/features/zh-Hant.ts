@@ -9798,10 +9798,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 settings: "設定",
             },
             thisMachineTitle: "此機器",
-            settingsTab: {
-                sessionsTitle: "此處的工作階段",
-                sessionsDescription: ({ machine }) => `${machine} 上的工作階段如何執行、誰可以啟動它們，以及它們能存取什麼。`,
-                workTitle: "此處的工作",
             toolsTab: {
                 filterLabel: "顯示",
                 all: "全部",
@@ -9818,6 +9814,10 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 recipesInPlace: ({ count }) => `${count} 已套用`,
                 signIns: "登入",
             },
+            settingsTab: {
+                sessionsTitle: "此處的工作階段",
+                sessionsDescription: ({ machine }) => `${machine} 上的工作階段如何執行、誰可以啟動它們，以及它們能存取什麼。`,
+                workTitle: "此處的工作",
                 workDescription: "代理在這裡可以使用什麼，以及 Happier 為你執行什麼：「任意 worker」腳本在其簽出的全新副本中執行。",
                 replaceDescription: "轉移它的工作階段、設定和檢查",
                 healthTitle: "保持健康",

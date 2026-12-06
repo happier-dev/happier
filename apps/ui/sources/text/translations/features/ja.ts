@@ -9858,10 +9858,6 @@ const machineDetailPageTranslations = { ja: translated({
                 settings: "設定",
             },
             thisMachineTitle: "このマシン",
-            settingsTab: {
-                sessionsTitle: "ここでのセッション",
-                sessionsDescription: ({ machine }) => `${machine} でのセッションの実行方法、開始できる人、アクセスできる範囲。`,
-                workTitle: "ここでの作業",
             toolsTab: {
                 filterLabel: "表示",
                 all: "すべて",
@@ -9878,6 +9874,10 @@ const machineDetailPageTranslations = { ja: translated({
                 recipesInPlace: ({ count }) => `${count} 適用済み`,
                 signIns: "サインイン",
             },
+            settingsTab: {
+                sessionsTitle: "ここでのセッション",
+                sessionsDescription: ({ machine }) => `${machine} でのセッションの実行方法、開始できる人、アクセスできる範囲。`,
+                workTitle: "ここでの作業",
                 workDescription: "ここでエージェントが使えるものと、Happier が代わりに実行するもの。「任意のワーカー」スクリプトはチェックアウトの新しいコピーで実行されます。",
                 replaceDescription: "セッション、設定、チェックを移します",
                 healthTitle: "健全に保つ",

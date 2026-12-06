@@ -9920,10 +9920,6 @@ const machineDetailPageTranslations = { fr: translated({
                 settings: "Réglages",
             },
             thisMachineTitle: "Cette machine",
-            settingsTab: {
-                sessionsTitle: "Sessions ici",
-                sessionsDescription: ({ machine }) => `Comment les sessions s’exécutent sur ${machine}, qui peut les lancer et ce qu’elles peuvent atteindre.`,
-                workTitle: "Travail ici",
             toolsTab: {
                 filterLabel: "Afficher",
                 all: "Tout",
@@ -9940,6 +9936,10 @@ const machineDetailPageTranslations = { fr: translated({
                 recipesInPlace: ({ count }) => `${count} en place`,
                 signIns: "Connexions",
             },
+            settingsTab: {
+                sessionsTitle: "Sessions ici",
+                sessionsDescription: ({ machine }) => `Comment les sessions s’exécutent sur ${machine}, qui peut les lancer et ce qu’elles peuvent atteindre.`,
+                workTitle: "Travail ici",
                 workDescription: "Ce que les agents peuvent utiliser ici et ce que Happier exécute pour vous : les scripts « N’importe quel worker » s’exécutent dans une copie neuve de leur checkout.",
                 replaceDescription: "Déplace ses sessions, réglages et vérifications",
                 healthTitle: "La garder en bonne santé",

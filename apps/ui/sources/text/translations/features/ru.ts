@@ -9940,10 +9940,6 @@ const machineDetailPageTranslations = { ru: translated({
                 settings: "Настройки",
             },
             thisMachineTitle: "Эта машина",
-            settingsTab: {
-                sessionsTitle: "Сессии здесь",
-                sessionsDescription: ({ machine }) => `Как работают сессии на ${machine}, кто может их запускать и к чему у них есть доступ.`,
-                workTitle: "Работа здесь",
             toolsTab: {
                 filterLabel: "Показать",
                 all: "Все",
@@ -9960,6 +9956,10 @@ const machineDetailPageTranslations = { ru: translated({
                 recipesInPlace: ({ count }) => `${count} применено`,
                 signIns: "Входы",
             },
+            settingsTab: {
+                sessionsTitle: "Сессии здесь",
+                sessionsDescription: ({ machine }) => `Как работают сессии на ${machine}, кто может их запускать и к чему у них есть доступ.`,
+                workTitle: "Работа здесь",
                 workDescription: "Что агенты могут здесь использовать и что Happier запускает за вас: скрипты «Любой воркер» выполняются в свежей копии своего checkout.",
                 replaceDescription: "Переносит сеансы, настройки и проверки",
                 healthTitle: "Поддержание в порядке",
