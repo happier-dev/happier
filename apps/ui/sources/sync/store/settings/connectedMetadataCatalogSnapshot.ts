@@ -97,3 +97,4 @@ export function beginConnectedMetadataCatalogLoad(scope: ServerAccountScope, inv
     if (!invalidate && snapshots.has(serverAccountScopeKeySuffix(scope))) return;
     applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'loading' }, acknowledgements: { status: 'loading' } }, true);
 }
+export function resetConnectedMetadataCatalogSnapshotsForTests(): void { snapshots.clear(); }

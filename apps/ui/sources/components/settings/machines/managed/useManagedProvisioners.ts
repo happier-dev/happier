@@ -108,7 +108,12 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
         awaitingAccountAvailabilityRef.current = false;
         bumpAccountAvailabilityRetry();
     }, [accountReader]);
+    // Async callers (a returned Connect sheet, a finished repair) call refresh after a bearer refresh may have
+    // replaced the binding and its reads; refresh always demands the mounted catalog's current read.
+    const refreshTarget = React.useRef({ binding, homeId, contributionKey, controller, includeAccount, reads });
+    refreshTarget.current = { binding, homeId, contributionKey, controller, includeAccount, reads };
     const refresh = React.useCallback(() => {
+        const { binding, homeId, contributionKey, controller, includeAccount, reads } = refreshTarget.current;
         if (binding && homeId) {
             // Publish the read lifecycle with the demand, even when the answer
             // retains the same catalog objects through structural sharing.
@@ -119,7 +124,7 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
             if (controller && includeAccount) refreshManagedProvisionerAvailability(binding, { homeId, ...(contribution ? { contribution } : {}) });
         }
         reads?.refresh();
-    }, [binding, homeId, contributionKey, controller, includeAccount, reads]);
+    }, []);
     const client = React.useMemo(() => binding && homeId ? createManagedProvisionerClient(binding.scope, homeId) : null, [binding, homeId]);
     React.useEffect(() => {
         const selectedController = controllerRef.current;

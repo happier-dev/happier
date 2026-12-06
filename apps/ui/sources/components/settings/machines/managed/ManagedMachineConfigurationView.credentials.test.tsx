@@ -1,7 +1,8 @@
-import { createManagedCpuOptionsFixture, createManagedControllerMachineFixture as createMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createEnabledMachinePluginIntentReadFixture, createManagedCpuOptionsFixture, createManagedControllerMachineFixture as createMachineFixture,
+    createMachineProvisionerEditorManifestFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Dimensions } from 'react-native';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -10,11 +11,12 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { renderScreen, renderHook, standardCleanup, flushHookEffects, pressTestInstanceAsync, reportPopoverContentLayout, withPopoverWebGlobals, createDeferred } from '@/dev/testkit';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionersListResultV1Schema, type MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { PluginProjectedActionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema, buildDeferredDaemonProjectionSections } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -47,6 +49,8 @@ installHomeGovernanceBoundaries(harness);
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
+const { resetConnectedMetadataCatalogEngineForTests } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+const { resetConnectedMetadataCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedMetadataCatalogSnapshot');
 // Compile the real singleton graph after its network boundaries are installed,
 // outside a per-test lifecycle deadline on a cold executor.
 await loadSyncSingletonForTests();
@@ -78,6 +82,8 @@ beforeEach(async () => {
     restorePopover = withPopoverWebGlobals();
     await harness.reset(); resetScopedHomeActionExecutorsForTests(); route.params = {}; route.replace.mockReset(); route.push.mockReset(); route.back.mockReset(); route.dismissTo.mockReset(); nativeBoundary.rpc.mockReset();
     clearDaemonMergedProjectionCacheForTests(); resetMachineProjectionReadsForTests();
+    // Each test answers its own label catalog for the same Account scope.
+    resetConnectedMetadataCatalogEngineForTests(); resetConnectedMetadataCatalogSnapshotsForTests();
     // An explicit controller choice is persisted through the sync singleton's settings writer.
     await loadSyncSingletonForTests();
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
@@ -148,22 +154,56 @@ async function setupHome() {
             { v: 1, subject: { kind: 'account', account: cua }, label: 'Computer access' },
         ] } },
     } });
+    harness.answer(serverId, '/v1/account/entity-rows/connected-metadata/acknowledgements', { body: {
+        status: 'present', revision: 0, content: { t: 'plain', v: { v: 1, entries: [] } },
+    } });
+    // Saving a Preset seals its private content for the census recipients first.
+    harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
     harness.answer(serverId, '/v1/machines', { body: [controller, otherController].map(target => ({ id: target.machineId, kind: 'persistent',
         installationId: target.installationId, active: true, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null,
         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })) });
     // Controller rows are read through the batched Machine reader (one exact Machine per id).
     for (const [index, target] of [controller, otherController].entries()) harness.answer(serverId, `/v1/machines/${target.machineId}`, { body: {
         machine: { ...createPlainMachineRowFixture({ id: target.machineId, accountId: 'owner', machine: machines[index] }), installationId: target.installationId } } });
-    for (const [actionId, result] of [
-        ['machines.provisioners.list', { controller, provisioners: [provisioner] }],
-        ['machines.provisioners.check', { available: true }],
-        ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }])],
-    ] as const) harness.answer(serverId, `/v1/actions/${actionId}`, { select: value => {
-        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
-    } });
+    await answerNativeCatalog(serverId, () => ({ controller, provisioners: [provisioner] }));
+    await answerExternalActionAccountForHome(harness, serverId, {
+        ...controller, additionalMachines: [otherController], actionId: 'machines.provisioners.check', tokenEpoch: 0, execute: () => ({ available: true }),
+    });
+    await answerNativeOptions(serverId, () => createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }]));
     return serverId;
 }
+
+// Provisioner catalog, check and options reads carry the requester's controller custody (72a04484650).
+// Each boundary knows both controllers so "Managed from" can move between them.
+async function answerNativeCatalog(serverId: string, execute: () => MachineProvisionersListResultV1, target = controller) {
+    await answerExternalActionAccountForHome(harness, serverId, {
+        ...target, additionalMachines: [target === controller ? otherController : controller],
+        actionId: 'machines.provisioners.list', tokenEpoch: 0, execute,
+    });
+}
+async function answerNativeOptions(serverId: string, execute: (input: unknown) => unknown) {
+    await answerExternalActionAccountForHome(harness, serverId, {
+        ...controller, additionalMachines: [otherController], actionId: 'machines.provisioners.options', tokenEpoch: 0, execute,
+    });
+}
+/** Preset authoring reads the provider's enabled Account declaration (as ManagedMachineConfigurationView.test.tsx does). */
+async function publishProviderDeclaration(serverId: string) {
+    // The portable declaration carries the same launch shape in its canonical composable form.
+    const manifest = createMachineProvisionerEditorManifestFixture({ pluginId: contribution.pluginId, descriptor: { ...provisioner.descriptor,
+        launchSchema: defineProtocolObject({ cpu: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' }).jsonSchema,
+        resourceSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema } });
+    const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+    onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
+        packageName: '@test/custom-compute', displayName: manifest.displayName, hasMachineProvisioners: true,
+        entriesById: {}, normalizedManifest: manifest }]));
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' },
+        snapshot: { availabilityCursor: 1, intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }],
+            materializations: [], snapshots: [] } });
+}
+
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 function credentialField(screen: Screen, purpose: string) {
     const field = screen.tree.findAll(node => node.props.controlTestID === `managed-config.credential:${purpose}` && typeof node.props.onChange === 'function')[0];
@@ -243,11 +283,7 @@ describe('managed provisioner credential purposes', () => {
             },
             credentialPurposes: [{ purpose: cloudPurpose, options: [{ value: cloud, label: 'Cloud work' }] }],
         }] }).provisioners[0]!;
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId,
-                execution: { ok: true, result: { controller, provisioners: [entry] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [entry] }));
         await answerExternalActionAccountForHome(harness, serverId, { ...controller,
             actionId: 'machines.provisioners.options', tokenEpoch: 0, execute: () => ({
                 dimensions: { size: [], location: [], network: [], duration: [], image: [{ id: 'guest', title: 'Guest',
@@ -270,16 +306,18 @@ describe('managed provisioner credential purposes', () => {
                     current: { getBoundingClientRect: () => ({ width: 280, height: 32 }) },
                 });
             });
-            await waitForHomeGovernance(() => {
-                const items = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder').submenu.items;
-                expect(items.map((item: { id: string; title: string }) => ({ id: item.id, title: item.title })),
-                    JSON.stringify(harness.requests.map(request => request.path))).toContainEqual(expect.objectContaining({ id: 'remote:workspace:guest' }));
+            // Workspace rows are keyed by their account binding and workspace id.
+            const guestId = await waitForHomeGovernance(() => {
+                const items: { id: string }[] = menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder').submenu.items;
+                const guest = items.find(item => item.id.startsWith('remote:workspace:') && item.id.endsWith('\u0000guest'));
+                expect(guest, JSON.stringify(harness.requests.map(request => request.path))).toBeDefined();
+                return guest!.id;
             });
             expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(1);
             const scheduled: FrameRequestCallback[] = [];
             vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { scheduled.push(callback); return scheduled.length; });
             const results = screen.findAllByType(SelectableMenuResults).at(-1)!;
-            await act(async () => { results.props.onPressItem({ id: 'remote:workspace:guest' }); });
+            await act(async () => { results.props.onPressItem({ id: guestId }); });
             await act(async () => { for (const frame of scheduled.splice(0)) frame(0); });
             await act(async () => { for (const frame of scheduled.splice(0)) frame(0); });
             await waitForHomeGovernance(() => expect(onAdd).toHaveBeenCalledTimes(1));
@@ -307,10 +345,7 @@ describe('managed provisioner credential purposes', () => {
         const catalog = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{ ...provisioner, credentialPurposes: [
             { purpose: cloudPurpose, options: [{ value, label: 'Engineering compute' }] }, provisioner.credentialPurposes![1]!,
         ] }] });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: input => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: catalog } } };
-        } });
+        await answerNativeCatalog(serverId, () => catalog);
         await answerExternalActionAccountForHome(harness, serverId, {
             ...controller, actionId: 'machines.provisioners.check', tokenEpoch: 0,
             execute: () => ({ available: true }),
@@ -416,11 +451,10 @@ describe('managed provisioner credential purposes', () => {
                 { v: 1, subject: { kind: 'account', account }, label: 'Agent work' },
             ] } } } });
         const options = createDeferred<void>();
-        harness.answer(serverId, '/v1/actions/machines.provisioners.options', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { respondAfter: options.promise, body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId,
-                execution: { ok: true, result: createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }]) } } };
-        } });
+        await answerNativeOptions(serverId, async () => {
+            await options.promise;
+            return createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: 2 }]);
+        });
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const onUse = vi.fn();
         try {
@@ -479,11 +513,7 @@ describe('managed provisioner credential purposes', () => {
         } });
         nativeBoundary.rpc.mockImplementation(async (request: { method: string }) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
             ? projectionReply : { ok: false, code: 'unsupported' });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId,
-                execution: { ok: true, result: { controller, provisioners: [namedProvisioner] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [namedProvisioner] }));
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ profile: { ...storage.getState().profile, connectedAccountsV4: accounts.map(ref =>
             QualifiedConnectedAccountProfileV4Schema.parse({ ref, displayName: serviceTitle, status: 'connected', kind: 'token',
@@ -664,13 +694,11 @@ describe('managed provisioner credential purposes', () => {
     it.each([false, true])('connects a declared provisioner purpose to the same draft (credential refresh: %s)', async refreshCredential => {
         const serverId = await setupHome();
         let catalogReads = 0;
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        await answerNativeCatalog(serverId, () => {
             const current = ++catalogReads === 1 ? { ...provisioner, credentialPurposes: provisioner.credentialPurposes!.map(entry =>
                 entry.purpose.purpose === cloudPurpose.purpose ? { ...entry, options: [] } : entry) } : provisioner;
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId,
-                execution: { ok: true, result: { controller, provisioners: [current] } } } };
-        } });
+            return { controller, provisioners: [current] };
+        });
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
             provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller} initialOptionsSelectors={{ cpu: 2 }} />);
@@ -750,7 +778,6 @@ describe('managed provisioner credential purposes', () => {
     it('presents the existing safe purpose refusal when a connected account disappears before selection', async () => {
         const serverId = await setupHome();
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-        const { ConnectedAccountPurposeTargetChooser } = await import('../../connectedServices/account/ConnectedAccountPurposeTargetChooser');
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -758,35 +785,32 @@ describe('managed provisioner credential purposes', () => {
             provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller} initialOptionsSelectors={{ cpu: 2 }} />);
         await waitForHomeGovernance(() => expect(credentialControl(screen, 'cloud-account')).toBeDefined());
         await screen.pressByTestIdAsync('managed-config.connect:cloud-account');
-        const chooser = await waitForHomeGovernance(() => {
-            const current = screen.tree.findAllByType(ConnectedAccountPurposeTargetChooser)
-                .find(node => node.props.declaration.purpose === cloudPurpose.purpose);
-            expect(current).toBeDefined();
-            return current!;
+        // The sheet's saved-account list chooses the account; its footer primary uses it (f671fa9deae).
+        await screen.pressByTestIdAsync(`connect-sheet:saved:${cloud.accountId}`);
+        const use = await waitForHomeGovernance(() => {
+            const current = screen.findByTestId('connect-sheet:use');
+            expect(current?.props.disabled).toBe(false);
+            return current!.props.onPress as () => void;
         });
-        const choose = chooser.props.onChange;
+        // The account leaves the inventory after it was chosen and before Use settles.
         await act(async () => storage.setState({ profile: { ...storage.getState().profile,
             connectedAccountsV4: storage.getState().profile.connectedAccountsV4.filter(account => account.ref.accountId !== cloud.accountId
                 || account.ref.service.pluginId !== cloud.service.pluginId) } }));
-        await act(async () => choose({ kind: 'account', account: cloud }));
+        await act(async () => use());
         await waitForHomeGovernance(() => expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith(
-            t('common.error'), t('connectedServices.errors.accountServiceUnavailable'), [
-                { text: t('approvals.technicalDetails'), onPress: expect.any(Function) },
-                { text: t('common.ok'), style: 'cancel' },
-            ]));
+            t('common.error'), t('connectedServices.errors.accountServiceUnavailable'),
+            expect.arrayContaining([expect.objectContaining({ text: t('common.ok') })])));
         expect(actionInputs('machines.managed.acquire')).toHaveLength(0);
         expect(harness.requestsFor('/v1/actions/connectedServices.purposes.default.set')).toHaveLength(0);
         await screen.unmount();
     });
     it('leads a purpose with no connected account with one Connect row named for its service, not a field or an error', async () => {
         const serverId = await setupHome();
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        await answerNativeCatalog(serverId, () => {
             const noCloud = { ...provisioner, credentialPurposes: provisioner.credentialPurposes!.map(entry =>
                 entry.purpose.purpose === cloudPurpose.purpose ? { ...entry, options: [] } : entry) };
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId,
-                execution: { ok: true, result: { controller, provisioners: [noCloud] } } } };
-        } });
+            return { controller, provisioners: [noCloud] };
+        });
         // The provider declares a launch field: it has nothing to fill from until an account is connected.
         const describeProjection = nativeBoundary.rpc.getMockImplementation()!;
         nativeBoundary.rpc.mockImplementation(async (request: { method: string }) => {
@@ -885,11 +909,7 @@ describe('managed provisioner credential purposes', () => {
             credentialPurposeRequirements: [cloudPurpose, cuaPurpose].map(({ purpose }) => ({
                 purpose, optionalWhen: { op: 'eq' as const, path: 'cpu', value: 2 },
             })) }, credentialPurposes: provisioner.credentialPurposes!.map(entry => ({ ...entry, options: [] })) };
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-                result: { controller, provisioners: [local] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [local] }));
         const action = projectionReply.projection.actionsById[buildQualifiedPluginContributionKey({ pluginId: contribution.pluginId, localId: 'options' })]!;
         action.occurrenceId = local.occurrenceId;
         action.inputHints = { fields: [{ path: 'cpu', title: 'CPU cores', widget: 'integer', required: true }] };
@@ -918,13 +938,10 @@ describe('managed provisioner credential purposes', () => {
         const local = { ...provisioner, descriptor: { ...provisioner.descriptor, credentialPurposeRequirements: [cloudPurpose, cuaPurpose].map(({ purpose }) => ({
             purpose, optionalWhen: { op: 'eq' as const, path: 'cpu', value: 2 },
         })) } };
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-                result: { controller, provisioners: [local] } } } };
-        } });
-        const saved = { id: 'saved-local', homeId: 'srv_credentials', revision: 1, name: 'Local launch', owner: { kind: 'account', accountId: 'owner' }, controller,
-            launch: { provider: contribution, schemaVersion: 1, name: 'Local launch', choices: { cpu: 2 } } };
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [local] }));
+        const launch = { provider: contribution, schemaVersion: 1, name: 'Local launch', choices: { cpu: 2 } };
+        const saved = createPlainManagedMachinePresetFixture({ id: 'saved-local', homeId: 'srv_credentials', revision: 1, name: 'Local launch',
+            owner: { kind: 'account', accountId: 'owner' }, controller, launch });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
         const onUse = vi.fn();
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
@@ -937,17 +954,13 @@ describe('managed provisioner credential purposes', () => {
         expect(actionInputs('machines.provisioners.options').every(input => !input || typeof input !== 'object' || !('credentials' in input))).toBe(true);
         await act(async () => screen.pressByTestId('managed-config.use'));
         expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ selection: expect.objectContaining({ kind: 'preset', id: saved.id }),
-            receipt: expect.objectContaining({ launch: { ...saved.launch, name: provisioner.descriptor.title } }) }));
+            receipt: expect.objectContaining({ launch: { ...launch, name: provisioner.descriptor.title } }) }));
         await screen.unmount();
     });
     it('keeps omitted controller-authorized purposes unavailable instead of assuming credentialless access', async () => {
         const serverId = await setupHome();
         const withoutPurposeAuthorization = { ...provisioner, credentialPurposes: undefined };
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-                result: { controller, provisioners: [withoutPurposeAuthorization] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [withoutPurposeAuthorization] }));
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller} />);
         await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt).length).toBeGreaterThan(0));
@@ -961,14 +974,11 @@ describe('managed provisioner credential purposes', () => {
 
     it('preserves a preset credential receipt when purpose authorization is unavailable without admitting new reads or mutations', async () => {
         const serverId = await setupHome();
-        const saved = { id: 'saved', homeId: 'srv_credentials', revision: 1, name: 'Saved machine', owner: { kind: 'account', accountId: 'owner' }, controller,
-            launch: { provider: contribution, schemaVersion: 1, name: 'Saved machine', choices: { cpu: 2 }, credentials } };
+        const saved = createPlainManagedMachinePresetFixture({ id: 'saved', homeId: 'srv_credentials', revision: 1, name: 'Saved machine',
+            owner: { kind: 'account', accountId: 'owner' }, controller,
+            launch: { provider: contribution, schemaVersion: 1, name: 'Saved machine', choices: { cpu: 2 }, credentials } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-                result: { controller, provisioners: [{ ...provisioner, credentialPurposes: undefined }] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner, credentialPurposes: undefined }] }));
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         // d67be8deb4d: retained acquisition receipts belong to Create from a Preset;
         // Preset-only authoring does not request native purposes or receipt facts.
@@ -987,6 +997,7 @@ describe('managed provisioner credential purposes', () => {
 
     it.each(['create', 'use'] as const)('selects each authorized purpose once and carries exact refs through check, options, save and %s', async mode => {
         const serverId = await setupHome();
+        await publishProviderDeclaration(serverId);
         if (mode === 'create') await answerExternalActionAccountForHome(harness, serverId, {
             ...controller, actionId: 'machines.managed.acquire', tokenEpoch: 0,
             execute: () => ({ managedId: 'created' }),
@@ -1011,11 +1022,13 @@ describe('managed provisioner credential purposes', () => {
         const receipt = screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt)[0]?.props.receipt;
         expect(receipt.facts.filter((fact: { id: string }) => fact.id.startsWith('credential:'))).toHaveLength(2);
         expect(JSON.stringify(receipt.facts)).not.toContain('same-account');
-        harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'saved', preset: { id: 'saved', homeId: 'srv_credentials', revision: 1, name: 'Virtual machine',
-            owner: { kind: 'account', accountId: 'owner' }, controller, launch: { provider: contribution, schemaVersion: 1, name: 'Virtual machine', choices: { cpu: 2 }, credentials } } } });
+        harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture({
+            id: 'saved', homeId: 'srv_credentials', revision: 1, name: 'Virtual machine', owner: { kind: 'account', accountId: 'owner' }, controller,
+            launch: { provider: contribution, schemaVersion: 1, name: 'Virtual machine', choices: { cpu: 2 }, credentials } }) } });
         await act(async () => screen.pressByTestId('managed-config.save-preset'));
         await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
-        expect(harness.requestsFor('/v1/machines/presets/create')[0]?.input).toMatchObject({ launch: { credentials } });
+        // The launch travels inside the Preset's sealed private content.
+        expect(harness.requestsFor('/v1/machines/presets/create')[0]?.input).toMatchObject({ content: { t: 'plain', v: { launch: { credentials } } } });
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.saved')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-config.${mode}`)?.props.disabled).toBe(false));
         expect(actionInputs('machines.managed.acquire')).toHaveLength(0);
@@ -1096,13 +1109,10 @@ describe('managed provisioner credential purposes', () => {
             { purpose: cloudPurpose, account: otherCloud }, { purpose: cuaPurpose, account: cua },
         ] })));
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-                result: { controller: otherController, provisioners: [{ ...provisioner, occurrenceId: 'new-occurrence', credentialPurposes: [
-                    { purpose: cloudPurpose, options: [{ value: cloud, label: 'Cloud work' }] },
-                ] }] } } } };
-        } });
+        await answerNativeCatalog(serverId, () => ({ controller: otherController, provisioners: [{
+            ...provisioner, occurrenceId: 'new-occurrence',
+            credentialPurposes: [{ purpose: cloudPurpose, options: [{ value: cloud, label: 'Cloud work' }] }],
+        }] }), otherController);
         // Change "Managed from" through the header chip's own selection (its popover list is the canonical picker).
         const chip = screen.tree.findAll(node => node.props.presentation === 'chip' && node.props.selection)[0]!;
         const target = chip.props.selection.candidates.find((candidate: { target: { machineId: string } }) => candidate.target.machineId === otherController.machineId).target;
@@ -1134,12 +1144,11 @@ describe('managed provisioner credential purposes', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
         let releaseOlderAnswer: (() => void) | undefined;
         const olderAnswer = new Promise<void>(resolve => { releaseOlderAnswer = resolve; });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.options', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            const older = JSON.stringify(request.input).includes('other-account');
-            return { ...(older ? { respondAfter: olderAnswer } : {}), body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId,
-                execution: { ok: true, result: createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: older ? 4 : 2 }]) } } };
-        } });
+        await answerNativeOptions(serverId, async input => {
+            const older = JSON.stringify(input).includes('other-account');
+            if (older) await olderAnswer;
+            return createManagedCpuOptionsFixture([{ id: 'native', title: 'Native compute', cpu: older ? 4 : 2 }]);
+        });
         await pressCredentialOption(screen, 'cloud-account', 'Cloud personal');
         expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
         // d67be8deb4d: Save retains an authored launch; Use requires current native options.
