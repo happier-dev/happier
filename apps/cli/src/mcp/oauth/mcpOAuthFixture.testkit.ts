@@ -36,6 +36,7 @@ export async function authorizationServer(options: Readonly<{
     httpResource?: boolean;
     resource?: string;
     tool?: 'public' | 'oauth';
+    resourceUri?: string;
     insecureEndpoint?: 'metadata' | 'issuer' | 'authorization' | 'token' | 'registration' | 'revocation';
 }> = {}) {
     const requests: Array<{ path: string; body: string; authorization: string | undefined }> = [];
@@ -62,8 +63,16 @@ export async function authorizationServer(options: Readonly<{
                 if (request.method !== 'POST') { response.writeHead(405); response.end('{}'); return; }
                 const message = JSON.parse(body);
                 if (message.id === undefined) { response.writeHead(202); response.end(); return; }
+                if (message.method === 'resources/read' && options.resourceUri) {
+                    const payload = message.params?.uri === options.resourceUri
+                        ? { result: { contents: [{ uri: options.resourceUri, mimeType: 'text/plain', text: 'fixture resource: ready' }] } }
+                        : { error: { code: -32602, message: 'Unknown fixture resource' } };
+                    response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...payload }));
+                    return;
+                }
                 const result = message.method === 'initialize'
-                    ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'harmless-read', version: '1' } }
+                    ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {}, ...(options.resourceUri && { resources: {} }) },
+                        serverInfo: { name: 'harmless-read', version: '1' } }
                     : message.method === 'tools/list'
                         ? { tools: [{ name: 'read_status', description: 'Read fixture status', inputSchema: { type: 'object', properties: {} } }] }
                         : { content: [{ type: 'text', text: 'fixture status: ready' }] };

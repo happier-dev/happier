@@ -28,7 +28,8 @@ describe('Cloudflare MCP catalog composition', () => {
         { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: false },
         { suggestionId: 'cloudflare-docs', resource: 'https://docs.mcp.cloudflare.com/mcp', oauth: false, challenge: true },
     ])('composes discovery, selected create, exported import and saved-row use for $suggestionId', async ({ suggestionId, resource, oauth, challenge }) => {
-        const fixture = await authorizationServer({ resource, tool: oauth || challenge ? 'oauth' : 'public' });
+        const resourceUri = oauth ? resource + '/status' : undefined;
+        const fixture = await authorizationServer({ resource, resourceUri, tool: oauth || challenge ? 'oauth' : 'public' });
         const registry = await registeredRegistry();
         const service = HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1;
         const serverFeatures = { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
@@ -194,6 +195,12 @@ describe('Cloudflare MCP catalog composition', () => {
         try {
             await client.connect(new StreamableHTTPClientTransport(new URL(saved.remote!.url), { requestInit: { headers } }));
             expect(await client.callTool({ name: 'read_status', arguments: {} })).toMatchObject({ content: [{ type: 'text', text: 'fixture status: ready' }] });
+            if (resourceUri) {
+                expect(await client.readResource({ uri: resourceUri })).toEqual({
+                    contents: [{ uri: resourceUri, mimeType: 'text/plain', text: 'fixture resource: ready' }],
+                });
+                await expect(client.readResource({ uri: resourceUri + '/other' })).rejects.toMatchObject({ code: -32602 });
+            }
         } finally { await client.close(); }
     });
 
