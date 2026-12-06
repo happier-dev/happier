@@ -145,12 +145,8 @@ type PluginReactNativeSurfaceProps = Readonly<{
     }>;
     /** Targeted caller crash fallback; a nonempty fallback also reserves the embedded slot while loading. */
     targetedFallback?: React.ReactNode;
-    /**
-     * A caller that owns the chrome (a Composer chip's own icon and label) draws this in place of
-     * every host state card. Each card carries an action button, which would nest a button in
-     * the caller's pressable. The loading placeholder is not a card and stays.
-     */
-    stateFallback?: React.ReactNode;
+    /** Compact control states carry cause copy without nested recovery buttons. */
+    statePresentation?: 'control';
     onCrash?: (surfaceId: string, error: Error) => void;
     watchdog?: PluginReactNativeWatchdog;
     /** Existing route-owned recovery callback for settings/update/enable actions. */
@@ -745,8 +741,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     ) : null;
 
     if (canonicalRenderContextDiagnostic) {
-        return props.stateFallback !== undefined ? <>{props.stateFallback}</> : (
+        return (
             <PluginReactNativeUnavailable
+                statePresentation={props.statePresentation}
                 diagnostics={unavailableDiagnostics}
                 recoveryAction={props.recoveryAction}
                 subjectName={props.subjectName}
@@ -764,8 +761,8 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     ) {
         return (
             <>
-            {props.stateFallback !== undefined ? props.stateFallback : (
-                <PluginReactNativeUnavailable
+            <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     onRetry={shouldOfferRetry ? handleRetry : undefined}
                     retrying={retrying}
@@ -773,8 +770,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     recoveryAction={props.recoveryAction}
                     subjectName={props.subjectName}
                     offline={props.interactionEnabled === false}
-                />
-            )}
+            />
             {candidateProbe}
             </>
         );
@@ -802,12 +798,13 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                 // so a card never stands empty while its view arrives (owner 2026-11-11, OWNER-1330-COAT 01).
                 // An ephemeral input (an Action field's picker) is its modal's whole body, so it keeps the placeholder too.
                 widgetFrameBody ? <WidgetFrameLoadingBody testID="plugin-rn-ui-loading" accessibilityLabel={t('common.loading')} />
-                : props.embeddedPresentation === 'content' && props.stateFallback === undefined && props.targetedFallback == null
+                : props.embeddedPresentation === 'content' && props.targetedFallback == null
                     && !isEphemeralInputMount(props.renderContext.surface.mount)
                     ? null
                     : <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
-            ) : props.stateFallback !== undefined ? props.stateFallback : (
+            ) : (
                 <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     retrying={retrying}
                     animationEnabled={animationEnabled}
@@ -829,6 +826,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             mountInstanceKey={props.mountInstanceKey}
             fallback={props.targetedFallback === undefined ? (
                 <PluginReactNativeUnavailable
+                    statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
                     onRetry={shouldOfferRetry ? handleRetry : undefined}
                     retrying={retrying}
@@ -866,7 +864,9 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     });
     const retainedNotice = retainedPresentation.contentNotice;
     // A caller that owns the chrome draws no status block, whose action is another button.
-    if (!retainedNotice || props.stateFallback !== undefined) return surface;
+    if (!retainedNotice) return surface;
+    if (props.statePresentation === 'control') return <PluginSurfaceFallback
+        testID="plugin-rn-ui-unavailable" reasonCode={unavailableDiagnostics[0]} statePresentation="control" />;
     const retainedAction = resolvePluginSurfaceStateAction({
         recoveryAction: retainedPresentation.recoveryAction,
         onRetry: shouldOfferRetry ? handleRetry : undefined,

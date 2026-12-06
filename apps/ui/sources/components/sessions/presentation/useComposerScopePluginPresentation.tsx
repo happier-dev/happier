@@ -25,6 +25,7 @@ import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadD
 import { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 export { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 import {
+    composerControlKey,
     createPluginContributedActionComposerChips,
     EMPTY_PLUGIN_COMPOSER_ACTION_CHIPS,
     type PluginComposerControlHost,
@@ -70,6 +71,7 @@ import {
 import { Modal } from '@/modal';
 import { ComposerScopePluginSurfaceDialog } from './ComposerScopePluginSurfaceDialog';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
+import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
     createPluginUiProjectedActionResolver,
@@ -180,6 +182,7 @@ export function useComposerScopePluginPresentation(
     const retainedDialogFocus = useRetainedPluginSurfaceFocusNodeFactory();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
     const openDestinationSurface = destinationNavigation?.openSurface;
+    const navigationFocusReturn = useNavigationFocusReturn();
     const isScopeCurrentRef = React.useRef(params.isScopeCurrent);
     isScopeCurrentRef.current = params.isScopeCurrent;
     const scopeIsCurrent = params.isScopeCurrent();
@@ -351,6 +354,24 @@ export function useComposerScopePluginPresentation(
             ))
             .sort(compareOrderedComposerContributions);
     }, [actionSnapshot, params.attachmentsEnabled, params.contributorPluginId, pluginProjection.composerControlsById]);
+    const controlIdsKey = JSON.stringify(composerControls.map(control => control.id));
+    // A projection refresh with the same controls must retain their physical host bindings.
+    const controlDestinationOpeners = React.useMemo(() => new Map(composerControls.map(control => [
+        control.id,
+        openDestinationSurface === undefined ? undefined : async (request: Parameters<PluginSurfaceOpenHandler>[0]) => {
+            // Capture the surviving control before navigation; the picker row disappears on dismissal.
+            const capture = navigationFocusReturn.capture(composerControlKey(control));
+            try {
+                const outcome = await openDestinationSurface(request);
+                if (!outcome.ok) capture.cancel();
+                return outcome;
+            } catch (error) {
+                capture.cancel();
+                throw error;
+            }
+        },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- handlers consume only the stable control id.
+    ])), [controlIdsKey, navigationFocusReturn, openDestinationSurface]);
     const composerRegions = React.useMemo(() => {
         if (!actionSnapshot) return [];
         return Object.values(pluginProjection.composerRegionsById)
@@ -510,6 +531,7 @@ export function useComposerScopePluginPresentation(
         }, openSurface);
     }, [params.attachmentsEnabled, params.composer, readCurrentComposerSnapshot, renderComposerSurface]);
     const renderControlSurface = React.useCallback((presentation: PluginComposerControlSurfacePresentation, openSurface?: PluginSurfaceOpenHandler): React.ReactNode => {
+        const openControlSurface = openSurface ?? controlDestinationOpeners.get(presentation.control.id);
         if (presentation.kind === 'control') {
             const role: ComposerSurfaceRoleV1 = presentation.role === 'compact'
                 ? 'controlCompact'
@@ -526,12 +548,7 @@ export function useComposerScopePluginPresentation(
                     state: presentation.state,
                 },
                 instanceKey: `composer:${role}:${presentation.control.id}`,
-                // A compact renderer sits inside the chip's button: when it cannot mount, the host
-                // draws the chip's own content instead of its unavailable card.
-                ...(presentation.role === 'compact' && presentation.fallback !== undefined
-                    ? { fallback: presentation.fallback }
-                    : {}),
-            }, openSurface);
+            }, openControlSurface);
         }
         if (!params.attachmentsEnabled) return null;
         const attachments = Object.values(pluginProjection.composerAttachmentsById).filter((attachment) => (
@@ -544,9 +561,10 @@ export function useComposerScopePluginPresentation(
             attachment.identity,
             attachment.occurrenceId,
             `composer:attachmentPicker:${attachment.id}`,
-            openSurface,
+            openControlSurface,
         );
     }, [
+        controlDestinationOpeners,
         params.attachmentsEnabled,
         params.composer,
         pluginProjection.composerAttachmentsById,
@@ -575,12 +593,14 @@ export function useComposerScopePluginPresentation(
         accessibilityLabel?: string;
         renderContent: (openSurface: PluginSurfaceOpenHandler | undefined) => React.ReactNode;
         focusReturnRef?: FocusReturnRef;
+        openSurface?: PluginSurfaceOpenHandler;
     }>): void => {
         const lifetime = surfaceLifetime;
         if (!lifetime || !lifetime.isCurrent()) return;
         let modalId: string | null = null;
-        const content = input.renderContent(openDestinationSurface === undefined ? undefined : async (request) => {
-            const outcome = await openDestinationSurface(request);
+        const opener = input.openSurface ?? openDestinationSurface;
+        const content = input.renderContent(opener === undefined ? undefined : async (request) => {
+            const outcome = await opener(request);
             // The destination owner settles navigation. Dismiss this picker
             // only after success; a refusal leaves its recovery controls open.
             if (outcome.ok && modalId) Modal.hide(modalId);
@@ -808,9 +828,10 @@ export function useComposerScopePluginPresentation(
                 },
             });
         },
-        openDestination: ({ destination }) => {
-            if (surfaceLifetime?.isCurrent() !== true || !destinationNavigation) return;
-            fireAndForget(Promise.resolve(destinationNavigation.openSurface({ destination })), {
+        openDestination: ({ control, destination }) => {
+            const opener = controlDestinationOpeners.get(control.id);
+            if (surfaceLifetime?.isCurrent() !== true || !opener) return;
+            fireAndForget(Promise.resolve(opener({ destination })), {
                 tag: 'ComposerScopePluginPresentation.openControlDestination',
             });
         },
@@ -826,6 +847,7 @@ export function useComposerScopePluginPresentation(
                 layout: presentation.layout,
                 surfaceKey: `composer:${presentation.kind}:${presentation.control.id}:dialog`,
                 accessibilityLabel: presentation.state.accessibilityLabel,
+                openSurface: controlDestinationOpeners.get(presentation.control.id),
                 renderContent: (openSurface) => renderControlSurface(presentation, openSurface),
                 // The control affordance that opened this dialog owns the exact
                 // native focus-return target; the incumbent modal owner
@@ -835,7 +857,7 @@ export function useComposerScopePluginPresentation(
         },
     }), [
         actionController,
-        destinationNavigation,
+        controlDestinationOpeners,
         localizePluginText,
         openSurfaceDialog,
         params.composer,

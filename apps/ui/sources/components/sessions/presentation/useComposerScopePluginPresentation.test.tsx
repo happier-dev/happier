@@ -600,6 +600,63 @@ describe('useComposerScopePluginPresentation', () => {
         await hook.unmount();
     });
 
+    it('returns Back focus to the Composer control after its picker opens a destination, preserving refusal', async () => {
+        registerMountedComposer({ kind: 'session', sessionId: 'session-1' });
+        const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { FocusReturnProvider } = await import('@/keyboard/focusReturn');
+        const focus = vi.fn();
+        const opener = { focus, isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'plugin-composer-control:acme.compose/refresh' : null };
+        const pickerRow = { focus: vi.fn(), isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'picker-details' : null };
+        let candidates = [opener, pickerRow];
+        vi.stubGlobal('document', { activeElement: pickerRow, body: {}, documentElement: {}, querySelectorAll: () => candidates });
+        onTestFinished(() => vi.unstubAllGlobals());
+        let setFocused!: React.Dispatch<React.SetStateAction<boolean>>;
+        const openSurface = vi.fn<PluginSurfaceOpenHandler>()
+            .mockResolvedValueOnce({ ok: false, code: 'unsupported_method', reason: 'destination unavailable' })
+            .mockResolvedValueOnce({ ok: true });
+        const binding = { targetKind: 'session' as const, openSurface, registerOwner: () => () => {} };
+        function Scope({ children }: React.PropsWithChildren) {
+            const [focused, updateFocus] = React.useState(true);
+            setFocused = updateFocus;
+            return <FocusReturnProvider><DestinationInstanceHost tabId="composer-focus" ref={{ kind: 'settings', params: {} }} pathname="/settings" focused={focused} visible>
+                <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>{children}</PluginSurfaceDestinationNavigationBindingProvider>
+            </DestinationInstanceHost></FocusReturnProvider>;
+        }
+        const base = createProjection();
+        const projection = PluginProjectionV2Schema.parse({ ...base, familiesById: { ...base.familiesById,
+            composerControls: { family: 'composerControls', entriesById: { [control.id]: { ...control,
+                definition: { ...control.definition, interaction: { kind: 'surface', renderer: { renderer: 'summary-renderer' }, presentation: 'popover', layout: 'content' } },
+            } } },
+        } });
+        const inputs = publishDaemonMergedProjectionInputs({ projection, composerSurfaceCatalog: [{ ...createCatalogEntry(),
+            contribution: control.identity, role: 'controlInteraction' }] });
+        const hook = await renderHook(() => useComposerScopePluginPresentation({
+            composer: { kind: 'session', sessionId: 'session-1' }, physicalTarget: { kind: 'session', sessionId: 'session-1' },
+            resourceContext: { kind: 'session', sessionId: 'session-1' }, machineId: 'machine-1', serverId: 'server-1',
+            projectionPhase: 'ready', projectionInputs: { ...inputs, pluginProjectionById: {}, pluginProjectionV2: projection },
+            accountLifetime, isScopeCurrent: () => true, attachmentsEnabled: true, includeSessionActions: false,
+        }), { wrapper: Scope });
+        const content = hook.getCurrent().extraActionChips[0]?.collapsedContentPopover?.renderContent;
+        if (typeof content !== 'function') throw new Error('Expected the real control picker');
+        const screen = await renderScreen(<>{content({ requestClose: () => {}, maxHeight: 400 })}</>);
+        try {
+            const host = pluginSurfaceHostSpy.mock.calls.at(-1)?.[0] as Readonly<{
+                composerMount: Readonly<{ binding: Readonly<{ openSurface: PluginSurfaceOpenHandler }> }>;
+            }>;
+            const request = { destination: region.identity };
+            expect(await host.composerMount.binding.openSurface(request)).toMatchObject({ ok: false });
+            await act(async () => setFocused(false));
+            await act(async () => setFocused(true));
+            expect(focus).not.toHaveBeenCalled();
+            expect(await host.composerMount.binding.openSurface(request)).toEqual({ ok: true });
+            candidates = [opener];
+            await act(async () => setFocused(false));
+            await act(async () => setFocused(true));
+            expect(focus).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); await hook.unmount(); }
+    });
+
     it.each(scopeCases.filter((scope) => scope.composer.kind === 'newSession' || scope.composer.kind === 'session'))(
         'dismisses only an opened destination from the $label picker dialog', async (scope) => {
             onTestFinished(() => Modal.hideAll());

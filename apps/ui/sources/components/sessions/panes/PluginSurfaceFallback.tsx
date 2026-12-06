@@ -99,6 +99,8 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
 
 export function PluginSurfaceFallback(props: Readonly<{
     testID: string;
+    /** A compact control is already inside its one pressable; keep cause copy, omit nested actions. */
+    statePresentation?: 'control';
     /** Factual host-owned phase; terminal unavailability remains the default. */
     state?: PluginSurfaceFallbackState;
     /** Raw host/runtime diagnostic; the shared presentation owner localizes it. */
@@ -147,6 +149,14 @@ export function PluginSurfaceFallback(props: Readonly<{
         });
     const commands = useCurrentUiContextLocalCommands(action ? [{ key: 'recovery', title: action.label,
         invoke: action.onPress }] : [], { contextKey: props.testID, unbound: 'local' });
+    if (props.statePresentation === 'control') {
+        return <View>
+            <SurfaceStateCard testID={props.testID} size="line" kind={card.kind}
+                title={card.reason ?? card.title} accessibilitySemantics={card.accessibilitySemantics} />
+            {props.reasonCode ? <View testID={`${props.testID}-diagnostic-${props.reasonCode}`}
+                accessibilityElementsHidden importantForAccessibility="no-hide-descendants" /> : null}
+        </View>;
+    }
     if (card.kind === 'loading') {
         const skeleton = (
             <PluginSurfaceLoadingSkeleton

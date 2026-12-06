@@ -965,8 +965,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     readMachineResourceRecovery: NonNullable<PluginUiPresentationHost['readMachineResourceRecovery']>;
     /** Targeted caller fallback for a contributor render crash. */
     targetedFallback?: React.ReactNode;
-    /** A Composer chip's own content, drawn in place of every state card. */
-    stateFallback?: React.ReactNode;
+    /** Compact Composer controls expose cause copy inside their single pressable. */
+    statePresentation?: 'control';
     /** The targeted physical mount's incumbent bounded crash diagnostic. */
     onTargetedSurfaceRenderFailure?: (surfaceId: string, error: Error) => void;
     /**
@@ -1511,7 +1511,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             subjectName={props.framedByOwner ? undefined : canonicalIdentity.brand?.displayName}
             renderContext={canonicalRenderContext}
             {...(props.targetedFallback === undefined ? {} : { targetedFallback: props.targetedFallback })}
-            {...(props.stateFallback === undefined ? {} : { stateFallback: props.stateFallback })}
+            {...(props.statePresentation === undefined ? {} : { statePresentation: props.statePresentation })}
             {...(props.onTargetedSurfaceRenderFailure ? { onCrash: props.onTargetedSurfaceRenderFailure } : {})}
             privateHostBindings={canonicalPrivateHostBindings}
             interactionEnabled={props.interactionEnabled}
@@ -3458,7 +3458,10 @@ function PluginSurfaceHostMount(props: Readonly<(
                 surfaceId={mountedSurfaceId}
                 resetKey={targetedSurfaceBoundaryResetKey ?? composerBoundaryResetKey ?? ephemeralBoundaryResetKey}
                 mountInstanceKey={mountedInstanceKey}
-                {...(embeddedFallback !== undefined
+                {...(composerBinding?.mount.role === 'controlCompact'
+                    ? { fallback: <PluginSurfaceFallback testID="plugin-surface-unavailable"
+                        reasonCode="render_error" statePresentation="control" /> }
+                    : embeddedFallback !== undefined
                     ? { fallback: embeddedFallback }
                     : {})}
                 {...(targetedBinding ? { onCrash: reportTargetedSurfaceRenderFailure } : {})}
@@ -3704,8 +3707,11 @@ function PluginSurfaceHostMount(props: Readonly<(
         onRetry?: () => void,
         diagnosticDetail?: string,
     ): React.ReactElement => (
-        state !== 'loading' && embeddedFallback !== undefined
-            ? <>{embeddedFallback}</>
+        state !== 'loading' && composerRole === 'controlCompact'
+            ? <PluginSurfaceFallback testID="plugin-surface-unavailable" reasonCode={reason}
+                diagnosticDetail={diagnosticDetail} statePresentation="control" />
+            : state !== 'loading' && embeddedFallback !== undefined
+                ? <>{embeddedFallback}</>
             // A Composer region or control is inline, not a page: while it loads it reserves nothing
             // (a page-shaped skeleton would sit in the thread), keeping only the hidden QA marker.
             : state === 'loading' && composerMount
@@ -4425,12 +4431,11 @@ function PluginSurfaceHostMount(props: Readonly<(
                 actionControls={controller.actionControls}
                 readMachineResourceRecovery={readMachineResourceRecovery}
                 {...(targetedBinding || composerBinding || ephemeralBinding ? {
-                    ...(embeddedFallback !== undefined
+                    ...(embeddedFallback !== undefined && composerRole !== 'controlCompact'
                         ? { targetedFallback: embeddedFallback }
                         : {}),
-                    // A Composer chip is one pressable: its own content, never a state card.
-                    ...(composerBinding && embeddedFallback !== undefined
-                        ? { stateFallback: embeddedFallback }
+                    ...(composerRole === 'controlCompact'
+                        ? { statePresentation: 'control' as const }
                         : {}),
                     ...(targetedBinding ? {
                     onTargetedSurfaceRenderFailure: reportTargetedSurfaceRenderFailure,

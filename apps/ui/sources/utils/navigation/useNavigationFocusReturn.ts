@@ -127,12 +127,11 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
     }, [navigationIntentRef, ready, restoreFocus, sourceId]));
 
     const capture = React.useCallback((stableTestId?: string): NavigationFocusReturnCapture => {
-        const testId = readActiveFocusReturnTestId()
-            ?? (typeof document === 'undefined'
-                && stableTestId
-                && nativeTargetsByTestIdRef.current.has(stableTestId)
-                ? stableTestId
-                : null);
+        // An enclosing control outlives the transient picker that is active now.
+        const explicitTarget = stableTestId && (typeof document === 'undefined'
+            ? nativeTargetsByTestIdRef.current.has(stableTestId)
+            : resolveVisibleFocusReturnTarget(stableTestId) !== null);
+        const testId = explicitTarget ? stableTestId : readActiveFocusReturnTestId();
         if (!testId) {
             return Object.freeze({
                 navigate: (navigate: () => void) => navigate(),

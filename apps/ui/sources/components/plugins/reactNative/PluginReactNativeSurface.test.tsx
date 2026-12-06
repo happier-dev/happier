@@ -1042,10 +1042,7 @@ describe('PluginReactNativeSurface', () => {
     });
 
     describe('inside a Composer chip, whose caller owns the chrome', () => {
-        // The chip is the one pressable. A host state card carries its own action button, so
-        // every unavailable state must draw the caller's fallback (the chip's own icon and label)
-        // and never a card: a <button> inside a <button> is invalid HTML and two focus stops.
-        const chipFallback = React.createElement('ChipFallback', { testID: 'chip-own-content' });
+        // Terminal failures keep their cause visible without nesting recovery buttons inside the chip.
         const pressableCount = (screen: Awaited<ReturnType<typeof renderScreen>>): number => (
             screen.findAll((node) => typeof node.type === 'string' && typeof node.props?.onPress === 'function').length
         );
@@ -1059,22 +1056,21 @@ describe('PluginReactNativeSurface', () => {
             );
         }
 
-        it('draws the fallback, not a card with an action, when the renderer is not admitted', async () => {
+        it('shows the admitted refusal without nesting an action button', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const screen = await mountInChip(<PluginReactNativeSurface
                 surfaceId="surface_1"
                 renderContext={defaultRenderContext}
                 decision={{ state: 'fallback', reason: 'channel_policy_denied', diagnostics: [], fallback: { kind: 'hostedWeb', contributionId: 'web' } }}
-                stateFallback={chipFallback}
+                statePresentation="control"
                 recoveryAction={{ label: 'Manage plugin', onPress: () => undefined }}
             />);
 
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(pressableCount(screen)).toBe(1);
         });
 
-        it('draws the fallback, not a Retry card, when the artifact fails to load', async () => {
+        it('shows the artifact load failure without nesting Retry', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const load = vi.fn(() => Promise.reject(new Error('loader failed')));
             const screen = await mountInChip(<PluginReactNativeSurface
@@ -1085,29 +1081,27 @@ describe('PluginReactNativeSurface', () => {
                 loadPolicy={{ source: 'installedArtifact' }}
                 cacheKey="cache_chip_load_failure"
                 watchdog={createPluginReactNativeWatchdog()}
-                stateFallback={chipFallback}
+                statePresentation="control"
             />);
             await flushHookEffects({ cycles: 1, turns: 2 });
 
             expect(load).toHaveBeenCalledTimes(1);
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(screen.findByTestId('plugin-rn-ui-unavailable-action')).toBeNull();
             expect(pressableCount(screen)).toBe(1);
         });
 
-        it('draws the fallback when the runtime is offline and nothing loaded', async () => {
+        it('shows an unavailable state when the runtime is offline and nothing loaded', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const screen = await mountInChip(<PluginReactNativeSurface
                 surfaceId="surface_1"
                 renderContext={defaultRenderContext}
                 decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
                 interactionEnabled={false}
-                stateFallback={chipFallback}
+                statePresentation="control"
             />);
 
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(pressableCount(screen)).toBe(1);
         });
     });

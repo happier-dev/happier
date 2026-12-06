@@ -16724,6 +16724,156 @@ describe('Composer physical surface mount', () => {
         } finally { await offline.unmount(); }
     });
 
+    it('updates a real compact Composer renderer through watchComposer after attachments change', async () => {
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        const compactModule = await import('../../../../../../packages/plugins/triage/src/composer/controlCompact');
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = compactModule;
+        const contribution = Object.freeze({ pluginId: 'acme.browser', localId: 'entries' });
+        const rendererIdentity = Object.freeze({ pluginId: 'acme.browser', localId: 'native-panel' });
+        const composerRef = Object.freeze({ kind: 'newSession' as const, instanceId: 'compact-composer' });
+        const physicalTarget = Object.freeze({ kind: 'app' as const });
+        const parentLifetime = Object.freeze({
+            isCurrent: () => true,
+            onRetire: () => Object.freeze({ dispose() {} }),
+        });
+        let snapshot: ComposerSnapshotV1 = Object.freeze({
+            revision: 1,
+            ref: composerRef,
+            text: 'initial Composer draft',
+            references: Object.freeze([]),
+            attachments: Object.freeze([]),
+            layout: 'wrap' as const,
+            capabilities: Object.freeze({ text: true, references: true, attachments: true, submit: true }),
+            state: Object.freeze({
+                focused: false,
+                editable: true,
+                submittable: true,
+                submitting: false,
+                running: false,
+            }),
+        });
+        const scopeAvailable = true;
+        const presentationTarget = {
+            readScope: () => scopeAvailable ? scope : null,
+            readRevision: () => snapshot.revision,
+            replace: () => snapshot.revision,
+            readSnapshot: () => snapshot,
+        };
+        const unregister = registerComposerPresentationTarget(composerRef, presentationTarget);
+        const rawProjectionFor = (projectionGeneration: number) => PluginProjectionV2Schema.parse({
+            v: 2,
+            generation: projectionGeneration,
+            installedPackagesById: {},
+            agentsById: {},
+            actionsById: {},
+            resourcesById: {},
+            settingsById: {},
+            familiesById: {},
+            diagnostics: [],
+        });
+        const artifactProjection = generatedReactNativeProjection.reactNativeBundlesById[
+            'reactNativeBundle:acme.browser:native-panel'
+        ];
+        if (!artifactProjection) throw new Error('expected generated Composer RN artifact projection');
+        const artifactRuntime = artifactProjection.runtime;
+        if (!artifactRuntime || typeof artifactRuntime !== 'object') {
+            throw new Error('expected generated Composer RN artifact runtime');
+        }
+        let rendererAvailable = true;
+        const catalogEntryFor = (occurrenceId: string, projectionGeneration: number) => (
+            DaemonPluginUiComposerSurfaceCatalogEntryV1Schema.parse({
+                contribution: Object.freeze({ ...contribution }),
+                occurrenceId,
+                projectionGeneration,
+                role: 'controlCompact',
+                rendererChain: [Object.freeze({ ...rendererIdentity })],
+                selectedRenderer: {
+                    identity: Object.freeze({ ...rendererIdentity }),
+                    renderer: { kind: 'reactNative', contributionId: rendererIdentity.localId },
+                    artifactProjection: {
+                        ...artifactProjection,
+                        runtime: {
+                            ...artifactRuntime,
+                            cacheIdentity: {
+                                artifactDigest: generatedReactNativeCacheIdentity.artifactDigest,
+                            },
+                        },
+                    },
+                    availability: rendererAvailable
+                        ? { state: 'available', reason: 'available', diagnostics: [] }
+                        : { state: 'blocked', reason: 'artifact_technical_admission_unavailable', diagnostics: [] },
+                },
+                executionOrigin: mountedExecutionOrigin(
+                    contribution.pluginId,
+                    'machine-compose',
+                    'compose-stability-materialization',
+                ),
+                resourceCapability: { readable: true, dynamic: true },
+                contributorTargetedContributions: {
+                    target: {
+                        pluginId: contribution.pluginId,
+                        occurrenceId,
+                        sourceCustody: developmentSourceCustody('acme-compose-test-root'),
+                    },
+                    points: [],
+                },
+            })
+        );
+        const { useComposerScopePluginPresentation } = await import('@/components/sessions/presentation/useComposerScopePluginPresentation');
+        const rawProjection = rawProjectionFor(44);
+        const projection = PluginProjectionV2Schema.parse({ ...rawProjection, familiesById: {
+            composerControls: { family: 'composerControls', entriesById: {
+                'acme.browser/entries': { id: 'acme.browser/entries', pluginId: contribution.pluginId,
+                    identity: contribution, occurrenceId: 'composer-generation-a', definition: {
+                        id: 'entries', label: 'PRs & Issues', icon: 'change-open', scopes: ['newSession'],
+                        compactRenderer: { renderer: 'native-panel' },
+                        overflow: { label: 'PRs & Issues', icon: 'change-open' },
+                        interaction: { kind: 'surface', renderer: { renderer: 'native-panel' }, presentation: 'popover', layout: 'content' },
+                    } },
+            } },
+        } });
+        const inputs = publishDaemonMergedProjectionInputs({ projection,
+            composerSurfaceCatalog: [catalogEntryFor('composer-generation-a', 44)] });
+        let projectionInputs = { ...inputs, pluginProjectionById: {}, pluginProjectionV2: projection };
+        function CompactComposer() {
+            const presentation = useComposerScopePluginPresentation({ composer: composerRef, physicalTarget,
+                resourceContext: { kind: 'global' }, machineId: 'machine-compose', serverId: scope.serverId,
+                projectionPhase: 'ready', projectionInputs, accountLifetime: pluginSurfaceAccountLifetime.value,
+                isScopeCurrent: parentLifetime.isCurrent, attachmentsEnabled: true, includeSessionActions: false });
+            const chip = presentation.extraActionChips.find(chip => chip.key === 'plugin-composer-control:acme.browser/entries');
+            return <>{chip?.render({ chipStyle: () => ({}), iconColor: '#fff', showLabel: true, textStyle: {} })}</>;
+        }
+        const screen = await renderScreen(<CompactComposer />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('PRs & Issues'));
+            await flushHookEffects();
+            snapshot = Object.freeze({ ...snapshot, revision: 2, attachments: [{
+                instanceId: 'issue-1', attachment: { pluginId: 'happier.triage', localId: 'entry' }, key: 'issue-1',
+                value: { v: 1, entryRef: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '42' }, sourceInstance: { source: { pluginId: 'happier.scm.forge.github', localId: 'github' }, sourceInstanceId: '11111111-1111-4111-8111-111111111111' } }, v: 1, presentation: { label: 'Attached issue', typeLabel: 'Issue' }, availability: { status: 'ready' as const },
+            }] });
+            await act(async () => { notifyComposerPresentationTargetChanged(composerRef); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Attached issue'));
+            snapshot = Object.freeze({ ...snapshot, revision: 3, attachments: [...snapshot.attachments, { ...snapshot.attachments[0]!, instanceId: 'issue-2', key: 'issue-2' }] });
+            await act(async () => { notifyComposerPresentationTargetChanged(composerRef); });
+            await screen.update(<CompactComposer />);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('2 PRs & Issues'));
+            // A daemon admission refusal must stay visible inside this same chip, not impersonate
+            // its healthy zero-attachment state. The unavailable code comes from the real catalog.
+            rendererAvailable = false;
+            const unavailableInputs = publishDaemonMergedProjectionInputs({ projection,
+                composerSurfaceCatalog: [catalogEntryFor('composer-generation-a', 44)] });
+            projectionInputs = { ...unavailableInputs, pluginProjectionById: {}, pluginProjectionV2: projection };
+            await screen.update(<CompactComposer />);
+            await vi.waitFor(() => expect(screen.findHostByTestId(
+                'plugin-surface-unavailable-diagnostic-artifact_technical_admission_unavailable',
+            )).not.toBeNull());
+            expect(screen.getTextContent()).not.toContain('PRs & Issues');
+            expect(screen.findAll(node => typeof node.type === 'string'
+                && typeof node.props.onPress === 'function')).toHaveLength(1);
+        } finally { unregister(); await screen.unmount(); }
+    });
+
     it.each(['standalone', 'overview', 'footer'] as const)('keeps equivalent %s Composer requests on one physical RN controller across Machine Ask hide/reveal and retires on occurrence replacement', async placement => {
         reactNativeSurfaceProps.length = 0;
         const scope = pluginSurfaceAccountLifetime.value!.scope;

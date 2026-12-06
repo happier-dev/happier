@@ -141,12 +141,6 @@ export type PluginComposerControlSurfacePresentation =
         role: 'compact';
         control: PluginProjectedComposerControlEntryV1;
         state: ComposerControlStateV1;
-        /**
-         * The chip's own icon and label, drawn in place of the renderer when it cannot mount. The
-         * compact renderer lives inside the chip's button, so the host's unavailable card (with its
-         * own Details button) must never render there.
-         */
-        fallback?: React.ReactNode;
     }>
     | Readonly<{
         kind: 'control';
@@ -781,7 +775,7 @@ function renderComposerControlChipNode(params: Readonly<{
     );
     let compactContent: React.ReactNode = null;
     if (resolved.compactPresentation) {
-        compactContent = host.renderSurfaceContent({ ...resolved.compactPresentation, fallback: chipContent });
+        compactContent = host.renderSurfaceContent(resolved.compactPresentation);
     }
 
     const controlEnabled = resolved.canInteract();

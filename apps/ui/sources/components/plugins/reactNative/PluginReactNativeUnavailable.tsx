@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { PluginSurfaceFallback, resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { isPluginSurfaceCauseOutsidePlugin, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
@@ -12,6 +12,7 @@ import { usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateT
 
 type PluginReactNativeUnavailableProps = Readonly<{
     diagnostics?: readonly string[];
+    statePresentation?: 'control';
     /** Retries only the caller's current ephemeral mount attempt. */
     onRetry?: () => void;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */
@@ -66,6 +67,9 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
     const claimedSentence = hostNotice?.sentence ?? null;
     const title = claimedSentence ?? (offline ? offlineNotice.title : card.title);
     usePublishPluginSurfaceStateTitle(pending ? null : title);
+    if (props.statePresentation === 'control') return <PluginSurfaceFallback
+        testID="plugin-rn-ui-unavailable" reasonCode={diagnostics[0]}
+        state={pending ? 'loading' : 'unavailable'} statePresentation="control" />;
     if (hostNotice?.replacement) return <>{hostNotice.replacement}</>;
     return (
         <SurfaceStateCard
