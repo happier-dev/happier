@@ -8,8 +8,10 @@ import { TranscriptAnnotationPopover } from './TranscriptAnnotationPopover';
 import { readNativeTranscriptPassageQuote } from './transcriptPassageSelection';
 import { annotateTranscriptPassage, captureTranscriptPassage, quoteTranscriptPassage, type CapturedTranscriptPassage } from './transcriptPassageActions';
 
+const EMPTY_WEB_DATA_SET = {} as const;
+
 /** Adds passage actions only around the completed prose body, never row chrome or attachments. */
-export function TranscriptPassageMarkdownView(props: React.ComponentProps<typeof MarkdownView> & Readonly<{
+export const TranscriptPassageMarkdownView = React.memo(function TranscriptPassageMarkdownView(props: React.ComponentProps<typeof MarkdownView> & Readonly<{
     passageSource: SessionMessageRefV1 | null;
     destinationSessionId: string;
 }>) {
@@ -35,10 +37,16 @@ export function TranscriptPassageMarkdownView(props: React.ComponentProps<typeof
                 });
             } }));
     }, [destinationSessionId, passageSource, props.markdown]);
+    const webPassageDataSet = React.useMemo(
+        () => (Platform.OS === 'web' && passageSource
+            ? { dataSet: { happierTranscriptPassage: JSON.stringify(passageSource) } }
+            : EMPTY_WEB_DATA_SET),
+        [passageSource],
+    );
     const body = <MarkdownView {...markdownProps} selectionActions={selectionActions} />;
     return <>
         {Platform.OS === 'web'
-            ? <View {...(passageSource ? { dataSet: { happierTranscriptPassage: JSON.stringify(passageSource) } } : {})}>{body}</View> : body}
+            ? <View {...webPassageDataSet}>{body}</View> : body}
         {annotation ? <TranscriptAnnotationPopover quote={annotation.quote}
             onSave={(note) => {
                 const current = basis.current.passageSource;
@@ -49,4 +57,4 @@ export function TranscriptPassageMarkdownView(props: React.ComponentProps<typeof
                 return annotateTranscriptPassage(annotation, note);
             }} onCancel={() => setAnnotation(null)} /> : null}
     </>;
-}
+});

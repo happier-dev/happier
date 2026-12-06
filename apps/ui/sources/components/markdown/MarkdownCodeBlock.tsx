@@ -26,22 +26,42 @@ function isDiffFenceLanguage(language: string | null): boolean {
     return language === 'diff' || language === 'patch';
 }
 
-export const MarkdownCodeBlock = React.memo((props: Readonly<{
+type MarkdownCodeBlockProps = Readonly<{
     content: string;
     language: string | null;
     selectable: boolean;
     findRanges?: readonly FindTextRange[];
-}>) => {
-    const normalizedLanguage = normalizeFenceLanguage(props.language);
+}>;
+
+const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
+    const [wrapLines, setWrapLines] = useMarkdownCodeBlockWrap();
+    const showWrapControls = useSetting('showChatCodeBlockWrapControls');
+    const headerRight = React.useMemo(
+        () => (showWrapControls !== false ? <WrapLinesToggleButton wrapLines={wrapLines} onChange={setWrapLines} /> : null),
+        [setWrapLines, showWrapControls, wrapLines],
+    );
+
+    return (
+        <CodeBlockView
+            code={props.content}
+            language={props.language}
+            selectable={props.selectable}
+            wrap={wrapLines}
+            headerRight={headerRight}
+            showCopyButton={true}
+            scrollTestID="markdown-code-block-scroll"
+            findRanges={props.findRanges}
+        />
+    );
+});
+
+const MarkdownDiffCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
     const tokenizationMaxBytesSetting = useSetting('filesDiffTokenizationMaxBytes');
     const tokenizationMaxBytes = typeof tokenizationMaxBytesSetting === 'number'
         ? tokenizationMaxBytesSetting
         : (settingsDefaults.filesDiffTokenizationMaxBytes as number);
 
-    const canRenderDiff = isDiffFenceLanguage(normalizedLanguage)
-        && typeof props.content === 'string'
-        && props.content.length <= tokenizationMaxBytes;
-
+    const canRenderDiff = typeof props.content === 'string' && props.content.length <= tokenizationMaxBytes;
     const [mode, setMode] = React.useState<'diff' | 'code'>(canRenderDiff ? 'diff' : 'code');
 
     const [wrapLines, setWrapLines] = useMarkdownCodeBlockWrap();
@@ -136,6 +156,14 @@ export const MarkdownCodeBlock = React.memo((props: Readonly<{
             ) : codeView}
         </View>
     );
+});
+
+export const MarkdownCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
+    const normalizedLanguage = normalizeFenceLanguage(props.language);
+    if (!isDiffFenceLanguage(normalizedLanguage)) {
+        return <MarkdownPlainCodeBlock {...props} />;
+    }
+    return <MarkdownDiffCodeBlock {...props} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

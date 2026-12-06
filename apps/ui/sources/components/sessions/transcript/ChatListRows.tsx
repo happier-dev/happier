@@ -73,6 +73,12 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
     // A streamed text delta reaches only the row's text leaf; the row and its chrome keep the held message.
     const committedMessage = useTranscriptMessage(props.messageId, originSessionId, STREAMED_AGENT_TEXT_ROW_SELECTION);
     const message = props.messageOverride ?? committedMessage;
+    const resolvedMessageId = message?.id ?? props.messageId;
+    const setThinkingExpanded = props.setThinkingExpanded;
+    const handleThinkingExpandedChange = React.useCallback(
+        (next: boolean) => setThinkingExpanded(resolvedMessageId, next),
+        [resolvedMessageId, setThinkingExpanded],
+    );
     const messageRevision = props.getMessageRevisionById?.(props.messageId) ?? null;
     if (!message) return null;
 
@@ -89,7 +95,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
             historical={historical}
@@ -113,7 +119,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             serverId={props.toolChromeCommon?.serverId}
             activeThinkingMessageId={props.activeThinkingMessageId}
             thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-            onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
+            onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
             historical={historical}

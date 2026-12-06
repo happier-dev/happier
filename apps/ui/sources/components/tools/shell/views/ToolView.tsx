@@ -72,6 +72,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 const TOOL_VIEW_HIGHLIGHT_RADIUS = 12;
 const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 
 interface ToolViewProps {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
@@ -291,6 +292,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
     }, [normalizedToolName, toolForRendering]);
+    const sidechainIds = React.useMemo(
+        () => (transcriptSidechainId ? [transcriptSidechainId] : EMPTY_SIDECHAIN_IDS),
+        [transcriptSidechainId],
+    );
 
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
@@ -299,7 +304,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             isSubAgentTranscriptToolName(normalizedToolName),
         sessionId,
         loadSidechain: transcriptSource.loadSidechain,
-        sidechainIds: [transcriptSidechainId],
+        sidechainIds,
     });
 
     const inlineDetailLevel =

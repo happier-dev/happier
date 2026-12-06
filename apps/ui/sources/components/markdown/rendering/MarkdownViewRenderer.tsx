@@ -60,6 +60,11 @@ type MarkdownViewRendererProps = Readonly<{
     imageScope?: WorkspaceScopeBase;
 }>;
 
+const ASSISTANT_TEXT_SURFACE_DATA_SET = {
+    dataSet: themeSurfaceDataSet('assistant-text', 'root', 'default'),
+} as const;
+const EMPTY_DATA_SET = {} as const;
+
 function buildMarkdownRenderSegmentsCacheKey(params: Readonly<{
     renderCacheKey?: string;
     sourceRangeInteractionsActive: boolean;
@@ -154,26 +159,34 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
         measureSourceRanges();
     }, [segments, props.sourceRangeLayoutObserver, measureSourceRanges]);
     const streamingReveal = props.streamingMode === 'streaming' && props.streamingAnimated === true;
+    const staticRenderPlaceholderEnabled =
+        props.staticRenderPlaceholderEnabled === true &&
+        Platform.OS !== 'web' &&
+        props.streamingMode === 'static' &&
+        props.markdown.trim().length > 0;
     const staticRenderPlaceholder = useDelayedStaticMarkdownRenderPlaceholder({
-        enabled:
-            props.staticRenderPlaceholderEnabled === true &&
-            Platform.OS !== 'web' &&
-            props.streamingMode === 'static' &&
-            props.markdown.trim().length > 0,
+        enabled: staticRenderPlaceholderEnabled,
         contentKey: props.markdown,
     });
+    const needsContentLayout = staticRenderPlaceholderEnabled || Boolean(props.sourceRangeLayoutObserver);
+    const handleContentLayout = React.useCallback((event: Parameters<typeof staticRenderPlaceholder.onContentLayout>[0]) => {
+        staticRenderPlaceholder.onContentLayout(event);
+        measureSourceRanges();
+    }, [measureSourceRanges, staticRenderPlaceholder.onContentLayout]);
+    const isAssistantProfile = isAssistantMarkdownProfile(props.profile);
 
     return (
         <MarkdownSourceMarkKindContext.Provider value={props.sourceMarkKind}>
         <MarkdownWorkspaceFileLinksContext.Provider value={imagesEnabled}>
-        <View testID={props.testID} {...(isAssistantMarkdownProfile(props.profile) ? { dataSet: themeSurfaceDataSet('assistant-text', 'root', 'default') } : {})} style={[styles.root, isAssistantMarkdownProfile(props.profile) ? themeSurfaceStyles.surface({ surface: 'assistant-text', part: 'root', state: 'default' }) : undefined]}>
+        <View
+            testID={props.testID}
+            {...(isAssistantProfile ? ASSISTANT_TEXT_SURFACE_DATA_SET : EMPTY_DATA_SET)}
+            style={isAssistantProfile ? [styles.root, themeSurfaceStyles.surface({ surface: 'assistant-text', part: 'root', state: 'default' })] : styles.root}
+        >
             <View
                 ref={contentRef}
                 testID="markdown-static-render-content"
-                onLayout={(event) => {
-                    staticRenderPlaceholder.onContentLayout(event);
-                    measureSourceRanges();
-                }}
+                onLayout={needsContentLayout ? handleContentLayout : undefined}
                 style={styles.content}
             >
                 {segments.map((segment, index) => (

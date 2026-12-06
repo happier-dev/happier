@@ -1,6 +1,8 @@
 import type { MarkdownRenderSegment } from './markdownRenderSegmentTypes';
 
-const MAX_ENTRIES = 64;
+// Entry cap allows hundreds of ordinary transcript messages (~500-1000 chars each) to stay warm
+// across scroll reversals while MAX_RETAINED_MARKDOWN_CHARS strictly bounds total retained memory.
+const MAX_ENTRIES = 512;
 const MAX_SOURCE_CHARS_PER_ENTRY = 32_000;
 const MAX_RETAINED_MARKDOWN_CHARS = 512_000;
 

@@ -186,7 +186,12 @@ export function useStreamingTextSmoothing(params: Readonly<{
                 setDisplayText(pacer.getDisplayText());
                 armSettleTimer();
             } else {
-                cancelFrame();
+                // Only clear a delayed wake sleep; keep an already-armed animation frame so rapid
+                // incoming deltas do not cancel and re-schedule rAF and the backstop timer on every chunk.
+                if (wakeTimerRef.current != null) {
+                    clearTimeout(wakeTimerRef.current);
+                    wakeTimerRef.current = null;
+                }
                 scheduleFrame();
                 armSettleTimer();
             }

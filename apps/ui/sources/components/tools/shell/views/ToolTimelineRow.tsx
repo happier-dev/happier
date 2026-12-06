@@ -69,6 +69,8 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 
 const TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS = 10;
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_SIDECHAIN_IDS: readonly string[] = Object.freeze([]);
 
 type ToolTimelineRowProps = {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
@@ -284,6 +286,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
     }, [normalizedToolName, toolForRendering]);
+    const sidechainIds = React.useMemo(
+        () => (transcriptSidechainId ? [transcriptSidechainId] : EMPTY_SIDECHAIN_IDS),
+        [transcriptSidechainId],
+    );
     const isSubAgentTranscriptTool = isSubAgentTranscriptToolName(normalizedToolName);
 
     const sidechainHydration = useEnsureSidechainsLoaded({
@@ -293,9 +299,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             isSubAgentTranscriptTool,
         sessionId: props.sessionId,
         loadSidechain: transcriptSource.loadSidechain,
-        sidechainIds: [transcriptSidechainId],
+        sidechainIds,
     });
-    const toolMessages = props.messages ?? [];
+    const toolMessages = props.messages ?? EMPTY_MESSAGES;
     const sidechainHydrationStatus = transcriptSidechainId
         ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status ?? sidechainHydration.status
         : sidechainHydration.status;
