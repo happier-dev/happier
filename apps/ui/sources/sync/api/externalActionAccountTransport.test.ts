@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginUiSelectedActionInputCarrierV1Schema } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
@@ -1320,6 +1320,7 @@ describe('captured Account Action response decoding', () => {
         const machines = Array.from({ length: 100 }, (_, index) => createPlainMachineRowFixture({ id: `machine-${index}`, accountId: 'owner' }));
         const actionProjection = 'application/json;happier-machine-projection=action-bootstrap';
         const representations: Array<string | null> = [];
+        let installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(34));
         homes.answer(serverId, '/v1/machines', { body: machines });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, { init }) => {
             const projection = new Headers(init?.headers).get('accept');
@@ -1327,23 +1328,35 @@ describe('captured Account Action response decoding', () => {
             return { body: await createMachineReadBatchResponseFixture(body, id => {
                 const machine = machines.find(candidate => candidate.id === id);
                 if (!machine) return null;
-                return projection === actionProjection ? { ...machine, metadata: null, daemonState: null } : machine;
+                return projection === actionProjection ? { ...machine, metadata: null, daemonState: null,
+                    installationId: 'same-installation', installationPublicKey: encodeBase64(installation.publicKey) } : machine;
             }).json() };
         } });
         if (!account?.readTransport) throw new Error('Expected captured Account');
         const { readMachineRows } = await import('./machines/machineRowsApi');
-        const [first, second, full] = await Promise.all([
+        const siblingAccount = await captureLazyActionAccountContext(serverId);
+        onTestFinished(() => siblingAccount.dispose());
+        const [first, duplicate, second, full] = await Promise.all([
             readOriginalAccountActionMachine(account, 'machine-42'),
+            readOriginalAccountActionMachine(siblingAccount, 'machine-42'),
             readOriginalAccountActionMachine(account, 'machine-43'),
             readMachineRows({ readTransport: account.readTransport, machineIds: ['machine-42'] }),
         ]);
-        expect([first, second]).toMatchObject([{ id: 'machine-42' }, { id: 'machine-43' }]);
+        expect(first).toMatchObject({ id: 'machine-42', installationId: 'same-installation', installationPublicKey: installation.publicKey });
+        expect(duplicate).toEqual(first);
+        expect(second).toMatchObject({ id: 'machine-43' });
         expect(full.get('machine-42')).toMatchObject({ metadata: expect.any(String) });
         expect(homes.requests.filter(request => new URL(request.path, 'https://plugin-transport.test').pathname === '/v1/machines')).toHaveLength(0);
         const requests = homes.requestsFor('/v1/machines/read-batch').map(({ input }, index) => [representations[index], input]);
         expect(requests).toHaveLength(2);
         expect(requests).toContainEqual([actionProjection, { machineIds: ['machine-42', 'machine-43'] }]);
         expect(requests).toContainEqual(['application/json;happier-machine-projection=presence-events-v1', { machineIds: ['machine-42'] }]);
+
+        installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(35));
+        expect(await readOriginalAccountActionMachine(account, 'machine-42')).toMatchObject({
+            installationId: 'same-installation', installationPublicKey: installation.publicKey,
+        });
+        expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(3);
     });
 
     it('refuses private Machine discovery without a captured Account read transport', async () => {
