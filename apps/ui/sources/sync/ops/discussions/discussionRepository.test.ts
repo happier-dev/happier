@@ -143,16 +143,11 @@ it('does not publish an empty ready thread from a summary before its first histo
     } finally { leave(); repository.clear(); }
 });
 
-it.each(['catch-up-pending', 'socket'] as const)('keeps Workflow-only %s wakes out of mounted attention while real changes and revocation remain fresh', async source => {
+it.each(['catch-up-pending', 'socket'] as const)('keeps Workflow and Account-only %s wakes out of mounted attention', async source => {
     const requests: string[] = [];
-    let attentionChanged = false;
-    let denied = false;
     const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
         requests.push(path);
-        if (denied) return new Response(JSON.stringify({ error: 'discussion_read_denied' }), { status: 403 });
-        return response({ discussions: attentionChanged ? [{ discussion: storedSummary('discussion-a'),
-            occurrences: [{ type: 'update', message: storedMessage('discussion-a', 1) }] }] : [],
-            nextCursor: null, incomplete: false });
+        return response({ discussions: [], nextCursor: null, incomplete: false });
     }) });
     await repository.refreshAttention();
     const leave = repository.mount({ attention: true });
@@ -169,25 +164,12 @@ it.each(['catch-up-pending', 'socket'] as const)('keeps Workflow-only %s wakes o
             await vi.waitFor(() => expect(requests).toHaveLength(before + 1));
             await flushHookEffects();
         }
-        for (const entityIds of [[], ['workflow-run:']] as const) {
-            const before = requests.length;
+        requests.length = 0;
+        for (const entityIds of [[], ['workflow-run:'], ['self'], ['workflow-run:run-a', 'teams']] as const) {
             publishHomeAccountChange(scope.serverId, entityIds, { source, changeKinds: ['account'] });
-            await vi.waitFor(() => expect(requests).toHaveLength(before + 1));
             await flushHookEffects();
         }
-        requests.length = 0;
-        attentionChanged = true;
-        publishHomeAccountChange(scope.serverId, ['self'], { source: 'catch-up-pending', changeKinds: ['account'] });
-        await vi.waitFor(() => expect(repository.getSnapshot().attention.discussions.map(entry => entry.discussion.id))
-            .toEqual(['discussion-a']));
-        expect(requests).toEqual(['/v1/discussions/attention']);
-        denied = true;
-        publishHomeAccountChange(scope.serverId, ['workflow-run:run-a', 'teams'], {
-            source: 'catch-up-pending', changeKinds: ['account'],
-        });
-        await vi.waitFor(() => expect(repository.getSnapshot().attention.errorCode).toBe('discussion_read_denied'));
-        expect(repository.getSnapshot().attention.discussions).toEqual([]);
-        expect(requests).toEqual(['/v1/discussions/attention', '/v1/discussions/attention']);
+        expect(requests).toEqual([]);
     } finally { leave(); repository.clear(); }
 });
 

@@ -26,7 +26,6 @@ import {
     accountChangeKindsAffectWorkflowTriggers,
     accountChangeKindsAffectWorkflowDefinitions,
     accountChangeKindsAffectWorkflowPluginSources,
-    isWorkflowRunOnlyAccountChange,
     planSyncActionsFromChanges,
     type WorkflowSectionChanges,
     planSyncActionsFromHomeWake,
@@ -153,7 +152,7 @@ export type HomeAccountChangeEvent = Readonly<{
     /** Exact settings invalidation from a secondary Home's Account wake. */
     discussionSettingsChangedIds?: readonly string[];
     discussionAppend?: Readonly<NonNullable<UpdateContainer['discussionAppend']>>;
-    /** Exact producer domain fact; absence retains Discussion access/recovery revalidation. */
+    /** Discussion relevance survives coarsening of mixed Account wakes. */
     discussionAffects?: boolean;
     /** Exact resource/source/access producer fact; absence stays conservative. */
     savedSecretCatalogAffects?: boolean;
@@ -523,7 +522,10 @@ export function publishHomeAccountChangeWake(
             const id = readProviderAccountUsageChangeRecordIdV1(entityId);
             return id === null ? [] : [id];
         }) : undefined;
-        return publishHomeAccountChangeForRouting(serverId, wake.entityIds, {
+        // Even a content-free focused push has a feed page to consume.
+        // Reserve an unaddressed catch-up publication for cursor recovery.
+        const entityIds = source === 'catch-up-pending' ? wake.entityIds ?? [] : wake.entityIds;
+        return publishHomeAccountChangeForRouting(serverId, entityIds, {
             source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
             deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
             ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
@@ -579,8 +581,7 @@ export function publishHomeAccountChangeForRouting(
     const disclosureOnly = rawKinds?.length === 1 && rawKinds[0] === 'account'
         && entityIds !== undefined && entityIds.length > 0
         && entityIds.every(id => readSavedSecretDisclosureActivityEntityIdV1(id) !== null);
-    const workflowRunOnly = (details?.source === 'catch-up-pending' || details?.source === 'socket')
-        && isWorkflowRunOnlyAccountChange(rawKinds, entityIds);
+    const discussionAffects = details?.discussionAffects ?? (rawKinds?.includes('discussion') ? true : undefined);
     // Only a single-kind Account delivery pairs every id with its kind. A
     // Project row's address is sufficient for routing. Its durable hint is
     // still required before the feed can read the row or checkpoint it.
@@ -739,13 +740,10 @@ export function publishHomeAccountChangeForRouting(
                         : accountChangeKindsAffectManagedMachineInventory(rawKinds, entityIds))),
         ...(managedMachineChangedIds ? { managedMachineChangedIds: Object.freeze([...managedMachineChangedIds]) } : {}),
         ...(managedMachineRowsOnly ? { managedMachineRowsOnly: true as const } : {}),
-        // Preserve the producer's exact non-Discussion fact even when other
-        // Account consumers still need a conservative, content-free wake.
         ...(details?.discussionSettingsChangedIds
             ? { discussionSettingsChangedIds: Object.freeze([...details.discussionSettingsChangedIds]) } : {}),
         ...(details?.discussionAppend ? { discussionAppend: Object.freeze({ ...details.discussionAppend }) } : {}),
-        ...(details?.discussionAffects !== undefined ? { discussionAffects: details.discussionAffects }
-            : workflowRunOnly ? { discussionAffects: false } : {}),
+        ...(discussionAffects !== undefined ? { discussionAffects } : {}),
         ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),
         ...(!coarse && details?.settingsDocumentChange ? { settingsDocumentChange: details.settingsDocumentChange } : {}),
         ...(!coarse && details?.changedAccountSettingsKeys !== undefined

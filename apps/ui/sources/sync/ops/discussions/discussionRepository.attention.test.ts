@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
 import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { readDiscussionAttentionPage } from '@/sync/api/discussions/discussionActions';
 import { DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -9,6 +10,70 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protoco
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
 import { createDiscussionRepository, type DiscussionRepositoryClient } from './discussionRepository';
 import { address, scope, client, message, summary, listResult, readResult, attentionClient } from './discussionRepository.testkit';
+
+it.each(['catch-up-pending', 'socket'] as const)('reads attention only for Discussion changes and recovery on %s ingress', async source => {
+    const { title, ...discussion } = summary('discussion-a', null, 1);
+    const { messageRef: _messageRef, content, ...storedMessage } = message(1);
+    const empty = { discussions: [], nextCursor: null, incomplete: false };
+    const unread = DiscussionAttentionResponseV1Schema.parse({ ...empty, discussions: [{
+        discussion: { ...discussion, titleContent: { t: 'plain', v: { v: 1, title } } },
+        occurrences: [{ type: 'update', message: { ...storedMessage, content: { t: 'plain', v: content } } }],
+    }] });
+    let response: typeof unread = empty;
+    const requests: string[] = [];
+    const repository = createDiscussionRepository({ scope, address, client: attentionClient((input, signal) =>
+        readDiscussionAttentionPage({ scope, encryption: null, availability: 'available', request: async path => {
+            requests.push(path);
+            return Response.json(response);
+        } }, input, signal)) });
+    const leave = repository.acquireAttention();
+    const push = (seq: number, body: unknown) => {
+        const frame = UpdateContainerSchema.parse({ id: `update-${seq}`, seq, createdAt: seq, body });
+        if (frame.body.t !== 'account-change' && frame.body.t !== 'account-settings-changed') throw new Error('Expected Account wake');
+        publishHomeAccountChangeWake(scope.serverId, frame.body, source, undefined, frame);
+    };
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().attention.status).toBe('ready'));
+        expect(requests.splice(0)).toEqual(['/v1/discussions/attention']);
+        const before = repository.getSnapshot().attention;
+        push(1, { t: 'account-change', changeKinds: ['account'], entityIds: ['self'] });
+        await flushHookEffects();
+        push(2, { t: 'account-change', changeKinds: ['machine'], entityIds: ['machine-a'] });
+        await flushHookEffects();
+        push(3, { t: 'account-change', changeKinds: ['session'], entityIds: ['session-a'] });
+        await flushHookEffects();
+        push(4, { t: 'account-change' });
+        await flushHookEffects();
+        push(5, { t: 'account-settings-changed', settingsVersion: 1 });
+        await flushHookEffects();
+        push(6, { t: 'account-change', changeKinds: ['account', 'machine'], entityIds: ['self', 'machine-a'] });
+        await flushHookEffects();
+        push(7, { t: 'account-change', changeKinds: ['account', 'session'], entityIds: ['self', 'session-a'] });
+        await flushHookEffects();
+        publishHomeAccountChange(scope.serverId, ['self']);
+        await flushHookEffects();
+        expect(requests.splice(0)).toEqual([]);
+        expect(repository.getSnapshot().attention).toBe(before);
+
+        response = unread;
+        push(8, { t: 'account-change', changeKinds: ['account', 'discussion'], entityIds: ['self', discussion.id] });
+        if (source === 'catch-up-pending') {
+            await flushHookEffects();
+            expect(requests).toEqual([]);
+            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 8, kind: 'discussion', entityId: discussion.id, changedAt: 8 }] });
+        }
+        await vi.waitFor(() => expect(repository.getSnapshot().attention.discussions[0]?.discussion.title).toBe(title));
+        expect(requests.splice(0)).toHaveLength(1);
+
+        response = empty;
+        publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: source === 'catch-up-pending' });
+        if (source === 'catch-up-pending') {
+            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 9, kind: 'discussion', entityId: discussion.id, changedAt: 9 }] });
+        }
+        await vi.waitFor(() => expect(repository.getSnapshot().attention.discussions).toEqual([]));
+        expect(requests).toHaveLength(1);
+    } finally { leave(); repository.clear(); }
+});
 
 it('does not read attention for accounting-only pushes, but repairs changed and revoked attention on snapshot and reconnect', async () => {
     const { title, ...discussion } = summary('discussion-a', null, 1);

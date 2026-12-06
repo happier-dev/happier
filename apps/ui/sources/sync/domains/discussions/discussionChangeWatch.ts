@@ -5,7 +5,7 @@ import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
-import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 export type MountedDiscussionChangeWatch = Readonly<{
     dispose(): void;
@@ -69,7 +69,7 @@ export function watchMountedDiscussions(input: Readonly<{
     activeWatches.add(watch);
     const stopSnapshotWatch = input.onSnapshotInvalidated ? subscribeHomeAccountChange(event => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, watch.address.serverId) || event.feedPageConsumed) return;
-        if (event.discussionAffects === false || isArtifactWakeAwaitingClassifiedFeed(event)) return;
+        if (event.discussionAffects === false || event.source === undefined) return;
         for (const id of event.discussionSettingsChangedIds ?? []) watch.onSettingsInvalidated?.(id);
         if (event.discussionAppend) {
             const { discussionId, seq } = event.discussionAppend;
@@ -77,20 +77,16 @@ export function watchMountedDiscussions(input: Readonly<{
                 new Map([[discussionId, { seqs: new Set([seq]), exactOnly: false, appendedSeq: seq }]]));
             return;
         }
-        // Ordinary focused wakes are followed by their detailed page. A blocked
-        // cursor/snapshot repair instead requests current projections without
-        // claiming that the missing historical page was materialized. A local
-        // receipt with known kinds (no source, e.g. an Artifact write's socket
-        // receipt) is not a repair either: its Account wake follows, as the
-        // detailed page on the focused Home or a `socket` wake elsewhere.
-        if ((event.source === 'catch-up-pending' || event.source === undefined) && event.changeKinds !== undefined) return;
-        if (event.changeKinds !== undefined && !event.changeKinds.includes('discussion')
-            && !(event.changeKinds.includes('artifact') && (
+        // The focused Home delivers normal changes via detailed pages. The
+        // recovery subscription admits cursor repairs, snapshots and reconnects.
+        // A secondary Home socket must carry a relevant producer fact.
+        if (event.source === 'socket' && event.discussionAffects !== true
+            && !(event.changeKinds?.includes('artifact') && (
                 (mayAffectDiscussionSource(event.artifactKinds) && watch.includeDocSourceChanges?.())
                 || event.entityIds?.some(id => watch.includeDocSourceChanges?.(id))
             ))) return;
         watch.onSnapshotInvalidated?.();
-    }, { includeCatchUpPending: true, serverIds: [watch.address.serverId], reconnect: { readNotCurrent: () => watch.readNotCurrent?.() === true } }) : undefined;
+    }, { includeCatchUpPending: 'recovery', serverIds: [watch.address.serverId], reconnect: { readNotCurrent: () => watch.readNotCurrent?.() === true } }) : undefined;
     let disposed = false;
     return Object.freeze({
         dispose(): void {
