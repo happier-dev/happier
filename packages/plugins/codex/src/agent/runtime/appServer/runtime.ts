@@ -3380,23 +3380,26 @@ export function createCodexAppServerRuntime(
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
-    const requestSteer = async (turnInput: CodexAppServerTurnInputItem[]): Promise<void> => {
-      assertActiveTurnSteerable();
-      await appServerClient.request('turn/steer', {
-        threadId: activeTurn.threadId,
-        input: turnInput,
-        expectedTurnId: agentTurnId,
-        ...(clientUserMessageId ? { clientUserMessageId } : {}),
-      });
-    };
+    const acceptance = pendingProviderPrompt.providerAcceptance;
+    const responseWait = acceptance ? new AbortController() : null;
     try {
-      await requestSteer(steerInput);
+      assertActiveTurnSteerable();
+      // The exact turn can end while the lifecycle-owned RPC still awaits a reply.
+      await Promise.all([
+        appServerClient.request('turn/steer', {
+          threadId: activeTurn.threadId,
+          input: steerInput,
+          expectedTurnId: agentTurnId,
+          ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        }, responseWait ? { signal: responseWait.signal } : undefined),
+        acceptance?.promise,
+      ]);
     } catch (error) {
+      responseWait?.abort();
       const steerError = error instanceof Error ? error : new Error(String(error));
       clearPendingProviderPrompt(pendingProviderPrompt, steerError);
       throw error;
     }
-    await pendingProviderPrompt.providerAcceptance?.promise;
     publishSkillMentions(activeTurn, steerInput);
     clearPendingProviderPrompt(pendingProviderPrompt);
     for (const seq of pendingProviderPrompt.userMessageSeqs) {

@@ -5461,6 +5461,45 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     );
   });
 
+  it('settles an exact steer when its provider turn is interrupted with the steer reply still pending', async () => {
+    const runtime = createRuntime();
+    await runtime.send({ v: 1, text: 'original prompt' }, { turnId: 'host-turn-interrupted' });
+    clientState.deferNextSteer();
+
+    let steerOutcome: unknown;
+    const steering = runtime.send(
+      { v: 1, text: 'unconfirmed steer' },
+      {
+        deliverAs: 'steer',
+        localInputId: 'pending-steer-interrupted',
+        turnId: 'host-turn-interrupted',
+      },
+    ).then(
+      () => { steerOutcome = 'admitted'; },
+      (error: unknown) => { steerOutcome = error; },
+    );
+    await waitForRequestCount('turn/steer', 1);
+    try {
+      const cancellation = runtime.cancel();
+      await waitForRequestCount('turn/interrupt', 1);
+      emitNotification('turn/interrupted', {
+        threadId: 'thread-1',
+        turn: { id: 'turn-1', status: 'interrupted' },
+      });
+      await expect(cancellation).resolves.toEqual({ status: 'cancelled' });
+
+      await vi.waitFor(() => {
+        expect(steerOutcome).toEqual(new Error(
+          'Codex provider turn ended before correlated user-message acceptance was observed',
+        ));
+      });
+    } finally {
+      clientState.resolveDeferredSteer();
+      await steering;
+      await runtime.dispose();
+    }
+  });
+
   it('keeps the foreground turn active when an invoked turn/steer throws', async () => {
     const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'original prompt' });
