@@ -19,6 +19,7 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
+import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 import { useInboxWorkflowOccurrenceRunIds, useWorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ActivityNonSessionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -107,6 +108,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
     const lifetime = useActiveServerAccountScopeLifetime();
     const scope = lifetime?.scope;
     const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: scope?.serverId ?? '' });
+    const readsAdmitted = useInboxSourceReadsAdmitted();
     const workflowAttention = useWorkflowAttentionSource();
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
     const [census, setCensus] = React.useState<Readonly<{
@@ -116,7 +118,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
     censusRef.current = census;
     const refreshCensusRef = React.useRef<(() => void) | null>(null);
     React.useEffect(() => {
-        if (!enabled || !lifetime?.isCurrent()) return;
+        if (!readsAdmitted || !enabled || !lifetime?.isCurrent()) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         let running = false;
@@ -164,7 +166,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
         refreshCensusRef.current = () => { void refresh(); };
         void refresh();
         return () => { refreshCensusRef.current = null; controller.abort(); retirement.dispose(); unsubscribe(); };
-    }, [enabled, lifetime]);
+    }, [readsAdmitted, enabled, lifetime]);
     const follows = enabled && lifetime?.isCurrent() && census?.lifetime === lifetime ? census.follows : null;
     const workflowFollows = React.useMemo(() => workflowAttention.available
         ? follows?.filter(follow => follow.source.kind === 'workflow_run' && follow.onceDeliveries?.length) ?? EMPTY_FOLLOWS : EMPTY_FOLLOWS,

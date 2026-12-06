@@ -8,6 +8,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -19,8 +21,10 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSessionListSummaryState';
 import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { useMachineFleetModel } from '@/components/machines/widgets/MachineFleetWidget';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const accountId = 'launch-account-inventories';
 let homes = 0;
@@ -168,6 +172,43 @@ describe('launch Account inventories', () => {
     it('reads the rail Inbox badge sources at once for a surface that presents the Inbox summary', async () => {
         const launch = await coldLaunch(<InboxSummaryProvider><RailInboxBadge /><PresentedInboxSummary /></InboxSummaryProvider>);
         await launch.attentionRead();
+    });
+
+    it('defers Run Follow pagination and pushes for a closed Inbox until the count is demanded', async () => {
+        const request = resolveSessionFollowActionRequest('follow.list', {
+            receiver: { kind: 'account' }, direction: 'following', sourceKinds: ['execution_run', 'workflow_run'],
+        });
+        const followList = new URL(request.path, 'https://launch.test');
+        const pages: (string | null)[] = [];
+        const route = (presentsCount: boolean) => <InboxWorkSourcesBoundary><InboxSummaryProvider>
+            <RailInboxBadge />
+            {presentsCount ? <PresentedInboxSummary /> : null}
+        </InboxSummaryProvider></InboxWorkSourcesBoundary>;
+        const launch = await coldLaunch(route(false), async input => {
+            const url = new URL(input);
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true } } } }));
+            }
+            if (url.pathname !== followList.pathname || url.searchParams.get('sourceKinds') !== followList.searchParams.get('sourceKinds')) return;
+            const cursor = url.searchParams.get('cursor');
+            pages.push(cursor);
+            return Response.json(cursor === null ? { follows: [], continuation: 'next-page' } : { follows: [] });
+        });
+        await launch.bootReachedInventories();
+        const bootPages = pages.length;
+        const scope = storage.getState().profileScope;
+        if (!scope) throw new Error('Expected the booted Account scope');
+        const publishFollowChange = () => act(async () => {
+            publishHomeAccountChange(scope.serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
+        });
+        await publishFollowChange();
+        await launch.bootReachedInventories();
+        expect({ bootPages, pushPages: pages.length - bootPages }).toEqual({ bootPages: 0, pushPages: 0 });
+
+        await launch.mount(route(true));
+        await vi.waitFor(() => expect(pages).toEqual([null, 'next-page']));
+        await publishFollowChange();
+        await vi.waitFor(() => expect(pages).toEqual([null, 'next-page', null, 'next-page']));
     });
 
     it('defers metadata upgrades until the route is usable and performs no PATCHes on reopen', async () => {
