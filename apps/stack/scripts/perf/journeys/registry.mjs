@@ -86,7 +86,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'provider-editor-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   providerModelContextWindow: {
-    browser: { definition: true, fixtureOverride: true },
+    browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open the fixture Kimi model catalog with a cold or warm owned daemon', 'select the exact fixture model',
       'verify the selected model context window matches the catalog value'],
     ade: { metric: 'provider-model-context-window-open', ...phases('navigationStartMs', 'readyAtMs') },
@@ -119,14 +119,14 @@ export const journeys = Object.freeze({
     ade: { metric: 'channels-github-event-ingested', ...phases('setupStartMs', 'ingestionReceiptMs') },
   },
   externalSessionsBrowse: {
-    browser: { definition: true, fixtureOverride: true },
+    browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open External Sessions Browse for the exact fixture Machine and Agent', 'observe the seeded candidate'],
     ade: { metric: 'external-session-browse-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   externalSessionLink: {
-    browser: { definition: true, fixtureOverride: true },
+    browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open populated External Sessions Browse for the fixture Machine', 'link or attach the selected owned candidate',
-      'observe the imported transcript', 'continue the linked Session and observe its first reply'],
+      'observe the linked transcript', 'continue in a replay fork and observe its first reply'],
     ade: { metric: 'external-session-continued', ...phases('startTapMs', 'firstReplyMs') },
   },
   store: { browser: route('/plugins') },

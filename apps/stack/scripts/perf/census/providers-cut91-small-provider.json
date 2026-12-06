@@ -1,0 +1,372 @@
+{
+  "bed": "small-provider",
+  "basis": "max over 4 measured run(s)",
+  "flows": {
+    "externalSessionsBrowse": {
+      "routes": {
+        "GET /v1/account/encryption/currentness": 4,
+        "GET /v1/features": 1,
+        "GET /v1/auth/ping": 1,
+        "GET /v1/features/authenticated": 1,
+        "GET /v1/updates/": 5,
+        "GET /v2/cursor": 1,
+        "POST /v1/updates/": 3,
+        "GET /v1/account/profile": 1,
+        "GET /v2/account/settings": 1,
+        "GET /v1/account/authoring-memory": 1,
+        "POST /v1/kv/bulk": 1,
+        "GET /v2/account/session-follow-rules": 1,
+        "GET /v2/account/session-follow-preferences": 1,
+        "GET /v2/account/session-delivery-mutes": 1,
+        "POST /v1/artifacts/read": 1,
+        "POST /v2/sessions/query": 1,
+        "POST /v1/machines/managed/actions/list": 1,
+        "POST /v3/automations/runs/workflow-storage": 2,
+        "POST /v3/automations/query": 1,
+        "POST /v2/account/session-drafts/list": 1,
+        "GET /v1/artifacts": 2,
+        "GET /v2/session-organization": 1,
+        "GET /v1/machines": 1,
+        "GET /v2/sessions/active": 1,
+        "GET /v1/kv": 1,
+        "GET /v1/friends": 1,
+        "GET /v2/account/session-follows": 1,
+        "GET /v1/machines/managed/sign-in-occurrences": 1,
+        "POST /v1/account/project-rows/list": 1,
+        "GET /v3/automations/runs": 1,
+        "GET /v2/sessions/metadata-upgrades": 1,
+        "GET /v1/discussions/attention": 1,
+        "GET /v1/account/entity-rows/connected-metadata/presentation": 1,
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": 1
+      },
+      "socket": {
+        "sent rpc-call/unknown": 9,
+        "sent rpc-register/unknown": 2,
+        "received rpc-registered/unknown": 2
+      },
+      "requests": 45,
+      "socketEvents": 13,
+      "snapshotReads": 6,
+      "commits": 87,
+      "renders": 8483,
+      "bytes": {
+        "httpEncoded": 26094,
+        "httpDecoded": 54662
+      },
+      "routeBytes": {
+        "GET /v1/account/encryption/currentness": {
+          "encoded": 1262,
+          "decoded": 1116
+        },
+        "GET /v1/features": {
+          "encoded": 5962,
+          "decoded": 19125
+        },
+        "GET /v1/auth/ping": {
+          "encoded": 35,
+          "decoded": 11
+        },
+        "GET /v1/features/authenticated": {
+          "encoded": 6001,
+          "decoded": 19230
+        },
+        "GET /v1/updates/": {
+          "encoded": 431,
+          "decoded": 263
+        },
+        "GET /v2/cursor": {
+          "encoded": 55,
+          "decoded": 31
+        },
+        "POST /v1/updates/": {
+          "encoded": 78,
+          "decoded": 6
+        },
+        "GET /v1/account/profile": {
+          "encoded": 511,
+          "decoded": 487
+        },
+        "GET /v2/account/settings": {
+          "encoded": 206,
+          "decoded": 180
+        },
+        "GET /v1/account/authoring-memory": {
+          "encoded": 58,
+          "decoded": 11
+        },
+        "POST /v1/kv/bulk": {
+          "encoded": 37,
+          "decoded": 13
+        },
+        "GET /v2/account/session-follow-rules": {
+          "encoded": 60,
+          "decoded": 36
+        },
+        "GET /v2/account/session-follow-preferences": {
+          "encoded": 208,
+          "decoded": 184
+        },
+        "GET /v2/account/session-delivery-mutes": {
+          "encoded": 37,
+          "decoded": 13
+        },
+        "POST /v1/artifacts/read": {
+          "encoded": 164,
+          "decoded": 136
+        },
+        "POST /v2/sessions/query": {
+          "encoded": 484,
+          "decoded": 254
+        },
+        "POST /v1/machines/managed/actions/list": {
+          "encoded": 61,
+          "decoded": 15
+        },
+        "POST /v3/automations/runs/workflow-storage": {
+          "encoded": 275,
+          "decoded": 227
+        },
+        "POST /v3/automations/query": {
+          "encoded": 60,
+          "decoded": 36
+        },
+        "POST /v2/account/session-drafts/list": {
+          "encoded": 36,
+          "decoded": 12
+        },
+        "GET /v1/artifacts": {
+          "encoded": 1398,
+          "decoded": 2114
+        },
+        "GET /v2/session-organization": {
+          "encoded": 358,
+          "decoded": 198
+        },
+        "GET /v1/machines": {
+          "encoded": 7283,
+          "decoded": 10411
+        },
+        "GET /v2/sessions/active": {
+          "encoded": 265,
+          "decoded": 39
+        },
+        "GET /v1/kv": {
+          "encoded": 59,
+          "decoded": 12
+        },
+        "GET /v1/friends": {
+          "encoded": 38,
+          "decoded": 14
+        },
+        "GET /v2/account/session-follows": {
+          "encoded": 38,
+          "decoded": 14
+        },
+        "GET /v1/machines/managed/sign-in-occurrences": {
+          "encoded": 42,
+          "decoded": 18
+        },
+        "POST /v1/account/project-rows/list": {
+          "encoded": 90,
+          "decoded": 51
+        },
+        "GET /v3/automations/runs": {
+          "encoded": 53,
+          "decoded": 29
+        },
+        "GET /v2/sessions/metadata-upgrades": {
+          "encoded": 45,
+          "decoded": 17
+        },
+        "GET /v1/discussions/attention": {
+          "encoded": 79,
+          "decoded": 55
+        },
+        "GET /v1/account/entity-rows/connected-metadata/presentation": {
+          "encoded": 176,
+          "decoded": 152
+        },
+        "GET /v1/account/entity-rows/connected-metadata/acknowledgements": {
+          "encoded": 176,
+          "decoded": 152
+        }
+      }
+    },
+    "externalSessionLink": {
+      "routes": {
+        "GET /v1/automations/actions/index": 1,
+        "POST /v2/sessions/read-batch": 29,
+        "GET /v2/changes": 8,
+        "POST /v2/account/session-drafts/read": 2,
+        "POST /v1/plugins/availability/materializations/read": 1,
+        "GET /v1/artifacts": 2,
+        "GET /v2/sessions/:id/system-records": 2,
+        "POST /v1/machines/read-batch": 5,
+        "POST /v3/automations/runs/workflow-storage": 2,
+        "GET /v1/discussions": 2,
+        "GET /v1/account/entity-rows/acp": 1,
+        "GET /v1/account/entity-rows/provider-connections": 1,
+        "POST /v1/teams/list": 1,
+        "POST /v1/actions/daemon.filesystem.listDirectory/execution-authorization": 1,
+        "GET /v2/sessions/:id/pending": 3,
+        "POST /v1/actions/daemon.filesystem.listDirectory": 1,
+        "POST /v1/actions/execution.run.list/execution-authorization": 2,
+        "POST /v1/actions/execution.run.list": 2,
+        "POST /v1/plugins/data/query": 11,
+        "POST /v1/account/session-drafts/mutate": 3,
+        "POST /v1/kv/bulk": 8,
+        "GET /v1/tasks": 4,
+        "GET /v1/account/entity-rows/connected-accounts/purposes": 1,
+        "GET /v1/sessions/:id/messages": 3,
+        "POST /v1/actions/session.message.send/execution-authorization": 1,
+        "POST /v1/actions/session.message.send": 1,
+        "POST /v1/actions/action.invoke/execution-authorization": 1,
+        "GET /v1/account/plugin-settings/happier.channels": 1,
+        "POST /v1/actions/action.invoke": 1
+      },
+      "socket": {
+        "sent rpc-call/unknown": 128,
+        "received update/new-session": 2,
+        "received update/account-change": 11,
+        "received update/update-session": 30,
+        "sent unknown/unknown": 24,
+        "sent rpc-register/unknown": 5,
+        "received unknown/unknown": 9,
+        "received rpc-registered/unknown": 5,
+        "received ephemeral/unknown": 26,
+        "received update/pending-changed": 6,
+        "received update/new-message": 5,
+        "received ephemeral/session-personal-event": 3,
+        "received ephemeral/usage": 1,
+        "received update/message-updated": 1
+      },
+      "requests": 101,
+      "socketEvents": 250,
+      "snapshotReads": 31,
+      "commits": 334,
+      "renders": 74670,
+      "bytes": {
+        "httpEncoded": 214028,
+        "httpDecoded": 364106
+      },
+      "routeBytes": {
+        "GET /v1/automations/actions/index": {
+          "encoded": 72,
+          "decoded": 17
+        },
+        "POST /v2/sessions/read-batch": {
+          "encoded": 175145,
+          "decoded": 256977
+        },
+        "GET /v2/changes": {
+          "encoded": 5892,
+          "decoded": 6426
+        },
+        "POST /v2/account/session-drafts/read": {
+          "encoded": 89,
+          "decoded": 38
+        },
+        "POST /v1/plugins/availability/materializations/read": {
+          "encoded": 6230,
+          "decoded": 60419
+        },
+        "GET /v1/artifacts": {
+          "encoded": 233,
+          "decoded": 182
+        },
+        "GET /v2/sessions/:id/system-records": {
+          "encoded": 73,
+          "decoded": 22
+        },
+        "POST /v1/machines/read-batch": {
+          "encoded": 6538,
+          "decoded": 14980
+        },
+        "POST /v3/automations/runs/workflow-storage": {
+          "encoded": 289,
+          "decoded": 238
+        },
+        "GET /v1/discussions": {
+          "encoded": 163,
+          "decoded": 112
+        },
+        "GET /v1/account/entity-rows/acp": {
+          "encoded": 43,
+          "decoded": 19
+        },
+        "GET /v1/account/entity-rows/provider-connections": {
+          "encoded": 444,
+          "decoded": 416
+        },
+        "POST /v1/teams/list": {
+          "encoded": 57,
+          "decoded": 30
+        },
+        "POST /v1/actions/daemon.filesystem.listDirectory/execution-authorization": {
+          "encoded": 1410,
+          "decoded": 2067
+        },
+        "GET /v2/sessions/:id/pending": {
+          "encoded": 174,
+          "decoded": 99
+        },
+        "POST /v1/actions/daemon.filesystem.listDirectory": {
+          "encoded": 1003,
+          "decoded": 974
+        },
+        "POST /v1/actions/execution.run.list/execution-authorization": {
+          "encoded": 2694,
+          "decoded": 4074
+        },
+        "POST /v1/actions/execution.run.list": {
+          "encoded": 1732,
+          "decoded": 2082
+        },
+        "POST /v1/plugins/data/query": {
+          "encoded": 659,
+          "decoded": 330
+        },
+        "POST /v1/account/session-drafts/mutate": {
+          "encoded": 2206,
+          "decoded": 2668
+        },
+        "POST /v1/kv/bulk": {
+          "encoded": 345,
+          "decoded": 104
+        },
+        "GET /v1/tasks": {
+          "encoded": 170,
+          "decoded": 48
+        },
+        "GET /v1/account/entity-rows/connected-accounts/purposes": {
+          "encoded": 216,
+          "decoded": 188
+        },
+        "GET /v1/sessions/:id/messages": {
+          "encoded": 3276,
+          "decoded": 5319
+        },
+        "POST /v1/actions/session.message.send/execution-authorization": {
+          "encoded": 1381,
+          "decoded": 2121
+        },
+        "POST /v1/actions/session.message.send": {
+          "encoded": 1016,
+          "decoded": 987
+        },
+        "POST /v1/actions/action.invoke/execution-authorization": {
+          "encoded": 1494,
+          "decoded": 2210
+        },
+        "GET /v1/account/plugin-settings/happier.channels": {
+          "encoded": 46,
+          "decoded": 19
+        },
+        "POST /v1/actions/action.invoke": {
+          "encoded": 977,
+          "decoded": 948
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "providerModelContextWindow",
+  "intent": "Refresh the owned Provider catalog and read the model's context window in the compatible Agent's model manager. Bind the connection, Agent route, exact catalog model ID and localized context label.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_CONNECTION_ID', 'REPLACE_WITH_AGENT_ID', 'REPLACE_WITH_MODEL_ID', 'REPLACE_WITH_CONTEXT_LABEL'].some(value => value.startsWith('REPLACE_' + 'WITH_'))) throw new Error('Bind the owned Provider catalog fixture'); true"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/settings/providers/REPLACE_WITH_CONNECTION_ID/models?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"provider-model-catalog-refresh\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"provider-model-catalog-refresh\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const refresh = document.querySelector('[data-testid=\"provider-model-catalog-refresh\"]'); const rowId = 'provider-model-manager.row:' + JSON.stringify(['provider-model','REPLACE_WITH_CONNECTION_ID','REPLACE_WITH_MODEL_ID']); return refresh && !refresh.disabled && refresh.getAttribute('aria-disabled') !== 'true' && Boolean([...document.querySelectorAll('[data-testid^=\"provider-model-manager.row:\"]')].find(row => row.getAttribute('data-testid') === rowId && row.getClientRects().length)); })()"] },
+    { "op": "open", "path": "/settings/agents/REPLACE_WITH_AGENT_ID/models?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const rowId = 'provider-model-manager.row:' + JSON.stringify(['provider-model','REPLACE_WITH_CONNECTION_ID','REPLACE_WITH_MODEL_ID']); const row = [...document.querySelectorAll('[data-testid^=\"provider-model-manager.row:\"]')].find(row => row.getAttribute('data-testid') === rowId); const context = row?.parentElement?.querySelector('[data-testid=\"provider-model-manager.context\"]'); return Boolean(context?.getClientRects().length && context.textContent.trim() === 'REPLACE_WITH_CONTEXT_LABEL'); })()"] }
+  ]
+}
