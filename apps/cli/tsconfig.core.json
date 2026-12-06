@@ -349,7 +349,6 @@
     "src/api/externalActionExecutionAuthorization.ts",
     "src/api/machine/accountServerMachineFinitePolicyClient.ts",
     "src/api/machine/ensureMachineRegistered.ts",
-    "src/api/machine/legacyDirectSessionWireAliases.ts",
     "src/api/machine/machineDaemonStatePublication.ts",
     "src/api/machine/machineDataEncryptionKey.ts",
     "src/api/machine/machineFinitePolicy.ts",

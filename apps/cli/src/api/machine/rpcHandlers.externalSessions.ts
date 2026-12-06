@@ -30,10 +30,6 @@ import {
   logExternalSessionsInternalError,
 } from '@/session/actions/externalSessions/responseErrors';
 
-import {
-  registerLegacyDirectSessionLinkEnsureWireAlias,
-  registerLegacyDirectSessionTakeoverWireAliases,
-} from './legacyDirectSessionWireAliases';
 import { mapCanonicalExternalSessionResponseToLegacyDirectSession } from './legacyDirectSessionResponseCompatibility';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -1175,13 +1171,6 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       : response,
   });
 
-  registerLegacyDirectSessionLinkEnsureWireAlias({
-    rpcHandlerManager,
-  });
-
-  registerLegacyDirectSessionTakeoverWireAliases({
-    rpcHandlerManager,
-  });
   return {
     hostExternalSessionActionExecutor: publicationFenceAwareActionExecutor,
     pluginAdmissionOwner: {

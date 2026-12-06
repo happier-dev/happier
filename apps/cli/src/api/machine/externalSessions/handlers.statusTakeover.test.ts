@@ -7,8 +7,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import {
   accountSettingsParse,
   ExternalSessionStatusGetResponseSchema,
-  ExternalSessionTakeoverPersistResponseSchema,
-  ExternalSessionTakeoverResponseSchema,
   ExternalSessionsCandidatesListResponseSchema,
   ExternalSessionTranscriptPageResponseSchema,
   ExternalSessionTranscriptReadAfterResponseSchema,
@@ -169,46 +167,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       settingsSecretsReadKeys: [],
     });
   });
-
-  it.each([
-    {
-      method: RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY,
-      schema: ExternalSessionTakeoverResponseSchema,
-    },
-    {
-      method: RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY,
-      schema: ExternalSessionTakeoverPersistResponseSchema,
-    },
-  ])(
-    'fails the retained legacy takeover route $method closed before any effect',
-    async ({ method, schema }) => {
-      const { handlers, manager } = createRpcHandlerManager();
-      const spawnSession = vi.fn();
-      const stopSession = vi.fn();
-      registerMachineExternalSessionsRpcHandlers({
-        rpcHandlerManager: manager as never,
-        spawnSession,
-        stopSession,
-      });
-
-      const handler = handlers.get(method);
-      expect(handler).toBeDefined();
-
-      const response = schema.parse(await handler!({
-        machineId: 'machine-1',
-        sessionId: 'linked-session-1',
-      }));
-      expect(response).toEqual({
-        ok: false,
-        errorCode: 'invalid_request',
-        error: 'upgrade_required',
-      });
-      expect(readCredentialsMock).not.toHaveBeenCalled();
-      expect(fetchSessionByIdMock).not.toHaveBeenCalled();
-      expect(spawnSession).not.toHaveBeenCalled();
-      expect(stopSession).not.toHaveBeenCalled();
-    },
-  );
 
   it('dispatches transcript.page through the current Claude contribution', async () => {
     const root = await mkdtemp(

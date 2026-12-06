@@ -702,7 +702,6 @@
     "src/api/machine/externalSessions/handlers.followLifecycle.test.ts",
     "src/api/machine/externalSessions/handlers.statusTakeover.test.ts",
     "src/api/machine/fetchAccountMachineReplacements.test.ts",
-    "src/api/machine/legacyDirectSessionWireAliases.test.ts",
     "src/api/machine/machineDaemonStatePublication.test.ts",
     "src/api/machine/machineDataEncryptionKey.test.ts",
     "src/api/machine/machineFinitePolicy.test.ts",

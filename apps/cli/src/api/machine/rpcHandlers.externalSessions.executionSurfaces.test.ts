@@ -11,8 +11,6 @@ import {
   ExternalSessionOperationActionResponseV1Schema,
   ExternalSessionOperationTransportReferenceV1Schema,
   ExternalSessionStatusGetResponseSchema,
-  ExternalSessionTakeoverPersistResponseSchema,
-  ExternalSessionTakeoverResponseSchema,
   ExternalSessionsCandidatesListResponseSchema,
   ExternalSessionTranscriptPageResponseSchema,
   ExternalSessionTranscriptReadAfterResponseSchema,
@@ -1029,7 +1027,7 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
     },
   );
 
-  it('routes canonical and safe legacy RPCs while retiring both unphased legacy takeovers before domain execution', async () => {
+  it('routes canonical external-session requests with the retired direct-session aliases absent', async () => {
     const calls: Array<Readonly<{ actionId: string; input: unknown }>> = [];
     const actionExecutor: RpcActionExecutor = {
       execute: async (actionId, input) => {
@@ -1062,28 +1060,9 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       limit: 10,
     })).resolves.toEqual({ ok: true, candidates: [], nextCursor: null });
 
-    const takeoverHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY);
-    const takeoverPersistHandler = rpcHandlerManager.handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY);
-    expect(takeoverHandler).toBeDefined();
-    expect(takeoverPersistHandler).toBeDefined();
-
-    await expect(takeoverHandler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-1',
-      forceStop: true,
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
-    await expect(takeoverPersistHandler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-2',
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_LINK_ENSURE_LEGACY)).toBe(false);
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY)).toBe(false);
+    expect(rpcHandlerManager.handlers.has(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY)).toBe(false);
 
     expect(calls).toEqual([
       {
@@ -1325,87 +1304,5 @@ describe('registerMachineExternalSessionsRpcHandlers execution-surface seam', ()
       RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
     )!(MATERIALIZE_START_TRANSPORT_INPUT);
     expect(response).toEqual(refusal);
-  });
-
-  it(
-    'retires legacy direct takeover before a throwing action executor can run',
-    async () => {
-      const actionExecutor: RpcActionExecutor = {
-        execute: vi.fn(async () => {
-          throw new Error('resolver exploded');
-        }),
-      };
-
-      const rpcHandlerManager = createRpcHandlerManager();
-      registerMachineExternalSessionsRpcHandlers({
-        rpcHandlerManager: rpcHandlerManager as never,
-        actionExecutor,
-        getServerFeaturesSnapshot: () => createServerFeaturesSnapshot(1),
-      } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0] & {
-        actionExecutor: RpcActionExecutor;
-      });
-
-      const handler = rpcHandlerManager.handlers.get(
-        RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_LEGACY,
-      );
-      expect(handler).toBeDefined();
-
-      await expect(handler!({
-        machineId: 'machine-1',
-        sessionId: '',
-      })).resolves.toEqual({
-        ok: false,
-        errorCode: 'invalid_request',
-        error: 'invalid_request',
-      });
-
-      const response = await handler!({
-        machineId: 'machine-1',
-        sessionId: 'linked-session-1',
-      });
-
-      expect(response).toEqual({
-        ok: false,
-        errorCode: 'invalid_request',
-        error: 'upgrade_required',
-      });
-      expect(ExternalSessionTakeoverResponseSchema.safeParse(response).success).toBe(true);
-      expect(actionExecutor.execute).not.toHaveBeenCalled();
-    },
-  );
-
-  it('retires legacy persisted takeover before a throwing action executor can run', async () => {
-    const actionExecutor: RpcActionExecutor = {
-      execute: vi.fn(async () => {
-        throw new Error('resolver exploded');
-      }),
-    };
-
-    const rpcHandlerManager = createRpcHandlerManager();
-    registerMachineExternalSessionsRpcHandlers({
-      rpcHandlerManager: rpcHandlerManager as never,
-      actionExecutor,
-      getServerFeaturesSnapshot: () => createServerFeaturesSnapshot(1),
-    } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0] & {
-      actionExecutor: RpcActionExecutor;
-    });
-
-    const handler = rpcHandlerManager.handlers.get(
-      RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST_LEGACY,
-    );
-    expect(handler).toBeDefined();
-
-    const response = await handler!({
-      machineId: 'machine-1',
-      sessionId: 'linked-session-1',
-    });
-
-    expect(response).toEqual({
-      ok: false,
-      errorCode: 'invalid_request',
-      error: 'upgrade_required',
-    });
-    expect(ExternalSessionTakeoverPersistResponseSchema.safeParse(response).success).toBe(true);
-    expect(actionExecutor.execute).not.toHaveBeenCalled();
   });
 });
