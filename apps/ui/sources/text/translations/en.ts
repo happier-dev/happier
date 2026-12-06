@@ -21800,7 +21800,7 @@ const enUsage = {
       loopUnknownTitle: "Approvals and replies aren't readable here",
       loopUnknownReason: "They come from sessions this device can open. Choose a session to see how long its agents waited on you.",
       agentsWaited: "Agents waited on you",
-      answeredApprovals: "answered approvals",
+      timedAnswers: "timed answers",
       averageWait: "Average wait",
       steering: "Steering",
       messagesAccepted: "messages accepted",

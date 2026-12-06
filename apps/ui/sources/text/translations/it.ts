@@ -19359,7 +19359,7 @@ settingsSession: {
             loopUnknownTitle: "Approvazioni e risposte non sono leggibili qui",
             loopUnknownReason: "Provengono dalle sessioni che questo dispositivo può aprire. Scegli una sessione per vedere quanto ti hanno atteso i suoi agenti.",
             agentsWaited: "Gli agenti ti hanno atteso",
-            answeredApprovals: "approvazioni con risposta",
+            timedAnswers: "risposte con tempo misurato",
             averageWait: "Attesa media",
             steering: "Correzioni",
             messagesAccepted: "messaggi accettati",

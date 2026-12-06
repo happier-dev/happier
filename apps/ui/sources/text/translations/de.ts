@@ -19139,7 +19139,7 @@ settingsSession: {
             loopUnknownTitle: "Freigaben und Antworten sind hier nicht lesbar",
             loopUnknownReason: "Sie stammen aus Sitzungen, die dieses Gerät öffnen kann. Wähle eine Sitzung, um zu sehen, wie lange ihre Agenten auf dich gewartet haben.",
             agentsWaited: "Agenten warteten auf dich",
-            answeredApprovals: "beantwortete Freigaben",
+            timedAnswers: "Antworten mit gemessener Wartezeit",
             averageWait: "Durchschnittliche Wartezeit",
             steering: "Steuerung",
             messagesAccepted: "Nachrichten angenommen",

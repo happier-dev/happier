@@ -19092,7 +19092,7 @@ settingsSession: {
             loopUnknownTitle: "Aprovações e respostas não podem ser lidas aqui",
             loopUnknownReason: "Vêm de sessões que este dispositivo pode abrir. Escolha uma sessão para ver quanto tempo os agentes esperaram por você.",
             agentsWaited: "Os agentes esperaram por você",
-            answeredApprovals: "aprovações respondidas",
+            timedAnswers: "respostas com tempo medido",
             averageWait: "Espera média",
             steering: "Direcionamentos",
             messagesAccepted: "mensagens aceitas",

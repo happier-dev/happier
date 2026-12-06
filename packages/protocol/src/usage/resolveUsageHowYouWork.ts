@@ -54,6 +54,16 @@ export const UsageSessionEvidenceCoverageSchema = lazyZodSchema(() => z.strictOb
     && (value.notRead === undefined || value.notRead <= value.admitted))));
 export type UsageSessionEvidenceCoverage = z.infer<typeof UsageSessionEvidenceCoverageSchema>;
 
+/** Wait statistics include only decisions with a witnessed request and answer time. */
+export function readUsageApprovalWait(permissions: NonNullable<UsageHowYouWork['permissions']>) {
+    const { pairedDecisionCount, decisionLatencyMs } = permissions;
+    return decisionLatencyMs === null || pairedDecisionCount === 0 ? null : {
+        timedAnswerCount: pairedDecisionCount,
+        totalMs: decisionLatencyMs,
+        averageMs: decisionLatencyMs / pairedDecisionCount,
+    };
+}
+
 /** The callback returns null for an unavailable summary, otherwise whether the transcript is complete. */
 export function projectUsageSessionEvidenceCoverage<T>(query: Pick<UsageQuery, 'includeTranscriptEvidence' | 'includeCoach'>,
     selected: number, sessions: readonly T[], readTranscriptCoverage: (session: T) => boolean | null): Readonly<{

@@ -18858,7 +18858,7 @@ settingsSession: {
             loopUnknownTitle: "Les approbations et réponses ne sont pas lisibles ici",
             loopUnknownReason: "Elles proviennent des sessions que cet appareil peut ouvrir. Choisis une session pour voir combien de temps ses agents t’ont attendu.",
             agentsWaited: "Les agents t’ont attendu",
-            answeredApprovals: "approbations répondues",
+            timedAnswers: "réponses chronométrées",
             averageWait: "Attente moyenne",
             steering: "Réorientations",
             messagesAccepted: "messages acceptés",

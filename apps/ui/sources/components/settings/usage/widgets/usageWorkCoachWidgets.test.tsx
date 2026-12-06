@@ -1673,6 +1673,21 @@ describe('Work and Coach widget bodies', () => {
       expect(screen.findByTestId('hyw.empty')).toBeFalsy();
     }
   });
+  it('omits an unknown approval wait while preserving the witnessed answering device', async () => {
+    const howYouWork = resolveUsageHowYouWork({
+      period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0,
+      detail: { status: 'available', permissions: [
+        { requestId: 'historical', workId: 'work', requestedAtMs: null, decidedAtMs: 100, toolId: 'shell', answeringClientCategory: 'web' },
+      ] },
+    });
+    const screen = await renderScreen(<UsageHumanLoopWidget {...props} slice={{ ...slice, howYouWork }}
+      id="usage_human_loop" testID="loop" />);
+    const wait = screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'loop.waited');
+    expect(wait?.props.value).toBe(t('usage.board.howYouWork.notRecorded'));
+    expect(wait?.props.comparison).toBeUndefined();
+    expect(screen.findByTestId('loop.answering')).toBeTruthy();
+    expect(screen.findByTestId('loop.average')).toBeFalsy();
+  });
   it('leads "What they waited for" with the longest waits and keeps the long tail behind Show all', async () => {
     const base = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0, detail: { status: 'available', facts: [] } });
     const byTool = Array.from({ length: 12 }, (_, index) => ({ toolId: `tool${index}`, requestCount: 1, pairedDecisionCount: 1, decisionLatencyMs: (12 - index) * 60_000 }));

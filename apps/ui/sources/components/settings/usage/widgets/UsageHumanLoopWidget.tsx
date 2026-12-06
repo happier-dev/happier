@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { readUsageApprovalWait } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import {
   CompositionStrip,
   ChartDatum,
@@ -125,7 +126,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
       />
     );
   }
-  const paired = permissions?.pairedDecisionCount ?? 0;
+  const wait = permissions ? readUsageApprovalWait(permissions) : null;
   const unpaired = permissions
     ? permissions.unknownRequestTimeCount + permissions.unknownDecisionTimeCount
     : 0;
@@ -136,7 +137,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
     <View style={styles.body} testID={`${props.testID}.loop`}>
       <View style={styles.metrics}>
         {permissions ? (
-          <DurationFigure value={permissions.decisionLatencyMs} label={t('usage.board.howYouWork.agentsWaited')} testID={`${props.testID}.waited.detail`}>
+          <DurationFigure value={wait?.totalMs ?? null} label={t('usage.board.howYouWork.agentsWaited')} testID={`${props.testID}.waited.detail`}>
           <HappierDataMetric
             theme={chartTheme}
             label={t('usage.board.howYouWork.agentsWaited')}
@@ -144,26 +145,26 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
             size="stat"
             showLabel
             value={
-              permissions.decisionLatencyMs === null
+              wait === null
                 ? t('usage.board.howYouWork.notRecorded')
-                : formatUsageDuration(permissions.decisionLatencyMs)
+                : formatUsageDuration(wait.totalMs)
             }
-            comparison={{
-              value: String(paired),
-              label: t('usage.board.howYouWork.answeredApprovals'),
+            comparison={wait ? {
+              value: String(wait.timedAnswerCount),
+              label: t('usage.board.howYouWork.timedAnswers'),
               meaning: 'neutral',
-            }}
+            } : undefined}
           /></DurationFigure>
         ) : null}
-        {permissions && permissions.decisionLatencyMs !== null && paired > 0 ? (
-          <DurationFigure value={permissions.decisionLatencyMs / paired} label={t('usage.board.howYouWork.averageWait')} testID={`${props.testID}.average.detail`}>
+        {wait ? (
+          <DurationFigure value={wait.averageMs} label={t('usage.board.howYouWork.averageWait')} testID={`${props.testID}.average.detail`}>
           <HappierDataMetric
             theme={chartTheme}
             label={t('usage.board.howYouWork.averageWait')}
             testID={`${props.testID}.average`}
             size="stat"
             showLabel
-            value={formatUsageDuration(permissions.decisionLatencyMs / paired)}
+            value={formatUsageDuration(wait.averageMs)}
           /></DurationFigure>
         ) : null}
         {inputs ? (

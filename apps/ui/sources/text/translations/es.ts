@@ -18984,7 +18984,7 @@ settingsSession: {
             loopUnknownTitle: "Las aprobaciones y respuestas no se pueden leer aquí",
             loopUnknownReason: "Provienen de sesiones que este dispositivo puede abrir. Elige una sesión para ver cuánto te esperaron sus agentes.",
             agentsWaited: "Los agentes te esperaron",
-            answeredApprovals: "aprobaciones respondidas",
+            timedAnswers: "respuestas con tiempo medido",
             averageWait: "Espera media",
             steering: "Correcciones",
             messagesAccepted: "mensajes aceptados",

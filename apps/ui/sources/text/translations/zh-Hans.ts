@@ -18627,7 +18627,7 @@ settingsSession: {
             loopUnknownTitle: "这里无法读取批准和回复",
             loopUnknownReason: "它们来自此设备可打开的会话。选择一个会话，查看其智能体等待你的时长。",
             agentsWaited: "智能体等待你的时间",
-            answeredApprovals: "次已回应的批准",
+            timedAnswers: "次已计时的回应",
             averageWait: "平均等待",
             steering: "中途引导",
             messagesAccepted: "条消息已接收",

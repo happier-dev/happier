@@ -18949,7 +18949,7 @@ settingsSession: {
         loopUnknownTitle: "Nie można tu odczytać zatwierdzeń ani odpowiedzi",
         loopUnknownReason: "Pochodzą z sesji, które to urządzenie może otworzyć. Wybierz sesję, aby zobaczyć, jak długo jej agenci czekali na Ciebie.",
         agentsWaited: "Agenci czekali na Ciebie",
-        answeredApprovals: "odpowiedzi na prośby o zgodę",
+        timedAnswers: "odpowiedzi ze zmierzonym czasem",
         averageWait: "Średni czas oczekiwania",
         steering: "Sterowanie",
         messagesAccepted: "przyjęte wiadomości",

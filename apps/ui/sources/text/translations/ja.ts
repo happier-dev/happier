@@ -19266,7 +19266,7 @@ settingsSession: {
             loopUnknownTitle: "承認と返信をここでは読み取れません",
             loopUnknownReason: "このデバイスで開けるセッションから取得します。セッションを選ぶと、エージェントがどれだけ待ったかを確認できます。",
             agentsWaited: "エージェントの待ち時間",
-            answeredApprovals: "件の承認に応答",
+            timedAnswers: "件の応答時間を計測",
             averageWait: "平均待ち時間",
             steering: "ステアリング",
             messagesAccepted: "件のメッセージを受付",
