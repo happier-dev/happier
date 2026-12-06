@@ -13,6 +13,49 @@ const nativeRef = <T>(value: T) => ({
 const reportResult = async () => {};
 
 describe('managed provider effect host', () => {
+    it('reconciles an unreported submitted create without acquiring again', async () => {
+        const key = new Uint8Array(32).fill(13);
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
+        const reconcile = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'recovered' }) }));
+        const reports = vi.fn(reportResult);
+        const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult: reports,
+            bindMaterializer: () => policy.materialize, plugin: {
+                manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                    actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                    bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+                activateAccount(api) {
+                    api.actions.register('acquire', acquire);
+                    api.actions.register('reconcile', reconcile);
+                    api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                        encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                },
+            }, fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
+            recoverUnreportedSubmission: true, requestId: 'original-request' });
+        expect(result.nativeResource).toEqual({ sandboxId: 'recovered' });
+        expect(acquire).not.toHaveBeenCalled();
+        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {} } },
+            expect.anything());
+        expect(reports).toHaveBeenCalledOnce();
+    });
+    it('keeps an uncertain replay in recovery without creating a second resource', async () => {
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
+        const unknown = { kind: 'unknown', recovery: { reference: 'managed-1', reason: 'native_result_unknown' } } as const;
+        const reconcile = vi.fn(async () => unknown);
+        const reports = vi.fn(reportResult);
+        const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
+            manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+            activateAccount(api) { api.actions.register('acquire', acquire); api.actions.register('reconcile', reconcile); },
+        };
+        await expect(runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult: reports,
+            bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(), choices: {},
+            managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true }))
+            .rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(acquire).not.toHaveBeenCalled();
+        expect(reconcile).toHaveBeenCalledOnce();
+        expect(reports).toHaveBeenCalledWith(unknown);
+    });
     it('spends a purpose capture only on its exact origin and method and refuses redirects', async () => {
         const materialize = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-token' } }));
         const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('ok'));

@@ -87,9 +87,10 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             let expectedPresetContentDigest = digestManagedControllerPresetContentV1(presetContent.content);
             return await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-                choices: launch.choices, signal, fetch: request,
+                choices: launch.choices, signal, fetch: request, requestId: job.requestId,
                 ...policy,
                 retainedResult: opened.nativeResult,
+                recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
                 async reportResult(nativeResult) {
                     const prepared = prepareManagedOpaquePresetReportV1({
                         machine: managed, content: normalizedContent, recipients: presetContent.recipients,

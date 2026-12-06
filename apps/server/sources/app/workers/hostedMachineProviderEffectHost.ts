@@ -60,6 +60,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
     retainedResult?: AcquireResultV1;
+    recoverUnreportedSubmission?: boolean; requestId?: string;
     reportResult(result: AcquireResultV1): Promise<void>;
 }>) {
     const context = createManagedMachineProviderEffectContext({
@@ -85,8 +86,16 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
         return result;
     };
-    let result = input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-        { managedId: input.managedId, launch: input.choices }));
+    const recoverByCorrelation = async () => {
+        if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
+        return await report(await invoke(provisioner.reconciliation.action, { correlation: {
+            managedId: input.managedId, requestId: input.requestId, launch: input.choices,
+        } }), input.retainedResult);
+    };
+    let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
+        ? await recoverByCorrelation()
+        : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
+            { managedId: input.managedId, launch: input.choices }));
     while (result.kind === 'pending') {
         if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
         await context.services.machineProvisioners.waitForNativeObservation();

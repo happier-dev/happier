@@ -26,6 +26,8 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
+import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -360,7 +362,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -416,6 +418,14 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
             recipeFeaturePolicy: { workflowsEnabled: true } }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+        if (scenario === 'unreported') {
+            const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
+            }));
+            const opened = await admitHostedPresetSandbox({ job });
+            expect((await submitManagedAcquire({ homeId, requestId: job.requestId, managedId: opened.machine.id,
+                expectedIntentRevision: opened.machine.intentRevision })).submitted).toBe(true);
+        }
         const sandboxKeys = tweetnacl.sign.keyPair();
         const guestHome = scenario === 'interrupted' ? await mkdtemp(join(tmpdir(), 'hosted-preset-guest-')) : undefined;
         const guestEnvironment = {
@@ -445,6 +455,11 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
+            if (scenario === 'unreported' && location.origin === 'https://api.e2b.app'
+                && location.pathname === '/v2/sandboxes' && init?.method === 'GET') {
+                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
+                return Response.json([{ sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': row.id } }]);
+            }
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'POST') {
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
@@ -516,6 +531,11 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
                 return;
             }
             await worker.settled();
+            if (scenario === 'unreported') {
+                expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes' &&
+                    url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(0);
+            }
             if (scenario === 'interrupted') {
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                 const qualifiedResult = { kind: 'bound', resource: {
@@ -539,7 +559,7 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
                 }).toEqual({ cliReused: true, keysMatch: true });
                 return;
             }
-            if (scenario !== 'consented' && scenario !== 'edited-after-admission') {
+            if (scenario !== 'consented' && scenario !== 'unreported' && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
                         ? 'acquisition_disabled' : 'provider_unavailable',
@@ -553,7 +573,7 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
                 include: { assignments: true } });
-            expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario !== 'unreported') expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             expect(run.assignments).toHaveLength(1);
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
             const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
@@ -564,7 +584,7 @@ it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'un
             expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
                 t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
             });
-            expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario !== 'unreported') expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
         } finally {
             releaseInterruptedBootstrap.resolve();
             await Promise.all([worker.stop(), competingWorker?.stop()]);
