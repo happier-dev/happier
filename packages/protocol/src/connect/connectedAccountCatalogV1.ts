@@ -23,13 +23,15 @@ export type ConnectedAccountCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
   | Readonly<{ status: 'partial'; authority: 'active' | 'inactive'; revision: number | 'absent';
     record: ConnectedAccountCatalogRecordV1; diagnostics: readonly ConnectedAccountCatalogDiagnosticV1[] }>
   | Readonly<{ status: 'ready'; record: ConnectedAccountCatalogRecordV1; revision: number; cleanup?: ConnectedAccountCatalogSourceCleanupV1 }>;
+type ConnectedAccountCatalogSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<string, unknown>>; version: number;
+  purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>;
 export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
   cleanup?: 'after-initialization';
   /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
   needsSourceCleanup?(): boolean;
   readSourceSnapshot(input: Readonly<{ purpose: 'initialization' | 'cleanup' }>):
-    Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number;
-      purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>>;
+    Promise<ConnectedAccountCatalogSourceSnapshotV1>;
+  prepareActivationSource?(source: ConnectedAccountCatalogSourceSnapshotV1): Promise<ConnectedAccountCatalogSourceSnapshotV1>;
   initializeRecord(input: Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
     Promise<ConnectedAccountCatalogRowMutationResponseV1>;
   replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
@@ -44,6 +46,8 @@ type LoadInput = Readonly<{
   maintainSource?: false;
   transfer?: ConnectedAccountCatalogSourceCutoverV1;
   onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
+  beforeActivation?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>;
+  beforeCleanup?: () => Promise<void>;
   hasPendingCleanup?: () => boolean;
 }>;
 
@@ -117,14 +121,33 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
     if (input.maintainSource === false || input.hasPendingCleanup?.() || input.transfer.needsSourceCleanup?.() === false) return destination;
   }
   let source: Awaited<ReturnType<ConnectedAccountCatalogSourceCutoverV1['readSourceSnapshot']>>;
-  try { source = await input.transfer.readSourceSnapshot({ purpose: destination.status === 'absent' ? 'initialization' : 'cleanup' }); }
+  try {
+    if (destination.status === 'ready') await input.beforeCleanup?.();
+    source = await input.transfer.readSourceSnapshot({ purpose: destination.status === 'absent' ? 'initialization' : 'cleanup' });
+  }
   catch { return destination.status === 'ready' ? { ...destination, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }
     : { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
   if (destination.status === 'absent') {
-    const sourceRecord = readRetainedConnectedAccountCatalogRecordV1(source.raw, input.key);
+    let sourceRecord = readRetainedConnectedAccountCatalogRecordV1(source.raw, input.key);
     if (sourceRecord.status !== 'ready') return sourceRecord.status === 'partial'
       ? { ...sourceRecord, authority: 'inactive', revision: 'absent' } : sourceRecord;
+    if (input.beforeActivation && CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[input.key].some(root => Object.hasOwn(source.raw, root))) {
+      const projection = { status: 'partial' as const, authority: 'inactive' as const, revision: 'absent' as const,
+        record: sourceRecord.record, diagnostics: [] };
+      if (!await input.beforeActivation(projection)) return projection;
+    }
+    if (input.transfer.prepareActivationSource) {
+      try {
+        const prepared = await input.transfer.prepareActivationSource(source);
+        if (prepared.raw !== source.raw) {
+          sourceRecord = readRetainedConnectedAccountCatalogRecordV1(prepared.raw, input.key);
+          if (sourceRecord.status !== 'ready') return sourceRecord.status === 'partial'
+            ? { ...sourceRecord, authority: 'inactive', revision: 'absent' } : sourceRecord;
+        }
+        source = prepared;
+      } catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
+    }
     let record = sourceRecord.record;
     if (record.key === 'purposes') {
       const { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } =

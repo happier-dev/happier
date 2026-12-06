@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -23,6 +23,50 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); resetRuntimeFetch(); });
 
 describe('Connected configuration Account transport', () => {
+    it('publishes the retained configuration and purpose inventories before their activation requests', async () => {
+        const accountId = 'connected-catalog-launch';
+        const serverId = await home.addHome({ name: 'Connected catalog launch', serverUrl: 'https://connected-catalog-launch.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
+        const scope = { serverId, accountId };
+        const raw = {
+            connectedAccountServiceConfigurationsV1: { v: 1, entries: [] },
+            connectedAccountPurposeBindingsV1: { v: 1, bindings: [] },
+        };
+        home.answer(serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 8 }),
+        });
+        home.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: raw }, version: 8 } });
+        home.answer(serverId, 'GET /v2/account/settings/history', { body: { snapshots: [] } });
+        for (const key of ['configurations', 'purposes'] as const) {
+            const path = `/v1/account/entity-rows/connected-accounts/${key}`;
+            home.answer(serverId, `GET ${path}`, { body: { status: 'absent' } });
+            home.answer(serverId, `POST ${path}`, { body: { status: 'updated', revision: 1, cursor: 1 } });
+        }
+        vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+        const reads = (['configurations', 'purposes'] as const).map(key => {
+            type Snapshot = Awaited<ReturnType<typeof readConnectedAccountCatalogInContext>>;
+            let onReady!: (catalog: Snapshot) => void;
+            const projection = new Promise<Snapshot>(resolve => { onReady = resolve; });
+            const result = readConnectedAccountCatalog(scope, key, undefined, undefined, { onReady });
+            return { key, result, projection: Promise.race([projection, result]) };
+        });
+        const activationWrites = () => home.requests.filter(request => request.method === 'POST'
+            && request.path.startsWith('/v1/account/entity-rows/connected-accounts/')).length;
+        try {
+            const projections = await Promise.all(reads.map(read => read.projection));
+            expect(activationWrites()).toBe(0);
+            expect(projections).toEqual(reads.map(({ key }) => expect.objectContaining({
+                status: 'partial', authority: 'inactive', revision: 'absent', record: expect.objectContaining({ key }),
+            })));
+        } finally {
+            finishLaunchCurtain();
+            vi.unstubAllGlobals();
+            await Promise.all(reads.map(read => read.result));
+        }
+        expect(activationWrites()).toBe(2);
+    });
+
     it.each(['plain', 'e2ee'] as const)('links, replaces and clears existing Secret references in a %s Account without material reads', async accountMode => {
         const service = { pluginId: 'custom.reference-config', localId: 'service' };
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [],

@@ -23,6 +23,7 @@ import { applyAcknowledgedConnectedAccountCatalog } from '@/sync/store/settings/
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 export type ConnectedAccountCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
@@ -90,7 +91,8 @@ export type ConnectedAccountCatalogSourceAdmission = Readonly<{ sourceMachineId?
 async function readConnectedAccountCatalogWithAdmissionInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal: AbortSignal | undefined,
     publication: ConnectedAccountCatalogReadPublication | null,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission, cleanup?: 'after-initialization'): Promise<ConnectedAccountCatalogSnapshotV1> {
+    sourceAdmission?: ConnectedAccountCatalogSourceAdmission, cleanup?: 'after-initialization',
+    deferMaintenanceUntilUsable = false): Promise<ConnectedAccountCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
             const project = async (catalog: ConnectedAccountCatalogSnapshotV1): Promise<ConnectedAccountCatalogSnapshotV1> => {
@@ -98,6 +100,18 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
                 context.assertCurrent();
                 return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
+            };
+            const readSource = async () => {
+                const { encryption } = await context.resolveAccountEncryption();
+                const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
+                    request: (path, init) => context.request(path, init, { retry: 'none' }) });
+                context.assertCurrent();
+                return { raw: source.raw ?? {}, version: source.version };
+            };
+            const waitForMaintenance = async () => {
+                await whenLaunchUsable();
+                throwIfAborted(signal);
+                context.assertCurrent();
             };
             let emptySourceInitialization = false;
             let publishedEarly = false;
@@ -107,6 +121,19 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                     publication.onReady!(await project(catalog), context.accountLifetime.isCurrent);
                     publishedEarly = true;
                 } } : {}),
+                ...(deferMaintenanceUntilUsable && publication?.onReady && !isLaunchUsable() ? {
+                    beforeActivation: async catalog => {
+                        if (isLaunchUsable()) return true;
+                        const projection = await project(catalog);
+                        const pending = publication.hasPendingCleanup?.();
+                        publication.onReady?.(projection, context.accountLifetime.isCurrent);
+                        publishedEarly = true;
+                        if (pending || projection.status === 'unavailable') return false;
+                        await waitForMaintenance();
+                        return true;
+                    },
+                    beforeCleanup: waitForMaintenance,
+                } : {}),
                 ...(key === 'purposes' ? { hasPendingCleanup: publication?.hasPendingCleanup } : {}),
                 ...(publication === null ? {} : { transfer: {
                     cleanup,
@@ -116,20 +143,16 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                         cleanupPending: publication.sourceCleanupPending === true,
                     }),
                     readSourceSnapshot: async ({ purpose }) => {
-                        const readSource = async () => {
-                            const { encryption } = await context.resolveAccountEncryption();
-                            const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
-                                request: (path, init) => context.request(path, init, { retry: 'none' }) });
-                            context.assertCurrent();
-                            return { raw: source.raw ?? {}, version: source.version };
-                        };
-                        let source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
+                        const source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
                             credentials: context.credentials, request: context.request, signal, readBaseline: readSource,
                         });
                         context.assertCurrent();
                         emptySourceInitialization = purpose === 'initialization'
                             && !CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].some(root => Object.hasOwn(source.raw, root));
-                        const retained = purpose === 'initialization' && key === 'configurations'
+                        return source;
+                    },
+                    prepareActivationSource: async source => {
+                        const retained = key === 'configurations'
                             ? readRetainedConnectedAccountCatalogRecordV1(source.raw, key) : null;
                         // Only a complete genuine source with personal references needs
                         // promotion. Partial source admission remains the catalog owner's.
@@ -145,7 +168,7 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                             source = await readSource();
                         }
                         const machineId = sourceAdmission?.sourceMachineId?.trim();
-                        if (key === 'purposes' && purpose === 'initialization' && machineId) {
+                        if (key === 'purposes' && machineId) {
                             const [{ loadDaemonMergedProjectionCacheEntry, readReusableDaemonMergedProjectionCacheEntry },
                                 { getResolvedAgentCatalogEntries }, { DAEMON_AGENT_CATALOG_SECTIONS }] = await Promise.all([
                                     import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
@@ -213,9 +236,9 @@ export async function readConnectedAccountCatalog(scope: ServerAccountScope, key
         assertCapturedAccountCurrent?.();
         return await withConnectedAccountCatalogAccount(scope, signal, context => {
             assertCapturedAccountCurrent?.();
-            return key === 'purposes' && publication
-                ? readConnectedAccountCatalogInContext(context, key, signal, publication, sourceAdmission)
-                : readConnectedAccountCatalogForMutationInContext(context, key, signal, publication, sourceAdmission);
+            const cleanup = key === 'purposes' && publication ? undefined : 'after-initialization';
+            return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal,
+                publication ?? {}, sourceAdmission, cleanup, true);
         });
     } catch (error) { return failure(error, signal); }
 }
