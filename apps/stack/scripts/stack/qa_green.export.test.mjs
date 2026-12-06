@@ -68,3 +68,31 @@ test('temporary Stack reports typed export refusal and candidate admission throu
   await qa.nameQaCut({ repoDir, stateDir, ref: event.revision });
   await prepareSourceRuntimeReload({ ...options, args: [...options.args, `--rev=${event.revision}`] });
 });
+
+test('QA reload selects the proven cut when HEAD has advanced', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'qa-proven-reload-' });
+  const repoDir = fixture.path('repo');
+  const launcherDir = join(repoDir, 'apps/stack/scripts');
+  await mkdir(launcherDir, { recursive: true });
+  await writeFile(join(launcherDir, 'stack.mjs'), '');
+  const git = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  await git('init', '--quiet');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'proven cut', '--quiet');
+  const revision = await git('rev-parse', 'HEAD');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'new HEAD', '--quiet');
+
+  const stackName = 'disposable-qa';
+  const stackBaseDir = fixture.path('stacks', stackName);
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_SOURCE_OVERLAY: '', HAPPIER_STACK_QA_TRAIN: '',
+    HAPPIER_STACK_QA_DAEMON_TARGETS: 'nl1,nl3', HAPPIER_STACK_EXPO_SOURCE_STACK: '', HAPPIER_STACK_SOURCE_MIRROR: '0' };
+  const stateDir = await qa.resolveQaGreenStateDir({ repoDir, env });
+  await qa.nameQaCut({ repoDir, stateDir, ref: revision });
+  await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision, checkedAt: '2026-12-06T00:00:00Z' }));
+  const { prepareSourceRuntimeReload } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
+  const options = { repoDir, stackBaseDir, stackName, env,
+    args: ['--no-dev-targets', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon', '--ui=export'] };
+  await assert.rejects(prepareSourceRuntimeReload({ ...options, args: [...options.args, '--rev=HEAD'] }),
+    { code: 'source_ui_export_not_named_cut' });
+  await prepareSourceRuntimeReload(options);
+});

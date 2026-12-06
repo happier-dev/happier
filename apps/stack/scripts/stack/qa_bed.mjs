@@ -218,12 +218,11 @@ async function seedAndSignIn({ rootDir, stackName, profile }) {
 }
 
 export async function startQaBedStack({ rootDir, stackName, step }, { runStackImpl = runStack } = {}) {
-  // Always the reload route: it selects the producer's latest built revision
-  // (`--rev` default) and adopts it. A plain first start captures the checkout
-  // instead and adopts the producer's newest completed capture. The default UI adopts
-  // the revision's shared export when one exists; `--ui=export` is not forced:
-  // a revision export captured from the moving checkout refuses on drift, which
-  // would refuse the whole start (2026-11-16 19:20Z).
+  if (step === 'restart') {
+    // The daemon needs to reload the new CLI credential against the running server.
+    return requireOk(await runStackImpl({ rootDir, args: ['daemon', stackName, 'restart', '--no-browser'] }), 'daemon_restart');
+  }
+  // Reload adopts the producer's runtime and its shared UI export when available.
   const started = await runStackImpl({ rootDir, args: ['start', stackName, '--background', '--runtime=source', '--no-browser', '--restart'] });
   if (started?.ok === true) return started;
   // A start that failed part way can leave a remote runtime, its forwards or the

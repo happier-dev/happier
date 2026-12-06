@@ -280,7 +280,7 @@ In 0.3 development, `hstack stack dev <name> --restart` queues for the source-bu
 
 ## Controlled stacks for agent QA
 
-A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, new `--qa` and `agent-qa-*` stacks default to direct source bundles: stacks on the same runtime host share a read-only bundle for unchanged source and tool inputs, and run the emitted JS without watchers. A restart selects the current inputs and builds only when they changed. Starting again while preparation is pending supersedes that stack's earlier pending start. Source QA does not build or select native runtime snapshots; `--runtime=built` remains an explicit option for existing built outputs.
+A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, new `--qa` and `agent-qa-*` stacks run direct source bundles without watchers. A start or restart without a revision or overlay selects the latest proven QA cut when available. Stacks on the same runtime host share its read-only bundle for matching source and tool inputs. Use `--rev=HEAD` to test the current commit explicitly. Starting again while preparation is pending supersedes that stack's earlier pending start. `--runtime=built` remains an explicit option for existing built outputs.
 
 A development stack can also run in **committed mode** (`HAPPIER_STACK_RUNTIME_MODE=committed`, with `HAPPIER_STACK_REPO_DIR` pointing at a `git worktree add --detach` worktree of your checkout): it is the same hot-reloading `stack dev`, but it loads only committed code, moving to the newest commit after each commit. `hstack stack info <stack> --json` shows `runtime.sourceMode` (`live` or `committed`) and `runtime.committedHead`. It is a 0.3 development mode for shared stacks.
 
@@ -489,9 +489,9 @@ node ./apps/stack/scripts/repo_local.mjs stack qa-bed reset  agent-qa-<lane>-bed
 1. creates the stack (`--qa`, light server, SQLite, `--no-copy-auth`), or adopts an earlier bed of that name. It refuses any stack that is not a bed;
 2. pins the daemon to the server's host and points the Claude Agent at the fake Claude fixture (`packages/tests/src/fixtures/fake-claude-code-cli.js`) in that host's checkout (`HAPPIER_CLAUDE_PATH` in the stack env);
 3. starts the stack, then seeds a fresh Account through the server's own HTTP API with the canonical seeder (`packages/tests/src/testkit/qaBed/seedQaBedAccount.ts`);
-4. signs the stack CLI in with that Account's recovery key over stdin (`happier auth login --secrets-json-stdin`), restarts the stack so the daemon loads the credential, and runs `check`.
+4. signs the stack CLI in with that Account's recovery key over stdin (`happier auth login --secrets-json-stdin`), restarts the daemon to load the credential, and runs `check`.
 
-If a start or restart inside `create` or `reset` fails, the bed runs `stack stop` on itself before it reports `NOT_READY`, so a remote server or forward left by the failed start can't block the retry. The verdict's `cleanup` field says `stopped`, or `stop_failed` when that stop couldn't finish; stop the bed yourself before retrying then.
+If a full stack start fails, the bed runs `stack stop` before it reports `NOT_READY`. The verdict's `cleanup` field says `stopped` or `stop_failed`. If cleanup fails, stop the bed before retrying. If the daemon restart fails after sign-in, the bed reports `qa_bed_daemon_restart_failed` and keeps serving.
 
 Profiles: `small` is 12 Sessions (one 120-message transcript), 2 Machines and 6 Artifacts. `large` is 300 Sessions (three 1,200-message transcripts), 6 Machines and 100 Artifacts, the sizes the signed-in device and web profiling used. Sessions are created through `POST /v1/sessions` with legacy metadata, and Artifacts carry no classification. These are the 0.2-era shapes 0.3 must keep reading; 0.3 migrates them the first time they are shown. The fixture Machines have no daemon, so they show as offline. The bed's own daemon is the one live Machine.
 
@@ -519,7 +519,7 @@ This creates a fresh Account and writes its recovery key only to the specified f
 | `seeded_data` | `session list` returns the seeded Sessions, including the long transcripts |
 | `agent_turn` | a Claude Session started by the daemon answers a prompt through the fake Claude, then is stopped and archived |
 
-`reset` seeds a new Account with the bed's profile (or `--profile`), signs the CLI in again, restarts the stack and runs `check`. It never deletes the database. Earlier Accounts stay in the bed's own database, unseen by the new one. After a reset, clear the app's data on a device or simulator before signing in again, so it does not keep the previous server's transport details.
+`reset` seeds a new Account with the bed's profile (or `--profile`), signs the CLI in again, restarts the daemon and runs `check`. Earlier Accounts stay in the bed's own database, unseen by the new one. After a reset, clear the app's data on a device or simulator before signing in again to clear the previous server's transport details.
 
 The recovery key is written only to `~/.happier/stacks/<bed>/qa-bed/account.key` (mode 0600). `seed.json` next to it holds counts and Session ids. Neither is printed. Sign in to the web app or a device with "Use a key", filling the key from that file. In a browser, use an asserted `locator.fill`; on a device, use a temporary file or the simulator pasteboard. Never type it or put it on a command line.
 

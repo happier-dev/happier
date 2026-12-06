@@ -240,9 +240,9 @@ Use `node apps/stack/scripts/stack/qa_green.mjs --show` to read it. Missing proo
 or an unavailable Board retains the incumbent and logs the check locally. Invalid
 marked commits and failed wakes reach Board B through its existing writer.
 
-Plain reloads without an explicit revision or overlay select the pointer on QA
-train stacks (`HAPPIER_STACK_QA_TRAIN=1`), subject to Systemic's per-host clearance.
-Keep the train scoped to cleared stacks. An explicit `--rev=HEAD` still selects
+Plain reloads without an explicit revision or overlay select the pointer for
+managed QA stacks and QA train stacks (`HAPPIER_STACK_QA_TRAIN=1`). The train's
+READY checks remain scoped to cleared stacks. An explicit `--rev=HEAD` selects
 HEAD. The old fake-Claude bed is an explicit diagnostic (`qa_green.mjs
 --legacy-bed`) whose state is under `qa-green/legacy-bed`.
 
@@ -262,7 +262,7 @@ commit and only that Stack's declared overlay. Repo-dev's existing producer
 prepares the newest HEAD when HEAD or the installed dependencies change. Reloads
 adopt the completed publication on their execution hosts. An absent publication
 is prepared once by that same producer under its existing locks. A plain reload
-uses the green revision for QA train Stacks when available, then the latest built
+uses the green revision for managed QA and QA train stacks when available, then the latest built
 revision.
 
 ```bash

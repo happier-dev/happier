@@ -52,13 +52,32 @@ test('a failed bed start stops what it started through the Stack lifecycle, so a
 
   // A stop that cannot finish is reported, never hidden behind the start failure.
   const failedStop = async ({ args }) => ({ ok: false, exitCode: args[0] === 'start' ? 1 : 3 });
-  await assert.rejects(startQaBedStack({ rootDir: '/r', stackName: 'agent-qa-x-bed', step: 'restart' }, { runStackImpl: failedStop }),
-    (error) => error.code === 'qa_bed_restart_failed' && error.cleanup === 'stop_failed' && /stop also failed \(exit 3\)/.test(error.message));
+  await assert.rejects(startQaBedStack({ rootDir: '/r', stackName: 'agent-qa-x-bed', step: 'start' }, { runStackImpl: failedStop }),
+    (error) => error.code === 'qa_bed_start_failed' && error.cleanup === 'stop_failed' && /stop also failed \(exit 3\)/.test(error.message));
 
   // A start that succeeded is left running.
   calls.length = 0;
   await startQaBedStack({ rootDir: '/r', stackName: 'agent-qa-x-bed', step: 'start' }, { runStackImpl: async ({ args }) => { calls.push(args); return { ok: true }; } });
   assert.deepEqual(calls.map((args) => args[0]), ['start']);
+});
+
+test('credential reload restarts only the retained daemon and leaves the server up on refusal', async () => {
+  const calls = [];
+  const input = { rootDir: '/r', stackName: 'agent-qa-x-bed', step: 'restart' };
+  const daemonCommand = ['daemon', input.stackName, 'restart', '--no-browser'];
+  const runStackImpl = async ({ args }) => {
+    calls.push(args);
+    return { ok: true, exitCode: 0 };
+  };
+  await startQaBedStack(input, { runStackImpl });
+  assert.deepEqual(calls, [daemonCommand]);
+
+  calls.length = 0;
+  await assert.rejects(startQaBedStack(input, { runStackImpl: async (request) => {
+    await runStackImpl(request);
+    return { ok: false, exitCode: 42 };
+  } }), { code: 'qa_bed_daemon_restart_failed' });
+  assert.deepEqual(calls, [daemonCommand]);
 });
 
 test('a bed whose marker cannot be read is reported as unreadable, never as a foreign Stack', async () => {

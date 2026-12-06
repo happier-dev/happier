@@ -88,10 +88,9 @@ export function selectReloadSourceRevision({ rev, overlay, green, latestBuilt })
   return rev ?? (overlay.length ? 'HEAD' : green?.revision ?? latestBuilt ?? 'HEAD');
 }
 
-/** The green pointer only where this controller resolves revisions itself, and (QA train canary, owner 2026-11-18)
- * only for Stacks in the canary (`HAPPIER_STACK_QA_TRAIN=1`) until P03 ORCH makes it the fleet default. */
+/** The controller selects the proven cut for managed QA stacks and the QA train. */
 async function readReloadGreen({ request, repoDir, env }) {
-  if (env.HAPPIER_STACK_QA_TRAIN !== '1') return null;
+  if (env.HAPPIER_STACK_QA_TRAIN !== '1' && !env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim()) return null;
   if (request.rev || request.revisionDescriptorPath || !canResolveSourceRevisions({ repoDir, env })) return null;
   const { readQaGreen, resolveQaGreenStateDir } = await import('../../stack/qa_green.mjs');
   try { return await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir, env }) }); }
