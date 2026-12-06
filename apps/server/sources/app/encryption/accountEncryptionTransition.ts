@@ -27,6 +27,7 @@ type AccountEncryptionTransitionFenceFailure =
 
 type FencedAccountCurrentness = Readonly<{
     version: number;
+    accountScopedWriteV2At: number | null;
     publicKey: string | null;
     signingKeyFingerprint: string | null;
     contentKeyFingerprint: string | null;
@@ -78,6 +79,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
     }
     const currentnessSelect = {
         publicKey: true, seq: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+        accountScopedWriteV2At: true,
     } as const;
     const account = options?.includeSettings
         ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true } })
@@ -105,6 +107,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
         },
         account: {
             version: account.seq,
+            accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
             publicKey: account.publicKey,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
             ...("settings" in account ? { settings: account.settings } : {}),

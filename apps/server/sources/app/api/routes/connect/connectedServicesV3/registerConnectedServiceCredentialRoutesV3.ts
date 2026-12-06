@@ -130,6 +130,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"
+            || result.status === "account_scoped_write_policy_changed"
         ) {
             return reply.code(400).send({ error: "invalid-params" });
         }

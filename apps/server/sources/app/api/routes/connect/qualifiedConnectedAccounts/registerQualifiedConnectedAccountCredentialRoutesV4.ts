@@ -1,3 +1,4 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { z } from "zod/mini";
 import { QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadFailureV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createHash } from 'node:crypto';
@@ -230,7 +231,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 400: z.strictObject({
                     error: z.literal("invalid-params"),
                 }),
-                409: QualifiedConnectedAccountCredentialErrorV4Schema,
+                409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
     }, async (request, reply) => {
@@ -239,6 +240,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             accountId: request.userId,
             ...request.body,
         });
+        if (result.status === 'account_scoped_write_policy_changed') {
+            return reply.code(409).send({ error: result.status, currentness: result.currentness });
+        }
         if (result.status === "storage_mode_mismatch") {
             return reply.code(400).send({ error: "invalid-params" });
         }

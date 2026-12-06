@@ -6,6 +6,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/eventRouter";
 import { deriveAccountRemoteAlertPolicyV1 } from "@happier-dev/protocol";
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { writeAccountSettingsInTx } from "./writeAccountSettingsInTx";
@@ -42,6 +43,39 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
             () => db.accountSettingsSnapshot.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("rejects an old Settings writer after the Account switch without changing history or the current document", async () => {
+        const account = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee", settings: "retained", settingsVersion: 3 },
+        });
+        const switchedAt = new Date("2026-12-05T21:40:00Z");
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', payload: { theme: 'dark' },
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(1), contentRoot: new Uint8Array(32).fill(2) },
+            accountScopedWriteV2At: switchedAt.getTime(), randomBytes: length => new Uint8Array(length).fill(3),
+        });
+        const writeCurrent = () => inTx((tx) => writeAccountSettingsInTx({
+            tx, accountId: account.id, expectedVersion: 3, next: { kind: 'v2', content: { t: 'encrypted', c: ciphertext } },
+        }));
+        await expect(writeCurrent()).resolves.toMatchObject({
+            status: 'account_scoped_write_policy_changed', currentness: { settingsVersion: 3 },
+        });
+        await db.$executeRaw`UPDATE "Account" SET "accountScopedWriteV2At" = ${switchedAt} WHERE "id" = ${account.id}`;
+        await expect(inTx((tx) => writeAccountSettingsInTx({
+            tx, accountId: account.id, expectedVersion: 3, next: { kind: "v1", settings: "stale write" },
+        }))).resolves.toMatchObject({
+            status: "account_scoped_write_policy_changed",
+            currentness: { accountScopedWriteV2At: switchedAt.getTime(), settingsVersion: 3 },
+        });
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id } })).resolves.toMatchObject({
+            settings: "retained", settingsVersion: 3,
+        });
+        await expect(db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).resolves.toBe(0);
+        await expect(writeCurrent()).resolves.toMatchObject({ status: 'success', version: 4 });
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id } })).resolves.toMatchObject({
+            settings: ciphertext, settingsVersion: 4,
+        });
     });
 
     it("binds remote policy to the successful settings CAS and does not renew it for predecessor writes", async () => {

@@ -16,6 +16,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountCredentialSourceTeamAdmissionInTx, type AccountCredentialSourceChange } from '@/app/teams/teamChanges';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
@@ -74,6 +75,7 @@ import {
 } from "./usageRepository";
 
 export type QualifiedConnectedServiceCredentialMutationResult =
+    | AccountScopedWritePolicyChanged
     | Readonly<{
         status: "written";
         credentialRevision: string;
@@ -875,24 +877,9 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         references: params.savedSecretRevisions.map(capture => formatSharedSavedSecretRefV1(capture.resourceId)),
         savedSecretRevisions: params.savedSecretRevisions,
     })) return { status: 'saved_secret_reference_invalid' };
-    const account = await tx.account.findUnique({
-        where: { id: params.accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
-    if (!account) return { status: "storage_mode_mismatch" };
-    const currentness =
-        deriveAccountEncryptionCurrentnessFromRow(account);
-    if (currentness.status === "inconsistent") {
-        return { status: "storage_mode_mismatch" };
-    }
-    const accountMode =
-        accountEncryptionTransitionMode
-        ?? currentness.currentness.encryptionMode;
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, 'exclusive');
+    if (fence.status !== 'ready') return { status: 'storage_mode_mismatch' };
+    const accountMode = accountEncryptionTransitionMode ?? fence.account.currentness.encryptionMode;
     if (!isEnvelopeModeCompatible(accountMode, params.content)
         || (
             params.initialConfiguration
@@ -902,6 +889,13 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             )
         )) {
         return { status: "storage_mode_mismatch" };
+    }
+
+    if (!accountEncryptionTransitionMode && params.content.t === 'encrypted') {
+        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, params.accountId, fence, {
+            kind: 'connected_service_credential', ciphertext: params.content.c,
+        });
+        if (rejection) return rejection;
     }
 
     const current = await readCurrentByQualifiedRef(tx, params.accountId, params.ref);

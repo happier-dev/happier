@@ -52,6 +52,11 @@ export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema
 >;
 
+export const AccountScopedWritePolicyChangedResponseSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('account_scoped_write_policy_changed'),
+  currentness: AccountEncryptionCurrentnessResponseSchema,
+}));
+
 export const AccountEncryptionCurrentnessErrorResponseSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('migration-required'),
   recipientEnvelopeReadiness: z.strictObject({

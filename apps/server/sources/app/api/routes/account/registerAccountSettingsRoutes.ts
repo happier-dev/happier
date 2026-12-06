@@ -4,6 +4,7 @@ import { inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES, AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestAdmissionSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import {
     enforceProfilePreservingSettingsWriterCompatibilityForHttpRequest,
@@ -114,6 +115,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 })]),
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 403: PresentUserRequiredResponseSchema,
+                409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({
@@ -152,6 +154,9 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 });
             }
 
+            if (result.status === 'account_scoped_write_policy_changed') {
+                return reply.code(409).send({ error: result.status, currentness: result.currentness });
+            }
             if (result.status === "plain_requires_v2") {
                 return reply.code(400).send({ error: "plain_account_requires_settings_v2" });
             }
@@ -260,6 +265,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 200: AccountSettingsV2UpdateResponseSchema,
                 400: z.object({ error: z.literal("invalid-params") }),
                 403: PresentUserRequiredResponseSchema,
+                409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({ error: z.literal("internal") }),
@@ -309,6 +315,9 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 return reply.code(503).send({
                     error: "account_settings_storage_unavailable",
                 });
+            }
+            if (result.status === 'account_scoped_write_policy_changed') {
+                return reply.code(409).send({ error: result.status, currentness: result.currentness });
             }
             if (result.status === "invalid_content") return reply.code(400).send({ error: "invalid-params" });
             if (result.status === 'profile_transfer_mismatch') return reply.send({ success: false,

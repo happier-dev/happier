@@ -1,3 +1,5 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountScopedWritePolicyChangedError } from '@/app/encryption/accountScopedWritePolicy';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -238,7 +240,7 @@ export function kvRoutes(app: Fastify) {
                         version: z.number()
                     }))
                 }),
-                409: z.object({
+                409: z.union([AccountScopedWritePolicyChangedResponseSchema, z.object({
                     success: z.literal(false),
                     errors: z.array(z.object({
                         key: z.string(),
@@ -246,7 +248,7 @@ export function kvRoutes(app: Fastify) {
                         version: z.number(),
                         value: z.nullable(z.string())
                     }))
-                }),
+                })]),
                 400: z.object({
                     error: z.literal('Invalid parameters')
                 }),
@@ -290,6 +292,9 @@ export function kvRoutes(app: Fastify) {
         } catch (error) {
             if (error instanceof AccountScopedKvReservedKeyError) {
                 return reply.code(400).send({ error: 'Invalid parameters' });
+            }
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
             if (error instanceof AccountJsonKvStoredContentUpgradeRequiredError) {
                 await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(

@@ -3185,9 +3185,14 @@ from the trusted Home storage field. Structural admission requires a typed heade
 The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
 An absent or null value uses the predecessor writer. The 0.3 cipher and currentness
 reader have landed independently of the own-Machine durable readiness flow that
-will publish this fact. The selected Settings and connected-service re-seal uses
-the existing revisioned mutation owners after activation. Ordinary KV opens
-preserve the observed revision and perform no write.
+will publish this fact. The Settings, raw Account JSON KV, and sealed
+connected-service mutation owners enforce the policy under the Account admission
+fence. They report `account_scoped_write_policy_changed` with currentness when the
+submitted format differs from the active policy. Account admission must take the
+exclusive fence when it advances the policy, since ordinary content writes hold
+the content fence through their mutation. The selected Settings and connected-service
+re-seal uses the existing revisioned mutation owners after activation. Ordinary
+KV opens preserve the observed revision and perform no write.
 
 Review publication identities, review mutation commitments, deployment create
 commitments, Automation evidence equality keys, and plugin collection identity

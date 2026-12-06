@@ -11,7 +11,7 @@ import {
     isAccountContentKeyBindingRecoveryRequired,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
@@ -90,15 +90,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             try {
                 const user = await inTx(tx => tx.account.findUnique({
                     where: { id: request.userId },
-                    select: {
-                        encryptionMode: true,
-                        encryptionModeUpdatedAt: true,
-                        publicKey: true,
-                        contentPublicKey: true,
-                        contentPublicKeySig: true,
-                        seq: true,
-                        settingsVersion: true,
-                    },
+                    select: accountEncryptionCurrentnessSelect,
                 }), { readOnly: true, singleStatementRead: true });
                 if (!user) {
                     return reply.code(500).send({ error: "internal" });

@@ -272,7 +272,7 @@ export const ConnectedServiceCredentialRecordV1Schema = lazyZodSchema(() => z.di
 export type ConnectedServiceCredentialRecordV1 = z.infer<typeof ConnectedServiceCredentialRecordV1Schema>;
 
 export const SealedConnectedServiceCredentialV1Schema = lazyZodSchema(() => z.object({
-    format: ConnectedServiceCredentialFormatSchema,
+    format: z.union([ConnectedServiceCredentialFormatSchema, z.literal('account_scoped_v2')]),
     ciphertext: z.string().check(z.minLength(1)),
 }));
 

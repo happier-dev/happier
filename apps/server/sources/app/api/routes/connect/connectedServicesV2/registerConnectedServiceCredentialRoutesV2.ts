@@ -1,3 +1,5 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { z } from "zod/mini";
 import type { Fastify } from "../../../types";
 import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol/connect/connectedServiceErrors';
@@ -56,6 +58,7 @@ export function registerConnectedServiceCredentialRoutesV2(
         400: z.unknown(),
         413: z.object({ error: z.literal("connect_credential_invalid") }),
         409: z.union([
+          AccountScopedWritePolicyChangedResponseSchema,
           z.object({ error: z.literal(CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch) }),
           z.object({
             error: z.literal(CONNECTED_SERVICE_ERROR_CODES.credentialMutationSuperseded),
@@ -73,6 +76,9 @@ export function registerConnectedServiceCredentialRoutesV2(
     const sealed = request.body.sealed;
     const meta = request.body.metadata;
 
+    if ((sealed.format === 'account_scoped_v2') !== sealed.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+      return reply.code(400).send({ error: 'connect_credential_invalid' });
+    }
     if (sealed.ciphertext.length > credentialMaxLen) {
       return reply.code(413).send({ error: "connect_credential_invalid" });
     }
@@ -100,6 +106,9 @@ export function registerConnectedServiceCredentialRoutesV2(
         : {}),
       ...(request.body.refreshLeaseOwnerId ? { refreshLeaseOwnerId: request.body.refreshLeaseOwnerId } : {}),
     });
+    if (result.status === 'account_scoped_write_policy_changed') {
+      return reply.code(409).send({ error: result.status, currentness: result.currentness });
+    }
     if (result.status === "provider_identity_mismatch") {
       return reply.code(409).send({ error: CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch });
     }
@@ -191,7 +200,8 @@ export function registerConnectedServiceCredentialRoutesV2(
     }
     const response = {
       sealed: {
-        format: "account_scoped_v1" as const,
+        format: snapshot.content.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+          ? 'account_scoped_v2' as const : 'account_scoped_v1' as const,
         ciphertext: snapshot.content.c,
       },
       metadata: {

@@ -1,3 +1,4 @@
+import type { AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
 import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 import { inTx, type Tx } from "@/storage/inTx";
@@ -25,6 +26,7 @@ import {
 type CredentialMetadata = Readonly<Record<string, unknown>>;
 
 export type ConnectedServiceCredentialMutationResult =
+    | AccountScopedWritePolicyChanged
     | Readonly<{ status: "written"; credentialRevision: string }>
     | Readonly<{ status: "superseded"; reason: "revision_mismatch" | "refresh_lease_lost"; credentialRevision: string | null }>
     | Readonly<{ status: "provider_identity_mismatch" }>
@@ -229,7 +231,7 @@ async function mutateConnectedServiceCredentialForModeInTx(
             credentialRevision: result.credentialRevision,
         };
     }
-    if (result.status === "revision_required") return result;
+    if (result.status === "account_scoped_write_policy_changed" || result.status === "revision_required") return result;
     if (result.status === "provider_identity_mismatch") return result;
     if (result.status === "saved_secret_held") return { status: "unsupported_format" };
     if (result.status === "saved_secret_reference_invalid") return { status: "unsupported_format" };

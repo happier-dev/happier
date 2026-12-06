@@ -93,6 +93,7 @@ model Account {
     terminalPresentUserPolicy String @default("allowed")
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())
+    accountScopedWriteV2At DateTime?
     /// Server-readable Automation operational policy; never stored in private Account settings.
     automationMaxActiveRunsPerMachine Int @default(4)
     automationRunRetention String @default("thirtyDays")

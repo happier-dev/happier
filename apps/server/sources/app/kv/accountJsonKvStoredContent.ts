@@ -238,18 +238,16 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
     accountMode: "plain" | "e2ee" | null;
     supportsCurrentProtocol: boolean;
     usage?: "task_resource" | "task_resource_promotion";
-}>): void {
+    /** Authorized by the owning Account write-policy fence. */
+    replacingLegacyAccountCipherWithV2?: boolean;
+}>, next: AccountJsonKvStoredContentClassification | null = params.nextValue === null
+    ? null : classifyAccountJsonKvStoredContent({ key: params.key, value: params.nextValue }),
+): void {
     const persisted = params.persistedValue === null
         ? null
         : classifyAccountJsonKvStoredContent({
             key: params.key,
             value: params.persistedValue,
-        });
-    const next = params.nextValue === null
-        ? null
-        : classifyAccountJsonKvStoredContent({
-            key: params.key,
-            value: params.nextValue,
         });
     const accountJson = persisted && persisted.domain !== "generic"
         ? persisted
@@ -320,6 +318,8 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
         persistedRepresentation !== null
         && nextRepresentation !== null
         && persistedRepresentation !== nextRepresentation
+        && !(params.replacingLegacyAccountCipherWithV2
+            && persistedRepresentation === 'legacy_encrypted' && nextRepresentation === 'current_encrypted')
     ) {
         throw new AccountJsonKvStoredContentModeMismatchError();
     }

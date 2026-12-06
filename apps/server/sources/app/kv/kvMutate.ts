@@ -3,11 +3,14 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, buildKVBatchUpdateUpdate } from "@/app/events/eventRouter";
 import * as privacyKit from "privacy-kit";
 import { z } from 'zod/mini';
+import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '@happier-dev/protocol/account/accountJsonKv';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     assertAccountJsonKvAccountEncryptionTransitionStoredContent,
     assertAccountJsonKvMutationStoredContent,
+    classifyAndDecodeAccountJsonKvStoredContent,
     isAccountJsonKvKey,
     AccountJsonKvStoredContentModeMismatchError,
 } from "./accountJsonKvStoredContent";
@@ -360,15 +363,31 @@ async function kvMutateWithStoredContentPolicyInTx(
                     toMode: storedContentPolicy.toMode,
                 });
             } else if (isAccountJsonKvKey(mutation.key)) {
+                const nextValue = mutation.value === null ? null : privacyKit.decodeBase64(mutation.value);
+                const classified = nextValue === null ? null : classifyAndDecodeAccountJsonKvStoredContent({ key: mutation.key, value: nextValue });
+                let replacingLegacyAccountCipherWithV2 = false;
+                if (fence?.status === 'ready' && accountMode === 'e2ee' && classified) {
+                    const { decoded, classification } = classified;
+                    const ciphertext = classification.domain !== 'generic' && classification.representation === 'legacy_encrypted'
+                        ? mutation.value
+                        : classification.domain !== 'generic' && classification.representation === 'current_encrypted'
+                            && decoded?.t === 'encrypted' ? decoded.c : null;
+                    if (ciphertext !== null) {
+                        const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, ctx.uid, fence, {
+                            kind: 'raw_kv', ciphertext,
+                        });
+                        if (rejection) throw new AccountScopedWritePolicyChangedError(rejection.currentness);
+                        replacingLegacyAccountCipherWithV2 = usesAccountScopedV2Writes(fence.account);
+                    }
+                }
                 assertAccountJsonKvMutationStoredContent({
                     key: mutation.key,
                     persistedValue: existing?.value ?? null,
-                    nextValue: mutation.value === null
-                        ? null
-                        : privacyKit.decodeBase64(mutation.value),
+                    nextValue,
                     accountMode,
                     ...storedContentPolicy.admission,
-                });
+                    replacingLegacyAccountCipherWithV2,
+                }, classified?.classification ?? null);
             }
             },
         );

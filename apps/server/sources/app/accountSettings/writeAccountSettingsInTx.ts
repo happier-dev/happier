@@ -1,11 +1,13 @@
 import { resolveAccountRemoteAlertPolicyCurrentness, type AccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { Prisma } from "@prisma/client";
 
 import { beforeAccountChangePublication, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import {
     openPlainAccountSettingsDbValue,
@@ -42,6 +44,7 @@ export type AccountSettingsWriteInTxResult =
     | Readonly<{ status: "success"; version: number;
         remoteAlertPolicyStatus: ReturnType<typeof resolveAccountRemoteAlertPolicyCurrentness>['status'] }>
     | Readonly<{ status: 'profile_transfer_mismatch'; currentRevision: number | 'absent' }>
+    | Readonly<{ status: 'account_scoped_write_policy_changed'; currentness: AccountEncryptionCurrentnessResponse }>
     | Readonly<{
         status: "version_mismatch";
         currentVersion: number;
@@ -164,6 +167,15 @@ export async function writeAccountSettingsInTx(
         && input.next.content.t !== (mode === "plain" ? "plain" : "encrypted")
     ) {
         return { status: "invalid_content" };
+    }
+
+    const encryptedWrite = input.next.kind === "v1" ? input.next.settings
+        : input.next.content?.t === 'encrypted' ? input.next.content.c : null;
+    if (encryptedWrite !== null) {
+        const rejection = await readAccountScopedWritePolicyRejectionInTx(input.tx, input.accountId, fence, {
+            kind: 'account_settings', ciphertext: encryptedWrite,
+        });
+        if (rejection) return rejection;
     }
 
     const currentContent: AccountSettingsStoredContentEnvelope | null =

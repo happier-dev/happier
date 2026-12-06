@@ -17,7 +17,15 @@ type AccountEncryptionCurrentnessRow = Readonly<{
     encryptionModeUpdatedAt: Date;
     seq: number;
     settingsVersion: number;
+    accountScopedWriteV2At?: Date | null;
 }>;
+
+export const accountEncryptionCurrentnessSelect = {
+    publicKey: true, encryptionMode: true,
+    contentPublicKey: true, contentPublicKeySig: true,
+    encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
+    accountScopedWriteV2At: true,
+} as const;
 
 /** The same admitted, key-free Account fact is exposed over HTTP and pushed after a write. */
 export function projectAccountEncryptionCurrentnessFromRow(
@@ -30,6 +38,8 @@ export function projectAccountEncryptionCurrentnessFromRow(
         mode: currentness.currentness.encryptionMode,
         version: account.seq,
         settingsVersion: account.settingsVersion,
+        ...(account.accountScopedWriteV2At && currentness.currentness.encryptionMode === 'e2ee'
+            ? { accountScopedWriteV2At: account.accountScopedWriteV2At.getTime() } : {}),
         recipientEnvelopeReadiness: readiness.status === 'available'
             ? { status: 'available' }
             : readiness,
@@ -43,11 +53,7 @@ export async function publishAccountEncryptionCurrentnessAfterTx(tx: Tx, account
     afterAccountChangePublication(tx, async (publicationTx) => {
         const account = await publicationTx.account.findUniqueOrThrow({
             where: { id: accountId },
-            select: {
-                publicKey: true, encryptionMode: true,
-                contentPublicKey: true, contentPublicKeySig: true,
-                encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
-            },
+            select: accountEncryptionCurrentnessSelect,
         });
         const currentness = projectAccountEncryptionCurrentnessFromRow(account);
         const payload = buildUpdateAccountUpdate(
