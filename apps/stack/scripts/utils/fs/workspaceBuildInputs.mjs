@@ -443,7 +443,8 @@ export function readWorkspaceBuildInputs(packageDir, {
     // the compiler does not emit them. Keep this exception at the shared input
     // owner so admission, watching and capture observe the same source tree.
     if (packageJson.name === '@happier-dev/protocol' && existsSync(join(packageDir, 'scripts/generate-exports.mjs'))) {
-      visit(join(packageDir, 'src'), { ignoreTests: false, matches: path => path.endsWith('.ts') });
+      // JSON data imported by those modules (e.g. crypto fixture vectors) ships with them.
+      visit(join(packageDir, 'src'), { ignoreTests: false, matches: path => path.endsWith('.ts') || path.endsWith('.json') });
     } else {
       for (const path of readWorkspaceExportSourceInputs(packageDir, packageJson)) {
         visit(join(packageDir, path), { ignoreTests: false });

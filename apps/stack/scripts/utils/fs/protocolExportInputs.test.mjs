@@ -32,3 +32,20 @@ test('workspace capture preserves private source inputs used to verify Protocol 
   assert.equal(await readFile(join(capturedPackage, 'src/deployments/newUntrackedSource.ts'), 'utf8'),
     'export const value = 1;\n');
 });
+
+test('workspace capture keeps JSON data imported by private Protocol sources', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'protocol-json-inputs-' });
+  const sourceDir = fixture.path('source');
+  const packageRoot = join(sourceDir, 'packages/protocol');
+  await mkdir(join(packageRoot, 'scripts'), { recursive: true });
+  await mkdir(join(packageRoot, 'src/crypto/fixtures'), { recursive: true });
+  await writeFile(join(packageRoot, 'scripts/generate-exports.mjs'), '// export generator input marker\n');
+  await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', exports: {} }));
+  await writeFile(join(packageRoot, 'src/crypto/fixtures/vectors.ts'), "import data from './vectors.json';\nexport const vectors = data;\n");
+  await writeFile(join(packageRoot, 'src/crypto/fixtures/vectors.json'), '{"kem":[]}\n');
+  const captureDir = fixture.path('capture');
+  await captureBuildInputFiles({ sourceDir, captureDir, readPaths: () =>
+    readWorkspaceBuildInputs(packageRoot, { includeShippedFiles: true }).map(path => `packages/protocol/${path}`),
+  });
+  assert.equal(await readFile(join(captureDir, 'packages/protocol/src/crypto/fixtures/vectors.json'), 'utf8'), '{"kem":[]}\n');
+});
