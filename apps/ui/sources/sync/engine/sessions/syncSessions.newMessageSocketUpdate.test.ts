@@ -898,17 +898,20 @@ describe('handleNewMessageSocketUpdate', () => {
         expect(fetchSessions).not.toHaveBeenCalled();
     });
 
-    it('fetches sessions when decryption fails and transcript is not loaded', async () => {
+    it.each([true, false])('recovers decryption failure for an unloaded transcript (exact shell available: %s)', async (exact) => {
+        const requestSessionShellRefresh = vi.fn();
         const { params, fetchSessions, onMessageGapDetected } = buildHarness({
             getSessionEncryption: () => ({
                 decryptMessage: async () => null,
             }),
             isSessionMessagesLoaded: () => false,
+            ...(exact ? { requestSessionShellRefresh } : {}),
         });
 
         await handleNewMessageSocketUpdate(params);
 
-        expect(fetchSessions).toHaveBeenCalledTimes(1);
+        expect(fetchSessions).toHaveBeenCalledTimes(exact ? 0 : 1);
+        expect(requestSessionShellRefresh.mock.calls).toEqual(exact ? [['s1']] : []);
         expect(onMessageGapDetected).not.toHaveBeenCalled();
     });
 

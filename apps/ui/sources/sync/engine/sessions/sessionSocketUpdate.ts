@@ -607,56 +607,52 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 params.onTaskLifecycleEvent?.(sessionId, lifecycleEvent);
             }
 
-            if (sessionForApply) {
-                const shouldApplyLifecycleStatus = shouldApplyLifecycleLatestTurnStatus({
-                    session: sessionForApply,
-                    lifecycleEvent,
+            const shouldApplyLifecycleStatus = shouldApplyLifecycleLatestTurnStatus({
+                session: sessionForApply,
+                lifecycleEvent,
+                latestTurnStatus,
+            });
+            const sessionProjectionPatch = buildMessageSessionProjectionPatch({
+                session: sessionForApply,
+                updateData,
+                rawMessage,
+                messageSeq: typeof normalizedSeq === 'number' ? normalizedSeq : null,
+                updateType,
+            });
+            const lifecyclePatch: Partial<Session> = {
+                ...(shouldInferLifecycle && isTaskComplete && shouldApplyLifecycleStatus ? { thinking: false } : {}),
+                ...(shouldInferLifecycle && isTaskStarted && shouldApplyLifecycleStatus ? { thinking: true } : {}),
+                ...(shouldApplyLifecycleStatus ? {
                     latestTurnStatus,
-                });
-                const sessionProjectionPatch = buildMessageSessionProjectionPatch({
-                    session: sessionForApply,
-                    updateData,
-                    rawMessage,
-                    messageSeq: typeof normalizedSeq === 'number' ? normalizedSeq : null,
-                    updateType,
-                });
-                const lifecyclePatch: Partial<Session> = {
-                    ...(shouldInferLifecycle && isTaskComplete && shouldApplyLifecycleStatus ? { thinking: false } : {}),
-                    ...(shouldInferLifecycle && isTaskStarted && shouldApplyLifecycleStatus ? { thinking: true } : {}),
-                    ...(shouldApplyLifecycleStatus ? {
-                        latestTurnStatus,
-                        latestTurnStatusObservedAt: lifecycleEvent?.createdAt ?? updateData.createdAt,
-                    } : {}),
-                };
-                const nextSessionPatch: Partial<Session> = {
-                    ...sessionProjectionPatch,
-                    ...lifecyclePatch,
-                };
+                    latestTurnStatusObservedAt: lifecycleEvent?.createdAt ?? updateData.createdAt,
+                } : {}),
+            };
+            const nextSessionPatch: Partial<Session> = {
+                ...sessionProjectionPatch,
+                ...lifecyclePatch,
+            };
 
-                if (Object.keys(nextSessionPatch).length > 0) {
-                    const applySession = () => applySessions([
+            if (Object.keys(nextSessionPatch).length > 0) {
+                const applySession = () => applySessions([
+                    {
+                        ...sessionForApply,
+                        ...nextSessionPatch,
+                    },
+                ]);
+                if (telemetryFields) {
+                    syncPerformanceTelemetry.measure(
+                        'sync.sessions.socket.message.applySession',
                         {
-                            ...sessionForApply,
-                            ...nextSessionPatch,
+                            ...telemetryFields,
+                            sessions: 1,
+                            taskStarted: isTaskStarted ? 1 : 0,
+                            taskComplete: isTaskComplete ? 1 : 0,
                         },
-                    ]);
-                    if (telemetryFields) {
-                        syncPerformanceTelemetry.measure(
-                            'sync.sessions.socket.message.applySession',
-                            {
-                                ...telemetryFields,
-                                sessions: 1,
-                                taskStarted: isTaskStarted ? 1 : 0,
-                                taskComplete: isTaskComplete ? 1 : 0,
-                            },
-                            applySession,
-                        );
-                    } else {
-                        applySession();
-                    }
+                        applySession,
+                    );
+                } else {
+                    applySession();
                 }
-            } else {
-                fetchSessions();
             }
 
             if (lastMessage) {
@@ -741,14 +737,12 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
             ) {
                 onMessageGapDetected(sessionId, { prevMaterializedMaxSeq, messageSeq });
             }
+        } else if (isSessionMessagesLoaded(sessionId)) {
+            onMessageGapDetected(sessionId, { prevMaterializedMaxSeq, messageSeq: typeof messageSeq === 'number' ? messageSeq : null });
+        } else if (params.requestSessionShellRefresh) {
+            params.requestSessionShellRefresh(sessionId);
         } else {
-            if (!sessionForApply) {
-                fetchSessions();
-            } else if (isSessionMessagesLoaded(sessionId)) {
-                onMessageGapDetected(sessionId, { prevMaterializedMaxSeq, messageSeq: typeof messageSeq === 'number' ? messageSeq : null });
-            } else {
-                fetchSessions();
-            }
+            fetchSessions();
         }
     }
 }
