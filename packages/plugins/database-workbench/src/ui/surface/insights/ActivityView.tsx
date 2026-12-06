@@ -40,6 +40,7 @@ type SessionView = Readonly<{
   blocking: number;
   waiting: boolean;
 }>;
+const sessionViewKey = (view: SessionView) => view.session.key;
 
 export const ACTIVITY_READ: Extract<
   DatabaseStatsReadV1,
@@ -309,7 +310,7 @@ export function ActivityView(props: Readonly<{
   );
   const model = useHappierCollection({
     items: views,
-    keyOf: (view) => view.session.key,
+    keyOf: sessionViewKey,
     // Nothing opens from a row here; the record is the whole answer.
     openKey: null,
     onOpenChange: () => {},

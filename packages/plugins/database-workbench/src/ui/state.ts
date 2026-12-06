@@ -36,5 +36,13 @@ export type WorkbenchPaneState = Readonly<{ targetKey: string | null; location: 
 
 /** The mounted client retains each project's picker and pane without Account settings. */
 export function createWorkbenchPaneState() {
-    return createKeyedState<WorkbenchPaneState>(() => ({ targetKey: null, location: null }));
+    const panes = createKeyedState<WorkbenchPaneState>(() => ({ targetKey: null, location: null }));
+    return {
+        ...panes,
+        select(key: string, targetKey: string) {
+            const { opened, ...pane } = panes.get(key);
+            if (pane.targetKey !== targetKey) panes.set(key, { targetKey, location: null });
+            else if (opened !== undefined) panes.set(key, pane);
+        },
+    };
 }

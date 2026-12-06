@@ -49,7 +49,7 @@ import {
 } from '../hooks.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
-import { isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
+import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -589,7 +589,7 @@ export function RelationData(
   }), [location, page]);
   const model = useHappierCollection({
     items: page.rows,
-    keyOf: (row) => row.rowKey,
+    keyOf: gridRowKey,
     openKey,
     onOpenChange: openRow,
   });

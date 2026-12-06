@@ -6,7 +6,7 @@ it('publishes a successful batch removal once while notifying only the affected 
     drafts.stage('first', { value: 1 }); drafts.stage('second', { value: 2 }); drafts.stage('retained', { value: 3 });
     let publications = 0;
     let retainedNotifications = 0;
-    drafts.subscribe(() => publications++);
+    drafts.subscribeGroup('', () => publications++);
     drafts.subscribeRow('retained', () => retainedNotifications++);
     drafts.takeBackMany(['first', 'second']);
     expect(drafts.changes()).toEqual([{ value: 3 }]);

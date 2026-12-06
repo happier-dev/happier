@@ -31,6 +31,7 @@ import { useStructure, useWorkbenchInstance } from '../hooks.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 
 type StructureColumn = ReturnType<typeof useStructure>['columns'][number];
+const structureColumnKey = (column: StructureColumn) => column.name;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /**
@@ -47,7 +48,7 @@ function ColumnsTable(
   const translate = usePluginTranslation();
   const model = useHappierCollection({
     items: props.columns,
-    keyOf: (column) => column.name,
+    keyOf: structureColumnKey,
     openKey: null,
     onOpenChange: () => {},
   });

@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DatabaseStatsObservationV1, DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { ContentInset, Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseActivitySnapshot, useDatabaseInsights } from '../hooks.js';
+import { useDatabaseActivitySnapshot, useDatabaseInsights, useWorkbenchInstance } from '../hooks.js';
 import { ACTIVITY_READ, ConnectionsMetric } from './insights/ActivityView.js';
 import { isStatsSetupReason } from './insights/InsightsSetup.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './insights/statements.js';
@@ -35,10 +35,13 @@ export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
   const size = useDatabaseInsights(props.targetKey, SIZE_READ).observation as
     | DatabaseStatsObservationV1
     | undefined;
-  const statements = useDatabaseInsights(
-    props.targetKey,
-    STATEMENT_AVAILABILITY_READ,
-  ).observation as DatabaseStatsObservationV1 | undefined;
+  const instance = useWorkbenchInstance();
+  const { targetKey } = props;
+  // Reuse a settled Insights sample when Overview opens. A cold Overview reads just one row.
+  const statementsRequest = React.useMemo(() =>
+    instance.stats(targetKey, STATEMENTS_BY_TOTAL_TIME).get().status === 'ready'
+      ? STATEMENTS_BY_TOTAL_TIME : STATEMENT_AVAILABILITY_READ, [instance, targetKey]);
+  const statements = useDatabaseInsights(targetKey, statementsRequest).observation;
   const activity = useDatabaseActivitySnapshot(props.targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active);
   const sessions =
     (activity.observation as DatabaseStatsObservationV1 | undefined)?.status ===

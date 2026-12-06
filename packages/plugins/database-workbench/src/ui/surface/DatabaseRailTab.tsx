@@ -204,7 +204,6 @@ function RailTab(
       <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
         onCancel={() => setConnecting(false)} onForgot={() => { setConnecting(false); picker.refresh(); }} onConnected={descriptor => {
         picker.select(databaseTargetKey(descriptor));
-        picker.setOpened(null);
         setConnecting(false);
         picker.refresh();
       }} />
@@ -239,10 +238,7 @@ function RailTab(
       current={current}
       targets={picker.targets}
       onConnect={connectHere ? () => setConnecting(true) : undefined}
-      onSelect={(key) => {
-        picker.setOpened(null);
-        picker.select(key);
-      }}
+      onSelect={picker.select}
     />
   );
   return railTabOf(props.context) === 'insights' ? (
@@ -329,7 +325,7 @@ function DatabaseRailSurface(context: RenderContext) {
     );
   }
   return (
-    <WorkbenchProvider instance={instance}>
+    <WorkbenchProvider instance={instance} targetKey={targetKey}>
       {insightsDetails && !chooseTable ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
       ) : inDetails && !chooseTable ? (

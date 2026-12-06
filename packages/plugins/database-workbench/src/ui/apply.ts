@@ -6,21 +6,16 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { createStagedEdits } from './drafts.js';
 import type { WorkbenchApplyOutcome, WorkbenchChange, WorkbenchControlBinding } from './models.js';
 import { databaseActionSettlement } from './actionSettlement.js';
-import { sameRelation } from './location.js';
 
 type ApplyHost = Readonly<{
     drafts: ReturnType<typeof createStagedEdits<WorkbenchChange>>;
+    readChanges(): readonly WorkbenchChange[];
     draftKey(change: WorkbenchChange): string;
     target(targetKey: string): DatabaseDescriptorV1;
     isClosed(): boolean;
     hasConflict(): boolean;
     onOutcome(value: WorkbenchApplyOutcome | undefined): void;
 }>;
-
-/** Review, staged counts and Apply share the transaction's exact target/relation membership. */
-export function selectRelationChanges(changes: readonly WorkbenchChange[], targetKey: string, relation: DatabaseRelationV1 | undefined): readonly WorkbenchChange[] {
-    return relation ? changes.filter(item => item.targetKey === targetKey && sameRelation(item.relation, relation)) : [];
-}
 
 export function projectStagedApplyInput(target: DatabaseDescriptorV1['target'], relation: DatabaseRelationV1,
     changes: readonly WorkbenchChange[]) {
@@ -32,7 +27,7 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
     const controller: PluginUiActionControlController = {
         prepare({ signal }) {
             if (host.isClosed() || signal.aborted || submitted.length || host.hasConflict()) return null;
-            submitted = selectRelationChanges(host.drafts.changes(), targetKey, relation);
+            submitted = host.readChanges();
             if (!submitted.length) return null;
             host.onOutcome(undefined);
             return { input: projectStagedApplyInput(host.target(targetKey).target, relation, submitted) };

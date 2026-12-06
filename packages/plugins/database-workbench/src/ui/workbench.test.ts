@@ -213,7 +213,7 @@ it('prepares Apply for a host gesture and retains proposals edited while the sub
         instance.drafts.stage(instance.draftKey(replacement), replacement);
         binding.controller.onSettled({ ok: true, result: { ok: true, operation: 'edits.apply', status: 'committed', inserted: '0', updated: '0', deleted: '1' } });
         expect(instance.drafts.changes()).toEqual([replacement]);
-        expect(instance.applyOutcomes.get(JSON.stringify([targetKey, relation]))).toMatchObject({ kind: 'applied', count: '1' });
+        expect(instance.applyOutcomes.get(instance.reviewKey(submitted))).toMatchObject({ kind: 'applied', count: '1' });
         instance.drafts.takeBack(instance.draftKey(replacement));
         expect(unsavedTransitions).toEqual([true, false]);
     } finally { instance.close(); }
@@ -274,7 +274,7 @@ it('blocks stale Apply after a row conflict and reloads only that original befor
         expect(await binding.controller.prepare(gesture)).not.toBeNull();
         conflict('row_changed');
         expect(await binding.controller.prepare(gesture)).toBeNull();
-        expect(instance.applyOutcomes.get(JSON.stringify([targetKey, relation]))).toMatchObject({ kind: 'conflict', rowKey: '2' });
+        expect(instance.applyOutcomes.get(instance.reviewKey(second))).toMatchObject({ kind: 'conflict', rowKey: '2' });
 
         for (const failed of ['missing', 'failed', 'partial']) {
             await instance.reloadConflict(second);

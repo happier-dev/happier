@@ -33,7 +33,7 @@ import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
-import { isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
@@ -68,7 +68,7 @@ const ResultRows = React.memo(function ResultRows(
   const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows }, 'database-result-row');
   const model = useHappierCollection({
     items: rows,
-    keyOf: (row) => row.rowKey,
+    keyOf: gridRowKey,
     openKey: null,
     onOpenChange: () => {},
   });

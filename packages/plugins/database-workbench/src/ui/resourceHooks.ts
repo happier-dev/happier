@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import type { DatabaseTargets, WorkbenchStatus } from './models.js';
-import type { WorkbenchResource } from './resource.js';
+import type { ResourceSnapshot, WorkbenchResource } from './resource.js';
 
-export function useResource<T>(resource: WorkbenchResource<T>, options: Readonly<{
+const undemanded: ResourceSnapshot<never> = { status: 'loading' };
+const getUndemanded = () => undemanded;
+
+export function useResource<T>(resource: WorkbenchResource<T> | null, options: Readonly<{
     demand?: boolean;
     observeWithoutDemand?: boolean;
     readmissionRevision?: number;
@@ -14,10 +17,11 @@ export function useResource<T>(resource: WorkbenchResource<T>, options: Readonly
     const canDemand = active && demand;
     const observe = active && (canDemand || observeWithoutDemand);
     const subscribe = useCallback((listener: () => void) =>
-        observe ? resource.subscribe(listener, canDemand) : () => {}, [canDemand, observe, resource]);
-    const snapshot = useSyncExternalStore(subscribe, resource.get, resource.get);
+        resource && observe ? resource.subscribe(listener, canDemand) : () => {}, [canDemand, observe, resource]);
+    const getSnapshot = resource?.get ?? getUndemanded;
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     useEffect(() => {
-        if (!canDemand) return;
+        if (!resource || !canDemand) return;
         if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
         else void resource.demand();
     }, [resource, canDemand, readmissionRevision]);

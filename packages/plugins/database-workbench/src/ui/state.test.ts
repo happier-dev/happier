@@ -19,6 +19,24 @@ it('keeps Database and Insights choices separate for each mounted Session', () =
 });
 
 describe('workbench keyed state', () => {
+    it('publishes the new picker target and closed detail together, including a reselected target', () => {
+        const panes = createWorkbenchPaneState();
+        const key = 'project-database';
+        const location = { targetKey: 'db-a', mode: 'console' as const, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [] };
+        panes.set(key, { targetKey: 'db-a', location, opened: 'console' });
+        const publications: ReturnType<typeof panes.get>[] = [];
+        panes.subscribe(key, () => publications.push(panes.get(key)));
+        panes.select(key, 'db-b');
+        expect(publications).toEqual([{ targetKey: 'db-b', location: null }]);
+
+        const nextLocation = { ...location, targetKey: 'db-b' };
+        panes.set(key, { targetKey: 'db-b', location: nextLocation, opened: 'console' });
+        publications.length = 0;
+        panes.select(key, 'db-b');
+        panes.select(key, 'db-b');
+        expect(publications).toEqual([{ targetKey: 'db-b', location: nextLocation }]);
+    });
+
     it('publishes only the changed key and retains stable untouched snapshots', () => {
         const state = createKeyedState(() => ({ text: '' }));
         const other = state.get('other');

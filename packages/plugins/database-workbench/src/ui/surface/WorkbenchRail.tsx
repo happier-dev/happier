@@ -231,7 +231,10 @@ function SchemaGroup(
   }>,
 ) {
   // The count is the relations the open schema's first page read, said only when that page is the whole schema.
-  const [count, setCount] = React.useState<number | undefined>(undefined);
+  const view = useDatabaseSchemaRelations(props.targetKey, props.schema, { expanded: props.open });
+  const { relations, nextPageAfter, previousPage, status } = view;
+  const count = (status === 'ready' || status === 'empty') && !previousPage && nextPageAfter === undefined
+    ? relations.length : undefined;
   return (
     <NavigationList.Group
       title={props.schema}
@@ -239,19 +242,9 @@ function SchemaGroup(
       expanded={props.open}
       onExpandedChange={props.onExpandedChange}
     >
-      {props.open ? <SchemaRelations {...props} onCount={setCount} /> : null}
+      {props.open ? renderSchemaRelations(props, view) : null}
     </NavigationList.Group>
   );
-}
-
-function SchemaRelations(props: Readonly<RelationNavigation & { targetKey: string; schema: string; onCount: (count: number | undefined) => void }>) {
-  const view = useDatabaseSchemaRelations(props.targetKey, props.schema);
-  const { relations, nextPageAfter, previousPage, status } = view;
-  const count = (status === 'ready' || status === 'empty') && !previousPage && nextPageAfter === undefined
-    ? relations.length : undefined;
-  const { onCount } = props;
-  React.useLayoutEffect(() => { onCount(count); }, [count, onCount]);
-  return renderSchemaRelations(props, view);
 }
 
 type RelationPage = ReturnType<typeof useDatabaseSchemaRelations>;

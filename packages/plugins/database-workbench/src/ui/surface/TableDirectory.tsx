@@ -18,6 +18,7 @@ import { CataloguePagination } from './CataloguePagination.js';
 type DirectoryRow = ReturnType<
   typeof useDatabaseSchemaRelations
 >['relations'][number];
+const directoryRowKey = (row: DirectoryRow) => row.name;
 type Sized = DirectoryRow &
   Readonly<{
     size?: Readonly<{
@@ -82,7 +83,7 @@ function SchemaDirectory(
   const measured = rows.some((row) => approxRowsLabel(row.approxRows) !== undefined || row.size !== undefined);
   const model = useHappierCollection({
     items: rows,
-    keyOf: (row) => row.name,
+    keyOf: directoryRowKey,
     openKey: null,
     onOpenChange: (key) => {
       if (key) props.onOpen(String(key));

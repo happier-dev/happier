@@ -24,7 +24,7 @@ import { WorkbenchOperationError } from './operationError.js';
 import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
 import { createResource, type WorkbenchResource } from './resource.js';
 import { createKeyedState } from './state.js';
-import { createApplyControl, projectStagedApplyInput, selectRelationChanges } from './apply.js';
+import { createApplyControl, projectStagedApplyInput } from './apply.js';
 import { sameRelation, mergeWorkbenchLocation, foreignKeyNavigation, incomingForeignKeyNavigation, foreignKeyBack, keyEqualityFilter } from './location.js';
 import type {
     DatabaseRelations, DatabaseTargets, WorkbenchApplyOutcome, WorkbenchChange, WorkbenchLocation,
@@ -43,8 +43,8 @@ const key = (value: unknown): string => JSON.stringify(value);
 export { workbenchTargetKey } from '../targetIdentity.js';
 type ReviewScope = Pick<WorkbenchChange, 'targetKey' | 'relation'>;
 type DraftRow = ReviewScope & Pick<WorkbenchChange, 'rowKey'>;
-const draftKey = (row: DraftRow) => key([row.targetKey, row.relation, row.rowKey]);
-const reviewKey = (scope: ReviewScope) => key([scope.targetKey, scope.relation]);
+const reviewKey = ({ targetKey, relation }: ReviewScope) => key([targetKey, relation.database, relation.schema, relation.name]);
+const draftKey = (row: DraftRow) => key([reviewKey(row), row.rowKey]);
 type ResourceScope = Readonly<{ kind: 'rows' | 'structure'; relation: DatabaseRelationV1 }>
     | Readonly<{ kind: 'access' }>
     | Readonly<{ kind: 'stats'; group: DatabaseStatsReadV1['group'] }>;
@@ -58,7 +58,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
-    const drafts = createStagedEdits<WorkbenchChange>();
+    const drafts = createStagedEdits<WorkbenchChange>(reviewKey);
     const applyOutcomes = createKeyedState<WorkbenchApplyOutcome | undefined>(() => undefined);
     const applyControls = new Map<string, WorkbenchControlBinding>();
     const consoleStores = new Map<string, ReturnType<typeof createConsoleState>>();
@@ -121,7 +121,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     }
     function conflictHasDraft(scope: ReviewScope, conflict: ApplyConflict): boolean {
         return conflict.why === 'relation_changed'
-            ? selectRelationChanges(drafts.changes(), scope.targetKey, scope.relation).length !== 0
+            ? drafts.changesIn(reviewKey(scope)).length !== 0
             : drafts.get(draftKey({ ...scope, rowKey: conflict.rowKey })) !== undefined;
     }
     const instance = {
@@ -375,7 +375,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const controlKey = reviewKey(scope);
             let held = applyControls.get(controlKey);
             if (!held) {
-                held = createApplyControl({ drafts, draftKey, target, isClosed: () => closed,
+                held = createApplyControl({ drafts, readChanges: () => drafts.changesIn(controlKey), draftKey, target, isClosed: () => closed,
                     hasConflict: () => conflictAt(scope) !== undefined,
                     onOutcome: outcome => {
                         applyOutcomes.set(controlKey, outcome?.kind === 'conflict' && !conflictHasDraft(scope, outcome) ? undefined : outcome);

@@ -7,7 +7,7 @@ import { useResource } from './resourceHooks.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { WorkbenchChange, WorkbenchClient, WorkbenchLocation } from './models.js';
 import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
-import { useDatabaseAccess, useDatabaseRelations, useDatabaseSchemaRelations, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
+import { useDatabaseAccess, useDatabaseRelations, useDatabaseSchemaRelations, useDatabaseTableStats, useWorkbenchDraft, WorkbenchProvider } from './hooks.js';
 
 // These hooks run without a mounted plugin surface. The composed surface suite exercises real host activity.
 vi.mock(import('@happier-dev/plugin-ui/hostApi'), async importOriginal => ({
@@ -123,7 +123,7 @@ it('exposes only the demanded schema page continuation and reuses held pages whe
                 continuation: { kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after: afterPage } } };
     });
     let page: ReturnType<typeof useDatabaseSchemaRelations> | undefined;
-    function Probe(props: { after?: typeof afterPage }) { page = useDatabaseSchemaRelations(targetKey, 'public', props.after); return null; }
+    function Probe(props: { after?: typeof afterPage }) { page = useDatabaseSchemaRelations(targetKey, 'public', props); return null; }
     const root = createRoot(document.createElement('div'));
     const render = async (after?: typeof afterPage) => act(async () => root.render(createElement(WorkbenchProvider, { instance }, createElement(Probe, { after }))));
     try {
@@ -138,6 +138,34 @@ it('exposes only the demanded schema page continuation and reuses held pages whe
         await act(async () => page!.previousPage!());
         expect(page!.relations.map(value => value.name)).toEqual(['first_table']);
         expect(calls).toEqual([undefined, afterPage]);
+    } finally { await act(async () => root.unmount()); instance.close(); }
+});
+
+it('retains the Tables stats projection through unrelated parent renders', async () => {
+    let reads = 0;
+    const instance = workbench(async input => {
+        if (input.operation !== 'stats.read' || input.request.group !== 'tables') throw new Error('Only Tables stats are read');
+        reads++;
+        return { ok: true, operation: 'stats.read', observation: {
+            v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' },
+            intervalBasis: { bindingKey: 'binding', databaseIdentity: 'billing_dev', selectionKey: 'tables' },
+            group: 'tables', status: 'unavailable', reason: 'visibility_restricted',
+        } };
+    });
+    const projections = new Set<ReturnType<typeof useDatabaseTableStats>>();
+    function Probe({ revision }: { revision: number }) {
+        const stats = useDatabaseTableStats(targetKey, 'public', 40);
+        if (stats.status === 'ready') projections.add(stats);
+        return createElement('div', {}, revision);
+    }
+    const root = createRoot(document.createElement('div'));
+    const render = (revision: number) => act(async () => root.render(createElement(WorkbenchProvider,
+        { instance }, createElement(Probe, { revision }))));
+    try {
+        await render(0);
+        await render(1);
+        expect(reads).toBe(1);
+        expect(projections.size).toBe(1);
     } finally { await act(async () => root.unmount()); instance.close(); }
 });
 

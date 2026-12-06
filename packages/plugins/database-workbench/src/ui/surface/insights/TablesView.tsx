@@ -28,6 +28,7 @@ type TableRow = Extract<
   DatabaseStatsObservationV1,
   { status: 'available'; group: 'tables' }
 >['data'][number];
+const tableRowKey = (row: TableRow) => row.relation.name;
 type IndexRow = Extract<
   DatabaseStatsObservationV1,
   { status: 'available'; group: 'indexes' }
@@ -99,7 +100,7 @@ function TablesCollection(
   const translate = usePluginTranslation();
   const model = useHappierCollection({
     items: props.rows,
-    keyOf: (row) => row.relation.name,
+    keyOf: tableRowKey,
     // A table opens its rows in the workbench.
     openKey: null,
     onOpenChange: (key) => {

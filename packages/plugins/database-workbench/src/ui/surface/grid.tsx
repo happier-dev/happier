@@ -13,6 +13,7 @@ export function isIdentifierColumn(column: GridColumn | undefined): boolean {
     return column?.primaryKey === true || column?.foreignKey !== undefined || column?.identifierLabel === true;
 }
 export type GridRow = Readonly<{ rowKey: string; cells: readonly DatabaseCellV1[] }>;
+export const gridRowKey = (row: GridRow) => row.rowKey;
 
 /**
  * The narrowest and widest a column of each kind of value stands at normal text size; between them it fits its

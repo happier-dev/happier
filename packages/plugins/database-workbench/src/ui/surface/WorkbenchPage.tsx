@@ -215,7 +215,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
     );
   }
   return (
-    <WorkbenchProvider instance={instance}>
+    <WorkbenchProvider instance={instance} targetKey={targetKey}>
       {filePreview
         ? <FileWorkbenchLayout targetKey={targetKey} scope={launch.scope} />
         : <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} place={place} />}
