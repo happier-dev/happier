@@ -118,6 +118,21 @@ afterEach(async () => {
 });
 
 describe('DirectorySourceDetailScreen through real Home governance', () => {
+    it('reads the directory source only for its Team or an unaddressed wake', async () => {
+        await renderDetail();
+        for (const [label, teamIds, expected] of [
+            ['other Team', ['team-2'], 0],
+            ['exact Team', ['team-1'], 1],
+            ['gap', undefined, 1],
+            ['legacy', undefined, 1],
+        ] as const) {
+            const before = requestsAt(sourcePath).length;
+            await act(async () => publishHomeAccountChange(serverId,
+                label === 'gap' ? undefined : [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { teamIds }));
+            expect.soft(requestsAt(sourcePath).length - before, label).toBe(expected);
+        }
+    });
+
     it.each([
         { status: 404, body: { error: 'directory_source_not_found' }, message: 'identityAdministration.errorMissing', signIn: false },
         { status: 403, body: { error: 'team_authentication_required' }, message: 'identityAdministration.errorAuthenticationRequired', signIn: true },

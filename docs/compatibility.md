@@ -3124,6 +3124,24 @@ Matching development Protocol, Home and UI load together: older strict developme
 wake readers reject the additional field. This is an optional read hint with no
 new capability gate, wire epoch, database schema or released compatibility adapter.
 
+## Scoped refreshes for Teams, saved checks, and webhook status (unreleased 0.3)
+
+Team changes keep the existing `account/teams` row and cursor. A single-Team
+write records the Team ID and the preceding cursor of that coalesced row.
+A feed reader uses the Team ID when it observed the preceding Team row. Advancing
+the page cursor alone can skip an overwritten Team row. An unseen predecessor,
+a multi-Team write, or an unclassified write retains the coarse Team wake.
+
+Automation definition writes can identify their Deployment Environment or
+state that they belong to none. A saved-check reader uses that fact even
+before it has observed a source in that Environment. An unclassified or
+mixed-domain publication retains the existing trigger recovery read.
+The open Account update envelope carries the same optional targeting facts
+for secondary Homes. Existing clients continue to read the original wake
+body and feed entity IDs. Webhook administration consumes the existing Plugin
+Domain entity identities and re-reads availability only for its configured
+endpoint plugins. Unaddressed wakes retain recovery reads.
+
 ## Session row-only change wakes (unreleased 0.3)
 
 Secondary Home routing reuses the existing `sessionSystemRecords` fact. For a

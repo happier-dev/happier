@@ -75,11 +75,32 @@ it('refreshes mounted webhook readiness and queue facts after their Home publica
     });
     expect(client.readStatus).toHaveBeenCalledTimes(readsBeforeWake);
     expect(endpointTitle()).toContain('"readiness":"ready"');
+    const beforeUnrelated = vi.mocked(client.readStatus).mock.calls.length;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [
+            buildPluginDomainAccountChangeEntityId({ pluginDomain: 'settings', pluginId: 'acme.other', scope: 'account', revision: 1 }),
+        ], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect.soft(vi.mocked(client.readStatus).mock.calls.length - beforeUnrelated, 'unrelated plugin reads').toBe(0);
+    const beforeExact = vi.mocked(client.readStatus).mock.calls.length;
     await act(async () => {
         publishHomeAccountChange(scope.serverId, [changedEntity], { source: 'socket', changeKinds: ['pluginDomain'] });
     });
     await vi.waitFor(() => expect(endpointTitle()).toContain('"readiness":"routeUnavailable"'));
     expect(screen.getTextContent()).toContain('"queued":2');
+    expect(vi.mocked(client.readStatus).mock.calls.length - beforeExact, 'exact webhook reads').toBe(1);
+    const availabilityEntity = (pluginId: string) => buildPluginDomainAccountChangeEntityId({
+        pluginDomain: 'availability', pluginId,
+    });
+    const beforeAvailability = vi.mocked(client.readStatus).mock.calls.length;
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [availabilityEntity('acme.other')], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect(client.readStatus).toHaveBeenCalledTimes(beforeAvailability);
+    await act(async () => {
+        publishHomeAccountChange(scope.serverId, [availabilityEntity('acme.github')], { source: 'socket', changeKinds: ['pluginDomain'] });
+    });
+    expect(client.readStatus).toHaveBeenCalledTimes(beforeAvailability + 1);
 
     failRead = true;
     await act(async () => {
@@ -87,13 +108,14 @@ it('refreshes mounted webhook readiness and queue facts after their Home publica
     });
     await vi.waitFor(() => expect(screen.findAllByTestId('settings.plugins.webhooks.loadError').length).toBeGreaterThan(0));
     failRead = false;
+    const beforeGap = vi.mocked(client.readStatus).mock.calls.length;
     current = { ...current, endpoints: [{ ...current.endpoints[0]!, queue: { ...current.endpoints[0]!.queue, queued: 3 } }] };
     await act(async () => {
         publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
     });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('"queued":3'));
     expect(screen.findAllByTestId('settings.plugins.webhooks.loadError')).toHaveLength(0);
-    expect(client.readStatus).toHaveBeenCalledTimes(readsBeforeWake + 3);
+    expect(vi.mocked(client.readStatus).mock.calls.length - beforeGap, 'reconnect webhook reads').toBe(1);
 });
 
 it('publishes the acknowledged retarget with real origin admission while queue status revalidates', async () => {

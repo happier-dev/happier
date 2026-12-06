@@ -119,14 +119,28 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
             expect.objectContaining({ accountLifetime: lifetime }),
         );
 
-        // Home account change must also batch all 3 environments into 1 call (total 2, not 6).
-        publishHomeAccountChange('srv-batch');
-        await vi.waitFor(() => expect(listWorkflowTriggerPageMock).toHaveBeenCalledTimes(2));
-        expect(listWorkflowTriggerPageMock).toHaveBeenNthCalledWith(
-            2,
-            { healthSource: { sourceInstanceIds: fixtures.map(f => f.sourceInstanceId) } },
-            expect.objectContaining({ accountLifetime: lifetime }),
-        );
+        for (const [label, environmentIds, expected] of [
+            ['unrelated Automation', ['another-environment'], 0],
+            ['exact Automation', ['env-b'], 1],
+            ['gap', undefined, 1],
+        ] as const) {
+            listWorkflowTriggerPageMock.mockClear();
+            publishHomeAccountChange('srv-batch', environmentIds ? ['changed-automation'] : undefined, {
+                workflowTriggersAffect: true,
+                deploymentSavedCheckEnvironmentIds: environmentIds,
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect.soft(listWorkflowTriggerPageMock, label).toHaveBeenCalledTimes(expected);
+            if (label === 'exact Automation') {
+                expect.soft(listWorkflowTriggerPageMock).toHaveBeenCalledWith(
+                    { healthSource: { environmentId: 'env-b' } }, expect.objectContaining({ accountLifetime: lifetime }));
+            }
+            if (label === 'gap') {
+                expect(listWorkflowTriggerPageMock).toHaveBeenCalledWith(
+                    { healthSource: { sourceInstanceIds: fixtures.map(f => f.sourceInstanceId) } },
+                    expect.objectContaining({ accountLifetime: lifetime }));
+            }
+        }
     } finally {
         for (const s of subs) s.dispose();
     }

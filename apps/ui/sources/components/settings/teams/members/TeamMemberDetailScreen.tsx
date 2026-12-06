@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     type TeamActionIdV1,
     type TeamMembershipV1,
@@ -42,7 +41,7 @@ import {
     isTeamActionApprovalPendingError,
     type HomeDomainFailure,
 } from '@/sync/ops/teams/teamActionClient';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getTeamMembersSnapshot, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { getPreferredLanguage, t } from '@/text';
@@ -394,10 +393,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     // the detail stays mounted.
     React.useEffect(() => subscribeHomeAccountChange((event) => {
         if (event.serverId !== serverId) return;
-        if (event.entityIds !== undefined
-            && !event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        if (!isTeamHomeAccountChange(event, teamId)) return;
         reload();
-    }, { reconnect: { readNotCurrent: () => readStateRef.current.load.kind !== 'ready' || readStateRef.current.readFailure !== null } }), [serverId, reload]);
+    }, { reconnect: { readNotCurrent: () => readStateRef.current.load.kind !== 'ready' || readStateRef.current.readFailure !== null } }), [serverId, reload, teamId]);
 
     /**
      * One place where a membership transition is run. A refused transition

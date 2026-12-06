@@ -316,7 +316,7 @@ describe('TeamMemberDetailScreen management source', () => {
 });
 
 describe('TeamMemberDetailScreen current membership', () => {
-    it('refreshes the point detail for the exact Home Team AccountChange', async () => {
+    it('refreshes point detail only for its Team or an unaddressed wake', async () => {
         const serverId = await addHome(teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageMembers: true }),
         }));
@@ -346,11 +346,17 @@ describe('TeamMemberDetailScreen current membership', () => {
         await Promise.resolve();
         expect(harness.requestsFor(MEMBER_GET_PATH)).toHaveLength(1);
 
-        await act(async () => {
-            publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
-        });
+        for (const [label, teamIds, expected] of [
+            ['other Team', ['team-2'], 0],
+            ['exact Team', ['team-1'], 1],
+            ['gap', undefined, 1],
+        ] as const) {
+            const before = harness.requestsFor(MEMBER_GET_PATH).length;
+            await act(async () => publishHomeAccountChange(serverId,
+                label === 'gap' ? undefined : [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { teamIds }));
+            expect.soft(harness.requestsFor(MEMBER_GET_PATH).length - before, label).toBe(expected);
+        }
         await waitForTestId(screen, 'team-member-reactivate');
-        expect(harness.requestsFor(MEMBER_GET_PATH)).toHaveLength(2);
     });
 
     it('says a suspended membership is suspended at the head of the page, without also saying Active', async () => {

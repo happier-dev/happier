@@ -6,7 +6,7 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
@@ -199,6 +199,44 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             await runtime.resumeInFlight;
             await hook.unmount(); resetPromptLibraryCatalogEngineForTests(); resetPromptLibraryCatalogSnapshotsForTests();
         }
+    });
+
+    it('scopes Team refreshes across feed checkpoints and recovers after a missed Team publication', async () => {
+        await restoreTestAccount({});
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+        const { isTeamHomeAccountChange, subscribeHomeAccountChange } = await import('./runtime/orchestration/homeAccountChange');
+        const changesSeen: Array<{ teamIds: readonly string[] | undefined; refreshTeamA: boolean }> = [];
+        const release = subscribeHomeAccountChange(event => {
+            if (event.feedPageConsumed && event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                changesSeen.push({ teamIds: event.teamIds, refreshTeamA: isTeamHomeAccountChange(event, 'team-a') });
+            }
+        });
+        const teamChange = (cursor: number, teamId: string, previousCursor: number | null) => ({
+            kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor, changedAt: cursor,
+            hint: { teamId, previousCursor },
+        });
+        let page: { changes: ChangeEntry[]; nextCursor: number } = { changes: [], nextCursor: 0 };
+        changesResponse.mockImplementation(async ({ url }) => {
+            const after = Number(new URL(url).searchParams.get('after'));
+            return { changes: page.changes.filter(change => change.cursor > after), nextCursor: Math.max(after, page.nextCursor) };
+        });
+        try {
+            page = { changes: [teamChange(1, 'team-a', null)], nextCursor: 1 };
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            page = { changes: [{ kind: 'account', entityId: 'public-profile', cursor: 2, changedAt: 2 }], nextCursor: 2 };
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            page = { changes: [teamChange(3, 'team-b', 1)], nextCursor: 3 };
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            page = { changes: [{ kind: 'account', entityId: 'public-profile', cursor: 5, changedAt: 5 }], nextCursor: 5 };
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            page = { changes: [teamChange(6, 'team-b', 4)], nextCursor: 6 };
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            expect(changesSeen).toEqual([
+                { teamIds: ['team-a'], refreshTeamA: true },
+                { teamIds: ['team-b'], refreshTeamA: false },
+                { teamIds: undefined, refreshTeamA: true },
+            ]);
+        } finally { release(); }
     });
 
     it('does not reread Teams, Home or the label census across ten held-cursor replays', async () => {

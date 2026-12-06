@@ -422,9 +422,11 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
+type PublishedAutomationDefinition = AutomationActionIndexDefinition & Readonly<{ deploymentEnvironmentId?: string | null }>;
+
 export type AutomationMutationPublication = Readonly<{
-    previous: AutomationActionIndexDefinition | null;
-    current: AutomationActionIndexDefinition | null;
+    previous: PublishedAutomationDefinition | null;
+    current: PublishedAutomationDefinition | null;
 }>;
 
 /** Routing changes carry complete replacements; ordinary editor changes retain their upsert. */

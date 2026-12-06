@@ -398,6 +398,9 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   })), undefined),
   // A private Session cursor wake carries no Team count impact over its own commit range.
   teamSharedResourcesAffect: z.catch(z.optional(z.literal(false)), undefined),
+  // Only fully addressed Account wake ranges include these routing facts.
+  teamIds: z.catch(z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), undefined),
+  deploymentSavedCheckEnvironmentIds: z.catch(z.optional(z.array(z.string().check(z.minLength(1)))), undefined),
   // Secondary Homes have no feed cursor. True reopens inventory authority, and
   // an array addresses changed managed rows. Omission retains legacy recovery.
   managedMachineChanges: z.catch(z.optional(z.union([z.literal(true), z.array(z.string().check(z.minLength(1)))])), undefined),

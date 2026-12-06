@@ -5,6 +5,7 @@ import { buildAccountChangeWakeUpdate, buildAccountSettingsChangedUpdate } from 
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
+    TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readTeamChangeHintV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1,
     homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -240,6 +241,10 @@ function scheduleAccountChangeWake(
             && !sessionChangeAffectsTeamSharedResourcesV1(row, wake.fromCursor - 1));
         const managedMachineChanges = rows && (wake.changeKinds.has('account') || wake.changeKinds.has(MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1))
             ? projectManagedMachineChangesForWake(rows) : undefined;
+        const teamIds = rows && wake.entityIds.has(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+            ? readTeamChangeTargetsV1(rows, cursor => cursor < wake.fromCursor) : undefined;
+        const deploymentSavedCheckEnvironmentIds = rows && wake.changeKinds.has('automation')
+            ? readDeploymentSavedCheckChangeTargetsV1(rows) : undefined;
         if (logger.isLevelEnabled('debug')) logger.debug({
             module: 'changes',
             fromCursor: wake.fromCursor,
@@ -253,6 +258,8 @@ function scheduleAccountChangeWake(
             ...(rows ? { accountChangeRows: rows } : {}),
             payload: buildAccountChangeWakeUpdate(wake.cursor, randomKeyNaked(12), {
                 changeKinds: [...wake.changeKinds], entityIds: [...wake.entityIds],
+                teamIds,
+                deploymentSavedCheckEnvironmentIds,
                 ...(teamCountsUnaffected ? { teamSharedResourcesAffect: false as const } : {}),
                 ...(managedMachineChanges !== undefined ? { managedMachineChanges } : {}),
                 ...(wake.artifactKinds ? { artifactKinds: [...wake.artifactKinds] } : {}),
@@ -549,6 +556,8 @@ async function publishAccountProjectionChanges(
     const governanceHint = kind === "account" && recipientsByEntity.size === 1
         && recipientsByEntity.has(HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)
         ? readHomeGovernanceChangeHintV1(hint) : null;
+    const teamHint = kind === "account" && recipientsByEntity.size === 1
+        && recipientsByEntity.has(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) ? readTeamChangeHintV1(hint) : null;
     const governanceVisibility = governanceHint === null ? null
         : homeGovernanceFacetAffectsSessionVisibilityV1(governanceHint.facet);
     const counts = new Map<string, number>();
@@ -608,6 +617,8 @@ async function publishAccountProjectionChanges(
                                 AND jsonb_typeof("AccountChange"."hint" #> '{homeGovernance,sessionVisibilityChangedAtCursor}') IN ('number', 'null')
                                 THEN "AccountChange"."hint" #> '{homeGovernance,sessionVisibilityChangedAtCursor}'
                                 ELSE to_jsonb("AccountChange"."cursor") END)
+                    WHEN $6::boolean THEN
+                        jsonb_set(EXCLUDED."hint", '{previousCursor}', to_jsonb("AccountChange"."cursor"))
                     WHEN EXCLUDED."kind" = 'account' AND EXCLUDED."hint" ? 'workflowRun' THEN
                         jsonb_set(EXCLUDED."hint", '{workflowRun,previousCursor}', to_jsonb("AccountChange"."cursor"))
                     ELSE EXCLUDED."hint" END,
@@ -620,7 +631,7 @@ async function publishAccountProjectionChanges(
             LEFT JOIN artifact_rows ON artifact_rows."id" = published."entityId"`,
             JSON.stringify(requests), kind, changedAt, kind === 'session' ? JSON.stringify(sessionChangeHint(hint))
                 : hint === undefined ? null : JSON.stringify(hint),
-            governanceVisibility,
+            governanceVisibility, teamHint !== null,
         );
         if (rows.length !== requests.length) {
             throw new Error("markAccountsChanged: every Account recipient must exist");
@@ -665,7 +676,7 @@ async function publishAccountProjectionChanges(
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
     const retainedEntityHints = kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
-        || workflowRunHint !== null || governanceVisibility === false
+        || workflowRunHint !== null || governanceVisibility === false || teamHint !== null
         ? await tx.accountChange.findMany({
             where: { OR: identities },
             select: { accountId: true, entityId: true, hint: true, cursor: true },
@@ -695,7 +706,8 @@ async function publishAccountProjectionChanges(
         const changeHint = governanceHint ? {
             homeGovernance: { ...governanceHint, sessionVisibilityChangedAtCursor: governanceVisibility ? cursor
                 : retainedGovernanceHint ? retainedGovernanceHint.sessionVisibilityChangedAtCursor : retained?.cursor ?? null },
-        } : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
+        } : teamHint ? { ...teamHint, previousCursor: retained?.cursor ?? null }
+            : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
         return { accountId, kind, entityId, cursor, changedAt,
             hint: changeHint,
             ...(kind === "session" ? { sessionId: retainedSessionIds.has(entityId) ? entityId : null } : {}),
@@ -1053,8 +1065,9 @@ async function publishAccountChanged(
             ...fk,
             cursor,
             changedAt: now,
-            // An unclassified point write replaces any precise Run hint.
-            hint: persistedHint === undefined && kind === 'account' && entityId.startsWith('workflow-run:')
+            // Unclassified writes clear scope inherited from an earlier coalesced row.
+            hint: persistedHint === undefined && (kind === 'automation'
+                || (kind === 'account' && entityId.startsWith('workflow-run:')))
                 ? getActivePrismaRuntime().DbNull : persistedHint,
         },
     });

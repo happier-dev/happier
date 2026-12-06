@@ -94,20 +94,36 @@ export const PluginDomainChangeHintSchema = lazyZodSchema(() => z.union([
 ]));
 export type PluginDomainChangeHint = z.infer<typeof PluginDomainChangeHintSchema>;
 
+const pluginDomainChangeEntityPrefix = 'pluginDomain';
+const pluginDomainSegments = {
+  dataKv: 'data-kv',
+  dataCollection: 'data-collection',
+  settings: 'settings',
+  availability: 'availability',
+  webhook: 'webhook',
+} as const satisfies Record<PluginDomainChangeHint['pluginDomain'], string>;
+const pluginDomainsBySegment = new Map(
+  (Object.keys(pluginDomainSegments) as Array<keyof typeof pluginDomainSegments>)
+    .map(domain => [pluginDomainSegments[domain] as string, domain]),
+);
+
 export function buildPluginDomainAccountChangeEntityId(input: unknown): string {
   const hint = PluginDomainChangeHintSchema.parse(input);
-  switch (hint.pluginDomain) {
-    case 'dataKv':
-      return `pluginDomain/${hint.pluginId}/data-kv`;
-    case 'dataCollection':
-      return `pluginDomain/${hint.pluginId}/data-collection/${hint.collectionId}`;
-    case 'settings':
-      return `pluginDomain/${hint.pluginId}/settings`;
-    case 'availability':
-      return `pluginDomain/${hint.pluginId}/availability`;
-    case 'webhook':
-      return `pluginDomain/${hint.pluginId}/webhook`;
-  }
+  const base = `${pluginDomainChangeEntityPrefix}/${hint.pluginId}/${pluginDomainSegments[hint.pluginDomain]}`;
+  return hint.pluginDomain === 'dataCollection' ? `${base}/${hint.collectionId}` : base;
+}
+
+/** Undefined is a different namespace. Null is an unrecognized Plugin Domain address. */
+export function readPluginDomainAccountChangeIdentity(entityId: string): Readonly<{
+  pluginId: string;
+  domain: PluginDomainChangeHint['pluginDomain'];
+}> | null | undefined {
+  if (!entityId.startsWith(`${pluginDomainChangeEntityPrefix}/`)) return undefined;
+  const [, pluginId, segment, collection, extra] = entityId.split('/');
+  if (!pluginId || !segment || !PluginIdSchema.safeParse(pluginId).success || extra !== undefined) return null;
+  const domain = pluginDomainsBySegment.get(segment);
+  if (!domain || (domain === 'dataCollection' ? !collection : collection !== undefined)) return null;
+  return { pluginId, domain };
 }
 
 export const PluginDomainChangeEntrySchema = lazyZodSchema(() => z.strictObject({

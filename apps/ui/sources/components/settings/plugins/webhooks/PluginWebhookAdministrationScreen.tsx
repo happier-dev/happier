@@ -31,7 +31,7 @@ import { canPublishCatalogReceipt } from '@/sync/store/settings/wholeCatalogRece
 import { t } from '@/text';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isWebhookAdministrationHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
 
@@ -40,7 +40,9 @@ type EndpointStatus = AccountStatus['endpoints'][number] & Readonly<{
     /** A local observation of an acknowledged revoke, never a fabricated server timestamp. */
     revocationAcknowledged?: true;
 }>;
-type AccountStatusObservation = Omit<AccountStatus, 'endpoints'> & Readonly<{ endpoints: readonly EndpointStatus[] }>;
+type AccountStatusObservation = Omit<AccountStatus, 'endpoints'> & Readonly<{
+    endpoints: readonly EndpointStatus[];
+}>;
 type EndpointAcknowledgement = Readonly<{
     revision: number;
     targetMaterialization?: EndpointStatus['targetMaterialization'];
@@ -576,6 +578,7 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState(false);
     const activeRead = React.useRef<object | null>(null);
+    const observedEndpoints = React.useRef<readonly EndpointStatus[] | undefined>(undefined);
     const acknowledgeDelivery = React.useCallback((deliveryId: string) => {
         activeRead.current = null;
         setLoading(true);
@@ -613,6 +616,7 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
                 cursor = next.nextEndpointCursor;
             }
             if (activeRead.current !== request) return;
+            observedEndpoints.current = endpoints;
             setStatus({ ...first, endpoints, nextEndpointCursor: null });
             setError(false);
         } catch {
@@ -624,8 +628,9 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
 
     React.useEffect(() => {
         if (!webhooksAvailable) return;
+        observedEndpoints.current = undefined;
         const unsubscribe = scope ? subscribeHomeAccountChange(event => {
-            if (event.changeKinds === undefined || event.changeKinds.includes('pluginDomain')) void refresh();
+            if (isWebhookAdministrationHomeAccountChange(event, observedEndpoints.current)) void refresh();
         }, { serverIds: [scope.serverId], reconnect: 'refresh' }) : null;
         void refresh();
         return () => { activeRead.current = null; unsubscribe?.(); };

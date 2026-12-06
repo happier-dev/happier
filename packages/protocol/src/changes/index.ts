@@ -123,6 +123,25 @@ export function isAutomationDefinitionChangeV1(change: Readonly<{ kind: string; 
     && !change.entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1);
 }
 
+type AccountChangeHintRow = Readonly<{ kind: string; entityId: string; hint?: unknown }>;
+
+const deploymentSavedCheckChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  deploymentSavedCheckEnvironmentId: z.nullable(z.string().check(z.minLength(1))),
+}));
+
+/** Automation definitions belong to one immutable Deployment Environment, or none. */
+export function readDeploymentSavedCheckChangeTargetsV1(changes: readonly AccountChangeHintRow[]): string[] | undefined {
+  if (changes.length === 0 || !changes.every(change => change.kind === 'automation')) return undefined;
+  const environments = new Set<string>();
+  for (const change of changes) {
+    if (!isAutomationDefinitionChangeV1(change)) continue;
+    const hint = deploymentSavedCheckChangeHintV1Schema.safeParse(change.hint);
+    if (!hint.success) return undefined;
+    if (hint.data.deploymentSavedCheckEnvironmentId !== null) environments.add(hint.data.deploymentSavedCheckEnvironmentId);
+  }
+  return [...environments];
+}
+
 /** Only an exact settings-version fact can exclude Account currentness/access changes. */
 export function readAccountSettingsVersionChangeV1(
   change: Readonly<{ kind: string; entityId: string; hint?: unknown }>,
@@ -181,6 +200,32 @@ export function homeGovernanceChangeAffectsSessionVisibilityV1(
       || hint.sessionVisibilityChangedAtCursor > change.cursor);
 }
 export const TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'teams' as const;
+
+const teamChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: z.string().check(z.minLength(1)),
+  previousCursor: z.nullable(z.number().check(z.int(), z.minimum(0))),
+}));
+
+export function readTeamChangeHintV1(hint: unknown): z.infer<typeof teamChangeHintV1Schema> | null {
+  const parsed = teamChangeHintV1Schema.safeParse(hint);
+  return parsed.success ? parsed.data : null;
+}
+
+/** An unseen predecessor can cover another Team even if paging has advanced past its cursor. */
+export function readTeamChangeTargetsV1(
+  changes: readonly AccountChangeHintRow[],
+  coveredPreviousTeamChange: (cursor: number) => boolean,
+): string[] | undefined {
+  const teamIds = new Set<string>();
+  for (const change of changes) {
+    if (isAccountCurrentnessChangeV1(change)) return undefined;
+    if (change.kind !== 'account' || change.entityId !== TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
+    const hint = readTeamChangeHintV1(change.hint);
+    if (!hint || (hint.previousCursor !== null && !coveredPreviousTeamChange(hint.previousCursor))) return undefined;
+    teamIds.add(hint.teamId);
+  }
+  return teamIds.size > 0 ? [...teamIds] : undefined;
+}
 /** Delivered/withdrawn credential material changes no Team or source authority.
  * A separate coalescing row preserves any pending Team-authority invalidation. */
 export const TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'team-credential-material' as const;

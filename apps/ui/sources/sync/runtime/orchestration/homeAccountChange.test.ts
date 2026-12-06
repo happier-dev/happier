@@ -3,13 +3,15 @@ import { deriveArtifactStoredKindV1, PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happie
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import * as changePlanner from './changesPlanner';
 import { log } from '@/log';
-import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
     getHomeAccountChangeDemandedServerIds,
     isHomeAdministrationAccountChange,
+    isTeamHomeAccountChange,
     publishHomeAccountChange,
     publishHomeAccountChangeForRouting,
     publishHomeAccountChangeWake,
@@ -78,6 +80,27 @@ describe('Home Account change subscriptions', () => {
             expect(catalog).toHaveBeenCalledTimes(2);
             expect(project).toHaveBeenCalledTimes(3);
         } finally { releaseProject(); releaseCatalog(); }
+    });
+
+    it('retains addressed Team and saved-check routing on a secondary Home and recovers on an unaddressed wake', () => {
+        const teamWake = { t: 'account-change' as const, changeKinds: ['account' as const],
+            entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1] };
+        const teamRouting = UpdateContainerSchema.parse({ id: 'team-wake', seq: 1, createdAt: 1,
+            body: teamWake, teamIds: ['team-a'] });
+        const teamEvent = publishHomeAccountChangeWake('secondary-home', teamWake, 'socket', undefined, teamRouting);
+        expect(isTeamHomeAccountChange(teamEvent, 'team-a')).toBe(true);
+        expect(isTeamHomeAccountChange(teamEvent, 'team-b')).toBe(false);
+        const unknownTeam = publishHomeAccountChangeWake('secondary-home', teamWake, 'socket');
+        expect(isTeamHomeAccountChange(unknownTeam, 'team-b')).toBe(true);
+
+        const automationWake = { t: 'account-change' as const, changeKinds: ['automation' as const], entityIds: ['automation-a'] };
+        const automationRouting = UpdateContainerSchema.parse({ id: 'automation-wake', seq: 2, createdAt: 1,
+            body: automationWake, deploymentSavedCheckEnvironmentIds: [] });
+        expect(publishHomeAccountChangeWake('secondary-home', automationWake, 'socket', undefined, automationRouting))
+            .toMatchObject({ workflowTriggersAffect: true, deploymentSavedCheckEnvironmentIds: [] });
+        const gap = publishHomeAccountChangeForRouting('secondary-home', undefined, { source: 'connected' });
+        expect(isTeamHomeAccountChange(gap, 'team-b')).toBe(true);
+        expect(gap.deploymentSavedCheckEnvironmentIds).toBeUndefined();
     });
 
     it('routes a primary reconnect wake by each observer\'s reconnect class, and a secondary Home reconnect to all', () => {

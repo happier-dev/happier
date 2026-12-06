@@ -20,8 +20,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { TeamSection } from '../TeamSection';
@@ -209,10 +208,9 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
 
     React.useEffect(() => subscribeHomeAccountChange((event) => {
         if (!setupVisibleRef.current || event.serverId !== props.scope.serverId) return;
-        if (event.entityIds !== undefined
-            && !event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        if (!isTeamHomeAccountChange(event, props.address.teamId)) return;
         void loadSetup();
-    }, { reconnect: 'refresh' }), [loadSetup, props.scope.serverId]);
+    }, { reconnect: 'refresh' }), [loadSetup, props.scope.serverId, props.address.teamId]);
 
     const createSource = React.useCallback(async (option: TeamDirectorySourceSetupOptionV1) => {
         if (!props.mutationsAvailable || !projectionCurrent) return;

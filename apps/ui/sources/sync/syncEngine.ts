@@ -17,7 +17,7 @@ import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { repairTeamLabelEnvelopes } from './ops/teams/teamLabelEnvelopes';
@@ -14556,6 +14556,7 @@ class Sync {
           if (!credentials) return finish('fallback');
           const request = embedScope?.request ?? this.createAppliedTransportRequest(transportTarget);
           const publishedAccountChangeCursors = this.publishedAccountChangeCursors;
+          const teamChangeCursorKey = `account:${TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1}`;
 
           const canWriteCursor = (): boolean => {
               if (shouldContinue()) {
@@ -14601,7 +14602,9 @@ class Sync {
                         // notification memory; the existing checkpoint owner decides safety.
                         const approved = Number(cursor);
                         for (const [key, publishedCursor] of publishedAccountChangeCursors) {
-                            if (publishedCursor <= approved) publishedAccountChangeCursors.delete(key);
+                            // Keep the last actually published Team row across pages. Advancing
+                            // the feed cursor can skip a Team row that was coalesced into a later page.
+                            if (key !== teamChangeCursorKey && publishedCursor <= approved) publishedAccountChangeCursors.delete(key);
                         }
                     }
                     syncReliabilityTelemetry.record('sync.cursor.checkpointAdvanced', {
@@ -14836,6 +14839,8 @@ class Sync {
                                 };
                                 publishHomeAccountChange(plannedServerId, changedEntityIds, {
                                     feedPageConsumed: true,
+                                    teamIds: readTeamChangeTargetsV1(changes, cursor => cursor === publishedAccountChangeCursors.get(teamChangeCursorKey)),
+                                    deploymentSavedCheckEnvironmentIds: readDeploymentSavedCheckChangeTargetsV1(changes),
                                     sessionFollowSourceIds: plannedSessionFollowSourceIds(publishedPlan),
                                     entityRevisions: Object.fromEntries(changes.flatMap(change => {
                                         const receiptRevision = readDeploymentAccountChangeV1(change)?.revision;

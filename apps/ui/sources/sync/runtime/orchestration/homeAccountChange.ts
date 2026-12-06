@@ -1,6 +1,7 @@
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
+import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
@@ -93,6 +94,11 @@ export type HomeAccountChangeEvent = Readonly<{
     changesCatchUp?: true;
     /** Advisory committed ids are routing facts, not proof that a feed page was consumed. */
     entityIds?: readonly string[];
+    /** Exact Teams and saved-check Environments addressed by this publication. */
+    teamIds?: readonly string[];
+    deploymentSavedCheckEnvironmentIds?: readonly string[];
+    /** Omission keeps unknown plugin changes conservative. */
+    webhookPluginChanges?: Readonly<{ webhook: boolean; availabilityPluginIds: ReadonlySet<string> }>;
     /** Exact receipt completions from the server wake, including mixed-domain commits. */
     deploymentReceiptCompletions?: readonly HomeDeploymentReceiptCompletion[];
     /** Follow receiver demand selected by the Account change planner. */
@@ -195,6 +201,8 @@ export type HomeAccountChangeEvent = Readonly<{
 }>;
 
 type HomeAccountChangeDetails = Readonly<{
+    teamIds?: readonly string[];
+    deploymentSavedCheckEnvironmentIds?: readonly string[];
     reviewCommentChanges?: readonly ReviewCommentChange[];
     entityRevisions?: Readonly<Record<string, number>>;
     sessionFollowSourceIds?: readonly string[];
@@ -257,6 +265,45 @@ export function isHomeAdministrationAccountChange(event: HomeAccountChangeEvent)
     return event.entityIds === undefined
         || event.entityIds.includes(HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)
         || event.entityIds.some(isAccountCurrentnessEntityIdV1);
+}
+
+export function isTeamHomeAccountChange(event: HomeAccountChangeEvent, teamId: string): boolean {
+    return event.entityIds === undefined || (event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+        && (event.teamIds === undefined || event.teamIds.includes(teamId)));
+}
+
+/** Webhook status covers the Account's endpoints and the availability of their target plugins. */
+export function isWebhookAdministrationHomeAccountChange(
+    event: HomeAccountChangeEvent,
+    observedEndpoints: readonly Readonly<{ contribution: Readonly<{ pluginId: string }> }>[] | undefined,
+): boolean {
+    if (!event.entityIds || !event.changeKinds) return true;
+    if (!event.changeKinds.includes('pluginDomain')) return false;
+    const changes = event.webhookPluginChanges;
+    return !changes || changes.webhook || (observedEndpoints === undefined
+        ? changes.availabilityPluginIds.size > 0
+        : observedEndpoints.some(endpoint => changes.availabilityPluginIds.has(endpoint.contribution.pluginId)));
+}
+
+function readWebhookPluginChanges(
+    ids: readonly string[] | undefined,
+    kinds: readonly ChangeEntry['kind'][] | undefined,
+): HomeAccountChangeEvent['webhookPluginChanges'] {
+    if (!ids || !kinds?.includes('pluginDomain')) return undefined;
+    let known = false;
+    let webhook = false;
+    const availabilityPluginIds = new Set<string>();
+    for (const id of ids) {
+        const identity = readPluginDomainAccountChangeIdentity(id);
+        if (!identity) {
+            if (identity === null || kinds.every(kind => kind === 'pluginDomain')) return undefined;
+            continue;
+        }
+        known = true;
+        if (identity.domain === 'webhook') webhook = true;
+        if (identity.domain === 'availability') availabilityPluginIds.add(identity.pluginId);
+    }
+    return known ? { webhook, availabilityPluginIds } : undefined;
 }
 
 type HomeAccountChangeObserver = (event: HomeAccountChangeEvent) => void;
@@ -513,7 +560,7 @@ export function publishHomeAccountChangeWake(
     wake: HomeAccountChangeWake,
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
-    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect' | 'managedMachineChanges'>>,
+    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect' | 'managedMachineChanges' | 'teamIds' | 'deploymentSavedCheckEnvironmentIds'>>,
     options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
@@ -533,6 +580,8 @@ export function publishHomeAccountChangeWake(
             ...(managedMachineChanges === true ? { managedMachineInventoryAffect: true }
                 : managedMachineChanges?.length ? { managedMachineChangedIds: managedMachineChanges }
                     : managedMachineChanges ? { managedMachineInventoryAffect: false } : {}),
+            teamIds: routing?.teamIds,
+            deploymentSavedCheckEnvironmentIds: routing?.deploymentSavedCheckEnvironmentIds,
             source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
             deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
             ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
@@ -712,6 +761,9 @@ export function publishHomeAccountChangeForRouting(
         ...((details?.source === 'connected' || details?.source === 'socket') && details.changesCatchUp
             ? { changesCatchUp: true as const } : {}),
         ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
+        teamIds: admittedIds !== undefined ? details?.teamIds : undefined,
+        deploymentSavedCheckEnvironmentIds: admittedIds !== undefined ? details?.deploymentSavedCheckEnvironmentIds : undefined,
+        webhookPluginChanges: readWebhookPluginChanges(admittedIds, changeKinds),
         ...(details?.deploymentReceiptCompletions ? { deploymentReceiptCompletions: details.deploymentReceiptCompletions } : {}),
         ...(sessionFollowSourceIds ? { sessionFollowSourceIds: Object.freeze([...sessionFollowSourceIds]) } : {}),
         ...(admittedIds?.length && changeKinds?.includes('artifact')

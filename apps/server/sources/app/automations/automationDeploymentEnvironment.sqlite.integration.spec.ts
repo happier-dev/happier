@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
+import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -441,6 +442,12 @@ describe('Environment-owned Automation controller assignment', () => {
             for (const payload of [...linked, f.create(f.controller.id, 'unlinked', false)]) {
                 const saved = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload });
                 expect(saved.statusCode, saved.body).toBe(200);
+                const change = await db.accountChange.findUniqueOrThrow({
+                    where: { accountId_kind_entityId: { accountId: f.owner.id, kind: 'automation', entityId: payload.automationId } },
+                });
+                expect(readDeploymentSavedCheckChangeTargetsV1([change])).toEqual(
+                    linked.includes(payload) ? [f.environment.environmentId] : [],
+                );
             }
             const query = { healthCheckSources: { environmentId: f.environment.environmentId }, details: true };
             async function readPage(cursor?: string, userId = f.owner.id) {

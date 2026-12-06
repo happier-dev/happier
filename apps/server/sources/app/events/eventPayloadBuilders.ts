@@ -510,6 +510,8 @@ export function buildAccountChangeWakeUpdate(
         discussionSettingsChangedIds?: readonly string[];
         discussionAppend?: UpdatePayload['discussionAppend'];
         teamSharedResourcesAffect?: false;
+        teamIds?: UpdatePayload['teamIds'];
+        deploymentSavedCheckEnvironmentIds?: UpdatePayload['deploymentSavedCheckEnvironmentIds'];
         managedMachineChanges?: UpdatePayload['managedMachineChanges'];
         sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
         /** Every change's row facts are pushed to this Session's audience. */
@@ -520,6 +522,9 @@ export function buildAccountChangeWakeUpdate(
         seq: changeCursor,
         ...(changes?.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...changes.discussionSettingsChangedIds] } : {}),
         ...(changes?.discussionAppend ? { discussionAppend: changes.discussionAppend } : {}),
+        ...(changes?.teamIds ? { teamIds: changes.teamIds } : {}),
+        ...(changes?.deploymentSavedCheckEnvironmentIds
+            ? { deploymentSavedCheckEnvironmentIds: changes.deploymentSavedCheckEnvironmentIds } : {}),
         ...(changes?.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false as const } : {}),
         ...(changes?.managedMachineChanges !== undefined ? { managedMachineChanges: changes.managedMachineChanges } : {}),
         body: { t: 'account-change', ...(changes ? {

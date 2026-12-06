@@ -17,9 +17,8 @@ import type {
     TeamDirectorySourceRemoveResultV1,
     TeamDirectorySourceSummaryV1,
 } from '@happier-dev/protocol/teams';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { IdentityAdministrationActionResult } from './identityAdministrationClient';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import {
@@ -206,10 +205,9 @@ export function useDirectorySourceAdministration(
     const refresh = React.useCallback(() => setRefreshGeneration((value) => value + 1), []);
     React.useEffect(() => subscribeHomeAccountChange((event) => {
         if (event.serverId !== scope.serverId) return;
-        if (event.entityIds !== undefined
-            && !event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        if (!isTeamHomeAccountChange(event, teamId)) return;
         refresh();
-    }, { reconnect: 'refresh' }), [refresh, scope.serverId]);
+    }, { reconnect: 'refresh' }), [refresh, scope.serverId, teamId]);
     const runAction = React.useCallback(async (
         actionId: Extract<TeamDirectoryActionIdV1,
             | 'teams.directory.sources.sync'

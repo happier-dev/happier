@@ -1,4 +1,4 @@
-import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { readDiscussionGrantAudienceForTeamsInTx, reconcileDiscussionGrantAudienceForTeamsInTx } from "@/app/discussions/accessService";
@@ -11,12 +11,8 @@ import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 /**
  * The stable coalescing identity for Team invalidation.
  *
- * New clients branch on this entity ID and reload the exact Home's Team
- * projection; older clients keep their existing broad `account` refresh and
- * still advance their cursor safely. That is the whole realtime design: no Team
- * `ChangeKind`, socket room, roster push stream, or hint schema is introduced,
- * because a wake plus the canonical HTTP projection already tells a client
- * everything a snapshot would have.
+ * Point readers can use the single-Team cursor-relative hint. Home-wide
+ * readers and older clients continue to consume this same Account change.
  */
 export const TEAM_CHANGE_ENTITY_ID = TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1;
 
@@ -110,6 +106,10 @@ async function publishTeamsChangedInTx(
         const current = await readTeamsChangedAudienceInTx(tx, { ...input, teamIds });
         assertAccountChangePublicationAudienceInTx(tx, current);
     });
+    if (entityId === TEAM_CHANGE_ENTITY_ID && teamIds.length === 1) {
+        return (await markAccountProjectionChanges(tx, "account", new Map([[entityId, recipients]]),
+            { teamId: teamIds[0], previousCursor: null })).length;
+    }
     return (await markAccountsChanged(tx, {
         accountIds: recipients,
         entityId,

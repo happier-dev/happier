@@ -4152,10 +4152,12 @@ export async function markAutomationChangedTx(tx: Tx, params: {
     accountId: string; automationId: string; publication?: AutomationMutationPublication;
 }): Promise<AccountChangePublication> {
     await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId);
+    const environmentId = (params.publication?.current ?? params.publication?.previous)?.deploymentEnvironmentId;
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "automation",
         entityId: params.automationId,
+        ...(environmentId === undefined ? {} : { hint: { deploymentSavedCheckEnvironmentId: environmentId } }),
     });
     if (params.publication) {
         await publishAutomationMutationInTx(tx, { ...params.publication, ownerCursor: cursor });

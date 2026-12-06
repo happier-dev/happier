@@ -189,9 +189,15 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         } finally { reading = false; }
     }
     const stopDefinitionChanges = subscribeHomeAccountChange(event => {
-        if (event.workflowTriggersAffect === false) return;
-        const affected = [...targets.entries()].filter(([, target]) =>
-            // A retained result can outlive its Automation. Renew the exact admission on source changes.
+        if (event.entityIds !== undefined && event.workflowTriggersAffect === false) return;
+        const environments = event.deploymentSavedCheckEnvironmentIds;
+        const candidates = environments === undefined ? [...targets.entries()] : environments.flatMap(environmentId => {
+            const id = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
+            const target = targets.get(id);
+            return target ? [[id, target] as const] : [];
+        });
+        // A retained result can outlive its Automation. Renew the exact admission on source changes.
+        const affected = candidates.filter(([, target]) =>
             Boolean(target.snapshot.result) || [...target.subscribers.values()].some(Boolean));
         if (affected.length === 0) return;
         void Promise.all(affected.map(([, target]) => target.definitionsRead ?? Promise.resolve())).then(() => {
