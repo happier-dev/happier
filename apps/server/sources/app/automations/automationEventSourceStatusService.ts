@@ -223,10 +223,9 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
         where: {
             id: params.input.triggerId,
             automationId: params.input.automationId,
-            automation: { accountId: params.accountId },
+            automation: { accountId: params.accountId, enabled: true, deletedAt: null },
         },
         select: {
-            automation: { select: { enabled: true, deletedAt: true } },
             enabled: true,
             deletedAt: true,
             revision: true,
@@ -246,8 +245,6 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
     });
     if (
         !trigger
-        || !trigger.automation.enabled
-        || trigger.automation.deletedAt
         || !trigger.enabled
         || trigger.deletedAt
         || trigger.kind !== "pluginEvent"

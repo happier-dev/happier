@@ -311,6 +311,40 @@ describe('Automation Event adopted-definition host factory', () => {
       caller: { ...caller, machineId: 'another-machine' }, occurrenceId,
       sourceInstanceId: 'health:service-a', signal })).toEqual({ kind: 'unavailable', reason: 'source_unavailable' });
   });
+  it('reuses a clean adopted catalog across host reconciliations and reads immediately after a definition invalidation', async () => {
+    const before = transportMocks.post.mock.calls.length;
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    let revision = '7';
+    transportMocks.post.mockImplementation(async () => ({
+      data: { kind: 'page', revision, eventDeclarationRelease, definitions: [], nextCursor: null },
+    }));
+    try {
+      const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+        credentials, caller, occurrenceId, sourceCustody,
+        transport: { kind: 'checkpointedPull' },
+        occurrenceSignal: new AbortController().signal,
+        isOccurrenceCurrent: () => true,
+        revalidateCallerMaterialization: async () => true,
+        revalidateCallerOccurrence: async () => true,
+        resolveAccountEncryptionCurrentness: plainCurrentness,
+        resolveAccountEncryptionMaterial: async () => null,
+      });
+      await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+      for (let wake = 0; wake < 12; wake += 1) {
+        await owner.reconcileCatalog();
+      }
+      expect(transportMocks.post.mock.calls.length - before - 1).toBe(0);
+
+      revision = '8';
+      owner.invalidate();
+      await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '8' });
+      expect(transportMocks.post).toHaveBeenCalledTimes(before + 2);
+    } finally {
+      transportMocks.post.mockReset();
+      transportMocks.createPublisherHeader.mockReset();
+    }
+  });
+
   it('uses the incumbent private Event route and rejects malformed response bytes at the HTTP boundary', async () => {
     const requesterOperation = { authorizationToken: 'existing-home-admission', requestId: 'original-request' };
     const immutableGenerationId = 'github-generation-current';

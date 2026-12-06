@@ -24,6 +24,9 @@ import {
 } from "@/testkit/pluginInstallationPublisherTestkit";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
+import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1 } from "@happier-dev/protocol/automations/event";
 import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
 import { reportAutomationEventSourceStatusV1 } from "./automationEventSourceStatusService";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
@@ -76,7 +79,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-w5-server-cost-",
-            env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1" },
+            env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1", HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -381,12 +384,14 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         const version = "1.0.0";
         const eventLocalId = "message-received";
         const serverIdentityId = await getOrCreateServerIdentityId();
+        const keyPair = tweetnacl.sign.keyPair();
 
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: account.id,
                 installationId,
+                installationPublicKey: Buffer.from(keyPair.publicKey),
                 metadata: "{}",
                 pluginMaterializationRevision: 1n,
             },
@@ -572,5 +577,48 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
             },
         }));
         expect(statusReportReads).toBe(1);
+
+        await withAuthenticatedTestApp((app) => {
+            enableMonitoring(app);
+            registerAutomationEventRoutes(app);
+        }, async (app) => {
+            const post = async (path: string, input: unknown) => {
+                const body = { v: 1, caller: {
+                    pluginId, occurrenceId: "occurrence", sourceCustody: caller.sourceCustody,
+                    materialization: { pluginId, machineId, materializationId },
+                }, input };
+                const response = await app.inject({
+                    method: "POST", url: path, payload: body,
+                    headers: {
+                        "x-test-user-id": account.id,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair, machineId, installationId, path, body, nonce: randomUUID(),
+                        }),
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const stats = String(response.headers["x-happier-sql-stats"]);
+                expect(stats).toMatch(/^orm=\d+;sql=[1-9]\d*;tx=\d+$/u);
+                return { body: response.json(), sql: Number(stats.match(/;sql=(\d+);/u)?.[1]) };
+            };
+            const definitions = await post(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, {
+                transport: { kind: "checkpointedPull" }, pageSize: 10,
+            });
+            expect(definitions.body).toMatchObject({ kind: "page", definitions: [{ triggerId }] });
+            const unchanged = await post(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, {
+                transport: { kind: "checkpointedPull" }, pageSize: 10, knownRevision: definitions.body.revision,
+            });
+            expect(unchanged.body).toMatchObject({ kind: "unchanged", revision: definitions.body.revision });
+            const status = await post(AutomationEventActionHttpPathsV1["automation.event.source.status.report"], {
+                kind: "source", automationId, triggerId, triggerRevision: 1,
+                eventRef: { pluginId, localId: eventLocalId }, sourceSelectorId,
+                state: "observing", code: "none", nextRetryAt: null,
+                observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
+            });
+            expect(status.body).toEqual({});
+            expect.soft(definitions.sql, "stored definition page physical SQL").toBe(11);
+            expect.soft(unchanged.sql, "unchanged stored definition physical SQL").toBe(8);
+            expect.soft(status.sql, "unchanged source status physical SQL").toBe(11);
+        });
     });
 });

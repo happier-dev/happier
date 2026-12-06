@@ -27,7 +27,7 @@ import {
     readAutomationTriggerDefinitionBinding,
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
-import { readAutomationEventCatalogRevisionTx } from "./automationEnabledTransition";
+import { readAutomationEventCatalogAccountTx } from "./automationEnabledTransition";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -392,14 +392,12 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
         );
 
         // Read the Account mode, catalog revision and envelopes from the same committed snapshot.
-        const account = await tx.account.findUnique({
-            where: { id: params.accountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-        });
-        const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
-        if (currentness?.status !== "ready") fail("account_content_unavailable");
+        const account = await readAutomationEventCatalogAccountTx(tx, params.accountId);
+        if (account === null) fail("account_content_unavailable");
+        const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+        if (currentness.status !== "ready") fail("account_content_unavailable");
 
-        const revision = (await readAutomationEventCatalogRevisionTx(tx, params.accountId)).toString();
+        const revision = (account.eventSourceDefinitionsRevision ?? 0n).toString();
         const scope = scopeFingerprint({
             accountId: params.accountId,
             caller: params.caller,

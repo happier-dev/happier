@@ -1100,6 +1100,12 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   }
 
   async function reconcileCatalog(signal = createEmptySignal()): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
+    // Host reconciliation follows the definition invalidation feed. An
+    // explicit refresh or delivery/retirement proof still reads the server.
+    if (!isOccurrenceCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
+    if (!catalogInvalidated && !catalogRefreshFailed && adoptedSnapshotRefresh === null && adopted !== null) {
+      return { kind: 'unchanged', revision: adopted.revision };
+    }
     const result = await joinAdoptedSnapshotRefresh(signal);
     if (result.kind === 'discarded' || !catalogInvalidated) return result;
     // An invalidation delivered during the shared read still owns its scan.

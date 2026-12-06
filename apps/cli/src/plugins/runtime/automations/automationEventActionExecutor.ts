@@ -67,6 +67,12 @@ export type CommittedAutomationEventObservationV1 = Readonly<{
   signal: AbortSignal;
 }>;
 
+type StatusPublication = {
+  acknowledged: string | null;
+  active: number;
+  latest: Readonly<{ signature: string | null; result: Promise<unknown> }> | null;
+};
+
 function failure(
   errorCode: string,
   error: string = errorCode,
@@ -225,8 +231,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       ...(signal ? { signal } : {}),
     }));
   const randomBytes = params.randomBytes ?? nodeRandomBytes;
-  const inFlightStatusReports = new Map<string, Promise<unknown>>();
-  const acknowledgedCatalogStatuses = new Map<string, string>();
+  const statusPublications = new Map<string, StatusPublication>();
 
   return async (args) => {
     const admissionFailure = (errorCode: string, error?: string) => {
@@ -662,69 +667,50 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         caller,
         input: parsedStatusInput?.success ? parsedStatusInput.data : args.input,
       });
-      const callerKey = statusReportCallerKey(caller);
-      if (request.input.kind === 'catalogReconciliation') {
-        const catalogScopeKey = createCanonicalJsonSigningInput({
-          callerKey,
-          scope: request.input.scope,
-        });
-        const acknowledgedSignature = createCanonicalJsonSigningInput({
+      const key = createCanonicalJsonSigningInput({
+        caller: statusReportCallerKey(caller),
+        target: request.input.kind === 'catalogReconciliation'
+          ? request.input.scope
+          : request.input.triggerId,
+      });
+      const signature = request.input.kind === 'catalogReconciliation'
+        ? createCanonicalJsonSigningInput({
           observedRevision: request.input.observedRevision,
           adoptedRevision: request.input.adoptedRevision,
           state: request.input.state,
           nextRetryAt: request.input.nextRetryAt,
-        });
-        if (acknowledgedCatalogStatuses.get(catalogScopeKey) === acknowledgedSignature) {
-          return {};
+        })
+        : request.input.observedDelta === 0 && request.input.admittedDelta === 0 && request.input.skippedDelta === 0
+          ? createCanonicalJsonSigningInput(request.input)
+          : null;
+      const publication = statusPublications.get(key) ?? { acknowledged: null, active: 0, latest: null };
+      if (signature !== null) {
+        if (publication.acknowledged === signature) return {};
+        if (publication.latest?.signature === signature) {
+          return await awaitWithAbortSignal(publication.latest.result, transportSignal);
         }
-        const inFlightKey = createCanonicalJsonSigningInput({
-          catalogScopeKey,
-          acknowledgedSignature,
-        });
-        const existingInFlight = inFlightStatusReports.get(inFlightKey);
-        if (existingInFlight) {
-          return await awaitWithAbortSignal(existingInFlight, transportSignal);
-        }
-        const inFlight = executeTransport('automation.event.source.status.report', request)
-          .then((response) => {
-            if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== false) {
-              acknowledgedCatalogStatuses.set(catalogScopeKey, acknowledgedSignature);
-            }
-            return response;
-          })
-          .finally(() => {
-            if (inFlightStatusReports.get(inFlightKey) === inFlight) {
-              inFlightStatusReports.delete(inFlightKey);
-            }
-          });
-        inFlightStatusReports.set(inFlightKey, inFlight);
-        return await inFlight;
       }
-      if (
-        request.input.kind === 'source'
-        && request.input.observedDelta === 0
-        && request.input.admittedDelta === 0
-        && request.input.skippedDelta === 0
-      ) {
-        const inFlightKey = createCanonicalJsonSigningInput({
-          callerKey,
-          input: request.input,
-        });
-        const existingInFlight = inFlightStatusReports.get(inFlightKey);
-        if (existingInFlight) {
-          return await awaitWithAbortSignal(existingInFlight, transportSignal);
+      // A delta or different report supersedes the earlier acknowledgement.
+      // Overlapping writes can settle in either order, so only a standalone
+      // acknowledged write can establish the next locally known status.
+      const standalone = publication.active === 0;
+      publication.acknowledged = null;
+      publication.active += 1;
+      const flight = { signature, result: executeTransport('automation.event.source.status.report', request) };
+      publication.latest = flight;
+      statusPublications.set(key, publication);
+      try {
+        const response = await flight.result;
+        if (standalone && publication.latest === flight
+          && (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== false)) {
+          publication.acknowledged = signature;
         }
-        const inFlight = executeTransport('automation.event.source.status.report', request)
-          .finally(() => {
-            if (inFlightStatusReports.get(inFlightKey) === inFlight) {
-              inFlightStatusReports.delete(inFlightKey);
-            }
-          });
-        inFlightStatusReports.set(inFlightKey, inFlight);
-        return await inFlight;
+        return response;
+      } finally {
+        if (publication.latest === flight) publication.latest = null;
+        publication.active -= 1;
+        if (publication.active === 0 && publication.acknowledged === null) statusPublications.delete(key);
       }
-      const result = await executeTransport('automation.event.source.status.report', request);
-      return result;
     } catch (error) {
       if (args.actionId === 'automation.event.admit') {
         invalidateCurrentPluginWebhookAutomationAdmissionResultV1();

@@ -1,4 +1,6 @@
 import type { Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import type { Account } from "@prisma/client";
 
 import type { AutomationListItem } from "./automationTypes";
 
@@ -31,6 +33,24 @@ export async function readAutomationEventCatalogRevisionTx(tx: Tx, accountId: st
         select: { eventSourceDefinitionsRevision: true },
     });
     return catalog?.eventSourceDefinitionsRevision ?? 0n;
+}
+
+/** Reads the catalog revision and the Account envelope authority from one snapshot statement. */
+export async function readAutomationEventCatalogAccountTx(tx: Tx, accountId: string) {
+    const prisma = getActivePrismaRuntime();
+    const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    type CatalogAccount = Pick<Account, "publicKey" | "encryptionMode" | "contentPublicKey" | "contentPublicKeySig">
+        & { eventSourceDefinitionsRevision: bigint | null };
+    const [account] = await tx.$queryRaw<CatalogAccount[]>(prisma.sql`
+        SELECT a.${identifier("publicKey")}, a.${identifier("encryptionMode")},
+            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+            c.${identifier("eventSourceDefinitionsRevision")}
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("AutomationEventCatalogState")} c ON c.${identifier("accountId")} = a.id
+        WHERE a.id = ${accountId}
+    `);
+    return account ?? null;
 }
 
 /** Apply the source and schedule effects of a locked definition's enablement change. */

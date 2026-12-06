@@ -143,6 +143,44 @@ async function* oneShotAdmissionRequests(
 }
 
 describe('createAutomationEventActionExecutor', () => {
+  it('publishes source transitions and counter deltas without repeating an acknowledged idle report', async () => {
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    transportMocks.post.mockResolvedValue({ data: {} });
+    const before = transportMocks.post.mock.calls.length;
+    const executor = createAutomationEventActionExecutor({
+      credentials,
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+    });
+    const report = (observedDelta = 0, lastObservedAt?: number) => executor({
+      actionId: 'automation.event.source.status.report',
+      caller: actionCaller,
+      input: {
+        kind: 'source', automationId: 'automation-1', triggerId: triggerIdFor('automation-1'), triggerRevision,
+        eventRef: { pluginId: callerMaterialization.pluginId, localId: 'repository-event' },
+        sourceSelectorId,
+        state: 'observing', code: 'none', nextRetryAt: null, observedDelta,
+        admittedDelta: 0, skippedDelta: 0,
+        ...(lastObservedAt === undefined ? {} : { lastObservedAt }),
+      },
+    });
+    try {
+      await expect(report()).resolves.toEqual({});
+      for (let wake = 0; wake < 19; wake += 1) await report();
+      expect(transportMocks.post.mock.calls.length - before - 1).toBe(0);
+
+      transportMocks.post.mockRejectedValueOnce(new Error('offline'));
+      await expect(report(0, 1000)).rejects.toThrow('offline');
+      await expect(report(0, 1000)).resolves.toEqual({});
+      await expect(report(1, 1000)).resolves.toEqual({});
+      await expect(report(1, 1000)).resolves.toEqual({});
+      expect(transportMocks.post).toHaveBeenCalledTimes(before + 5);
+    } finally {
+      transportMocks.post.mockReset();
+      transportMocks.createPublisherHeader.mockReset();
+    }
+  });
+
   it('signs and sends status reports only to the installed source-status endpoint', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({ data: {} });
