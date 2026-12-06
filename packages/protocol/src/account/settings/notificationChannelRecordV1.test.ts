@@ -132,6 +132,45 @@ describe('notification channel catalog', () => {
         encryptedValue: { t: 'enc-v1', c: 'unreadable' } } }],
     } })).toMatchObject({ status: 'partial', diagnostics: [{ channelId: 'workflow-hook', reason: 'secret-unavailable' }] });
   });
+  it('displays retained channels before starting guarded signing-resource activation', async () => {
+    type Snapshot = Awaited<ReturnType<typeof loadNotificationChannelCatalogV1>>;
+    let publish!: (snapshot: Snapshot) => void;
+    const displayed = new Promise<Snapshot>(resolve => { publish = resolve; });
+    let release!: () => void;
+    const usable = new Promise<void>(resolve => { release = resolve; });
+    let initializations = 0;
+    const channel = { kind: 'webhook', id: 'legacy', url: 'https://example.test/hook' };
+    const load = loadNotificationChannelCatalogV1({
+      mode: 'plain', material: null, readRow: async () => ({ status: 'absent' }),
+      beforeMaintenance: async projection => {
+        if (projection) publish(projection);
+        await usable;
+        return true;
+      },
+      transfer: {
+        accountId: 'owner',
+        readSourceSnapshot: async () => ({ version: 7, raw: { notificationChannelsV1: [
+          { ...channel, signingSecret: { _isSecretValue: true, value: 'test signing value' } },
+        ] } }),
+        initializeRecord: async ({ sourceSettingsVersion, signingSecrets }) => {
+          initializations++;
+          expect(sourceSettingsVersion).toBe(7);
+          expect(signingSecrets).toHaveLength(1);
+          return { status: 'updated', revision: 3 };
+        },
+      },
+    });
+    try {
+      const first = await Promise.race([displayed, load]);
+      expect(initializations).toBe(0);
+      expect(first).toMatchObject({ status: 'partial', revision: 'absent', channels: [channel] });
+      if (first.status !== 'partial') throw new Error('Expected the read-only retained projection');
+      expect(first.channels[0]).not.toHaveProperty('signingSecret');
+    } finally { release(); }
+    expect(await load).toMatchObject({ status: 'ready', revision: 3 });
+    expect(initializations).toBe(1);
+  });
+
   it('admits the actual destination after a lost initialization receipt and never reseeds its tombstone', async () => {
     let row: NotificationChannelCatalogReadResponseV1 = { status: 'absent' };
     const raw = { notificationChannelsV1: [] };

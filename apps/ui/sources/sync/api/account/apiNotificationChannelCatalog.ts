@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { NotificationChannelCatalogReadResponseV1Schema, NOTIFICATION_CHANNELS_ROUTE_V1,
     NotificationChannelCatalogRecordV1Schema, NotificationChannelCatalogMutationV1Schema,
     sealNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1,
@@ -182,6 +183,12 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                 return { catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
                     rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
             };
+            const onReady = publication?.onReady;
+            const publish = onReady ? async (snapshot: NotificationChannelCatalogSnapshotV1) => {
+                const projection = await project(snapshot);
+                onReady(projection, context.accountLifetime.isCurrent);
+                return projection.catalog.status !== 'unavailable';
+            } : undefined;
             const sourceKeys = await resolveSettingsSecretsKeySet({ credentials: context.credentials, scope: context.accountLifetime.scope });
             context.assertCurrent();
             const catalog = await loadNotificationChannelCatalogV1({ mode, material, signal,
@@ -190,9 +197,19 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                     isCurrent: context.accountLifetime.isCurrent }, signal),
                 hasPendingCleanup: publication?.hasPendingCleanup,
                 cleanupActiveSource: publication?.cleanupActiveSource,
-                ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
-                    publication.onReady?.(await project(catalog), context.accountLifetime.isCurrent);
-                } } : {}),
+                ...(publish ? {
+                    onReadyBeforeCleanup: async catalog => { await publish(catalog); },
+                    ...(!isLaunchUsable() ? { beforeMaintenance: async (projection?: NotificationChannelCatalogSnapshotV1) => {
+                        if (isLaunchUsable()) return true;
+                        const hasPendingCleanup = publication?.hasPendingCleanup?.();
+                        if (projection && !await publish(projection)) return false;
+                        if (hasPendingCleanup) return false;
+                        await whenLaunchUsable();
+                        throwIfAborted(signal);
+                        context.assertCurrent();
+                        return true;
+                    } } : {}),
+                } : {}),
                 transfer: {
                     accountId: context.accountId,
                     readSourceSnapshot: async () => {
