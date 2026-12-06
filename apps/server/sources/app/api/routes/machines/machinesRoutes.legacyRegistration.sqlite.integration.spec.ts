@@ -66,11 +66,11 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 }),
             };
         };
-        const storePredecessor = (key?: Uint8Array<ArrayBuffer>) => db.machine.create({
+        const storePredecessor = (key?: Uint8Array) => db.machine.create({
             data: {
                 id, accountId: account.id, metadata: proposal().metadata, active: false,
                 installationKeyIsPredecessor: true,
-                ...(key ? { installationId, installationPublicKey: key } : {}),
+                ...(key ? { installationId, installationPublicKey: new Uint8Array(key) } : {}),
             },
         });
         return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
@@ -118,7 +118,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const read = (credential = verified!, key = installation.installationPublicKey) => inTx(tx =>
             readCurrentMachinePredecessorInstallationInTx(tx, {
                 machineId: machine.id, credential, installation: {
-                    ...installation, installationPublicKey: key,
+                    ...installation, installationPublicKey: new Uint8Array(key),
                 },
             }));
         const member = { machineId: machine.id, ...installation };

@@ -389,7 +389,7 @@ describe("accountRoutes (encryption mode integration)", () => {
 
     it("admits the signed Account binding exactly once while retaining the Ed25519 locator", async () => {
         const incumbent = tweetnacl.sign.keyPair();
-        const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const publicKey = Buffer.from(incumbent.publicKey).toString("hex");
         const account = await db.account.create({ data: {
             publicKey, encryptionMode: "e2ee", contentPublicKey,

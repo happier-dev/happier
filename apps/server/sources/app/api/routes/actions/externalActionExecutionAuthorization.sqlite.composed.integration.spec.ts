@@ -292,7 +292,7 @@ import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
-import { createHookManagementComposition } from './sessionHookApproval.testkit';
+import { createHookManagementComposition } from './sessionHookApproval.composed.testkit';
 import { PluginSessionHookInstallPreparedInputV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { createAccountServerActionDeps } from '../../../../../../cli/src/api/accountServerActionDeps';
 import { fetchAccountProfile } from '../../../../../../cli/src/api/accountProfile';
