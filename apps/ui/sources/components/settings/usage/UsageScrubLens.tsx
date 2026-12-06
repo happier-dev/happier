@@ -63,6 +63,7 @@ export type ScrubLensRow = Readonly<{
 }>;
 
 export type ScrubLensContent = Readonly<{
+  id: string;
   title: string;
   /** The bucket's own total beside its name, when every part of it is known. */
   total?: string;
@@ -258,20 +259,23 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
     : LENS_WIDTH;
   const motion = useMotionPreferences();
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null);
-  const [heldIndex, setHeldIndex] = React.useState<number | null>(null);
+  const [heldBucketId, setHeldBucketId] = React.useState<string | null>(null);
   const lastIndexRef = React.useRef<number | null>(null);
   // Read from gesture callbacks without re-creating the gestures.
   const layoutRef = React.useRef(layout);
   layoutRef.current = layout;
-  const heldRef = React.useRef(heldIndex);
-  heldRef.current = heldIndex;
   const count = cellCount(layout);
   const buckets = React.useMemo(() => Array.from({ length: count }, (_, index) => resolveContent(index)), [count, resolveContent]);
+  const heldIndex = React.useMemo(() => {
+    if (heldBucketId === null) return null;
+    const index = buckets.findIndex(bucket => bucket?.id === heldBucketId);
+    return index < 0 ? null : index;
+  }, [buckets, heldBucketId]);
 
-  // A held bucket that no longer exists (a period change) is let go rather than pointing elsewhere.
+  // Release a bucket that leaves the period so it does not reappear when the period widens again.
   React.useEffect(() => {
-    if (heldIndex !== null && heldIndex >= count) setHeldIndex(null);
-  }, [heldIndex, count]);
+    if (heldBucketId !== null && heldIndex === null) setHeldBucketId(null);
+  }, [heldBucketId, heldIndex]);
 
   const hapticsEnabled = motion.hapticsEnabled;
   const follow = React.useCallback(
@@ -289,17 +293,17 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
     setActiveIndex(null);
   }, []);
   // The press that let a held lens go may be a tap on its own bucket: that tap is the letting go, not a new hold.
-  const letGoRef = React.useRef<{ index: number; at: number } | null>(null);
-  const letGo = React.useCallback(() => {
-    if (heldRef.current !== null) letGoRef.current = { index: heldRef.current, at: Date.now() };
-    setHeldIndex(null);
-  }, []);
-  const hold = React.useCallback((index: number) => {
+  const letGoRef = React.useRef<{ bucketId: string; at: number } | null>(null);
+  const letGo = () => {
+    if (heldBucketId !== null) letGoRef.current = { bucketId: heldBucketId, at: Date.now() };
+    setHeldBucketId(null);
+  };
+  const hold = (bucketId: string) => {
     const letGone = letGoRef.current;
     letGoRef.current = null;
-    if (letGone?.index === index && Date.now() - letGone.at < 400) return;
-    setHeldIndex(heldRef.current === index ? null : index);
-  }, []);
+    if (letGone?.bucketId === bucketId && Date.now() - letGone.at < 400) return;
+    setHeldBucketId(current => current === bucketId ? null : bucketId);
+  };
 
   // A hold stays put so its rows can be reached; otherwise the pointer leads, then keyboard focus.
   const shownIndex =
@@ -325,8 +329,8 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
       if (index === undefined && mode !== 'read') return false;
       if (typeof index === 'number') {
         if (mode === 'hover' || mode === 'scrub') follow(index, mode === 'scrub');
-        else if (mode === 'toggle') hold(index);
-        else if (mode === 'select') setHeldIndex(index);
+        else if (mode === 'toggle') hold(buckets[index]!.id);
+        else if (mode === 'select') setHeldBucketId(buckets[index]!.id);
       }
       const readBucket = (bucket: ScrubLensContent, bucketIndex: number) => ({
         index: bucketIndex, title: bucket.title,

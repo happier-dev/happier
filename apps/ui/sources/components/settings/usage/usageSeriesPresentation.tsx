@@ -403,7 +403,7 @@ export function SeriesPlotLens(props: SeriesLensOptions & Readonly<{ plot: Serie
             return [parent, ...details.map(part => ({ id: part.id, label: part.label, part: true,
                 value: part.value === null ? unknownLabel : format(part.value) }))];
         });
-        return { title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
+        return { id: bucket.id, title: pointTitle ? pointTitle(bucket) : bucket.label, rows, ...(footer ? { footer } : {}),
             // Comparison overlays are independent observations, never additive parts.
             ...(known && bucket.values.length > 1 && !series?.some(entry => entry.overlay)
                 ? { total: format(bucket.values.reduce((sum, entry) => sum + entry.value!, 0)) } : {}) };

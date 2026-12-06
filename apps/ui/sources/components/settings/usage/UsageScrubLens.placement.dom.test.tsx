@@ -86,7 +86,7 @@ describe('the scrub lens placement', () => {
     });
     try {
       await act(async () => root.render(<Wrapper><ScrubLens testID="scroll-plot" layout={{ centers: [20] }}
-        accentColor="#000" resolveContent={() => ({ title: 'Nov 4', rows: ROWS })} /></Wrapper>));
+        accentColor="#000" resolveContent={() => ({ id: 'nov-4', title: 'Nov 4', rows: ROWS })} /></Wrapper>));
       await act(async () => {
         if (mode === 'held') gestureBoundary.current!.gestures[1].gestures[1].__handlers.onEnd!({ x: 20 });
         else gestureBoundary.current!.gestures[0].__handlers.onBegin!({ x: 20 });
@@ -162,7 +162,8 @@ describe('the scrub lens placement', () => {
               layout={{ centers: [20, 100, 180] }}
               focusIndex={2}
               accentColor="#000"
-              resolveContent={() => ({
+              resolveContent={index => ({
+                id: String(index),
                 title: 'Nov 4',
                 total: '28M',
                 rows: ROWS,

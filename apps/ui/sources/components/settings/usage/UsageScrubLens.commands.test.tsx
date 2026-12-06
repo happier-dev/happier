@@ -26,6 +26,7 @@ const { useCurrentUiContextComposedCommands } = await import('@/components/appSh
 const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { ScrubLens } = await import('./UsageScrubLens');
+const { SeriesPlotLens } = await import('./usageSeriesPresentation');
 const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { Popover } = await import('@/components/ui/popover');
@@ -37,6 +38,43 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     await home?.dispose();
     home = undefined;
+});
+
+it('keeps the tapped day when a wider period moves it and clears it when that day leaves the period', async () => {
+    home = await serveLensHome();
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    const dec4 = { id: '2026-12-04', x: '2026-12-04', label: 'Dec 4',
+        values: [{ seriesId: 'claude', label: 'Claude', value: 5360076, lower: 0, upper: 5360076 }] };
+    const nov11 = { id: '2026-11-11', x: '2026-11-11', label: 'Nov 11', values: [] };
+    const narrow = [dec4];
+    let updateBuckets: (buckets: readonly (typeof dec4 | typeof nov11)[]) => void = () => {};
+    function DailyChart() {
+        const [buckets, setBuckets] = React.useState<readonly (typeof dec4 | typeof nov11)[]>(narrow);
+        updateBuckets = setBuckets;
+        return <SeriesPlotLens accentColor="#123456" testID="daily" plot={{ width: 120, height: 100, buckets,
+            centers: buckets.map((_, index) => 20 + index * 40), seriesColors: ['#123456'],
+            selectedBucketId: null, format: String }} />;
+    }
+    const screen = await renderMountedCurrentUiContext(<DailyChart />);
+    const tap = screen.findByType(GestureDetector).props.gesture.gestures[1].gestures[1].__handlers.onEnd;
+    await act(async () => { tap({ x: 20 }); });
+    expect(screen.getTextContent()).toContain('5360076');
+
+    await act(async () => { updateBuckets([nov11, dec4]); });
+    expect(screen.getTextContent()).toContain('Dec 4');
+    expect(screen.getTextContent()).toContain('5360076');
+    expect(screen.getTextContent()).not.toContain('Nov 11');
+
+    await act(async () => { tap({ x: 60 }); });
+    expect(screen.findHostByTestId('daily-lens')).toBeNull();
+    await act(async () => { tap({ x: 60 }); });
+    expect(screen.getTextContent()).toContain('Dec 4');
+    await act(async () => { updateBuckets([nov11]); });
+    expect(screen.findHostByTestId('daily-lens')).toBeNull();
+    await act(async () => { updateBuckets([nov11, dec4]); });
+    expect(screen.findHostByTestId('daily-lens')).toBeNull();
+    await screen.unmount();
 });
 
 it('keeps declarations and current-context publications fixed across new vitals buckets while reading their latest exact values', async () => {
@@ -60,7 +98,7 @@ it('keeps declarations and current-context publications fixed across new vitals 
         append = () => setValues(previous => [...previous, `${previous.length}.12345%`]);
         rename = () => setLabel('Memory');
         return <ScrubLens label={label} layout={{ centers: values.map((_, index) => index * 20) }} accentColor="#123456"
-            resolveContent={index => ({ title: `Sample ${index}`, rows: [{ label: 'Mean', value: values[index]! }] })} />;
+            resolveContent={index => ({ id: String(index), title: `Sample ${index}`, rows: [{ label: 'Mean', value: values[index]! }] })} />;
     }
     const screen = await renderMountedCurrentUiContext(<><Observe /><LiveChart /></>);
     const port = readCurrentUiContextActionReader({ surface: 'agent' })!;
@@ -98,6 +136,7 @@ it('reveals the same bucket, chooses its rows and dismisses through mounted agen
         const resolveContent = (index: number) => {
             contentReads += 1;
             return index === 1 ? null : {
+                id: index === 0 ? '2026-11-06' : '2026-11-07',
                 title: index === 0 ? 'Nov 6' : 'Nov 7', total: index === 0 ? '12M' : '19M',
                 rows: [{ id: 'source', label: 'Main source', value: selected ? 'Selected' : 'Available', selected,
                     pressLabel: 'Choose main source', onPress: () => setSelected(value => !value) }],
