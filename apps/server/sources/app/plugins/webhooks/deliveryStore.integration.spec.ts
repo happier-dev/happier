@@ -21,7 +21,11 @@ import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/we
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
 import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { PluginWebhookActionHttpPathsV1, type PluginWebhookDiscordInstallationScopeV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import {
+    PluginWebhookActionHttpPathsV1,
+    PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
+    type PluginWebhookDiscordInstallationScopeV1,
+} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { HttpService, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
 import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
 import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
@@ -791,7 +795,8 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await deliver(allowedActor)).status).toBe(202);
             expect((await deliver("22222222-2222-4222-8222-222222222222")).status).toBe(401);
             const removed = await call("plugin.webhook.endpoint.routingPolicy.update", {
-                webhookEndpointId: endpoint.id, expectedRevision: added.body.revision,
+                webhookEndpointId: endpoint.id,
+                expectedRevision: PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema.parse(added.body).revision,
                 routingPolicy: { kind: policy.kind, allowedSenderIds: [] },
             });
             expect(removed.status).toBe(200);
