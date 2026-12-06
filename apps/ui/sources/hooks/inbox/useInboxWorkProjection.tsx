@@ -54,6 +54,8 @@ function isStalledWorker(session: Session, nowMs: number): boolean {
 const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
+    const presented = useLayoutPresentationActive();
+    const readsDetails = presented || waitForInitialResourceCoverage;
     const { overview } = useActivityOverview();
     const detailAddresses = React.useMemo(() => overview.candidates.flatMap(candidate => {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
@@ -69,14 +71,14 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     // Only request rows and worker headlines consume transcript details. The Activity source owns
     // address admission and keeps unrelated transcript arrivals outside this projection.
     const source = useActivityAttentionSource({ detailAddresses });
-    // Grouping lists every open request: the full Inbox census while this projection is mounted.
-    useInboxArtifactRowDemand();
+    // The full grouping census serves a presented Inbox or an explicit Action read.
+    useInboxArtifactRowDemand(readsDetails);
     const openApprovalEntries = useStorage(state => state.artifactListedOpenApprovals);
     const artifactSource = useInboxArtifactSource();
     const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
     const executionRuns = useInboxExecutionRunSource();
-    const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource();
+    const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
     const workflowRunOnceDeliveries = React.useMemo(() => new Map(executionRuns.workflowFollows.map(follow =>
         [follow.source.runId, follow.onceDeliveries ?? []] as const)), [executionRuns.workflowFollows]);
@@ -134,7 +136,6 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         }),
         [overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
     );
-    const presented = useLayoutPresentationActive();
     const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented);
 
     const sessionsById = source.sessionsById;

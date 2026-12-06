@@ -1450,6 +1450,23 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(executed.filter(entry => entry.actionId === 'session.read_state.set')).toHaveLength(0);
     });
 
+    it('keeps the complete Workflow attention census asleep while the Inbox is hidden', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <InboxModelProvider><Probe /></InboxModelProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(view(false));
+        const readCount = (headersOnly: boolean) => listRuns.mock.calls.filter(([{ filter }]) =>
+            filter?.attention === 'required' && (filter.projection === 'membership') === headersOnly).length;
+        try {
+            await vi.waitFor(() => expect(readCount(true) + readCount(false)).toBeGreaterThan(0));
+            expect.soft(readCount(false)).toBe(0);
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(readCount(false)).toBe(1));
+        } finally { await screen.unmount(); }
+    });
+
     it('reads all newly visible Inbox permission details in one Session batch and withdraws on hide', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = captureActiveServerAccountScopeLifetime()!.scope.serverId;

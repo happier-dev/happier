@@ -566,7 +566,9 @@ it('reads approval bodies only while a presenting consumer is mounted, then keep
     function Badge() { source = useInboxArtifactSource(); return null; }
     function Rows() { useInboxArtifactBodyDemand(); items = useInboxArtifactItems(); return null; }
     const view = (open: boolean) => <PluginSurfaceFocusEligibilityProvider active>
-        <InboxArtifactSourceBoundary><Badge />{open ? <Rows /> : null}</InboxArtifactSourceBoundary>
+        <InboxArtifactSourceBoundary><Badge />
+            <PluginSurfaceFocusEligibilityProvider active={open}><Rows /></PluginSurfaceFocusEligibilityProvider>
+        </InboxArtifactSourceBoundary>
     </PluginSurfaceFocusEligibilityProvider>;
     const screen = await renderScreen(view(false));
     await vi.waitFor(() => expect(source?.phase).toBe('current'));

@@ -119,8 +119,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
  * Outside a source boundary no source hydrates, so there is nothing to demand.
  */
 export function useInboxArtifactBodyDemand(active = true): void {
-    useInboxArtifactRowDemand(active);
-    usePresentingBodyDemand(active, true);
+    const presented = useLayoutPresentationActive();
+    useInboxArtifactRowDemand(active && presented);
+    usePresentingBodyDemand(active && presented, true);
 }
 
 function usePresentingBodyDemand(active: boolean, approvals: boolean): void {
@@ -178,8 +179,9 @@ export function useInboxArtifactNeedsYouCount(): number {
 }
 
 export function useInboxArtifactItems(): InboxArtifactItems {
-    useInboxArtifactRowDemand();
-    usePresentingBodyDemand(true, false);
+    const presented = useLayoutPresentationActive();
+    useInboxArtifactRowDemand(presented);
+    usePresentingBodyDemand(presented, false);
     const value = React.useContext(ItemsContext);
     if (!value) throw new Error('Inbox Artifact source boundary is required');
     return value;

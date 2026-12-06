@@ -166,10 +166,10 @@ export function useWorkflowAttentionSource(): WorkflowAttentionSource {
 }
 
 /** An open Inbox needs private rows; demand promotes the shell's same canonical window. */
-export function useFullWorkflowAttentionSource() {
+export function useFullWorkflowAttentionSource(active: boolean) {
     const source = useWorkflowAttentionSource();
-    const full = useAttentionSource('attention', source.available);
-    return useWorkflowAttentionWithoutOccurrences(full, useInboxWorkflowOccurrenceRunIds());
+    const full = useAttentionSource('attention', source.available, undefined, active);
+    return useWorkflowAttentionWithoutOccurrences(active ? full : source, useInboxWorkflowOccurrenceRunIds());
 }
 
 export function useAutomationAttentionSource(): WorkflowAttentionSource {
