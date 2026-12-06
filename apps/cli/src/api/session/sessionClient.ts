@@ -59,7 +59,8 @@ import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
 import { AsyncLock } from '@/utils/lock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
-import { shouldSyncSessionSnapshotOnConnect, type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
+import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
+    type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
 import { createSessionTranscriptStoredContentUnavailableError } from './sessionTranscriptStoredContentUnavailable';
 import { TranscriptOpenedAgentStateV1Schema, TranscriptOpenedSharedMetadataV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -643,9 +644,13 @@ export class ApiSessionClient extends EventEmitter {
     private committedOwnerTuple: Readonly<{
         credentials: StoredCredentials;
         snapshot: SessionMetadataEnvelopeTupleSnapshot;
+        basis: AppliedSessionOwnerTuple['basis'] | null;
         accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
         acceptedTeamCredentialBinding: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
     }> | null = null;
+    // A read witness survives one-shot CAS seed consumption. Every reuse still
+    // requires an independently authorized, byte-identical Home tuple.
+    private appliedOwnerTuple: AppliedSessionOwnerTuple | undefined;
     private acceptedTeamCredentialBindingSnapshot: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
     private admittedMetadataPublisher: Readonly<{
         contract: SessionSyncPendingInputServerContractResult;
@@ -2796,6 +2801,7 @@ export class ApiSessionClient extends EventEmitter {
                     metadataAuthority: this.metadataAuthorityKind,
                     accountEncryptionCurrentness,
                     ...this.storedContentCrypto,
+                    appliedOwnerTuple: this.appliedOwnerTuple,
                     currentMetadataLayoutVersion: this.metadataLayoutVersion,
                     currentMetadataVersion: this.metadataVersion,
                     currentAgentStateVersion: this.agentStateVersion,
@@ -2824,8 +2830,11 @@ export class ApiSessionClient extends EventEmitter {
                         this.agentState = agentState;
                         this.agentStateVersion = version;
                     },
-                    setMetadataEnvelopeTupleSnapshot: (snapshot) => {
-                        if (this.applyMetadataEnvelopeTupleSnapshot(snapshot)) this.emit('metadata-updated');
+                    setMetadataEnvelopeTupleSnapshot: (snapshot, basis) => {
+                        if (!this.isMetadataSnapshotCurrent(snapshot.metadataLayoutVersion, snapshot.metadataVersion)) return;
+                        const changed = this.applyMetadataEnvelopeTupleSnapshot(snapshot);
+                        this.appliedOwnerTuple = basis ? { basis, snapshot } : undefined;
+                        if (changed) this.emit('metadata-updated');
                     },
                     setSharedMetadataTupleSnapshot: (snapshot) => {
                         if (this.applySharedMetadataSnapshot(snapshot)) this.emit('metadata-updated');
@@ -3744,7 +3753,11 @@ export class ApiSessionClient extends EventEmitter {
                     ...cryptoContext,
                     initialSnapshot,
                     acceptedTeamCredentialBinding,
-                    onOwnerSnapshotContextChanged: (refreshed) => { Object.assign(admission, refreshed); },
+                    onOwnerSnapshotContextChanged: ({ rawSession, accountEncryptionCurrentness, acceptedTeamCredentialBinding }) => {
+                        admission.accountEncryptionCurrentness = accountEncryptionCurrentness;
+                        admission.acceptedTeamCredentialBinding = acceptedTeamCredentialBinding;
+                        if (rawSession) admission.basis = readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness);
+                    },
                     mutation: {
                         kind: 'metadata',
                         ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
@@ -3910,7 +3923,7 @@ export class ApiSessionClient extends EventEmitter {
             && seed.snapshot.metadataVersion === this.metadataVersion
             && seed.snapshot.agentStateVersion === this.agentStateVersion;
         if (seed && seedCurrent) {
-            return { credentials, initialSnapshot: seed.snapshot, accountEncryptionCurrentness: seed.accountEncryptionCurrentness,
+            return { credentials, initialSnapshot: seed.snapshot, basis: seed.basis, accountEncryptionCurrentness: seed.accountEncryptionCurrentness,
                 acceptedTeamCredentialBinding: seed.acceptedTeamCredentialBinding };
         }
         const [accountEncryptionCurrentness, readRawSession] = await Promise.all([
@@ -3931,6 +3944,7 @@ export class ApiSessionClient extends EventEmitter {
             accountEncryptionCurrentness,
         });
         return { credentials, initialSnapshot, accountEncryptionCurrentness,
+            basis: readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness),
             acceptedTeamCredentialBinding: rawSession.acceptedTeamCredentialBinding };
     }
 
@@ -3947,7 +3961,9 @@ export class ApiSessionClient extends EventEmitter {
         if (snapshot.metadataLayoutVersion !== this.metadataLayoutVersion
             || snapshot.metadataVersion !== this.metadataVersion
             || snapshot.agentStateVersion !== this.agentStateVersion) return;
-        this.committedOwnerTuple = { credentials: acquired.credentials, snapshot,
+        const basis = acquired.basis;
+        this.appliedOwnerTuple = basis ? { basis, snapshot } : undefined;
+        this.committedOwnerTuple = { credentials: acquired.credentials, snapshot, basis,
             accountEncryptionCurrentness: acquired.accountEncryptionCurrentness,
             acceptedTeamCredentialBinding: acquired.acceptedTeamCredentialBinding };
         this.acceptedTeamCredentialBindingSnapshot = acquired.acceptedTeamCredentialBinding;
@@ -3957,7 +3973,7 @@ export class ApiSessionClient extends EventEmitter {
         snapshot: SessionMetadataEnvelopeTupleSnapshot,
     ): boolean {
         if (!this.isMetadataSnapshotCurrent(snapshot.metadataLayoutVersion, snapshot.metadataVersion)) return false;
-        // Fresh tuple admission still runs on every read. Only a changed input wakes the runner.
+        // Only a changed input wakes the runner.
         const changed = this.metadataLayoutVersion !== snapshot.metadataLayoutVersion
             || this.metadataVersion !== snapshot.metadataVersion
             || this.agentStateVersion !== snapshot.agentStateVersion
@@ -4556,7 +4572,11 @@ export class ApiSessionClient extends EventEmitter {
                     ...cryptoContext,
                     initialSnapshot,
                     acceptedTeamCredentialBinding,
-                    onOwnerSnapshotContextChanged: (refreshed) => { Object.assign(admission, refreshed); },
+                    onOwnerSnapshotContextChanged: ({ rawSession, accountEncryptionCurrentness, acceptedTeamCredentialBinding }) => {
+                        admission.accountEncryptionCurrentness = accountEncryptionCurrentness;
+                        admission.acceptedTeamCredentialBinding = acceptedTeamCredentialBinding;
+                        if (rawSession) admission.basis = readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness);
+                    },
                     mutation: {
                         kind: 'agentState',
                         // Agent-authored request content is redacted once, where the request store builds its entry.

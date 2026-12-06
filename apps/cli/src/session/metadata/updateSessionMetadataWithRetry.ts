@@ -722,6 +722,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     onOwnerSnapshotContextChanged?: (admission: Readonly<{
       accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
       acceptedTeamCredentialBinding: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
+      rawSession?: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>;
     }>) => void;
     teamCredentialBindingOperation?: SessionTeamCredentialBindingMutationOperationV1;
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
@@ -1051,7 +1052,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             rawSession: authoritativeRaw,
           });
         params.onOwnerSnapshotContextChanged?.({ accountEncryptionCurrentness: refreshedAccountCurrentness,
-          acceptedTeamCredentialBinding: authoritativeRaw.acceptedTeamCredentialBinding });
+          acceptedTeamCredentialBinding: authoritativeRaw.acceptedTeamCredentialBinding, rawSession: authoritativeRaw });
         return params.mutation.kind === 'ensureDisplayProjection'
           ? attachDisplayProjectionAvailability({ snapshot: authoritativeSnapshot,
             credentials: owner.credentials, accountEncryptionCurrentness: refreshedAccountCurrentness,

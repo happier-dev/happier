@@ -16,6 +16,7 @@ import { createSessionProviderInputConsumerSessionAdapter, waitForNextPermission
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { fetchSessionSnapshotUpdateFromServer } from './snapshotSync';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import * as sessionEncryptionContext from '@/session/transport/encryption/sessionEncryptionContext';
 
 const { mockIo, readStoredCredentials } = vi.hoisted(() => ({
     mockIo: vi.fn(),
@@ -251,6 +252,8 @@ describe('ApiSessionClient injected transport', () => {
         try {
             await new Promise<void>(resolve => setImmediate(resolve));
             reads.length = 0;
+            const sharedOpen = vi.spyOn(sessionEncryptionContext, 'decryptStoredSessionPayload');
+            const ownerOpen = vi.spyOn(sessionEncryptionContext, 'tryOpenSessionOwnerMetadata');
             const startedAt = Date.now();
             vi.useFakeTimers({ toFake: ['Date'] });
             for (let second = 0; second < 25; second += 1) {
@@ -262,6 +265,10 @@ describe('ApiSessionClient injected transport', () => {
                 sessions: reads.filter(path => path === '/v2/sessions/idle-session').length }).toEqual({
                 reResolutions: 0, currentness: authority === 'owner' ? 25 : 0, sessions: 25,
             });
+            if (authority === 'owner') {
+                expect(sharedOpen).not.toHaveBeenCalled();
+                expect(ownerOpen).not.toHaveBeenCalled();
+            }
             raw.metadataVersion += 1;
             await session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
             await vi.waitFor(() => expect(reResolutions).toBe(1));

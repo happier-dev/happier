@@ -1270,6 +1270,12 @@ An opened key is pure crypto work, not an access grant. Machine acquisition stil
 reads and admits the current row, access, envelope and version before reusing that
 work. Account currentness and Session tuple read/CAS checks also remain required.
 
+An owner Session host can reuse the tuple it has applied when a fresh by-ID
+reply still carries the same authorized owner role, key envelope, revisions and
+metadata and AgentState bytes under the same Account encryption identity. Other
+Session facts still follow the fresh reply. A write checks its normal CAS
+preconditions even when the host still holds an opened tuple.
+
 The web crypto adapter separates explicitly interactive Machine-RPC openings from
 bulk hydration in the existing queue and stateless Worker transport. Each demand
 class lazily reuses its own Worker; recipient keys travel per request and are
