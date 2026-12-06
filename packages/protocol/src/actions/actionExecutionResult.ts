@@ -1,3 +1,4 @@
+import { isNodeTlsCertificateErrorCode } from '../connectivity/nodeTlsCertificateErrorCode.js';
 import { AccountErasureReviewV1Schema } from '../auth/accountErasureReview.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -462,7 +463,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
         'workspace_sync_child_unavailable',
         'route_conflict', 'invalid_provider_output',
-      ].includes(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)
+      ].includes(code) || isNodeTlsCertificateErrorCode(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)
         || DeploymentTargetRoleFailureV1Schema.shape.code.safeParse(code).success
         || ManagedRefusalCodeV1Schema.safeParse(code).success
         || (name === 'ManagedMachineControllerError' && (code === 'managed_request_failed'

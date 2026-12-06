@@ -203,6 +203,17 @@ describe('code-only JSON-RPC failure diagnostics', () => {
     expect(JSON.stringify(result)).not.toMatch(/PRIVATE_/);
     expect(readUnexpectedActionErrorDiagnosticV1({ code: 'UND_ERR_PRIVATE_TOKEN' }).errorCode).toBeNull();
   });
+  it.each(['DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
+    'ERR_TLS_CERT_ALTNAME_FORMAT'])('retains the documented TLS certificate code %s', code => {
+    const error = Object.assign(new Error('PRIVATE_CERTIFICATE_DETAILS'), { code });
+    const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+    expect(diagnostic).toMatchObject({ errorClass: 'Error', errorCode: code });
+    expect(JSON.stringify(diagnostic)).not.toContain('PRIVATE_CERTIFICATE_DETAILS');
+  });
+  it('rejects OUT_OF_MEM and unknown codes even when they resemble Node TLS codes', () => {
+    expect(readUnexpectedActionErrorDiagnosticV1({ code: 'OUT_OF_MEM' }).errorCode).toBeNull();
+    expect(readUnexpectedActionErrorDiagnosticV1({ code: 'ERR_TLS_PRIVATE_TOKEN' }).errorCode).toBeNull();
+  });
   it.each(['database_transaction_conflict_exhausted', 'database_connection_unavailable', 'database_transaction_timeout'])('retains the known Home refusal %s without its body', code => {
     const result = readUnexpectedActionErrorDiagnosticV1({ code: 'ERR_BAD_RESPONSE',
       response: { status: 503, data: { error: code, message: 'PRIVATE_MESSAGE', token: 'PRIVATE_TOKEN' } } });
