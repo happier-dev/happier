@@ -1271,11 +1271,20 @@ it('lets a Session draft invocation borrow the settled Account observation throu
         accountEncryptionMode: 'plain', currentAccount: true });
     const sessionId = 'draft-session';
     let reads = 0;
+    let writes = 0;
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
         if (path === '/v1/account/encryption/currentness') {
             reads++;
             return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        }
+        if (path === '/v1/account/encryption') {
+            reads++;
+            return Response.json({ mode: 'plain', updatedAt: 1 });
+        }
+        if (path === '/v1/account/session-drafts/mutate' || path === '/v2/account/session-drafts/mutate') {
+            writes++;
+            return Response.json({ status: 'conflict', current: { status: 'absent' } });
         }
         if (path === `/v2/sessions/${sessionId}` && (init?.method ?? 'GET') === 'GET') {
             return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }) });
@@ -1303,7 +1312,15 @@ it('lets a Session draft invocation borrow the settled Account observation throu
             });
             expect(outcome).toBe(true);
         }
-        expect(reads - before).toBe(0);
+        expect({ reads: reads - before, writes }).toEqual({ reads: 0, writes: 0 });
+        const mutation = await runWithSessionDraftRepositoryScopedRuntime({
+            binding: { scope: context.accountLifetime.scope, isCurrent: () => true },
+            activeRequest: context.request,
+            sessionId,
+            operation: ({ runtime }) => runtime.transport.mutate({ address: { kind: 'session', sessionId }, expectedRevision: 1, content: null }),
+        });
+        expect(mutation).toEqual({ status: 'conflict', current: { status: 'absent' } });
+        expect({ reads: reads - before, writes }).toEqual({ reads: 1, writes: 1 });
     } finally { context.dispose(); }
 });
 

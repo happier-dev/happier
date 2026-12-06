@@ -70,18 +70,23 @@ export async function runWithSessionDraftRepositoryScopedRuntime<TResult>(params
         // disables synchronization; saved Account drafts still require its server.
         if (!syncEnabled && !params.sessionId) return null;
         const [mode, snapshot] = await Promise.all([
-            fetchAccountEncryptionMode(credentials, { request }),
+            fetchAccountEncryptionMode(credentials, { usage: 'identity', request, readTransport: authority.readTransport }),
             params.sessionId ? readSessionSnapshotForAuthority({ authority: { ...authority, request },
                 sessionId: params.sessionId, isCurrent, includeTurns: false }) : null,
         ]);
         if (!isCurrent()) return null;
+        const transport = createApiSessionDraftsTransport({ request });
         return await params.operation({
             scope: authority.scope,
             isCurrent,
             session: snapshot?.session ?? null,
             syncEnabled,
             runtime: {
-                transport: createApiSessionDraftsTransport({ request }),
+                transport: { ...transport, mutate: async mutation => {
+                    const current = await fetchAccountEncryptionMode(credentials, { usage: 'fresh-authority', request, readTransport: authority.readTransport });
+                    if (!isCurrent() || current.mode !== mode.mode) throw new Error('Session draft Account mode changed');
+                    return transport.mutate(mutation);
+                } },
                 cipher: createSessionDraftCipher({
                     accountMode: mode.mode,
                     accountCryptoMaterial: mode.mode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
