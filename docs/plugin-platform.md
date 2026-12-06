@@ -13648,8 +13648,10 @@ checkpointed-pull observer. The client joins the Account request owner for
 shared backoff and simultaneous safe reads, including Channels polling. Its current snapshot is stored
 in the existing Automation checkpoint Collection; this is state recovery, not
 a claim of complete check-event history. The first observation establishes a
-baseline without retroactive trigger admission. The declared history-gap reset
-Action reports no history gap for this state source.
+baseline without retroactive trigger admission. Later observations write the
+checkpoint only when checks evidence or the trigger revision changes. Source
+status continues to report when the observer last read GitHub. The declared
+history-gap reset Action reports no history gap for this state source.
 
 The plugin's `wait/pull-request-checks-v1` Action accepts that admitted source's
 opaque checkpoint row id, `checks_complete`/`checks_passed`, and an optional

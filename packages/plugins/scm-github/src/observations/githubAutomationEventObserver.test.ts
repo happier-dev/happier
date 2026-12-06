@@ -1341,6 +1341,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const checkpoints = createCheckpointCollection([]);
     let conclusion: string | null = null;
     let definitions: readonly SourceDefinition[] = [source];
+    let catalogRevision = '7';
     const admissions: AutomationEventAdmitInput[] = [];
     const http = { request: vi.fn(async (_request: { url: string }) => ({ status: 200, headers: {},
       body: new TextEncoder().encode(JSON.stringify({ data: { repository: { pullRequest: {
@@ -1353,7 +1354,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       } } } })),
     })) };
     const actions = { execute: vi.fn(async (actionId: string, input: unknown) => {
-      if (actionId === 'automation.event.sources.list') return sourceListResult(input, '7', definitions);
+      if (actionId === 'automation.event.sources.list') return sourceListResult(input, catalogRevision, definitions);
       if (actionId === 'automation.event.source.status.report') return {};
       if (actionId === 'automation.event.admit') {
         admissions.push(input as AutomationEventAdmitInput);
@@ -1366,6 +1367,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const context = sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http }));
     await observer.runCycle(sourceAttemptContext(observer, context));
     expect(checkpoints.rowCount()).toBe(1);
+    expect(checkpoints.put).toHaveBeenCalledTimes(1);
     expect(admissions).toHaveLength(0);
     expect(http.request).toHaveBeenCalledTimes(1);
     definitions = [source, { ...source, automationId: 'checks-new-subscriber', triggerId: 'trigger-checks-new-subscriber',
@@ -1377,11 +1379,22 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef,
       payload: { checks: { headSha: sha, complete: true, passed: kind !== 'failed' } } });
     expect(checkpoints.rowCount()).toBe(2);
+    expect(checkpoints.put).toHaveBeenCalledTimes(3);
     expect(http.request).toHaveBeenCalledTimes(2);
     now += 60000;
     await observer.runCycle(sourceAttemptContext(observer, context));
     expect(admissions).toHaveLength(1);
     expect(http.request).toHaveBeenCalledTimes(3);
+    expect(checkpoints.put).toHaveBeenCalledTimes(3);
+
+    const revised = { ...source, triggerRevision: source.triggerRevision + 1 };
+    definitions = [revised, definitions[1]!];
+    catalogRevision = '8';
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(1);
+    expect(checkpoints.put).toHaveBeenCalledTimes(4);
+    expect(checkpoints.put.mock.lastCall?.[0].payload.lastEvaluatedTriggerRevision).toBe(revised.triggerRevision);
     expect(http.request.mock.calls.every(([request]) => (request as { url: string }).url.endsWith('/graphql'))).toBe(true);
   });
   it('admits lifecycle and existing projections through one shared checkpointed provider scan', async () => {

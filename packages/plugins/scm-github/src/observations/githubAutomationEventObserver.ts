@@ -972,16 +972,18 @@ function readDeploymentCheckpoint(source: GithubAutomationObservedSourceV1, row:
 }
 
 function readChecksCheckpoint(source: GithubAutomationObservedSourceV1, row: StoredCheckpointRowV1 | null) {
-  if (row && (row.rowId !== checkpointRowId(source) || !isGithubAutomationEventCheckpointRowV1(row.value)
+  if (row === null) return null;
+  if (row.rowId !== checkpointRowId(source) || !isGithubAutomationEventCheckpointRowV1(row.value)
     || row.value.payload.sourceInstanceId !== source.definition.sourceInstanceId
-    || row.value.payload.sourceContractVersion !== source.definition.sourceContractVersion)) {
+    || row.value.payload.sourceContractVersion !== source.definition.sourceContractVersion) {
     throw new GithubRepositoryEventsSourceContractError('GitHub checks checkpoint identity is incompatible');
   }
-  const previous = row && isRecord(row.value.payload) && isRecord(row.value.payload.cursor) ? row.value.payload.cursor : null;
-  if (row && (!previous || previous.kind !== 'pullRequestChecks' || previous.v !== 1)) {
+  const { payload } = row.value;
+  const { cursor } = payload;
+  if (!isRecord(cursor) || cursor.kind !== 'pullRequestChecks' || cursor.v !== 1) {
     throw new GithubRepositoryEventsSourceContractError('GitHub checks checkpoint cursor is incompatible');
   }
-  return previous;
+  return { payload, cursor };
 }
 
 type GithubGroupCheckpointReadV1 = Readonly<{
@@ -1221,27 +1223,28 @@ async function runObservedSource(input: Readonly<{
         repositoryId: source.repository.repositoryId, nameWithOwner: source.repository.nameWithOwner,
       }, surface);
       const observedAtMs = readObserverNow(input.now);
-      let lastOccurrence = row && isGithubAutomationEventCheckpointRowV1(row.value) ? row.value.payload.lastContiguousOccurrenceId : null;
-      const changed = previous?.evidenceKey !== evidenceKey;
+      const changed = previous?.cursor.evidenceKey !== evidenceKey;
       const event = events.find((candidate) => candidate.eventRef.localId === source.definition.eventRef.localId);
       const observations: PluginEventObservationV1[] = row && changed && event ? [{
         eventRef: event.eventRef, sourceInstanceId: source.definition.sourceInstanceId,
         sourceContractVersion: source.definition.sourceContractVersion, occurrenceId: event.occurrenceId,
         occurredAt: observedAtMs, observationReceivedAt: observedAtMs, observedDelta: 1, payload: event.payload,
       }] : [];
-      if (observations[0]) lastOccurrence = observations[0].occurrenceId;
-      const checkpoint = createGithubAutomationEventCheckpointRowV1({
-        checkpointRowId: rowId, automationId: source.definition.automationId, triggerId: source.definition.triggerId,
-        eventRef: source.definition.eventRef, sourceSelectorId: source.definition.sourceSelectorId,
-        sourceInstanceId: source.definition.sourceInstanceId, sourceContractVersion: source.definition.sourceContractVersion,
-        cursor: { v: 1, kind: 'pullRequestChecks', snapshot, evidenceKey, observedAtMs }, lastContiguousOccurrenceId: lastOccurrence,
-        baseline: row && isGithubAutomationEventCheckpointRowV1(row.value) ? row.value.payload.baseline : { kind: 'currentHead', establishedAt: observedAtMs },
-        lastEvaluatedTriggerRevision: source.definition.triggerRevision,
-        continuity: { v: 1, endpointKind: 'pullRequestChecks', repositoryId: source.repository.repositoryId },
-      });
       const disposition = await processCheckpointedPluginEventAttemptV1({
         context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,
-        save: async () => { await collection.put(checkpoint, { expectedRevision: row?.revision ?? 'absent', signal: input.context.signal }); },
+        save: async () => {
+          if (!changed && previous?.payload.lastEvaluatedTriggerRevision === source.definition.triggerRevision) return;
+          await collection.put(createGithubAutomationEventCheckpointRowV1({
+            checkpointRowId: rowId, automationId: source.definition.automationId, triggerId: source.definition.triggerId,
+            eventRef: source.definition.eventRef, sourceSelectorId: source.definition.sourceSelectorId,
+            sourceInstanceId: source.definition.sourceInstanceId, sourceContractVersion: source.definition.sourceContractVersion,
+            cursor: { v: 1, kind: 'pullRequestChecks', snapshot, evidenceKey, observedAtMs },
+            lastContiguousOccurrenceId: observations[0]?.occurrenceId ?? previous?.payload.lastContiguousOccurrenceId ?? null,
+            baseline: previous?.payload.baseline ?? { kind: 'currentHead', establishedAt: observedAtMs },
+            lastEvaluatedTriggerRevision: source.definition.triggerRevision,
+            continuity: { v: 1, endpointKind: 'pullRequestChecks', repositoryId: source.repository.repositoryId },
+          }), { expectedRevision: row?.revision ?? 'absent', signal: input.context.signal });
+        },
       });
       if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
       input.context.signal.throwIfAborted();
