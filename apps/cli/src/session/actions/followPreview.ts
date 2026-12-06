@@ -6,9 +6,10 @@ import { SESSION_LIST_PAGE_MAX_LIMIT, supportsSessionListProjectSelectionV1 } fr
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import type { StoredCredentials } from '@/persistence';
 import type { listSessions } from '@/session/services/listSessions';
+import type { CliActionDepsParams } from './cliActionDeps/types';
 
 type SessionListReader = (
   input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0],
@@ -23,6 +24,7 @@ export function createSessionFollowPreview(params: Readonly<{
   serverHttpBaseUrl?: string;
   credentials: StoredCredentials;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
+  resolveServerFeaturesSnapshot?: CliActionDepsParams['resolveServerFeaturesSnapshot'];
   readWorkspaceRefs?: (input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => Promise<readonly WorkspaceRefV1[]>;
   read: SessionListReader;
 }>): NonNullable<ActionExecutorDeps['sessionFollowPreview']> {
@@ -70,10 +72,14 @@ export function createSessionFollowPreview(params: Readonly<{
     let projectFacet: 'query' | 'local' = 'local';
     if (!sourceSessionId && context.sessionListAccess !== 'current_session'
       && (filter.projects?.include.length || filter.projects?.exclude.length)) {
-      const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal });
+      const snapshot = await readServerFeaturesSnapshotForRead({
+        serverUrl: serverHttpBaseUrl,
+        signal,
+        readOwner: params.serverHttpBaseUrl ? params.resolveServerFeaturesSnapshot : undefined,
+      });
       if (!await isAccountCurrent()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       signal?.throwIfAborted();
-      if (snapshot.status === 'ready' && supportsSessionListProjectSelectionV1(snapshot.features)) projectFacet = 'query';
+      if (snapshot?.status === 'ready' && supportsSessionListProjectSelectionV1(snapshot.features)) projectFacet = 'query';
     }
     let workspaceRefs: readonly WorkspaceRefV1[] | undefined;
     if (filter.projects && params.readWorkspaceRefs) {

@@ -782,9 +782,11 @@ export function createAccountServerActionDeps(input: Readonly<{
             return { storage, settings, parsedSettings: accountSettingsParse(settings.raw) };
           }));
           const compactSupport = accountingReads.length > 1 ? settleRead((async () => {
-            const features = await input.resolveServerFeaturesSnapshot?.()
-              ?? await (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal: context.signal });
-            if (features.status !== 'ready') return false;
+            const { readServerFeaturesSnapshotForRead } = await import('@/features/serverFeaturesSnapshotStore');
+            const features = await readServerFeaturesSnapshotForRead({
+              serverUrl: serverHttpBaseUrl, signal: context.signal, readOwner: input.resolveServerFeaturesSnapshot,
+            });
+            if (features?.status !== 'ready') return false;
             const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
             return readServerEnabledBit(features.features, 'usage.compactBatch') === true;
           })()) : undefined;

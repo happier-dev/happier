@@ -894,11 +894,13 @@ describe('CLI and MCP personal usage Account transport', () => {
       await app.close();
     }
   });
-  it('acquires 51 accounting slices through one Usage batch request', async () => {
+  it('acquires 51 accounting slices through one Usage batch request while its Home snapshot is unready', async () => {
     const app = fastify();
     let scalarReads = 0;
     let batchReads = 0;
     let saturated = false;
+    const fetchFeatures = vi.fn(async () => Response.json({ features: {}, capabilities: {} }));
+    vi.stubGlobal('fetch', fetchFeatures);
     app.post('/v2/usage/query', async () => { scalarReads += 1; return response; });
     app.post('/v2/usage/query-batch', async (request, reply) => {
       batchReads += 1;
@@ -908,7 +910,8 @@ describe('CLI and MCP personal usage Account transport', () => {
     });
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage-batch-count.test' });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
-      token: 'owner-token', serverId: 'home', serverHttpBaseUrl: 'http://usage-batch-count.test' }) });
+      token: 'owner-token', serverId: 'home', serverHttpBaseUrl: 'http://usage-batch-count.test',
+      resolveServerFeaturesSnapshot: async () => undefined, }) });
     const query = (startMs: number) => ({ period: { startMs, endMs: startMs + 100 }, session: ['owned-session'],
       includeAccounting: true, includeComparison: false, includeQuotaHistory: false, includeSessionEvidence: false,
       includeTranscriptEvidence: false, includeWorkEvidence: false });
@@ -933,7 +936,11 @@ describe('CLI and MCP personal usage Account transport', () => {
         { surface: 'cli', serverId: 'home' });
       expect(empty.ok).toBe(true);
       expect({ batchReads, scalarReads }).toEqual({ batchReads: 2, scalarReads: 0 });
-    } finally { await app.close(); }
+      expect(fetchFeatures).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      await app.close();
+    }
   });
   it('settles the QA-ACCT exact empty model/Machine filter shape as zero through the canonical query Action', async () => {
     // Exact clauses from qa-usage-acct-1030/fixture-query-input.json; the

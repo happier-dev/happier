@@ -37,7 +37,7 @@ export type ServerFeaturesSnapshotStore = Readonly<{
 /** A finite Account consumer borrows its already bound Home owner before cold discovery. */
 export async function readServerFeaturesSnapshotForRead(params: Readonly<{
   serverUrl: string;
-  token: string;
+  token?: string;
   signal?: AbortSignal;
   readOwner?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
 }>): Promise<CliServerFeaturesSnapshot | undefined> {

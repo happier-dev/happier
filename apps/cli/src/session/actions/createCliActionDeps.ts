@@ -629,7 +629,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const { sessionList, sessionRead, sessionFollowPreview } = params.credentials
     ? createSessionListActionDeps({
-        resolveServerFeaturesSnapshot: readServerFeaturesSnapshot,
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
         readWorkspaceRefs: async input => {
           const denied = await projectAccountAdmission(input.project?.serverId, input.context);

@@ -372,16 +372,21 @@ describe('CLI Session target composition', () => {
   });
 
   it.each([
-    ['advertised', 'plain'], ['advertised', 'e2ee'], ['older', 'plain'], ['malformed', 'plain'],
+    ['advertised', 'plain'], ['advertised', 'e2ee'], ['owned', 'plain'], ['older', 'plain'], ['malformed', 'plain'],
     ['disabled', 'plain'], ['unavailable', 'plain'],
   ] as const)(
     'selects Project preview candidates before document hydration only with exact Home support (%s, %s)', async (support, mode) => {
       await withConfiguredDaemonTestHome({ prefix: 'preview-project-selection-' }, async () => {
         resetServerFeaturesClientForTests();
+        const projectSelectionFeatures = FeaturesResponseSchema.parse({
+          features: { sessions: { enabled: true, filteredListing: { enabled: true, projectSelectorVersion: 1 } } },
+          capabilities: {},
+        });
         const { deps, session, credentials } = runWithServerHttpBaseUrl('https://construction-home.test', () => setup(null, mode === 'e2ee' ? {
           privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).secretKey,
           installationId: 'installation', secret: new Uint8Array(32).fill(17),
-        } : undefined, home));
+        } : undefined, home, support === 'owned' ? async () => ({ status: 'ready', features: projectSelectionFeatures }) : undefined));
+        const supportsProjectSelection = support === 'advertised' || support === 'owned';
         const invocationHome = 'https://unselected-ambient-home.test';
         const ref = { id: 'checkout', serverId: context.serverId, machineId: 'machine-selected', rootPath: '/repo',
           projectKey: 'qa-project', createdAtMs: 1 };
@@ -440,13 +445,13 @@ describe('CLI Session target composition', () => {
           input: { receiver: { kind: 'account' }, filter } })))
           .resolves.toMatchObject({ coverage: 'complete', matchCount: 2,
             matches: ['matching-one', 'matching-two'].map(id => ({ source: { kind: 'session', sessionId: id } })) });
-        expect(hydratedIds).toHaveLength(support === 'advertised' ? 2 : rows.length);
-        expect(queries).toHaveLength(support === 'advertised' ? 1 : Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
-        if (support === 'advertised') {
+        expect(hydratedIds).toHaveLength(supportsProjectSelection ? 2 : rows.length);
+        expect(queries).toHaveLength(supportsProjectSelection ? 1 : Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
+        if (supportsProjectSelection) {
           expect(queries[0]?.projectKeys).toEqual({ include: [ref.id, ref.projectKey], exclude: [] });
           expect(hydratedIds).toEqual(['matching-one', 'matching-two']);
         } else for (const query of queries) expect(query).not.toHaveProperty('projectKeys');
-        expect(featureReads.length).toBeGreaterThan(0);
+        expect(featureReads).toHaveLength(support === 'owned' ? 0 : 1);
         rows[0]!.projectKey = ref.projectKey;
         rows.push({ ...createSessionNotificationContextFixture('unpublished'), ...session, id: 'unpublished', projectKey: null });
         hydratedIds.length = 0;
@@ -458,14 +463,16 @@ describe('CLI Session target composition', () => {
           { serverId: context.serverId, sessionId: rows[0]!.id },
           ...['matching-one', 'matching-two', 'unpublished'].map(id => ({ serverId: context.serverId, sessionId: id })),
         ] } });
-        expect(hydratedIds).toHaveLength(support === 'advertised' ? 4 : rows.length);
-        expect(queries).toHaveLength(support === 'advertised' ? 1 : Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
+        expect(hydratedIds).toHaveLength(supportsProjectSelection ? 4 : rows.length);
+        expect(queries).toHaveLength(supportsProjectSelection ? 1 : Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
+        expect(featureReads).toHaveLength(support === 'owned' ? 0 : 1);
       });
     },
   );
 
   function setup(manager: string | null = managerId, requester?: Readonly<{ privateKey: Uint8Array; installationId: string; secret?: Uint8Array }>,
-    serverHttpBaseUrl: string | null = home) {
+    serverHttpBaseUrl: string | null = home,
+    resolveServerFeaturesSnapshot?: Parameters<typeof createCliActionDeps>[0]['resolveServerFeaturesSnapshot']) {
     const secret = requester?.secret;
     const encryption = secret ? { type: 'legacy' as const, secret } : null;
     const credentials = { token: 'token', encryption };
@@ -522,6 +529,7 @@ describe('CLI Session target composition', () => {
       ...(serverHttpBaseUrl ? { serverId: 'srv_target_home', serverHttpBaseUrl } : { serverId: undefined, serverHttpBaseUrl: undefined }),
       ...(requester ? { externalActionMachineRequestPrivateKey: requester.privateKey,
         externalActionMachineInstallationId: requester.installationId } : {}),
+      resolveServerFeaturesSnapshot,
     });
     return { deps, get, session, credentials, records, patchedSessionIds };
   }
