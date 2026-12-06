@@ -1,0 +1,17 @@
+{
+  "id": "channels",
+  "intent": "Open the owning connection, its linked conversation, and the hydrated transcript. Seed a disposable connection and binding to a Session with at least two visible persisted messages. Bind the exact IDs and distinct message markers in a copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_CONNECTION_ID', 'REPLACE_WITH_BINDING_ID', 'REPLACE_WITH_SESSION_ID', 'REPLACE_WITH_FIRST_MESSAGE', 'REPLACE_WITH_SECOND_MESSAGE'].some(value => value.startsWith('REPLACE_' + 'WITH_')) || 'REPLACE_WITH_FIRST_MESSAGE' === 'REPLACE_WITH_SECOND_MESSAGE') throw new Error('Bind the owned Channels fixture and two distinct message markers'); true"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/settings/plugins/happier.channels/connections?happier_hmr=0" },
+    { "op": "browser", "args": ["click", "[data-testid=\"channels-connection-REPLACE_WITH_CONNECTION_ID\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"channels-connection-expanded-REPLACE_WITH_CONNECTION_ID\"]"] },
+    { "op": "open", "path": "/plugins/happier.channels/conversations/REPLACE_WITH_BINDING_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["click", "[data-testid=\"channels-binding-REPLACE_WITH_BINDING_ID\"] [data-testid=\"channels-page-open-session\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { if (!location.pathname.endsWith('/session/REPLACE_WITH_SESSION_ID')) return false; const rows = [...document.querySelectorAll('[data-testid^=\"transcript-item-\"]')].filter(row => row.getClientRects().length); return ['REPLACE_WITH_FIRST_MESSAGE', 'REPLACE_WITH_SECOND_MESSAGE'].every(marker => rows.some(row => row.textContent.includes(marker))); })()"] }
+  ]
+}

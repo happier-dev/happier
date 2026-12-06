@@ -190,9 +190,11 @@ test('native and Tauri ADE imports use the same markers, retain per-repeat evide
 
 test('FIN Workflows, Automations Everywhere, Channels, and Bot Templates flows are registered and project through perf run', async t => {
   const { journeys } = await import('./journeys/registry.mjs');
-  for (const name of ['workflows', 'workflow', 'workflowEvents', 'workflowRuns', 'workflowRun', 'automations', 'automation', 'channels', 'channelsSettings', 'botTemplates']) {
+  for (const name of ['workflows', 'workflow', 'workflowEvents', 'workflowRuns', 'workflowRun', 'automations', 'automation', 'channelsSettings', 'botTemplates']) {
     assert.ok(journeys[name]?.browser?.path, `expected browser route for ${name}`);
   }
+  assert.equal(journeys.channels.browser.definition, true);
+  assert.equal(journeys.channels.browser.fixtureOverride, true);
   for (const name of ['workflowCreate', 'workflowExecute', 'workflowApprovalControl', 'automationEventTrigger', 'channelInboundDelivery']) {
     assert.ok(Array.isArray(journeys[name]?.steps) && journeys[name].steps.length > 0, `expected fixture steps for ${name}`);
   }
