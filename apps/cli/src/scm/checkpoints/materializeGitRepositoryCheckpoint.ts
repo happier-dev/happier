@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { currentWorkspaceSource, type WorkspaceWriteStream } from '@/workspaces/source/workspaceSource';
 import { platform, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { isWindowsReservedPathSegment } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { runGitCheckpointCommand } from './gitCheckpointCommands';
 import { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath } from '../workspace/workspaceMaterializationSafety';
 
@@ -13,7 +14,7 @@ function assertNativeCheckpointPath(path: string, symlinkTarget = false): void {
     if (platform() === 'win32' && path.split('/').some(part => {
         if (symlinkTarget && (part === '.' || part === '..')) return false;
         return /[\\<>:"|?*\x00-\x1f]|[. ]$/.test(part)
-            || /^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])(?:\.|$)/i.test(part);
+            || isWindowsReservedPathSegment(part);
     })) throw new Error('Checkpoint path cannot be represented exactly on this filesystem');
 }
 
@@ -27,7 +28,8 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
     const source = currentWorkspaceSource();
     const files: CheckpointFile[] = [];
     const paths = new Set<string>();
-    const expectedChildren = new Map<string, Set<string>>([[resolve(input.directory), new Set()]]);
+    const rootDirectory = resolve(input.directory);
+    const expectedChildren = new Map<string, Set<string>>([[rootDirectory, new Set()]]);
     const assertNativeSpelling = async () => {
         for (const [directory, expected] of expectedChildren) {
             const actual = (await source.readdir(directory)).map(entry => entry.name);
@@ -36,7 +38,21 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
             }
         }
     };
-    await source.mkdir(input.directory, { recursive: true });
+    const createdDirs = new Set<string>();
+    const ensureDirectory = async (directory: string) => {
+        const normalized = resolve(directory);
+        if (createdDirs.has(normalized)) return;
+        await source.mkdir(directory, { recursive: true });
+        let current = normalized;
+        while (!createdDirs.has(current)) {
+            createdDirs.add(current);
+            if (current === rootDirectory) break;
+            const parent = dirname(current);
+            if (parent === current) break;
+            current = parent;
+        }
+    };
+    await ensureDirectory(input.directory);
     const consumeEntry = async (bytes: Buffer) => {
         const row = bytes.toString('utf8');
         if (!Buffer.from(row).equals(bytes)) throw new Error('Checkpoint paths cannot be represented on this filesystem');
@@ -49,7 +65,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
             errorMessage: 'Checkpoint path escapes its pinned directory', pathRepresentation: 'native_literal' });
         if (relative(input.directory, path).split(sep).join('/') !== name) throw new Error('Checkpoint path cannot be represented exactly on this filesystem');
         paths.add(name);
-        let parent = resolve(input.directory);
+        let parent = rootDirectory;
         const components = name.split('/');
         for (const [position, component] of components.entries()) {
             expectedChildren.get(parent)!.add(component);
@@ -60,13 +76,13 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         }
         if (kind === 'commit' && mode === '160000') {
             // A Gitlink captures an object identity, not the submodule's working files.
-            await source.mkdir(path, { recursive: true });
+            await ensureDirectory(path);
             return;
         }
         if (kind !== 'blob' || !['100644', '100755', '120000'].includes(mode!)) throw new Error('Checkpoint entry is not a supported file');
         const byteLength = Number(size);
         if (!Number.isSafeInteger(byteLength) || byteLength < 0) throw new Error('Checkpoint object size is unavailable');
-        await source.mkdir(dirname(path), { recursive: true });
+        await ensureDirectory(dirname(path));
         files.push({ path, mode: mode!, oid: oid!, size: byteLength });
     };
     // The command owner writes raw stdout directly to an exclusively owned file.
