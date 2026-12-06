@@ -47,8 +47,8 @@ export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {
     description: 'Read native exception issues in this Account and those a Team shared with it, without collector occurrences.',
     inputSchema: scan.declaration.input.schema,
     resultSchema: scan.declaration.resultSchema,
-    run: (input: unknown, context: PluginAccountActionContext) =>
-      scanTelemetryExceptions(scan.declaration.input.schema.parse(input), context),
+    run: (input: Parameters<typeof scanTelemetryExceptions>[0], context: PluginAccountActionContext) =>
+      scanTelemetryExceptions(input, context),
   },
   [TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get]: {
     ...readIssues,
@@ -56,7 +56,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {
     description: 'Read one exact native exception issue, including one a Team shared with this Account.',
     inputSchema: get.declaration.input.schema,
     resultSchema: get.declaration.resultSchema,
-    run: (input: unknown, context: PluginAccountActionContext) =>
-      getTelemetryException(get.declaration.input.schema.parse(input), context),
+    run: (input: Parameters<typeof getTelemetryException>[0], context: PluginAccountActionContext) =>
+      getTelemetryException(input, context),
   },
 };

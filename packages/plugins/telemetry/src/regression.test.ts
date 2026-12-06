@@ -1,3 +1,4 @@
+import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -12,6 +13,34 @@ const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
 const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
 
 describe('retained regression Actions', () => {
+    it('schedules from the admitted input without parsing it again in the handler', async () => {
+        const execute = vi.fn(async () => ({ ok: true, deployment: {
+            environmentId: 'env', state: 'succeeded', settledAtMs: 2000,
+        } }));
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        const input = { serverId: 'home', environmentId: 'env', deploymentId: 'live', observationDelayMs: 60_000 };
+        const profiler = new Session();
+        profiler.connect();
+        try {
+            const invoke = (observationDelayMs: number) =>
+                host.invokeAction('capture/regressions/schedule', { ...input, observationDelayMs });
+            await expect(invoke(-1)).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(execute).not.toHaveBeenCalled();
+            await profiler.post('Profiler.enable');
+            await profiler.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            expect(await invoke(input.observationDelayMs)).toMatchObject({ schedule: { kind: 'once', scheduledAt: 62_000 } });
+            const { result } = await profiler.post('Profiler.takePreciseCoverage');
+            const schemaFunctions = result.filter(file => file.url.endsWith('/protocolComposableSchema.ts'))
+                .flatMap(file => file.functions);
+            expect(schemaFunctions.some(fn => fn.functionName === 'safeParse' && fn.ranges[0]?.count)).toBe(true);
+            expect(schemaFunctions.filter(fn => fn.functionName === 'parse').map(fn => fn.ranges[0]?.count ?? 0)
+                .reduce((sum, count) => sum + count, 0)).toBe(0);
+            expect(execute).toHaveBeenCalledExactlyOnceWith('deployments.receipts.get',
+                { serverId: 'home', deploymentId: 'live' }, expect.anything());
+        } finally { profiler.disconnect(); await host.dispose(); }
+    });
+
     it('compares cost-only retained windows with one invoking viewer pricing context and preserves its evidence', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);

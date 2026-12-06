@@ -1,6 +1,6 @@
 import { HealthCheckResultV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema,
     PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport, type ProtocolSchemaInput, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { readLocalTelemetryCollector } from './telemetry/runner.js';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
@@ -335,8 +335,7 @@ export const telemetryHealthActions: Record<string, PluginActionDefinition> = {
             points: { timePath: 'until', valuePath: 'p95', fallbackValuePath: 'value' },
             window: { startPath: 'result.measurements.window.since', endPath: 'result.measurements.window.until' },
         },
-        async run(value: unknown, context: PluginInvocationContext) {
-            const input: ProtocolSchemaInput<typeof keyFlowReadInputSchema> = keyFlowReadInputSchema.parse(value);
+        async run(input: ProtocolSchemaOutput<typeof keyFlowReadInputSchema>, context: PluginInvocationContext) {
             if (input.until <= input.since) throw new PluginError({ code: 'invalid_parameters' });
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });

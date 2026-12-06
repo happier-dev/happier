@@ -3,6 +3,7 @@ import {
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
@@ -97,8 +98,7 @@ export const exceptionActions = {
       ...metadata(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
       inputSchema: exceptionOccurrencesReadInputSchema,
       resultSchema: exceptionOccurrencesReadResultSchema,
-      async run(value: unknown, context: PluginInvocationContext) {
-        const input = exceptionOccurrencesReadInputSchema.parse(value);
+      async run(input: ProtocolSchemaOutput<typeof exceptionOccurrencesReadInputSchema>, context: PluginInvocationContext) {
         if (input.detailOnly && (input.occurrenceId === undefined || input.window !== undefined)) {
           throw new PluginError({ code: 'invalid_parameters', message: 'A detail-only read requires a single occurrence.' });
         }
@@ -151,8 +151,7 @@ export const exceptionActions = {
       ...metadata(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
       inputSchema: exceptionIssueTransitionInputSchema,
       resultSchema: exceptionIssueTransitionResultSchema,
-      async run(value: unknown, context: PluginInvocationContext): Promise<ReturnType<typeof exceptionIssueTransitionResultSchema.parse>> {
-        const input = exceptionIssueTransitionInputSchema.parse(value);
+      async run(input: ProtocolSchemaOutput<typeof exceptionIssueTransitionInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof exceptionIssueTransitionResultSchema>> {
         const { environment: selected } = await admit(input, context);
         const outcome = await writer().transition({
           environment: selected,
@@ -169,8 +168,7 @@ export const exceptionActions = {
     ...metadata(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1),
     inputSchema: exceptionIssuesRefreshInputSchema,
     resultSchema: exceptionIssuesRefreshResultSchema,
-    async run(value: unknown, context: PluginInvocationContext): Promise<ReturnType<typeof exceptionIssuesRefreshResultSchema.parse>> {
-      const input = exceptionIssuesRefreshInputSchema.parse(value);
+    async run(input: ProtocolSchemaOutput<typeof exceptionIssuesRefreshInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof exceptionIssuesRefreshResultSchema>> {
       const { admitted, environment: selected } = await admit(input, context);
       if (admitted.capabilities.exceptions !== true)
         throw new PluginError({ code: 'telemetry_exceptions_disabled' });
