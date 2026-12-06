@@ -300,7 +300,6 @@ async function main() {
   if (productionAndroid) {
     // Preflight before either platform uploads: publication must not silently stop at draft.
     requireGooglePlayCredential(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON);
-    if (!waitForSubmit) fail('Production Android publication requires --wait true so the exact uploaded version can be completed with its notes.');
     if (!submitIdRaw && !submitPathRaw) fail('Production Android publication requires an exact --id build or --path artifact; --latest is not bound to approved notes.');
     const whatsNew = readBoundStoreNotes({
       bundlePath: path.resolve(repoRoot, String(values['release-notes-json'] || '')),
@@ -375,6 +374,7 @@ async function main() {
   }
 
   let androidMetadata;
+  let androidBundle;
   let androidSubmitId = submitIdRaw;
   const verifyAndroidSubmission = async () => {
     const appEnvOverride = String(process.env.HAPPIER_EXPO_SUBMIT_APP_ENV ?? '').trim();
@@ -390,6 +390,7 @@ async function main() {
       if (!submitPathAbs.endsWith('.aab')) throw new Error('Android store submission requires an AAB artifact.');
       verifyAndroidPageSize({ aabPath: submitPathAbs });
       androidMetadata = readAndroidAabMetadata({ aabPath: submitPathAbs });
+      if (productionAndroid) androidBundle = await fs.openAsBlob(submitPathAbs);
     } else {
       // Resolve a legacy nonproduction --latest once, then verify and submit the
       // same immutable ID. Production already requires an explicit artifact/ID.
@@ -421,12 +422,14 @@ async function main() {
       if (typeof archiveUrl !== 'string' || !archiveUrl.startsWith('https://')) throw new Error('Exact EAS build has no downloadable HTTPS Android archive.');
       const response = await fetch(archiveUrl);
       if (!response.ok) throw new Error(`Unable to read the exact EAS Android archive (HTTP ${response.status}).`);
+      const downloadedBundle = await response.blob();
       const temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-android-submit-'));
       const archivePath = path.join(temporaryDir, 'build.aab');
       try {
-        fs.writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+        fs.writeFileSync(archivePath, Buffer.from(await downloadedBundle.arrayBuffer()));
         verifyAndroidPageSize({ aabPath: archivePath });
         androidMetadata = readAndroidAabMetadata({ aabPath: archivePath });
+        if (productionAndroid) androidBundle = downloadedBundle;
       } finally {
         fs.rmSync(temporaryDir, { recursive: true, force: true });
       }
@@ -454,13 +457,12 @@ async function main() {
   }
 
   const restoreAndroidReleaseStatus =
-    platforms.includes('android')
+    platforms.includes('android') && !productionAndroid
       ? applyAndroidReleaseStatusOverride({
           repoRoot,
           uiDir,
           submitProfile,
-          // Play commits approved notes and completed together, after EAS has uploaded a draft.
-          androidReleaseStatus: productionAndroid ? 'draft' : androidReleaseStatus,
+          androidReleaseStatus,
           dryRun,
         })
       : () => {};
@@ -468,6 +470,14 @@ async function main() {
   let hadFailure = false;
   try {
     for (const platform of platforms) {
+      if (platform === 'android' && playPublication) {
+        if (dryRun) {
+          console.log(`[dry-run] Google Play direct AAB production publication: package=${playPublication.packageName} versionCode=${playPublication.versionCode} releaseStatus=completed (approved notes bound; public availability unverified)`);
+        } else {
+          console.log(JSON.stringify(await publishGooglePlayProduction({ ...playPublication, bundle: androidBundle })));
+        }
+        continue;
+      }
       if (platform === 'android' && !productionAndroid) {
         try { await verifyAndroidSubmission(); }
         catch (error) {
@@ -505,13 +515,7 @@ async function main() {
         hadFailure = true;
         console.log(`::warning::Expo submit failed for ${platform} in ${formatMobileReleaseEnvironment(environment)}; continuing so successful platform submissions are preserved.`);
       }
-      if (platform === 'android' && playPublication && result.ok) {
-        if (dryRun) {
-          console.log(`[dry-run] Google Play production publication: package=${playPublication.packageName} versionCode=${playPublication.versionCode} releaseStatus=completed (approved notes bound; public availability unverified)`);
-        } else {
-          console.log(JSON.stringify(await publishGooglePlayProduction(playPublication)));
-        }
-      }
+
     }
   } finally {
     restoreAndroidReleaseStatus();
