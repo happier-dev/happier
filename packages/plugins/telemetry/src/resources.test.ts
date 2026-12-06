@@ -88,6 +88,46 @@ it('follows the issue count and last occurrence across the bounded own and Team 
 });
 
 describe('capture demanded Resource through real public Actions', () => {
+    it('refreshes Worktree status on coverage loss without reading preferences for captured rows', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const lifetime = new AbortController();
+        const getPreference = vi.fn(async () => null);
+        const storage = {
+            daemon: { async database() { return fixture.db; } }, account: { kv: { get: getPreference } },
+        } as unknown as PluginServices['storage'];
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage } });
+        const caller = { requesterAccount: { accountId: 'account' }, chosenMachine: { machineId: source.machineId, installationId: 'installation' } };
+        const partition = captureSourcePartition(source, caller.requesterAccount.accountId);
+        try {
+            const options = createTestResourceInvocationContext({ ...caller, signal: lifetime.signal, context: {
+                kind: 'surface', mountInstanceKey: 'worktree-status', launchInput: { view: 'status', input: { source } },
+            }, async readAction(ref, input) { return { ok: true, result: await host.invokeAction(ref.localId, input, caller) }; } });
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const producer = await resource.createProducer(options);
+            const reads: ReturnType<typeof producer.read>[] = [];
+            const watch = await producer.observe(() => { reads.push(producer.read(options)); }, options);
+            try {
+                const readStatus = (serialized: unknown) => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(serialized)));
+                expect(readStatus(await producer.read(options))).toMatchObject({ result: { ok: true, enabled: false } });
+                getPreference.mockClear();
+                const kinds = ['query', 'span', 'log'] as const;
+                for (let at = 0; at < 20; at++) {
+                    await lease.runtime.store.write(kinds.map(kind => ({ id: `${kind}-${at}`, kind, at, worktree: partition, source: 'otlp' })));
+                }
+                await Promise.all(reads);
+                expect(reads).toHaveLength(0);
+                expect(getPreference).not.toHaveBeenCalled();
+                lease.runtime.recordCoverage(partition, 'unsupported_frame', '/project');
+                expect(reads).toHaveLength(1);
+                expect(readStatus(await reads[0])).toMatchObject({ result: { coverage: { lostObservations: 1, reason: 'unsupported_frame' } } });
+                expect(getPreference).toHaveBeenCalledOnce();
+            } finally { await Promise.allSettled(reads); await watch.dispose(); await producer.dispose(); }
+        } finally { await host.dispose(); await lease.release(); lifetime.abort(); fixture.close(); }
+    });
+
     it('pushes committed product events to an open Live now demand without polling or re-admission', async () => {
         const fixture = createCaptureSqliteFixture();
         const owner = localCaptureBackground;

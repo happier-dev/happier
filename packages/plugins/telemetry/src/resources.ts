@@ -302,7 +302,12 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         const snapshot = await readCaptureResourceSnapshot(context, finite, invocation.signal);
                         const partitions = snapshot.result.ok ? [captureSourcePartition(snapshot.result.source, context.requesterAccount?.accountId)] : [];
                         if (!partitions.length) unsubscribe();
-                        else if (!stop && !context.signal.aborted) stop = options.subscribe(partitions, () => invalidate?.());
+                        else if (!stop && !context.signal.aborted) {
+                            // Worktree status does not expose last arrival. Coverage and the owner's
+                            // unclassified lifecycle changes still invalidate the snapshot.
+                            stop = options.subscribe(partitions, () => invalidate?.(),
+                                finite.view === 'status' ? { kinds: ['coverage'] } : undefined);
+                        }
                         return JSON.stringify(snapshot);
                     } catch (error: unknown) { unsubscribe(); throw error; }
                 },
