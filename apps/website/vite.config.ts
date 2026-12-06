@@ -1,6 +1,6 @@
 import { defineConfig, normalizePath } from 'vite';
 import react from '@vitejs/plugin-react';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import tailwindcss from 'tailwindcss';
 import autoprefixer from 'autoprefixer';
@@ -102,6 +102,15 @@ function routeEntryInputs(): Record<string, string> {
 
 const deployment = websiteDeployment();
 
+function buildPlansSnapshot(mode: string): string {
+    if (mode !== 'production') return 'null';
+    try {
+        return JSON.stringify(JSON.parse(readFileSync(path.resolve(__dirname, '.generated/cloud-plans.json'), 'utf8')));
+    } catch {
+        return 'null';
+    }
+}
+
 export default defineConfig(({ isSsrBuild, mode }) => ({
     // The sitemap is NOT a plugin any more. As a closeBundle hook it ran before
     // scripts/prerender.mjs had written a single route file, so its "every route
@@ -111,6 +120,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     plugins: [react(), assertAnalyticsKey(mode), deploymentLinks(deployment)],
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
+        __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
     },
     resolve: {
         alias: {

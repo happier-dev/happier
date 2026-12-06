@@ -367,6 +367,7 @@ jobs:
           # rather than quietly shipping an unmeasured build; set it to the
           # empty string to publish an intentionally blind one.
           VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
+          HAPPIER_WEBSITE_PLANS_URL: ${{ vars.HAPPIER_WEBSITE_PLANS_URL }}
         run: pnpm --filter @happier-dev/website run build
       - name: Upload built site across the trust boundary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

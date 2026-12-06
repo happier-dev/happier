@@ -5,10 +5,71 @@
  * Prerender only: page HTML modules (src/r11/pages/html/*.ts) import this, and client scripts read what that markup
  * carries (data attributes, text). Importing it from a client script would ship the catalog's schema validator.
  */
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import type { AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { AccountLimitsV1Schema, type AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-export { CATALOG };
+declare const __HAPPIER_PUBLIC_PLANS__: unknown;
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Use only server-published limits; plan and add-on prices stay with the catalog. */
+export function catalogWithPublicLimits(raw: unknown) {
+  if (!record(raw) || raw.v !== 1 || !Array.isArray(raw.plans)
+    || !Number.isInteger(raw.graceDays) || (raw.graceDays as number) < 0) return BASE_CATALOG;
+  const base = AccountLimitsV1Schema.safeParse(raw.baseLimits);
+  if (!base.success) return BASE_CATALOG;
+  const livePlans = new Map<string, AccountLimitsV1>();
+  for (const entry of raw.plans) {
+    if (!record(entry) || typeof entry.id !== 'string') return BASE_CATALOG;
+    const limits = AccountLimitsV1Schema.safeParse(entry.limits);
+    if (!limits.success || livePlans.has(entry.id)) return BASE_CATALOG;
+    livePlans.set(entry.id, limits.data);
+  }
+  if (BASE_CATALOG.config.plans.some(plan => !livePlans.has(plan.id))) return BASE_CATALOG;
+  const liveTeam = record(raw.teams) ? raw.teams : null;
+  const freeSeats = liveTeam && Number.isInteger(liveTeam.freeSeats) && (liveTeam.freeSeats as number) >= 0
+    ? liveTeam.freeSeats as number : BASE_CATALOG.team.freeMaxMembers;
+  const teamPlanId = liveTeam && typeof liveTeam.limitsFromPlanId === 'string'
+    && livePlans.has(liveTeam.limitsFromPlanId)
+    ? liveTeam.limitsFromPlanId : BASE_CATALOG.config.teams!.limitsFromPlanId;
+  const teamLimits = livePlans.get(teamPlanId)!;
+  const teamAnalytics = liveTeam && Number.isInteger(liveTeam.hostedAnalyticsEventsPerMonthPooled)
+    && (liveTeam.hostedAnalyticsEventsPerMonthPooled as number) >= 0
+    ? liveTeam.hostedAnalyticsEventsPerMonthPooled as number
+    : BASE_CATALOG.team.hostedAnalyticsEventsPerMonthPooled;
+  const analytics = BASE_CATALOG.analytics;
+  const events = (id: string, fallback: number) => livePlans.get(id)?.hostedAnalyticsEventsPerMonth ?? fallback;
+  return {
+    ...BASE_CATALOG,
+    free: { ...BASE_CATALOG.free, limits: base.data },
+    config: {
+      ...BASE_CATALOG.config,
+      graceDays: raw.graceDays as number,
+      plans: BASE_CATALOG.config.plans.map(plan => ({ ...plan, limits: livePlans.get(plan.id)! })),
+      teams: { ...BASE_CATALOG.config.teams!, freeSeats, limitsFromPlanId: teamPlanId,
+        hostedAnalyticsEventsPerMonthPooled: teamAnalytics },
+    },
+    team: { ...BASE_CATALOG.team, freeMaxMembers: freeSeats,
+      includedManagedServers: teamLimits.includedManagedServers ?? BASE_CATALOG.team.includedManagedServers,
+      voiceMinutesPerMemberPerMonth: teamLimits.voiceMinutesPerMonth ?? BASE_CATALOG.team.voiceMinutesPerMemberPerMonth,
+      hostedAnalyticsEventsPerMonthPooled: teamAnalytics },
+    analytics: {
+      ...analytics,
+      free: { ...analytics.free, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.free.eventsPerMonth },
+      lite: { ...analytics.lite, eventsPerMonth: events('lite', analytics.lite.eventsPerMonth) },
+      plus: { ...analytics.plus, eventsPerMonth: events('plus', analytics.plus.eventsPerMonth) },
+      pro: { ...analytics.pro, eventsPerMonth: events('pro', analytics.pro.eventsPerMonth) },
+      teamFree: { ...analytics.teamFree, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.teamFree.eventsPerMonth },
+      team: { ...analytics.team, eventsPerMonthPooled: teamAnalytics },
+    },
+  };
+}
+
+export const CATALOG = catalogWithPublicLimits(
+  typeof __HAPPIER_PUBLIC_PLANS__ === 'undefined' ? null : __HAPPIER_PUBLIC_PLANS__,
+);
+
 
 const CURRENCY_NAME = { usd: 'US dollars' } as const;
 export const CURRENCY_NAME_PLURAL = CURRENCY_NAME[CATALOG.currency];
@@ -294,4 +355,4 @@ export const PLUS_PRICE = money(monthly(plan('plus').prices));
 
 export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
 export const TEAM_SEAT_BILLING = CATALOG.team.allSeatsBilled ? 'Every seat is billed.' : '';
-export const TEAM_PRICING_SUMMARY = `Team Free covers ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner with up to ${CATALOG.team.freeMaxMembers} members. Larger teams pay ${TEAM_SEAT_PRICE} per seat per month. ${TEAM_SEAT_BILLING}`;
+export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} members in ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner. Larger teams pay ${TEAM_SEAT_PRICE} per seat per month. ${TEAM_SEAT_BILLING}`;

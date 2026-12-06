@@ -16,7 +16,7 @@
     "generate:workflow-starters": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-workflow-starters.mjs",
     "check:workflow-starters": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-workflow-starters.mjs --check",
     "generated:finite": "pnpm --silent run check:actions && pnpm --silent run check:workflow-starters",
-    "prebuild": "pnpm --silent run generate:plugin-manifest-schema && pnpm --silent run generate:marketplace-catalog && pnpm --silent run i18n:extract && pnpm --silent run optimize:images",
+    "prebuild": "node scripts/sync-cloud-plans.mjs && pnpm --silent run generate:plugin-manifest-schema && pnpm --silent run generate:marketplace-catalog && pnpm --silent run i18n:extract && pnpm --silent run optimize:images",
     "predev": "pnpm --silent run generate:plugin-manifest-schema && pnpm --silent run generate:marketplace-catalog",
     "dev": "vite",
     "build": "pnpm --silent run build:server && pnpm --silent run i18n:slice && node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit && pnpm --silent run build:client && pnpm --silent run build:server && pnpm --silent run prune:source-images && pnpm --silent run prerender && pnpm --silent run assert:crawlable && pnpm --silent run assert:locale-links && pnpm --silent run assert:perf",
