@@ -91,10 +91,11 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     dir = join(queue, name);
 
     const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
-    const pendingPriority = () => tickets().sort().find(entry => {
-      if (!entry.startsWith(priorityPrefix) || entry >= name) return false;
+    const pendingPredecessor = () => tickets().sort().find(entry => {
+      if (entry >= name) return false;
       const record = readRecord(join(queue, entry, 'writer'));
-      return record?.repo === repo && record.ref === scopeRef && record.restoresHead;
+      return record?.repo === repo && record.ref === scopeRef &&
+        (!entry.startsWith(priorityPrefix) || record.restoresHead);
     });
     const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
@@ -112,9 +113,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     let prepared;
     for (;;) {
       if (plan && !prepared) prepared = await plan();
-      const priority = pendingPriority();
-      if (priority) {
-        await pruneTicket(priority, true);
+      const predecessor = pendingPredecessor();
+      if (predecessor) {
+        await pruneTicket(predecessor, true);
         continue;
       }
 
@@ -122,7 +123,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
       lockedAt = performance.now();
-      if (!pendingPriority()) {
+      if (!pendingPredecessor()) {
         if (plan) console.error(`commit gate: ref lock acquisition ${Math.round(lockedAt - waitingAt)} ms`);
         const head = plan && currentHead();
         if (plan && prepared.head !== head) {

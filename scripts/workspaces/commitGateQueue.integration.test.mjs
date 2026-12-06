@@ -7,14 +7,81 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).status === 0;
 
+async function writerFixture(t) {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-writer-fifo-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Commit Gate Fixture');
+  git('config', 'user.email', 'commit-gate@example.invalid');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const start = (arrival, prepare) => withCommitLock({
+    repo,
+    arrival,
+    plan: async () => {
+      const head = git('rev-parse', 'HEAD');
+      await prepare?.();
+      return { head };
+    },
+  }, (publish, { head }) => {
+    const commit = git('commit-tree', tree, '-p', head, '-m', 'writer ' + arrival);
+    publish({ commit, head, reason: 'writer fixture' });
+    return arrival;
+  });
+  return { repo, git, start };
+}
+
+test('three ordinary writers publish in arrival order even when newer writers prepare first',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { git, start } = await writerFixture(t);
+    const oldestReady = Promise.withResolvers();
+    const middleReady = Promise.withResolvers();
+    const releaseOldest = Promise.withResolvers();
+    const releaseMiddle = Promise.withResolvers();
+    const oldest = start(1, () => {
+      oldestReady.resolve();
+      return releaseOldest.promise;
+    });
+    await oldestReady.promise;
+    const middle = start(2, () => {
+      middleReady.resolve();
+      return releaseMiddle.promise;
+    });
+    await middleReady.promise;
+    const newest = start(3);
+    try {
+      assert.equal(await Promise.race([newest, delay(400, 'waiting', { ref: false })]), 'waiting');
+      releaseOldest.resolve();
+      assert.equal(await oldest, 1);
+    } finally {
+      releaseOldest.resolve();
+      releaseMiddle.resolve();
+      await Promise.all([oldest, middle, newest]);
+    }
+    assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3');
+  });
+
+test('an abandoned older ordinary ticket is reaped without blocking publication',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const abandoned = join(commitGateLockPath(repo) + '.writers', '0000000000000001-abandoned');
+    await mkdir(abandoned, { recursive: true });
+    await writeFile(join(abandoned, 'writer'), JSON.stringify({ repo, ref: 'refs/heads/main' }));
+    await start(2);
+    assert.equal(git('log', '-1', '--format=%s'), 'writer 2');
+    await assert.rejects(access(abandoned), { code: 'ENOENT' });
+  });
+
 for (const dependencySucceeds of [false, true]) {
   test(
-    `a source packet publishes while a dependency packet prepares (${dependencySucceeds ? 'reuses verdict for disjoint HEAD' : 'isolates failure'})`,
+    `a source packet waits to publish while an older dependency packet prepares (${dependencySucceeds ? 'reuses verdict for disjoint HEAD' : 'isolates failure'})`,
     { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-exact-commit-gate-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
@@ -84,32 +151,34 @@ for (const dependencySucceeds of [false, true]) {
       assert.ok(performance.now() < expires, 'the dependency writer should enter pnpm');
       await delay(20);
     }
-    const sourceAt = performance.now();
     const source = start('source', clean, 2);
-    let cleanResult;
     try {
-      cleanResult = await Promise.race([source, delay(4_000, undefined, { ref: false })]);
-      assert.ok(cleanResult, 'source publication should finish while an older ticket is still in preparation');
-      t.diagnostic(`source ticket published in ${Math.round(performance.now() - sourceAt)} ms with the older dependency grant held`);
-      assert.equal(cleanResult.status, 0, cleanResult.output);
-      assert.match(cleanResult.output, /the packet changes no dependency input/u);
-      assert.equal(git(['rev-parse', 'HEAD']), clean);
+      while (!await access(join(repo, 'source-admissions')).then(() => true, () => false)) {
+        assert.ok(performance.now() < expires, 'the source writer should prepare while the dependency grant is held');
+        await delay(20);
+      }
+      assert.equal(await Promise.race([source, delay(400, 'waiting', { ref: false })]), 'waiting');
+      assert.equal(git(['rev-parse', 'HEAD']), base);
       await access(join(repo, 'dependency-grant'));
-      await assert.rejects(access(join(repo, 'source-grant')), { code: 'ENOENT' });
-      assert.equal((await readFile(join(repo, 'source-admissions'), 'utf8')).trim(), base);
     } finally {
       await write('pnpm-release', '');
       await Promise.all([source, dependent]);
     }
+    const cleanResult = await source;
+    assert.equal(cleanResult.status, 0, cleanResult.output);
+    assert.match(cleanResult.output, /the packet changes no dependency input/u);
+    assert.equal(git(['show', 'HEAD:notes.txt']), 'selected');
+    await assert.rejects(access(join(repo, 'source-grant')), { code: 'ENOENT' });
+    assert.equal((await readFile(join(repo, 'source-admissions'), 'utf8')).trim(), base);
 
     const dependencyResult = await dependent;
-    assert.equal((await readFile(join(repo, 'dependency-admissions'), 'utf8')).trim(), dependencySucceeds ? base : base + '\n' + clean);
+    assert.equal((await readFile(join(repo, 'dependency-admissions'), 'utf8')).trim(), base);
     const capturedDependencyInputs = '{"name":"server","dependencies":{"@fixture/exact":"1.0.0"}}\nlockfileVersion: "9.0"\n';
     const inputTrace = await readFile(calls, 'utf8');
-    assert.equal(inputTrace, 'base\n' + capturedDependencyInputs + (dependencySucceeds ? '' : 'selected\n' + capturedDependencyInputs));
+    assert.equal(inputTrace, 'base\n' + capturedDependencyInputs);
     if (dependencySucceeds) {
       assert.equal(dependencyResult.status, 0, dependencyResult.output);
-      assert.equal(git(['rev-parse', 'HEAD^']), clean);
+      assert.equal(git(['rev-parse', 'HEAD^']), dependency);
       assert.equal(git(['show', 'HEAD:apps/server/package.json']), capturedDependencyInputs.split('\n')[0]);
     } else {
       assert.equal(dependencyResult.status, COMMIT_GATE_EXIT.unavailable, dependencyResult.output);
