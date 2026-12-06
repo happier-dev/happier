@@ -56,6 +56,7 @@ const serviceRows = (
 
 describe('PlanFundingScreen', () => {
   let offers: () => Response;
+  let plan: () => Response;
   let offerReads = 0;
   let dispose: (() => void) | null = null;
   const platformOS = Platform.OS;
@@ -65,6 +66,7 @@ describe('PlanFundingScreen', () => {
     resetProviderOffersResourceForTests();
     resetAccountPlanResourceForTests();
     offerReads = 0;
+    plan = () => Response.json({});
     const server = await upsertAndActivateServer({
       serverUrl: HAPPIER_CLOUD_SERVER_URL,
     });
@@ -78,6 +80,7 @@ describe('PlanFundingScreen', () => {
         offerReads += 1;
         return offers();
       }
+      if (String(input).includes('/v1/account/plan')) return plan();
       return new Response('{}', { status: 200 });
     });
   });
@@ -140,6 +143,29 @@ describe('PlanFundingScreen', () => {
       screen.findAllHostsByTestId('plan-funding-services-empty'),
     ).not.toHaveLength(0);
     expect(screen.findAllHostsByTestId('plan-funding-offers')).toHaveLength(0);
+  });
+
+  it('does not advertise Team or Supporter prices absent from a live Home projection', async () => {
+    offers = () => Response.json({ offers: [] });
+    plan = () => Response.json({
+      plan: null,
+      limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
+        pinnedSessions: 50, artifactStorageBytes: null },
+      usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, since: null, number: null, recurringSince: null },
+      supporterRing: false,
+      offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null },
+    });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    for (const id of ['seats', 'supporters']) {
+      const row = screen.findByTestId(`plan-funding-charge-${id}`);
+      const text = row.findAll((node) => node.type === 'Text')
+        .flatMap((node) => [node.props.children].flat(Infinity))
+        .filter((value) => typeof value === 'string').join(' ');
+      expect(text).not.toContain('$');
+    }
   });
 
   it('says the list failed and reads again on Retry', async () => {

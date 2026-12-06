@@ -41,8 +41,6 @@ const selectOffers = (entry: AccountPlanEntry): PlanOffers | null =>
   entry.data?.offers ?? null;
 
 /** Store builds sell plans through the store and nothing else, so only the plan read's prices show there. */
-const WEB = Platform.OS === 'web';
-
 type Charge = Readonly<{
   id: string;
   icon: IconName;
@@ -53,6 +51,7 @@ type Charge = Readonly<{
 
 /** "What Happier charges for": the plan read's prices, with the public catalog where the read has none. */
 function buildCharges(offers: PlanOffers | null): readonly Charge[] {
+  const WEB = Platform.OS === 'web';
   const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1;
   const prices = (offers?.plans ?? (WEB ? catalog.config.plans : []))
     .flatMap((plan) => {
@@ -64,7 +63,7 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
   const dearest = prices[prices.length - 1];
   const seat = offers?.teams
     ? monthlyPrice({ prices: offers.teams.seatPrices })
-    : WEB
+    : offers === null && WEB
       ? monthlyPrice({ prices: catalog.config.teams?.seatPrices ?? [] })
       : null;
   const addOnFromMinor = WEB
@@ -76,7 +75,7 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
     : null;
   const supporterFromMinor =
     offers?.supporter?.minimumMinor ??
-    (WEB ? catalog.config.supporter?.minimumMinor ?? null : null);
+    (offers === null && WEB ? catalog.config.supporter?.minimumMinor ?? null : null);
   return [
     {
       id: 'plans',
