@@ -185,6 +185,11 @@ export function createCliWorkflowFamily(
   const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
     ? createWorkflowDefinitionActions({ artifactStore: {
       ...roleArtifactStore!,
+      read: (artifactId, options) => roleArtifactStore!.read(artifactId, {
+        ...(options?.signal ? { signal: options.signal } : {}),
+        prepareRecipients: false,
+        includeSharedAudience: false,
+      }),
       readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
     },
       readWorkflowTriggerEvents: (input) => {
