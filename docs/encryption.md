@@ -3241,6 +3241,9 @@ One Account-fenced owner evaluates completion after enrollment, durable
 acknowledgement or withdrawal of a Machine or sign-in. Its write activation
 stays disabled in this development slice. The Account write rollout requires
 composed reader admission and current writer evidence.
+When an L-only predecessor is restored after the switch, legacy registration
+requires a new Machine sign-in. An installation with an exact durable
+acknowledgement can still reconnect with its existing custody.
 
 Review publication identities, review mutation commitments, deployment create
 commitments, Automation evidence equality keys, and plugin collection identity

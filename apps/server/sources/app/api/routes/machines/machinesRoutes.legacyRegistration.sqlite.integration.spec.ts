@@ -17,6 +17,7 @@ import {
 } from "@happier-dev/protocol/plugins/installations/manifests";
 import { auth } from "@/app/auth/auth";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -290,6 +291,42 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } })).toMatchObject({
             installationPublicKey: f.installation.publicKey, signInId: null,
         });
+    });
+
+    it("requires re-pairing when an L-only predecessor is restored after the Account switch", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const before = await f.register(f.legacyBearer, f.proposal());
+        expect(before.statusCode, before.body).toBe(200);
+
+        const replacementId = randomUUID();
+        await db.machine.create({ data: {
+            id: replacementId, accountId: f.account.id, metadata: "replacement",
+        } });
+        await inTx(tx => applyMachineReplacement({
+            tx, accountId: f.account.id, oldMachineId: f.id, replacementMachineId: replacementId,
+            source: "manual", reason: "manual_repair", actorUserId: f.account.id,
+        }));
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } }))
+            .toMatchObject({ replacedByMachineId: replacementId });
+
+        // Start from the committed Account write-policy state established by the switch owner.
+        await db.account.update({
+            where: { id: f.account.id }, data: { accountScopedWriteV2At: new Date() },
+        });
+        const holder = await auth.createToken(f.account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const undo = await app.inject({
+            method: "DELETE", url: `/v1/machines/${f.id}/replacement`,
+            headers: { authorization: `Bearer ${holder}` },
+        });
+        expect(undo.statusCode, undo.body).toBe(200);
+        expect(await db.machine.findUniqueOrThrow({ where: { id: f.id } }))
+            .toMatchObject({ replacedByMachineId: null });
+
+        const restored = await f.register(f.legacyBearer, f.proposal());
+        expect(restored.statusCode, restored.body).toBe(409);
     });
 
     it("admits only an independently signed installation X-Wing key on the incumbent registration", async () => {

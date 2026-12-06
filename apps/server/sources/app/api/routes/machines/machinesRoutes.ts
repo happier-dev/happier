@@ -66,6 +66,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
+import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -215,6 +216,10 @@ async function serializeMachineRowForRequestInTx(
     request: FastifyRequest,
     storageMode?: "plain" | "e2ee",
 ) {
+    if (storageMode === "e2ee" && request.authLegacySignIn
+        && await requiresLegacyMachineRegistrationRePairInTx(tx, row.accountId, row.id)) {
+        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_required");
+    }
     const machine = row.managedResource !== undefined
         ? {
             id: row.id,
@@ -653,6 +658,9 @@ export function machinesRoutes(app: Fastify) {
                     return reply.send({ machine: registered });
                 } catch (error) {
                     if (error instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: error.code });
+                    if (error instanceof MachineRegistrationReplacementError) {
+                        return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
+                    }
                     throw error;
                 }
             }
@@ -769,6 +777,9 @@ export function machinesRoutes(app: Fastify) {
                         }, { readOnly: true });
                     } catch (currentnessError) {
                         if (currentnessError instanceof ManagedMachineError) return reply.code(409).send({ error: "invalid-params", reason: currentnessError.code });
+                        if (currentnessError instanceof MachineRegistrationReplacementError) {
+                            return reply.code(currentnessError.statusCode).send({ error: "invalid-params", reason: currentnessError.reason });
+                        }
                         throw currentnessError;
                     }
                     log(
