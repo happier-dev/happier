@@ -743,6 +743,33 @@ describe("plugin webhook durable delivery admission", () => {
         }
     });
 
+    it("reads and updates a Linear sender policy over HTTP on a fresh SQLite database", async () => {
+        const { account, endpoint } = await seedCurrentTarget("linear_hmac_sha256_v1");
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://happier.example";
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+        const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+        const call = async (actionId: "plugin.webhook.endpoint.read" | "plugin.webhook.endpoint.routingPolicy.update", payload: object) => {
+            const response = await fetch(`${baseUrl}${PluginWebhookActionHttpPathsV1[actionId]}`, {
+                method: "POST", headers: { "x-test-user-id": account.id, "content-type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            return { status: response.status, body: await response.json() };
+        };
+        try {
+            const unset = await call("plugin.webhook.endpoint.read", { webhookEndpointId: endpoint.id });
+            expect(unset.status).toBe(200);
+            expect(unset.body).toMatchObject({ senderPolicyKind: "linearActorAllowListV1" });
+            const policy = { kind: "linearActorAllowListV1", allowedSenderIds: ["01234567-89ab-cdef-0123-456789abcdef"] };
+            const added = await call("plugin.webhook.endpoint.routingPolicy.update", {
+                webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision, routingPolicy: policy,
+            });
+            expect(added.status).toBe(200);
+            const inspected = await call("plugin.webhook.endpoint.read", { webhookEndpointId: endpoint.id });
+            expect(inspected.body).toMatchObject({ senderPolicyKind: policy.kind, routingPolicy: policy });
+        } finally { await app.close(); }
+    });
+
     it.each(["slack_events_hmac_v1", "inbound_email_webhook_v1"] as const)("requires a sender allow-list for %s before waking compute or debiting quota", async (verifierKind) => {
         const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
         await db.account.create({ data: { id: "another-account", publicKey: null, encryptionMode: "plain" } });
