@@ -15,6 +15,7 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { finishLaunchCurtain, holdLaunchCurtain, useLaunchCurtainState } from '@/boot/launchCurtain';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { useSessionListPaneProjection } from '@/components/sessions/shell/useSessionListPaneProjection';
+import { useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
 
 import {
@@ -123,6 +124,7 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
             filteredListing: { enabled: true, membershipSelectorVersion: 1,
                 ...(advertiseOrdinaryPage ? { ordinaryPageVersion: 1 } : {}) } } },
     });
+    if (target.pathname === '/v1/account/profile') return Response.json({ id: accountId });
     if (target.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
     if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
     if (target.pathname === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({
@@ -230,6 +232,7 @@ async function coldLoad(advertise: boolean, holdResponses = false, withSavedSpac
     const membership: { current: ActivityPersonalSessionMembership | null } = { current: null };
     const visibleQueryPageCommits: string[] = [];
     function Observer() {
+        useAccountInventoryDemand(['sessions']);
         membership.current = useActivityPersonalSessionMembership();
         return <ul>{membership.current.membershipByServerId[serverId]?.map(id => <li key={id}>{id}</li>)}</ul>;
     }
@@ -413,6 +416,7 @@ describe('cold Session-list page one', () => {
         let commits = 0;
         let usableCommit: number | undefined;
         function HomeRows() {
+            useAccountInventoryDemand(['sessions']);
             const rows = React.useSyncExternalStore(storage.subscribe, readRows);
             const ready = React.useSyncExternalStore(storage.subscribe, readReady);
             const usable = ready && Boolean(rows?.[firstRow.id]?.metadata?.name)
@@ -442,8 +446,9 @@ describe('cold Session-list page one', () => {
                 if (container.querySelector('[data-usable="true"]')) usableCommit ??= commits;
             }}><HomeRows /></React.Profiler>);
             openCursor.resolve();
-            await fallbackRequested.promise;
         });
+        await fallbackRequested.promise;
+        await act(async () => {});
         expect(Array.from(container.querySelectorAll('li'), node => node.textContent)).toEqual([`Session ${firstRow.id}`]);
         expect(usableCommit).toBeUndefined();
         expect(publications).toEqual([]);

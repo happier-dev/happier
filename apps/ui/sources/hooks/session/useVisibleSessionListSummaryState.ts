@@ -13,7 +13,7 @@ export type VisibleSessionListSummaryState = Readonly<{
     summary: VisibleSessionListSummary;
 }>;
 
-/** `drawn`: the caller draws the list (or what it decides), so while it is loading it waits for the Session list. */
+/** `drawn`: the caller draws the list (or what it decides), including when retained rows can already paint. */
 export function useVisibleSessionListSummaryState(storageFilter: SessionListStorageFilter = 'all', drawn = true): VisibleSessionListSummaryState {
     const { selection, activeIndex, byServerId } = useVisibleSessionListSourceState();
 
@@ -32,8 +32,8 @@ export function useVisibleSessionListSummaryState(storageFilter: SessionListStor
         storageFilter,
     ]);
 
-    // A list that is still loading is waiting for the Account's Session list.
-    useAccountInventoryDemand(['sessions'], drawn && !summary.sessionsReady);
+    // A visible list still needs its live page when retained rows can already paint.
+    useAccountInventoryDemand(['sessions'], drawn);
 
     return React.useMemo(() => ({
         selection,

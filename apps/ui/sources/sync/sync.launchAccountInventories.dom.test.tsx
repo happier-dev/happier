@@ -25,7 +25,7 @@ import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSes
 import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { useMachineFleetModel } from '@/components/machines/widgets/MachineFleetWidget';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const accountId = 'launch-account-inventories';
@@ -90,14 +90,10 @@ async function coldLaunch(surface?: React.ReactNode, sessionHttp?: (url: string,
         await restored.dispose();
         storage.setState(storage.getInitialState(), true);
     };
-    /**
-     * Core readiness admits the destination, and the Authoring Memory read leaves from the same
-     * bootstrap step as the inventories: past both, an inventory that waits for nothing has been requested.
-     */
+    /** Let reads kicked off alongside core readiness reach the transport. */
     const bootReachedInventories = async () => {
         await vi.waitFor(() => {
             expect(storage.getState().isDataReady).toBe(true);
-            expect(counts.get(AUTHORING_MEMORY_ROUTE_V1) ?? 0).toBeGreaterThan(0);
         });
         for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setTimeout(resolve, 0));
     };
@@ -186,6 +182,22 @@ describe('launch Account inventories', () => {
             roster.resolve(createEmptyAccountBootstrapHttpResponse('/v2/sessions')!);
         }
         await vi.waitFor(() => expect(readInventoryReads(launch.counts).machines).toBeGreaterThan(0));
+    });
+
+    it('starts Authoring Memory only when a consumer reads an authoring preference', async () => {
+        function RecentProfile() {
+            const profile = useAuthoringMemoryField('lastUsedProfile');
+            return <span data-testid="recent-profile">{profile}</span>;
+        }
+        const launch = await coldLaunch(undefined, async input => {
+            if (new URL(input).pathname !== AUTHORING_MEMORY_ROUTE_V1) return undefined;
+            return Response.json({ rows: [{ key: 'lastUsedProfile', revision: 1, content: { t: 'plain', v: 'recent-profile' } }] });
+        });
+        await launch.bootReachedInventories();
+        expect.soft(launch.counts.get(AUTHORING_MEMORY_ROUTE_V1) ?? 0).toBe(0);
+        await launch.mount(<><RecentProfile /><RecentProfile /></>);
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="recent-profile"]')?.textContent).toBe('recent-profile'));
+        expect(launch.counts.get(AUTHORING_MEMORY_ROUTE_V1)).toBe(1);
     });
 
     it('reads the Machines roster alone at boot for a destination that draws it', async () => {
@@ -310,7 +322,7 @@ describe('launch Account inventories', () => {
         expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
     });
 
-    it.each(['/settings', '/settings/account/security'])('does not open Home inventory at a usable %s deep link', async pathname => {
+    it.each(['/', '/settings', '/settings/account/security'])('reads inventories only for a consumer on a usable %s destination', async pathname => {
         const previousPath = window.location.href;
         window.history.replaceState(null, '', pathname);
         try {
@@ -320,7 +332,7 @@ describe('launch Account inventories', () => {
             expect.soft(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
             window.history.replaceState(null, '', '/');
             await launch.mount(<LoadingSessionList />);
-            await launch.sessionListRead();
+            await launch.onlyRead('sessions');
         } finally { window.history.replaceState(null, '', previousPath); }
     });
 });

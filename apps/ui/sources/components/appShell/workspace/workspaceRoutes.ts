@@ -142,8 +142,9 @@ export function matchWorkspaceDestinationRoute(pathname: string) {
     return matchDestinationRoute(pathname);
 }
 
-/** These Settings destinations can paint and settle independently of Home inventories. */
+/** Home and these Settings destinations acquire Account inventories through their presented consumers. */
 export function isHomeInventoryDemandOnlyDestination(pathname: string): boolean {
+    if (pathname === '/') return true;
     const route = matchWorkspaceDestinationRoute(pathname)?.routeKey;
     return route === 'settings' || route === 'settings/account/security';
 }

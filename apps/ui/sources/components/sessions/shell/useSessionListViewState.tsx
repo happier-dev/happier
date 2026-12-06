@@ -22,7 +22,7 @@ import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/prot
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
 import { resolveWorkflowRunParentSessionId } from '@/sync/domains/session/listing/nestSessionListReports';
-import { useWorkspaceRefs, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -570,10 +570,6 @@ export function useSessionListViewStateFromPaneState(
     const sessionListLayoutChoice = useSessionListLayoutChoice();
     const sessionFolderViewModeV1 = 'tree' as const;
     const sessionTagsEnabled = useSetting('sessionTagsEnabled');
-    const workspaceRefsV1 = useWorkspaceRefs();
-    const projectOrganizations = useProjectAccountRows(rows => rows
-        && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) !== undefined ? rows.organizations : undefined,
-    surfaceOwnership.dataActive);
     const workspacePathDisplayModeV1 = 'name' as const;
     const workspaceFaviconsEnabled = useSetting('workspaceFaviconsEnabled') !== false;
     const collapseContextKey = options.collapseContextKey ?? buildSessionListCollapseContextKey(filterController, sessionListLayoutChoice);
@@ -602,6 +598,12 @@ export function useSessionListViewStateFromPaneState(
         folderViewModeV1: sessionFolderViewModeV1,
         foldersFeatureEnabled: folderActionsEnabled,
     });
+    const projectGroupingActive = surfaceOwnership.dataActive && sessionListLayoutApplicability.usesProjectGrouping;
+    useAccountInventoryDemand(['projectRows'], projectGroupingActive);
+    const workspaceRefsV1 = useWorkspaceRefs();
+    const projectOrganizations = useProjectAccountRows(rows => rows
+        && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) !== undefined ? rows.organizations : undefined,
+    projectGroupingActive);
     const { rowLayout, lanes: sessionRowLayout, mark: sessionListIdentityDisplay, words: sessionListStatusWords } = useSessionRowDisplay();
     const sessionRowDetails = React.useMemo(() => projectSessionRowDetailFields(sessionRowLayout), [sessionRowLayout]);
     const uiFontScale = useLocalSetting('uiFontScale');

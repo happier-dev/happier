@@ -2,13 +2,13 @@ import * as React from 'react';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { invalidateProfileCatalogProjection, observeProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
 import { getProfileCatalogSnapshot, subscribeProfileCatalogSnapshots } from '@/sync/store/settings/profileCatalogSnapshot';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 
 const noSubscription = () => () => {};
 const readSnapshot = (snapshot: ProfileCatalogSnapshot | null) => snapshot;
-type CatalogDemand = Readonly<{ enabled?: boolean }>;
+type CatalogDemand = Readonly<{ enabled?: boolean; readsAuthoringPreferences?: boolean }>;
 
 /** Exact scoped selector: sibling catalog publications retain this snapshot identity. */
 export function useProfileCatalog(scope: ServerAccountScope | null | undefined, demand?: CatalogDemand) {
@@ -24,6 +24,7 @@ export function useProfileCatalogSelection<T>(scope: ServerAccountScope | null |
     const enabled = captured !== null && demand?.enabled !== false;
     const activeLifetime = useActiveServerAccountScopeLifetime(enabled);
     const lifetime = areAccountSettingsScopesEqual(activeLifetime?.scope, captured) ? activeLifetime : null;
+    useAccountInventoryDemand(['authoringMemory'], Boolean(lifetime && demand?.readsAuthoringPreferences));
     const observation = React.useRef<{ scope: ServerAccountScope; lifetime: typeof lifetime } | null>(null);
     React.useEffect(() => {
         if (!captured || !enabled) {

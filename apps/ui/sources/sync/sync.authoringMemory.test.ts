@@ -247,7 +247,8 @@ describe('Sync authoring-memory runtime', () => {
         const requests: string[] = [];
         let releaseSettings!: () => void;
         const settingsResponse = new Promise<void>(resolve => { releaseSettings = resolve; });
-        network.request.mockImplementation(async (path, init) => {
+        network.request.mockImplementation(async (requestPath, init) => {
+            const path = new URL(requestPath, 'https://bootstrap-independent.test').pathname;
             requests.push(path);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());

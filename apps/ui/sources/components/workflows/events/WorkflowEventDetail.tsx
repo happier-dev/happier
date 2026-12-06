@@ -18,7 +18,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkflowSentenceBuilder } from '@/components/workflows/sentence/WorkflowSentenceBuilder';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useProjectAccountRows, useSessionListRowSelector } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useProjectAccountRows, useSessionListRowSelector } from '@/sync/store/hooks';
 import { projectGroupIdentityKey, readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -220,6 +220,7 @@ export function useWorkflowEventIntents(
   const fact = !active || presentation === null ? null : presentation.fact;
   const draftIntent = fact === null ? null : readWorkflowEventDraftIntent(fact);
   const automatable = draftIntent !== null;
+  useAccountInventoryDemand(['authoringMemory'], automatable);
   const match = options?.match ?? null;
   const linkWhen = fact === null || options?.addTo === false ? null : readWorkflowEventLinkWhen(fact, match);
   const linkSource = options?.addTo === false ? null

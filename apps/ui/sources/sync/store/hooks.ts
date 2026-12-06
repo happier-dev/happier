@@ -2603,7 +2603,8 @@ export function useCurrentRememberedEngineSelectionsByScopeV1Mutable(): [
 }
 
 export function useAuthoringMemoryField<K extends keyof AuthoringMemory>(name: K): AuthoringMemory[K] {
-  return useStorage((state) => state.authoringMemory[name]);
+  useAccountInventoryDemand(['authoringMemory']);
+  return useStorage((state) => state.authoringMemory[name], { authoringMemory: [name] });
 }
 
 export function useAllMachines<T>(select: (machines: Machine[]) => T): T;

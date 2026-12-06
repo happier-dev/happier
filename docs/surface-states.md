@@ -366,9 +366,13 @@ key opening, without delaying core readiness. List queries, visible-row hydratio
 and reachability/reconnect recovery share that same foreground phase, so none can
 start competing inventory or draft recovery while the routed read is pending.
 This phase does not wait for Profile or Account-wide draft readiness.
-Settings-triggered Authoring Memory and Project-row acquisition, Saved Secret
-catalog materialization, Action-owned Artifact reads and Workflow Run list
-projections also join this Sync-owned phase before opening unrelated content.
+On the web Home destination, the visible roster and mounted Machine, Project,
+and Authoring Memory consumers admit their own Account reads. Opening an authoring
+action can request the same scoped memory used by mounted preference readers. The
+Home layout reads its exact Artifact when displayed and reuses the held revision
+while its observed header stays current. Saved Secret catalog materialization,
+Action-owned Artifact reads, and Workflow Run list projections also join the
+Sync-owned foreground phase before opening unrelated content.
 Their existing scoped loaders keep ownership of freshness, cancellation
 and retry; they do not create another startup queue. Foreground key admission
 does not by itself guarantee that the routed body has rendered.

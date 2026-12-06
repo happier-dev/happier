@@ -63,7 +63,7 @@ export function useHomeAiLaunchProfileCatalog(
     /** Complete readable rows, including retained answers while their owner refreshes. */
     hasCompleteData: boolean;
 }> {
-    const snapshot = useProfileCatalog(scope, { enabled });
+    const snapshot = useProfileCatalog(scope, { enabled, readsAuthoringPreferences: Boolean(selectedProfileId) });
     const rows = snapshot?.data;
     const artifactsById = snapshot?.artifactsById;
     const source = snapshot?.source;

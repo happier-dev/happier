@@ -75,7 +75,9 @@ export function useVisibleSessionListPaneState(
     // This pane already owns the retained projection/subscription. The editor supplies
     // demand, never rows; a closed/hidden value list adds no fact work or reads.
     const [conditionValueCountRequest, setConditionValueCountRequest] = React.useState<CollectionConditionValueCountRequest | null>(null);
-    const { summary: ordinarySummary } = useVisibleSessionListSummaryState(storageFilter);
+    const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
+        storageFilter, options.sessionListSurfaceDataActive !== false,
+    );
     const { visibleSessionListIndex, filterResult: localFilterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
         conditionValueCountRequest: options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined,
         collapseContextKey: options.collapseContextKey,

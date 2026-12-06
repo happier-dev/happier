@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useStorage } from '@/sync/domains/state/storage';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -19,6 +19,7 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
     const readWorkspaces = demand?.workspaceRefs !== false;
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
     const useActiveMemory = accountLifetime === undefined;
+    useAccountInventoryDemand(['authoringMemory'], useActiveMemory);
     const activeRecent = useStorage(state => useActiveMemory ? state.authoringMemory.recentMachinePaths : authoringMemoryDefaults.recentMachinePaths);
     const activeProjects = useStorage(state => useActiveMemory ? state.authoringMemory.workflowProjectTargetsByDefinitionId : authoringMemoryDefaults.workflowProjectTargetsByDefinitionId);
     const activeWorkspaceRefs = useStorage(state => useActiveMemory && readWorkspaces ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACES);

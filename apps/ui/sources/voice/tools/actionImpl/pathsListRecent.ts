@@ -1,4 +1,6 @@
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { readDisplayIdentityForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveVoiceActionTargetAddress, useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
@@ -41,12 +43,21 @@ function resolveDefaultMachineId(state: any): string | null {
 }
 
 export async function listRecentPathsForVoiceTool(params: Readonly<{ machineId?: string; limit?: number }>): Promise<unknown> {
-  const state: any = storage.getState();
-  const voicePrivacy = readVoicePrivacySettings(state?.settings);
+  const voicePrivacy = readVoicePrivacySettings(storage.getState().settings);
   if (!voicePrivacy.shareDeviceInventory) {
     return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
   }
-  const shareFilePaths = voicePrivacy.shareFilePaths;
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  if (lifetime) {
+    await sync.prepareAuthoringMemory(lifetime);
+    if (!lifetime.isCurrent()) return { items: [] };
+  }
+  const state = storage.getState();
+  const currentPrivacy = readVoicePrivacySettings(state.settings);
+  if (!currentPrivacy.shareDeviceInventory) {
+    return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
+  }
+  const shareFilePaths = currentPrivacy.shareFilePaths;
   const sessionsById: Record<string, Session> = state?.sessions ?? {};
   const activeServerId = getActiveServerSnapshot().serverId;
   const sessions = Object.values(sessionsById).map((session) => ({

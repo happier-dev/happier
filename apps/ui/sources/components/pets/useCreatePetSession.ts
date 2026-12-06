@@ -6,6 +6,7 @@ import { includeSkillInNewSessionDraft } from '@/components/sessions/new/newSess
 import { applyNewSessionDraftSeedV1, type NewSessionDraftIntroV1 } from '@/components/sessions/new/newSessionDraftSeed';
 import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { sync } from '@/sync/sync';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
@@ -28,6 +29,8 @@ export function useCreatePetSession(): () => Promise<SessionAuthoringOpenOutcome
     return React.useCallback(async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return { kind: 'stale' as const, reason: 'host_retired' as const };
+        await sync.prepareAuthoringMemory(lifetime);
+        if (!lifetime.isCurrent()) return { kind: 'stale' as const, reason: 'host_retired' as const };
         // Read on the person's press: these entry buttons need no live Machine/history subscription.
         const state = getStorage().getState();
         const machines = resolveVisibleMachinesForActiveServerFromState(state);

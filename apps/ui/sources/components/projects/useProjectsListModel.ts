@@ -76,7 +76,7 @@ export function useProjectsListModel() {
     const allMachines = useActiveMachineFacts();
     // A presented Projects list draws the Project rows and the roster: a launch to it reads them with it (its
     // Session folders are read when their menu opens).
-    useAccountInventoryDemand(['projectRows', 'machines'], useLayoutPresentationActive());
+    useAccountInventoryDemand(['projectRows', 'machines', 'authoringMemory'], useLayoutPresentationActive());
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
     // The Machine inventory has arrived (or the account is synced and genuinely has none).

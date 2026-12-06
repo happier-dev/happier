@@ -1438,7 +1438,7 @@ function throwForFailedSessionRouteHydration(result: EnsureSessionVisibleForRout
 }
 
 /** The Account inventories a launch reads once its destination is usable, unless a surface waits for one. */
-export type AccountInventory = 'sessions' | 'machines' | 'projectRows';
+export type AccountInventory = 'sessions' | 'machines' | 'projectRows' | 'authoringMemory';
 
 class Sync {
 
@@ -9338,9 +9338,8 @@ class Sync {
       };
 
       /**
-       * The Account inventories are the Session list, the Machines roster and the Project rows. Bootstrap
-       * waits for the destination or an active reader. A surface that is waiting for some of them
-       * reads those at once, and only those.
+       * Bootstrap acquires Account inventories when their presenting surface asks for them.
+       * Destinations still using legacy admission also acquire them after becoming usable.
        */
       public acquireAccountInventories = (inventories: readonly AccountInventory[]): (() => void) => {
           for (const inventory of inventories) {
@@ -11406,6 +11405,19 @@ class Sync {
         return task;
     }
 
+    /** An explicit Account action prepares the same live memory projection as a mounted reader. */
+    public prepareAuthoringMemory = async (lifetime: ServerAccountScopeLifetime): Promise<void> => {
+        if (!await this.awaitBootstrapForegroundAcquisition() || !lifetime.isCurrent()
+            || !areServerAccountScopesEqual(this.pendingSettingsScope, lifetime.scope)) return;
+        try {
+            await this.ensureAuthoringMemoryRuntime();
+        } catch (error) {
+            if (lifetime.isCurrent() && !(error instanceof StaleServerGenerationError)) {
+                log.log('[authoring-memory] Live preferences unavailable; retaining the scoped projection');
+            }
+        }
+    };
+
     public applyAuthoringMemoryDelta = async (delta: AuthoringMemoryDelta, options?: Readonly<{
         expectedSettingsScope: AccountSettingsScope | null;
     }>): Promise<void> => {
@@ -11573,8 +11585,12 @@ class Sync {
     private syncSettings = async () => {
         if (!this.credentials) return;
         if (!this.embedSessionScope && !isEmbedWindowContext()) {
-            fireAndForget(this.awaitBootstrapForegroundAcquisition().then(current => current
-                ? this.ensureAuthoringMemoryRuntime() : undefined), { tag: 'Sync.authoringMemory.bootstrap' });
+            const isCurrent = this.createServerScopeGuard();
+            fireAndForget(this.awaitBootstrapForegroundAcquisition().then(async current => {
+                if (!current || !isCurrent()) return;
+                if (readCurrentRouteAddress()?.pathname === '/') await this.whenAccountInventoryAdmitted('authoringMemory');
+                if (isCurrent()) await this.ensureAuthoringMemoryRuntime();
+            }), { tag: 'Sync.authoringMemory.bootstrap' });
             fireAndForget(this.awaitBootstrapProjectRowsAcquisition().then(current => current
                 ? this.ensureProjectAccountRowsRuntime() : undefined), { tag: 'Sync.projectAccountRows.bootstrap' });
         }
