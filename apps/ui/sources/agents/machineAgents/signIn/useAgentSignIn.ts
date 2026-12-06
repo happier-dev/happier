@@ -11,6 +11,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { AgentSignInNativeLaunchReview } from '@happier-dev/protocol/daemon/startAgentSignIn';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { replaceTerminalSurfaceState, createEmptyTerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -294,6 +295,38 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
   return { ...state, state, terminalId: state.terminalKey ? entry?.terminalId ?? null : null,
     available: Boolean(boundTarget?.lifetime.isCurrent()),
     accountLabel: entry?.accountLabel ?? null, signInScope, ...actions };
+}
+
+const NO_SIGN_IN_SESSIONS: ReadonlyMap<string, MachineAgentSignInSession> = new Map();
+
+/**
+ * The sign-in each listed agent on one Machine is in, read passively (a row or card beside the form): the same
+ * Account-scoped entries `useAgentSignIn` and the sign-in Actions drive, so a row reads "waiting in the terminal"
+ * while its form holds the terminal open. Unchanged entries keep the snapshot's identity.
+ */
+export function useMachineAgentSignInSessions(target: Readonly<{
+  serverId: string; machineId: string | null; agentIds: readonly string[];
+}>): ReadonlyMap<string, MachineAgentSignInSession> {
+  const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
+  const { machineId } = target;
+  const agentIdsKey = target.agentIds.join('\n');
+  const rows = React.useMemo(() => !binding || !machineId || !agentIdsKey ? [] : agentIdsKey.split('\n').map(agentId =>
+    [agentId, getEntry(serverAccountScopedResourceKey(binding.scope, 'agent-sign-in', machineId, agentId))] as const),
+  [agentIdsKey, binding, machineId]);
+  const held = React.useRef(NO_SIGN_IN_SESSIONS);
+  const subscribe = React.useCallback((listener: () => void) => {
+    if (!binding) return () => {};
+    for (const [, entry] of rows) entry.listeners.add(listener);
+    const retirement = binding.onRetire(listener);
+    return () => { retirement.dispose(); for (const [, entry] of rows) entry.listeners.delete(listener); };
+  }, [binding, rows]);
+  const read = React.useCallback(() => {
+    if (!binding?.isCurrent()) return NO_SIGN_IN_SESSIONS;
+    const previous = held.current;
+    if (previous.size === rows.length && rows.every(([agentId, entry]) => previous.get(agentId) === entry.state)) return previous;
+    return held.current = new Map(rows.map(([agentId, entry]) => [agentId, entry.state]));
+  }, [binding, rows]);
+  return React.useSyncExternalStore(subscribe, read, read);
 }
 
 export type MachineCliSignInAuthentication = Omit<AgentSignInStatusResponse, 'checkedAt'>;

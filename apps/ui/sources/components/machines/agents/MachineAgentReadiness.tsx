@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -35,6 +36,7 @@ export const MachineAgentReadiness = React.memo(function MachineAgentReadiness(p
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const runAction = useMachineAgentRowActions({ serverId: props.serverId, machineId: props.machineId, machineName: props.machineName, onOpenForm: openForm });
     const onAction = React.useCallback((action: MachineAgentRowAction) => { if (agent) runAction(agent, action); }, [agent, runAction]);
+    const signIn = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agentIds: [props.agentId] }).get(props.agentId) ?? null;
     if (!agent) {
         return <SurfaceStateCard testID={`${props.testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
     }
@@ -42,6 +44,7 @@ export const MachineAgentReadiness = React.memo(function MachineAgentReadiness(p
         <MachineAgentRow
             testID={props.testID}
             agent={agent}
+            session={signIn}
             canManage={canManage}
             mark={<MachineAgentMark agentId={agent.agentId} machineId={props.machineId} serverId={props.serverId} />}
             onAction={onAction}

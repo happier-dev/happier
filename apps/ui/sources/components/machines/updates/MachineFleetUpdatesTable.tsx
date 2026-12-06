@@ -108,6 +108,9 @@ export function MachineFleetUpdatesTable(
         title: t(`${s}.columnRestart`),
         minWidth: RESTART_COLUMN_WIDTH_PX,
         priority: 1,
+        // Every fact column ends on its edge (DESIGN "Meta lines up"): a start-aligned Restart beside the end-aligned
+        // All left one table gap between them, so the header read "All Restart" (QA89b F5).
+        align: 'end',
         render: (row) => <RestartCell row={row} />,
       },
       {

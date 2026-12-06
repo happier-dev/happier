@@ -3,6 +3,7 @@ import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilitie
 
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
@@ -30,6 +31,9 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
 }>) {
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+    // Each row reads the sign-in its form drives, so an open terminal reads as waiting, not as a second Sign in.
+    const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agentIds: inventory.agents.map((agent) => agent.agentId) });
+    const sessionFor = React.useCallback((agent: MachineAgent) => signIns.get(agent.agentId) ?? null, [signIns]);
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
     const setAgentExpanded = React.useCallback((agentId: string, open: boolean) => {
         setExpanded((current) => {
@@ -54,7 +58,7 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
             {...(props.query === undefined ? {} : { query: props.query })}
             {...(props.onInstalledCountChange ? { onInstalledCountChange: props.onInstalledCountChange } : {})}
             renderMark={(agent) => <MachineAgentMark agentId={agent.agentId} machineId={props.machineId} serverId={props.serverId} />}
-            sessionFor={() => null}
+            sessionFor={sessionFor}
             renderForm={(agent) => (
                 <AgentSetupForm
                     testID={`machine-agents.form.${buildMachineAgentInventoryKey(agent)}`}
