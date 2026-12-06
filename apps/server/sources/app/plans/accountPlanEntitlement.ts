@@ -141,7 +141,8 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
     planId?: string;
     source?: string;
 }>): Promise<Array<{ accountId: string; ownerKind: 'account' | 'team'; ownerId: string;
-    inGrace: boolean; graceEndsAt: Date | null; planConfigAvailable: boolean }>> {
+    inGrace: boolean; graceEndsAt: Date | null; planConfigAvailable: boolean;
+    effectivePlanId: string | null; effectivePlanSource: string | null; effectivePlanEndsAt: Date | null }>> {
     const table = resolveLimitTable(input.env);
     if (!table.ok) throw new Error(table.error);
     const teamTier = table.config?.teams ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
@@ -158,7 +159,9 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
         return { accountId: row.accountId, ownerKind: useTeam ? 'team' as const : 'account' as const,
             ownerId: useTeam ? row.teamId! : row.accountId,
             inGrace: winner.graceEndsAt !== null, graceEndsAt: winner.graceEndsAt,
-            planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan) };
+            planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan),
+            effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
+            effectivePlanEndsAt: row.effectivePlanEndsAt };
     });
 }
 

@@ -38,6 +38,7 @@ import {
     reserveHostedGrowthUsageInTx,
     TEAM_LIMIT_SCALING_DIMENSION,
 } from "./accountPlanEntitlement";
+import { readEffectiveAccountPlanPageInTx } from "./accountEntitlementSql";
 
 const DAY_MS = 86_400_000;
 
@@ -367,7 +368,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const first = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2,
             }));
-            expect(first).toEqual([
+            expect(first).toMatchObject([
                 { accountId: accounts[0]!.id, ownerKind: "account", ownerId: accounts[0]!.id,
                     inGrace: true, graceEndsAt: new Date("2027-01-04T12:00:00.000Z"), planConfigAvailable: true },
                 { accountId: accounts[1]!.id, ownerKind: "team", ownerId: team.id,
@@ -378,7 +379,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const second = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: first[1]!.accountId, take: 2,
             }));
-            expect(second).toEqual([
+            expect(second).toMatchObject([
                 { accountId: accounts[2]!.id, ownerKind: "account", ownerId: accounts[2]!.id,
                     inGrace: false, graceEndsAt: null, planConfigAvailable: true },
                 { accountId: accounts[3]!.id, ownerKind: "team", ownerId: team.id,
@@ -388,7 +389,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const third = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: second[1]!.accountId, take: 2,
             }));
-            expect(third).toEqual([
+            expect(third).toMatchObject([
                 { accountId: accounts[4]!.id, ownerKind: "account", ownerId: accounts[4]!.id,
                     inGrace: false, graceEndsAt: null, planConfigAvailable: true },
                 { accountId: accounts[5]!.id, ownerKind: "team", ownerId: graceTeam.id,
@@ -397,8 +398,18 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const unknownPlan = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: accounts[5]!.id, take: 2,
             }));
-            expect(unknownPlan).toEqual([{ accountId: accounts[6]!.id, ownerKind: "account",
+            expect(unknownPlan).toMatchObject([{ accountId: accounts[6]!.id, ownerKind: "account",
                 ownerId: accounts[6]!.id, inGrace: false, graceEndsAt: null, planConfigAvailable: false }]);
+            expect(first.map(row => [row.effectivePlanId, row.effectivePlanSource])).toEqual([
+                ["pro", "polar"], ["pro", "team"],
+            ]);
+            expect(second.map(row => [row.effectivePlanId, row.effectivePlanSource])).toEqual([
+                ["pro", "polar"], ["pro", "team"],
+            ]);
+            expect(third.map(row => [row.effectivePlanId, row.effectivePlanSource])).toEqual([
+                [null, null], ["pro", "team"],
+            ]);
+            expect(unknownPlan[0]).toMatchObject({ effectivePlanId: null, effectivePlanSource: null });
             // Retention's nested Prisma predicate must agree with the SQL winner for known plans.
             const table = resolveLimitTable(CLOUD_ENV);
             if (!table.ok) throw new Error(table.error);
@@ -420,8 +431,20 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const filtered = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "lite", source: "polar",
             }));
-            expect(filtered.map(row => row.accountId)).toEqual([accounts[1]!.id, accounts[3]!.id]);
+            expect(filtered.map(row => row.accountId)).toEqual([]);
             expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
+            const inherited = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "pro", source: "team",
+            }));
+            expect(inherited.map(row => row.accountId)).toEqual([accounts[1]!.id, accounts[3]!.id]);
+            const effectivePage = await client.$transaction(tx => readEffectiveAccountPlanPageInTx(tx, {
+                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 1, planId: "pro", source: "team",
+                accountIds: accounts.map(account => account.id),
+            }));
+            expect(effectivePage).toEqual({ ok: true, rows: [{
+                accountId: accounts[1]!.id, effectivePlanId: "pro", effectivePlanSource: "team",
+                effectivePlanEndsAt: null,
+            }] });
             statements.length = 0;
             const individual = await client.$transaction(tx => readAccountPlanEntitlementInTx(
                 tx, accounts[1]!.id, table, now, { includeVoiceBilling: false }));

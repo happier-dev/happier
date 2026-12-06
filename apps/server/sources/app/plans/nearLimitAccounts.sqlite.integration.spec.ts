@@ -63,6 +63,9 @@ it('uses the Team pool, ignores guests and extends the limit with a current-mont
         env, now, accountIds: [member.id, guest.id],
     }));
     expect(await near()).toEqual({ ok: true, accountIds: [member.id] });
+    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+        env, now, take: 1, planId: 'pro', source: 'team', accountIds: [member.id, guest.id],
+    }))).toEqual({ ok: true, accountIds: [member.id] });
     await db.usageGrant.create({ data: { ownerKind: 'team', ownerId: team.id, teamId: team.id,
         meter: 'hosted_ingress_events', amount: 10_000, period: '2026-12', status: 'applied',
         expiresAt: new Date('2027-01-01T00:00:00.000Z') } });

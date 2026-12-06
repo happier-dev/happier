@@ -8,7 +8,7 @@ import { voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
 import { resolveLimitTable, type LimitTable } from './accountLimits';
-import { winningTeamJoinSql } from './accountEntitlementSql';
+import { effectivePlanColumnsSql, winningTeamJoinSql } from './accountEntitlementSql';
 import { withTeamAnalyticsPoolLimit } from './accountPlanEntitlement';
 import { bucketLimit, bucketLimitIsPooledPerSeat } from './planQuotaSnapshot';
 
@@ -80,7 +80,7 @@ function nearLimitSql(table: ResolvedLimitTable, now: Date): Prisma.Sql {
 
 type NearLimitPageInput = Readonly<{
     env: NodeJS.ProcessEnv; now: Date; afterAccountId?: string; take: number;
-    planId?: string; source?: string; accountIds?: never;
+    planId?: string; source?: string; accountIds?: readonly string[];
 }>;
 type NearLimitBatchInput = Readonly<{
     env: NodeJS.ProcessEnv; now: Date; accountIds: readonly string[];
@@ -94,16 +94,17 @@ function nearLimitAccountIdsSql(table: ResolvedLimitTable, input: NearLimitPageI
         && table.plans.has(table.config.teams.limitsFromPlanId));
     const teamJoin = hasTeamTier ? winningTeamJoinSql(table, input.now)
         : sql.sql`LEFT JOIN ${id('Team')} candidate ON 1 = 0`;
+    const effective = effectivePlanColumnsSql(table, input.now);
     return sql.sql`
         SELECT account.${id('id')} FROM ${id('Account')} account ${teamJoin}
         WHERE 1 = 1
           AND (account.${id('plan')} IS NULL OR account.${id('plan')} IN (${sql.join([...table.plans.keys()])}))
           ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND account.${id('plan')} = ${input.planId}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND account.${id('planSource')} = ${input.source}`}
+          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective.planId} = ${input.planId}`}
+          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective.source} = ${input.source}`}
           ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
           AND ${nearLimitSql(table, input.now)}
-        ORDER BY account.${id('id')} ASC LIMIT ${input.accountIds?.length ?? input.take}
+        ORDER BY account.${id('id')} ASC LIMIT ${input.take ?? input.accountIds?.length}
     `;
 }
 

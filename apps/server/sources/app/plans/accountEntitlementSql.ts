@@ -4,7 +4,8 @@ import { TeamMembershipStatus, TeamRole } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
-import type { LimitTable } from './accountLimits';
+import { resolveLimitTable, type LimitTable } from './accountLimits';
+import { SANDBOX_PLAN_SOURCES } from './accountPlanState';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 const DAY_MS = 86_400_000;
@@ -48,6 +49,34 @@ export function winningTeamJoinSql(table: LimitTable, now: Date): Prisma.Sql {
         )`;
 }
 
+/** Effective fields use the same selected Team candidate as entitlement and quota reads. */
+export function effectivePlanColumnsSql(table: ResolvedLimitTable, now: Date): Readonly<{
+    planId: Prisma.Sql; source: Prisma.Sql; endsAt: Prisma.Sql;
+}> {
+    const { sql, identifier: id } = storageSql();
+    const current = storedInstant(now);
+    const graceCutoff = storedInstant(paidTeamGraceCutoff(table, now));
+    const knownPlans = [...table.plans.keys()];
+    const personalIsEffective = knownPlans.length === 0 ? sql.sql`FALSE` : sql.sql`
+        account.${id('plan')} IN (${sql.join(knownPlans)}) AND (
+            account.${id('planEndsAt')} IS NULL OR account.${id('planEndsAt')} > ${current} OR
+            (account.${id('planEndsAt')} > ${graceCutoff}
+                AND (account.${id('planSource')} IS NULL OR
+                    account.${id('planSource')} NOT IN (${sql.join([...SANDBOX_PLAN_SOURCES])})))
+        )`;
+    const hasTeam = Boolean(table.config?.teams && table.plans.has(table.config.teams.limitsFromPlanId));
+    const winningValue = (teamValue: Prisma.Sql, personalValue: Prisma.Sql) => hasTeam
+        ? sql.sql`CASE WHEN candidate.${id('id')} IS NOT NULL THEN ${teamValue}
+            ELSE ${personalValue} END` : personalValue;
+    const personalValue = (column: string) => sql.sql`CASE WHEN ${personalIsEffective}
+        THEN account.${id(column)} ELSE NULL END`;
+    return {
+        planId: winningValue(sql.sql`${table.config?.teams?.limitsFromPlanId}`, personalValue('plan')),
+        source: winningValue(sql.sql`'team'`, personalValue('planSource')),
+        endsAt: winningValue(sql.sql`candidate.${id('planEndsAt')}`, personalValue('planEndsAt')),
+    };
+}
+
 export type AccountEntitlementSqlRow = Readonly<{
     accountId: string;
     plan: string | null;
@@ -60,16 +89,22 @@ export type AccountEntitlementSqlRow = Readonly<{
     teamPaidSeats: number | null;
     teamPlanEndsAt: Date | null;
     teamPlanVoiceBillingBlocked: boolean | null;
+    effectivePlanId: string | null;
+    effectivePlanSource: string | null;
+    effectivePlanEndsAt: Date | null;
 }>;
 
 /** The Account page and one-Account entitlement use one indexed SQL Team winner. */
 export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<{
     table: LimitTable; now: Date; accountId?: string; afterAccountId?: string; take: number;
-    planId?: string; source?: string;
+    planId?: string; source?: string; accountIds?: readonly string[];
 }>): Promise<AccountEntitlementSqlRow[]> {
+    if (input.accountIds?.length === 0) return [];
     const { sql, identifier: id } = storageSql();
-    const hasTeam = input.table.ok && Boolean(input.table.config?.teams
-        && input.table.plans.has(input.table.config.teams.limitsFromPlanId));
+    const table = input.table;
+    const hasTeam = table.ok && Boolean(table.config?.teams
+        && table.plans.has(table.config.teams.limitsFromPlanId));
+    const effective = table.ok ? effectivePlanColumnsSql(table, input.now) : null;
     const rows = await tx.$queryRaw<Array<{
         accountId: string; plan: string | null; planSource: string | null;
         planEndsAt: Date | bigint | number | string | null;
@@ -78,6 +113,8 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<
         teamId: string | null; teamPaidSeats: number | bigint | null;
         teamPlanEndsAt: Date | bigint | number | string | null;
         teamPlanVoiceBillingBlocked: boolean | number | bigint | null;
+        effectivePlanId: string | null; effectivePlanSource: string | null;
+        effectivePlanEndsAt: Date | bigint | number | string | null;
     }>>(sql.sql`
         SELECT account.${id('id')} AS ${id('accountId')}, account.${id('plan')},
             account.${id('planSource')}, account.${id('planEndsAt')}, account.${id('planRenews')},
@@ -86,13 +123,17 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<
             ${hasTeam ? sql.sql`candidate.${id('paidSeats')}` : sql.sql`NULL`} AS ${id('teamPaidSeats')},
             ${hasTeam ? sql.sql`candidate.${id('planEndsAt')}` : sql.sql`NULL`} AS ${id('teamPlanEndsAt')},
             ${hasTeam ? sql.sql`candidate.${id('planVoiceBillingBlocked')}` : sql.sql`NULL`}
-                AS ${id('teamPlanVoiceBillingBlocked')}
+                AS ${id('teamPlanVoiceBillingBlocked')},
+            ${effective?.planId ?? sql.sql`NULL`} AS ${id('effectivePlanId')},
+            ${effective?.source ?? sql.sql`NULL`} AS ${id('effectivePlanSource')},
+            ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')}
         FROM ${id('Account')} account ${winningTeamJoinSql(input.table, input.now)}
         WHERE 1 = 1
           ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
           ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND account.${id('plan')} = ${input.planId}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND account.${id('planSource')} = ${input.source}`}
+          ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
+          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective?.planId ?? sql.sql`NULL`} = ${input.planId}`}
+          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
         ORDER BY account.${id('id')} ASC LIMIT ${input.take}
     `);
     return rows.map(row => ({
@@ -104,5 +145,25 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<
         teamPlanEndsAt: row.teamPlanEndsAt === null ? null : new Date(storedDateTimestamp(row.teamPlanEndsAt)),
         teamPlanVoiceBillingBlocked: row.teamPlanVoiceBillingBlocked === null
             ? null : Boolean(row.teamPlanVoiceBillingBlocked),
+        effectivePlanId: row.effectivePlanId,
+        effectivePlanSource: row.effectivePlanSource,
+        effectivePlanEndsAt: row.effectivePlanEndsAt === null
+            ? null : new Date(storedDateTimestamp(row.effectivePlanEndsAt)),
     }));
+}
+
+/** Bounded effective-plan page for Home People and bulk filters. */
+export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: Readonly<{
+    env: NodeJS.ProcessEnv; now: Date; afterAccountId?: string; take: number;
+    planId?: string; source?: string; accountIds?: readonly string[];
+}>): Promise<Readonly<{ ok: true; rows: readonly Readonly<{
+    accountId: string; effectivePlanId: string | null; effectivePlanSource: string | null;
+    effectivePlanEndsAt: Date | null;
+}>[] }> | Readonly<{ ok: false; error: 'plan_config_unavailable' }>> {
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    const rows = await readAccountEntitlementSqlRowsInTx(tx, { table, ...input });
+    return { ok: true, rows: rows.map(row => ({ accountId: row.accountId,
+        effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
+        effectivePlanEndsAt: row.effectivePlanEndsAt })) };
 }

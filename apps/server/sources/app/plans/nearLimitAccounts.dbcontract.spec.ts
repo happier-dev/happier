@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { readEffectiveAccountPlanPageInTx } from './accountEntitlementSql';
 import { readNearLimitAccountIdsResultInTx } from './nearLimitAccounts';
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -40,4 +41,13 @@ it('projects Team bucket and personal Voice proximity before the cursor across d
     expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
         env, now, accountIds: [healthy.id, teamMember.id, voiceAccount.id],
     }))).toEqual({ ok: true, accountIds: [teamMember.id, voiceAccount.id] });
+    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+        env, now, take: 1, planId: 'pro', source: 'team',
+        accountIds: [healthy.id, teamMember.id, voiceAccount.id],
+    }))).toEqual({ ok: true, accountIds: [teamMember.id] });
+    expect(await inTx(tx => readEffectiveAccountPlanPageInTx(tx, {
+        env, now, take: 1, planId: 'pro', source: 'team',
+        accountIds: [healthy.id, teamMember.id, voiceAccount.id],
+    }))).toEqual({ ok: true, rows: [{ accountId: teamMember.id,
+        effectivePlanId: 'pro', effectivePlanSource: 'team', effectivePlanEndsAt: null }] });
 });
