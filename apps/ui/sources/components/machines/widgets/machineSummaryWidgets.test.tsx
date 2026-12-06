@@ -33,6 +33,7 @@ const boundary = vi.hoisted(() => ({
   rpc: vi.fn<
     (input: {
       method: string;
+      machineId: string;
       payload: unknown;
       signal?: AbortSignal;
     }) => Promise<unknown>
@@ -171,6 +172,32 @@ afterEach(async () => {
   machineCensus.resolve();
   await home.reset();
 });
+
+async function installFleetWatchBoundary(sampledAt: number) {
+  const relay = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket');
+  // Model an older daemon's transport. Its relay admission refuses the stream and the real
+  // resource store falls back to watching samples with the incumbent RPC.
+  const connection = vi.spyOn(relay, 'resolveServerScopedMachineLiveStreamRelaySocket').mockImplementation(async ({ machineId }) => ({
+    scopeUserId: 'owner', viewerId: 'owner', socketId: 'fleet-widget-viewer', machineId,
+    sendEnvelope: () => {}, onEnvelope: () => () => {}, onSocketIdChange: () => () => {}, disconnect: async () => {},
+  }));
+  const restarts: string[] = [];
+  const watches = new Map<string, AbortSignal>();
+  boundary.rpc.mockImplementation(async ({ method, machineId, signal }) => {
+    if (method === 'daemon.machines.liveStream.source.admit') return {
+      protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' },
+    };
+    if (method === 'daemon.vitals.watch') {
+      if (watches.has(machineId)) restarts.push(machineId);
+      watches.set(machineId, signal!);
+      const answer = createDeferred<unknown>();
+      signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+      return answer.promise;
+    }
+    return { state: 'reporting', sample: sample(sampledAt), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+  });
+  return { restarts, watches, restore: () => connection.mockRestore() };
+}
 
 function seed(machine: ReturnType<typeof createMachineFixture>) {
   const previous = storage.getState().machineListByServerId[HOME]?.find(row => row.id === machine.id);
@@ -1258,6 +1285,91 @@ describe('Machines widget presentation', () => {
     } finally { identities.mockRestore(); await screen.unmount(); }
   });
 
+  it.each([
+    { size: 'large', count: 400 },
+    { size: 'medium', count: 40 },
+    { size: 'full', count: 40 },
+    { size: 'tall', count: 40 },
+    { size: 'wide', count: 4 },
+  ] as const)('holds loaded $size Fleet meters through a reason-only replacement', async ({ size, count }) => {
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const monitoring = await import('@/sync/domains/machines/resources/useMachineMonitoringMode');
+    const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
+    const serverId = getActiveServerSnapshot().serverId;
+    const at = Date.now();
+    const attention = (since: number) => ({
+      level: 'needs_you',
+      reasons: [{ key: 'memory', level: 'needs_you', since, metric: 'memory',
+        nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }],
+    });
+    const fleet = Array.from({ length: count }, (_, index) => {
+      const id = `meter-${String(index).padStart(3, '0')}`;
+      return createMachineFixture({ id, active: true, activeAt: at, daemonStateVersion: 1,
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+        daemonState: { resources: { ...resources, ...(index < 2 ? { attention: attention(at - 60_000 + index) } : {}) } } });
+    });
+    const first = fleet[0]!.id;
+    const second = fleet[1]!.id;
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, fleet);
+    const { restarts, watches, restore } = await installFleetWatchBoundary(at);
+    let measuring = false;
+    const fromDemand = () => measuring && new Error().stack?.includes('useMachineResourceLiveDemand.ts:');
+    const monitor = monitoring.readMachineMonitoringMode;
+    let modeReads = 0;
+    const mode = vi.spyOn(monitoring, 'readMachineMonitoringMode').mockImplementation(metadata => {
+      if (fromDemand()) modeReads++;
+      return monitor(metadata);
+    });
+    const original = resolver.resolveServerScopedMachine;
+    const monitoringResolutions: string[] = [];
+    const resolve = vi.spyOn(resolver, 'resolveServerScopedMachine').mockImplementation((...args) => {
+      if (fromDemand()) monitoringResolutions.push(args[2]);
+      return original(...args);
+    });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>);
+    const publish = async (id: string, change: (row: typeof fleet[number]) => typeof fleet[number]) => {
+      const row = storage.getState().machineRecordsByServerId[serverId]![id]!;
+      await act(async () => storage.getState().applyMachines([change(row)], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
+    };
+    const displayedWideRows = () => screen.findAll(node => typeof node.type === 'string'
+      && (node.props.testID === `fleet.machine.${first}.fold` || node.props.testID === `fleet.machine.${second}.fold`))
+      .map(node => node.props.testID);
+    const wideRowIds = (ids: readonly string[]) => ids.map(id => `fleet.machine.${id}.fold`);
+    try {
+      await act(async () => waitForHomeGovernance(() => expect(watches.size).toBe(size === 'wide' ? 2 : count)));
+      if (size === 'wide') expect(displayedWideRows()).toEqual(wideRowIds([first, second]));
+      measuring = true;
+      const survivors = new Map(watches);
+      modeReads = 0;
+      monitoringResolutions.length = 0;
+      // Changing the second reason's age moves its Wide row ahead of the first.
+      await publish(second, row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+        daemonState: { resources: { ...resources, attention: attention(at - 120_000) } } }));
+      expect({ resolutions: monitoringResolutions.length, modes: modeReads, restarts }).toEqual({
+        resolutions: 1, modes: 0, restarts: [],
+      });
+      if (size === 'wide') expect(displayedWideRows()).toEqual(wideRowIds([second, first]));
+      for (const [id, watch] of survivors) expect(watches.get(id)).toBe(watch);
+      expect([...survivors.values()].some(signal => signal.aborted)).toBe(false);
+
+      if (size === 'large') {
+        modeReads = 0;
+        monitoringResolutions.length = 0;
+        await publish(first, row => ({ ...row, metadataVersion: row.metadataVersion + 1, metadata: { ...row.metadata!,
+          resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+        } }));
+        expect(monitoringResolutions).toEqual([first]);
+        expect(modeReads).toBe(1);
+        expect(watches.get(first)?.aborted).toBe(true);
+        expect(watches.get(second)?.aborted).toBe(false);
+        expect(restarts).toEqual([]);
+      }
+    } finally { mode.mockRestore(); resolve.mockRestore(); await screen.unmount(); restore(); }
+  });
+
   it('only owns Fleet demand while the body presents meters, across one and two Machines', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const publish = (machines: readonly ReturnType<typeof createMachineFixture>[]) =>
@@ -1266,7 +1378,8 @@ describe('Machines widget presentation', () => {
       id, active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources },
     }));
     await publish([one!]);
-    boundary.rpc.mockImplementation(() => new Promise(() => {}));
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { watches, restore } = await installFleetWatchBoundary(Date.now());
     const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
     const demand = vi.spyOn(machineResourceStore, 'demand');
     const widget = (size: 'medium' | 'small', metrics: readonly string[]) =>
@@ -1281,16 +1394,18 @@ describe('Machines widget presentation', () => {
       await act(async () => publish([one!, two!]));
       expect(screen.findByTestId('fleet.machine.fleet-first')).not.toBeNull();
       expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
+      await act(async () => waitForHomeGovernance(() => expect(watches.size).toBe(2)));
       demand.mockClear();
       await act(async () => publish([one!]));
       expect(screen.findByTestId('fleet.machine.fleet-first')).toBeNull();
+      expect([...watches.values()].every(watch => watch.aborted)).toBe(true);
       await act(async () => publish([one!, two!]));
       expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
       await screen.update(widget('medium', []));
       demand.mockClear();
       await screen.update(widget('small', ['cpu']));
       expect(demandIds()).toEqual([]);
-    } finally { demand.mockRestore(); await screen.unmount(); }
+    } finally { demand.mockRestore(); await screen.unmount(); restore(); }
   });
 
   it.each([4, 40])('asks Vitals only of the machines whose row shows metrics, not all %i online machines', async (count) => {

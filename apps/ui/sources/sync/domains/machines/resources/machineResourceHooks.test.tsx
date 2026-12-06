@@ -665,6 +665,56 @@ describe('machine resource visibility and demand', () => {
         } finally { await hook.unmount(); demand.mockRestore(); resolve.mockRestore(); mode.mockRestore(); }
     });
 
+    it('checks one current credential lifetime for 400 daemon targets in one Home', async () => {
+        const { useMachineDaemonReadIdentities } = await import('../useMachineDaemonReadTarget');
+        const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+            await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const countCurrent = vi.fn();
+        const retired = vi.fn();
+        function BoundHome({ children }: React.PropsWithChildren) {
+            const state = useServerCredentialAccountScopeBinding(homeA);
+            const binding = state.binding;
+            // Count the predicate at the public binding seam and forward to the real lifetime.
+            const observed = React.useMemo(() => binding ? { ...binding, isCurrent: () => {
+                countCurrent();
+                return binding.isCurrent();
+            } } : null, [binding]);
+            React.useEffect(() => {
+                const retirement = observed?.onRetire(retired);
+                return () => retirement?.dispose();
+            }, [observed]);
+            const value = React.useMemo(() => ({ ...state, binding: observed }), [state, observed]);
+            return <ServerCredentialAccountScopeBindingProvider serverId={homeA} state={value}>
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>;
+        }
+        const inputs = [
+            ...Array.from({ length: 400 }, (_, index) => ({ serverId: homeA, machineId: `meter-${index}`, expectedAccountId: 'owner' })),
+            { serverId: homeA, machineId: 'wrong-account', expectedAccountId: 'owner-b' },
+            { serverId: homeB, machineId: 'other-home', expectedAccountId: 'owner-b' },
+        ];
+        const hook = await renderHook(({ firstEnabled }: { firstEnabled: boolean }) => useMachineDaemonReadIdentities(
+            inputs.map((input, index) => ({ ...input, enabled: index !== 0 || firstEnabled })),
+        ), { initialProps: { firstEnabled: true }, wrapper: BoundHome });
+        try {
+            await waitForHomeGovernance(() => {
+                const identities = hook.getCurrent();
+                expect(identities.filter(identity => identity.enabled)).toHaveLength(401);
+                expect(identities[400]).toMatchObject({ enabled: false, accountMatches: false });
+            });
+            countCurrent.mockClear();
+            await hook.rerender({ firstEnabled: false });
+            expect(hook.getCurrent()[0]?.enabled).toBe(false);
+            expect(hook.getCurrent()[1]?.enabled).toBe(true);
+            expect(countCurrent).toHaveBeenCalledTimes(1);
+            await act(async () => homes.switchAccount(homeA, 'replacement-owner'));
+            await waitForHomeGovernance(() => {
+                expect(retired).toHaveBeenCalledTimes(1);
+                expect(hook.getCurrent().filter(identity => identity.enabled).map(identity => identity.key.machineId)).toEqual(['other-home']);
+            });
+        } finally { await hook.unmount(); }
+    });
+
     it('re-reads only the machines that join the demanded set when another machine comes or goes', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const sampledAt = Date.now();

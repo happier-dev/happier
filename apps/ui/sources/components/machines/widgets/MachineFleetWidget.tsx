@@ -52,6 +52,7 @@ import { Typography } from '@/constants/Typography';
 import { HappierDisclosure, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
+import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAccountInventoryDemand, useIsMachineListSettled, useMachineListStatusForServer, useMachineListForServer } from '@/sync/store/hooks';
@@ -87,6 +88,7 @@ import {
 
 /** Update states that ask the person to act (the Updates surface owns the action). */
 const EMPTY_FLEET: Machine[] = [];
+const NO_FLEET_ROWS: readonly FleetMachine[] = [];
 
 const UNKNOWN_FLEET_PRESENCE: MachineFleetPresence = { member: false, online: null, reachability: 'unknown' };
 const readFleetMachine = (row: FleetMachine) => row.machine;
@@ -238,16 +240,14 @@ function FleetBody(props: MachineWidgetBodyProps) {
     const byKey = new Map(fleet.map((entry) => [entry.key, entry]));
     return order.flatMap((key) => (byKey.get(key) ? [byKey.get(key)!] : []));
   }, [fleet, order]);
-  // Summaries are kept live (one batched demand) for the online machines whose rows show metrics:
-  // Small rows are compact, Wide lists its two rows, and the larger sizes list every online machine.
   const hasFleetRows = fleet.length > 1;
   const showMetrics = hasFleetRows && metrics.length > 0 && size !== 'small';
-  const demand = React.useMemo(() => {
-    if (!showMetrics) return [];
-    const rows = size === 'wide' ? selectListedFleetRows(ordered, needsByKey, needs.length) : fleet;
-    return rows.filter((entry) => entry.online).map((entry) => ({ serverId, machineId: entry.machine.id }));
-  }, [fleet, needs.length, needsByKey, ordered, serverId, showMetrics, size]);
-  useMachineResourceLiveDemand(demand, { detail: 'summary' });
+  const listed = hasFleetRows && (size === 'small' || size === 'wide');
+  const listedRows = React.useMemo(() => listed ? selectListedFleetRows(ordered, needsByKey, needs.length) : NO_FLEET_ROWS,
+    [listed, ordered, needsByKey, needs.length]);
+  // Wide displays a selected subset. The other meter-bearing sizes show every online Machine.
+  const meterRows = showMetrics ? (size === 'wide' ? listedRows : fleet) : NO_FLEET_ROWS;
+  useMachineResourceLiveDemand(useFleetMeterKeys(serverId, meterRows), { detail: 'summary' });
   const door = useMachinesDoor();
   const router = useRouter();
   const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
@@ -290,19 +290,18 @@ function FleetBody(props: MachineWidgetBodyProps) {
   );
   if (size === 'small' || size === 'wide') {
     // Small sizes list only who needs the person (in a word); calm and offline collapse into one line.
-    const shown = selectListedFleetRows(ordered, needsByKey, needs.length);
     const rest = describeRest(needs.length > 0 ? calm : calm.slice(2), offline, needs.length);
     // Wide has two columns of room: the blocks stand side by side, as the card's two halves (lab FL Wide).
-    const half = Math.ceil(shown.length / 2);
-    const listed = size === 'wide' && shown.length > 1
-      ? <MachineWidgetTwoColumns lead={rows(shown.slice(0, half), false)} rest={rows(shown.slice(half), false)} />
-      : rows(shown, size === 'small');
+    const half = Math.ceil(listedRows.length / 2);
+    const body = size === 'wide' && listedRows.length > 1
+      ? <MachineWidgetTwoColumns lead={rows(listedRows.slice(0, half), false)} rest={rows(listedRows.slice(half), false)} />
+      : rows(listedRows, size === 'small');
     // With no rows, the state occupies the whole body.
-    if (!listed && rest) return <>{freshness}<MachineWidgetState kind="unavailable" title={rest} testID={props.testID} /></>;
+    if (!body && rest) return <>{freshness}<MachineWidgetState kind="unavailable" title={rest} testID={props.testID} /></>;
     return (
       <MachineWidgetColumn testID={props.testID}>
         {freshness}
-        {listed}
+        {body}
         {rest ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{rest}</Text> : null}
       </MachineWidgetColumn>
     );
@@ -328,6 +327,21 @@ function FleetBody(props: MachineWidgetBodyProps) {
       rest={rows(online.slice(half), false)} />{offlineEnd}</MachineWidgetColumn>;
   }
   return <MachineWidgetColumn testID={props.testID}>{freshness}{rows(online, false)}{offlineEnd}</MachineWidgetColumn>;
+}
+
+/** A meter's demand follows qualified, online membership, independent of row order or content. */
+function useFleetMeterKeys(serverId: string, rows: readonly FleetMachine[]): readonly MachineResourceKey[] {
+  const held = React.useRef<{ serverId: string; keys: readonly MachineResourceKey[] } | null>(null);
+  return React.useMemo(() => {
+    const onlineIds = new Set<string>();
+    for (const row of rows) if (row.online) onlineIds.add(row.machine.id);
+    const previous = held.current;
+    if (previous?.serverId === serverId && previous.keys.length === onlineIds.size
+      && previous.keys.every(key => onlineIds.has(key.machineId))) return previous.keys;
+    const keys = Array.from(onlineIds, machineId => ({ serverId, machineId }));
+    held.current = { serverId, keys };
+    return keys;
+  }, [serverId, rows]);
 }
 
 /** Small and Wide list only who needs the person, or else the first two calm (then unknown) machines. */

@@ -74,17 +74,28 @@ export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonRea
     const hostViewed = useHostActivelyViewed();
     const presented = useLayoutPresentationActive();
     const viewed = hostViewed && presented;
-    return React.useMemo(() => targets.map(input => {
-        const state = states.get(input.serverId);
-        const binding = state?.binding ?? null;
-        const scope = state?.resolution.kind === 'bound' ? state.resolution.scope : null;
-        const expectedAccountId = input.expectedAccountId ?? binding?.accountId ?? scope?.accountId ?? null;
-        return { key: { machineId: input.machineId, serverId: input.serverId || null, expectedAccountId },
-            accountBinding: binding, credentialResolution: state?.resolution.kind ?? 'resolving',
-            accountMatches: !!scope && scope.accountId === expectedAccountId,
-            enabled: viewed && input.enabled && !!binding
-                && binding.accountId === expectedAccountId && binding.isCurrent() };
-    }), [states, targets, viewed]);
+    return React.useMemo(() => {
+        const currentByBinding = new Map<ServerCredentialAccountScopeBinding, boolean>();
+        return targets.map(input => {
+            const state = states.get(input.serverId);
+            const binding = state?.binding ?? null;
+            const scope = state?.resolution.kind === 'bound' ? state.resolution.scope : null;
+            const expectedAccountId = input.expectedAccountId ?? binding?.accountId ?? scope?.accountId ?? null;
+            let enabled = false;
+            if (viewed && input.enabled && binding && binding.accountId === expectedAccountId) {
+                let current = currentByBinding.get(binding);
+                if (current === undefined) {
+                    current = binding.isCurrent();
+                    currentByBinding.set(binding, current);
+                }
+                enabled = current;
+            }
+            return { key: { machineId: input.machineId, serverId: input.serverId || null, expectedAccountId },
+                accountBinding: binding, credentialResolution: state?.resolution.kind ?? 'resolving',
+                accountMatches: !!scope && scope.accountId === expectedAccountId,
+                enabled };
+        });
+    }, [states, targets, viewed]);
 }
 
 /**
