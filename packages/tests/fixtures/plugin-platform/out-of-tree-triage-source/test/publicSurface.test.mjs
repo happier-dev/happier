@@ -80,8 +80,11 @@ test('QB-01: every shipped fixture module imports only published entry points', 
         // media type and builder the detail body needs, and both are declared
         // realm `any`, so a daemon-side document producer may use them.
         '@happier-dev/plugin-sdk/ui',
+        // The Event setup result schema is exported under the public Events entry point.
+        '@happier-dev/plugin-sdk/events',
         '@happier-dev/plugin-sdk/scm',
         '@happier-dev/triage-protocol/v1',
+        '@happier-dev/triage-sources/runtime',
         '@happier-dev/triage-sources/ui',
     ]);
     const imported = [];
@@ -104,15 +107,17 @@ test('QB-01: every shipped fixture module imports only published entry points', 
         assert.equal(/\.\.\/\.\.\//u.test(text), false, `${absolute} escapes the fixture package`);
     }
 
-    // The fixture genuinely consumes both published surfaces, so the allowlist
+    // The fixture genuinely consumes the listed surfaces, so the allowlist
     // above is a real boundary rather than a vacuous one.
     assert.deepEqual(
         [...allowedPackages].filter((name) => imported.includes(name)),
         [
             '@happier-dev/plugin-sdk',
             '@happier-dev/plugin-sdk/ui',
+            '@happier-dev/plugin-sdk/events',
             '@happier-dev/plugin-sdk/scm',
             '@happier-dev/triage-protocol/v1',
+            '@happier-dev/triage-sources/runtime',
             '@happier-dev/triage-sources/ui',
         ],
     );

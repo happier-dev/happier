@@ -57,42 +57,6 @@
               "description": "Default: 300 seconds (5 minutes). Provider rate limits may delay a check.",
               "widget": "number",
               "defaultValue": 300
-            },
-            {
-              "path": "investigation.mode",
-              "title": "When an issue opens",
-              "widget": "select",
-              "defaultValue": "inbox",
-              "options": [
-                {
-                  "value": "inbox",
-                  "label": "Show in Inbox"
-                },
-                {
-                  "value": "auto_start",
-                  "label": "Start an investigation"
-                }
-              ]
-            },
-            {
-              "path": "investigation.configuredActionId",
-              "title": "Configured investigation",
-              "widget": "select",
-              "inputType": {
-                "pluginId": "acme.ledger",
-                "localId": "issue-investigation/acme-ledger"
-              },
-              "description": "Choose an existing investigate Action configured in PRs & Issues.",
-              "visibleWhen": {
-                "op": "eq",
-                "path": "investigation.mode",
-                "value": "auto_start"
-              },
-              "requiredWhen": {
-                "op": "eq",
-                "path": "investigation.mode",
-                "value": "auto_start"
-              }
             }
           ]
         },
@@ -115,39 +79,16 @@
               "maximum": 9007199254740991
             },
             "investigation": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "const": "inbox"
-                    }
-                  },
-                  "required": [
-                    "mode"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "mode": {
-                      "const": "auto_start"
-                    },
-                    "configuredActionId": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128,
-                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
-                    }
-                  },
-                  "required": [
-                    "mode",
-                    "configuredActionId"
-                  ],
-                  "additionalProperties": false
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "const": "inbox"
                 }
-              ]
+              },
+              "required": [
+                "mode"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -369,39 +310,16 @@
                   "maximum": 9007199254740991
                 },
                 "investigation": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "mode": {
-                          "const": "inbox"
-                        }
-                      },
-                      "required": [
-                        "mode"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "mode": {
-                          "const": "auto_start"
-                        },
-                        "configuredActionId": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 128,
-                          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
-                        }
-                      },
-                      "required": [
-                        "mode",
-                        "configuredActionId"
-                      ],
-                      "additionalProperties": false
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "const": "inbox"
                     }
-                  ]
+                  },
+                  "required": [
+                    "mode"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -909,13 +827,13 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "requiredPermissions": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "retryNotBeforeMs": {
                             "type": "integer",
@@ -1367,13 +1285,13 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "requiredPermissions": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "retryNotBeforeMs": {
                             "type": "integer",
@@ -1436,13 +1354,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -1511,13 +1429,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -2129,7 +2047,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 180656
+                          "x-happier-max-utf8-bytes": 180488
                         }
                       },
                       "required": [
@@ -2215,19 +2133,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "displayPath": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "routingToken": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   }
                                 },
                                 "required": [
@@ -2245,25 +2163,30 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
                                   },
                                   "summary": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeLabel": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeDisplayName": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeUnitId": {
                                     "type": "string",
@@ -2275,7 +2198,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "assigneeLabel": {
                                     "anyOf": [
@@ -2283,7 +2206,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       {
                                         "const": null
@@ -2322,7 +2245,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "createdAtMs": {
                                     "type": "integer",
@@ -2333,7 +2256,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "completedAtMs": {
                                     "type": "integer",
@@ -2366,7 +2289,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "stage": {
                                         "anyOf": [
@@ -2514,7 +2437,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "locator": {
                                                   "type": "object",
@@ -2526,19 +2449,19 @@
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     },
                                                     "displayPath": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     },
                                                     "routingToken": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     }
                                                   },
                                                   "required": [
@@ -2685,7 +2608,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3226
+                                              "x-happier-max-utf8-bytes": 3223
                                             },
                                             "state": {
                                               "type": "object",
@@ -2713,7 +2636,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -2815,7 +2738,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3226
+                                              "x-happier-max-utf8-bytes": 3223
                                             },
                                             "state": {
                                               "type": "object",
@@ -2843,7 +2766,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -2891,7 +2814,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "text"
@@ -2917,7 +2840,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "number"
@@ -2943,7 +2866,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "choice"
@@ -2963,7 +2886,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3226
+                                                              "x-happier-max-utf8-bytes": 3223
                                                             }
                                                           },
                                                           "required": [
@@ -2995,7 +2918,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "choices"
@@ -3015,7 +2938,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3226
+                                                              "x-happier-max-utf8-bytes": 3223
                                                             }
                                                           },
                                                           "required": [
@@ -3047,7 +2970,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "unsupported"
@@ -3081,6 +3004,54 @@
                                     },
                                     "additionalProperties": false
                                   },
+                                  "taskReadiness": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": true
+                                          }
+                                        },
+                                        "required": [
+                                          "ready"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "anyOf": [
+                                              {
+                                                "const": "task_terminal"
+                                              },
+                                              {
+                                                "const": "task_review_pending"
+                                              },
+                                              {
+                                                "const": "task_claimed"
+                                              },
+                                              {
+                                                "const": "blocker_unreadable"
+                                              },
+                                              {
+                                                "const": "blocker_not_terminal"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
                                   "facts": {
                                     "type": "array",
                                     "items": {
@@ -3090,13 +3061,13 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "label": {
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "importance": {
                                           "anyOf": [
@@ -3123,7 +3094,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 }
                                               },
                                               "required": [
@@ -3142,7 +3113,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 }
                                               },
                                               "required": [
@@ -3220,7 +3191,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "tone": {
                                                   "anyOf": [
@@ -3301,6 +3272,12 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "previewKey": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                    "x-happier-max-utf8-bytes": 128
+                                  },
                                   "branches": {
                                     "type": "object",
                                     "properties": {
@@ -3308,13 +3285,13 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "base": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       }
                                     },
                                     "required": [
@@ -3403,7 +3380,7 @@
                                             "type": "string",
                                             "minLength": 1,
                                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                            "x-happier-max-utf8-bytes": 3226
+                                            "x-happier-max-utf8-bytes": 3223
                                           }
                                         },
                                         "required": [
@@ -3635,13 +3612,13 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "requiredPermissions": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "retryNotBeforeMs": {
                                     "type": "integer",
@@ -3738,13 +3715,13 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3226
+                                  "x-happier-max-utf8-bytes": 3223
                                 },
                                 "requiredPermissions": {
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3226
+                                  "x-happier-max-utf8-bytes": 3223
                                 },
                                 "retryNotBeforeMs": {
                                   "type": "integer",
@@ -3796,7 +3773,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 180656
+                          "x-happier-max-utf8-bytes": 180488
                         }
                       },
                       "required": [
@@ -3869,19 +3846,19 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "displayPath": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "routingToken": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   }
                                 },
                                 "required": [
@@ -3899,25 +3876,30 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
                                   },
                                   "summary": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeLabel": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeDisplayName": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "scopeUnitId": {
                                     "type": "string",
@@ -3929,7 +3911,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "assigneeLabel": {
                                     "anyOf": [
@@ -3937,7 +3919,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       {
                                         "const": null
@@ -3976,7 +3958,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "createdAtMs": {
                                     "type": "integer",
@@ -3987,7 +3969,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "completedAtMs": {
                                     "type": "integer",
@@ -4020,7 +4002,7 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "stage": {
                                         "anyOf": [
@@ -4168,7 +4150,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "locator": {
                                                   "type": "object",
@@ -4180,19 +4162,19 @@
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     },
                                                     "displayPath": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     },
                                                     "routingToken": {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                      "x-happier-max-utf8-bytes": 3226
+                                                      "x-happier-max-utf8-bytes": 3223
                                                     }
                                                   },
                                                   "required": [
@@ -4339,7 +4321,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3226
+                                              "x-happier-max-utf8-bytes": 3223
                                             },
                                             "state": {
                                               "type": "object",
@@ -4367,7 +4349,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -4469,7 +4451,7 @@
                                               "type": "string",
                                               "minLength": 1,
                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                              "x-happier-max-utf8-bytes": 3226
+                                              "x-happier-max-utf8-bytes": 3223
                                             },
                                             "state": {
                                               "type": "object",
@@ -4497,7 +4479,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "stage": {
                                                   "anyOf": [
@@ -4545,7 +4527,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "text"
@@ -4571,7 +4553,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "number"
@@ -4597,7 +4579,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "choice"
@@ -4617,7 +4599,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3226
+                                                              "x-happier-max-utf8-bytes": 3223
                                                             }
                                                           },
                                                           "required": [
@@ -4649,7 +4631,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "choices"
@@ -4669,7 +4651,7 @@
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                              "x-happier-max-utf8-bytes": 3226
+                                                              "x-happier-max-utf8-bytes": 3223
                                                             }
                                                           },
                                                           "required": [
@@ -4701,7 +4683,7 @@
                                                         "type": "string",
                                                         "minLength": 1,
                                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                        "x-happier-max-utf8-bytes": 3226
+                                                        "x-happier-max-utf8-bytes": 3223
                                                       },
                                                       "kind": {
                                                         "const": "unsupported"
@@ -4735,6 +4717,54 @@
                                     },
                                     "additionalProperties": false
                                   },
+                                  "taskReadiness": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": true
+                                          }
+                                        },
+                                        "required": [
+                                          "ready"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "ready": {
+                                            "const": false
+                                          },
+                                          "reason": {
+                                            "anyOf": [
+                                              {
+                                                "const": "task_terminal"
+                                              },
+                                              {
+                                                "const": "task_review_pending"
+                                              },
+                                              {
+                                                "const": "task_claimed"
+                                              },
+                                              {
+                                                "const": "blocker_unreadable"
+                                              },
+                                              {
+                                                "const": "blocker_not_terminal"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "ready",
+                                          "reason"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
                                   "facts": {
                                     "type": "array",
                                     "items": {
@@ -4744,13 +4774,13 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "label": {
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "importance": {
                                           "anyOf": [
@@ -4777,7 +4807,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 }
                                               },
                                               "required": [
@@ -4796,7 +4826,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 }
                                               },
                                               "required": [
@@ -4874,7 +4904,7 @@
                                                   "type": "string",
                                                   "minLength": 1,
                                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                  "x-happier-max-utf8-bytes": 3226
+                                                  "x-happier-max-utf8-bytes": 3223
                                                 },
                                                 "tone": {
                                                   "anyOf": [
@@ -4955,6 +4985,12 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "previewKey": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                                    "x-happier-max-utf8-bytes": 128
+                                  },
                                   "branches": {
                                     "type": "object",
                                     "properties": {
@@ -4962,13 +4998,13 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "base": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       }
                                     },
                                     "required": [
@@ -5057,7 +5093,7 @@
                                             "type": "string",
                                             "minLength": 1,
                                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                            "x-happier-max-utf8-bytes": 3226
+                                            "x-happier-max-utf8-bytes": 3223
                                           }
                                         },
                                         "required": [
@@ -5289,13 +5325,13 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "requiredPermissions": {
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "retryNotBeforeMs": {
                                     "type": "integer",
@@ -5392,13 +5428,13 @@
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3226
+                                  "x-happier-max-utf8-bytes": 3223
                                 },
                                 "requiredPermissions": {
                                   "type": "string",
                                   "minLength": 1,
                                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                  "x-happier-max-utf8-bytes": 3226
+                                  "x-happier-max-utf8-bytes": 3223
                                 },
                                 "retryNotBeforeMs": {
                                   "type": "integer",
@@ -5497,13 +5533,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -5779,19 +5815,19 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3226
+                  "x-happier-max-utf8-bytes": 3223
                 },
                 "displayPath": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3226
+                  "x-happier-max-utf8-bytes": 3223
                 },
                 "routingToken": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 3226
+                  "x-happier-max-utf8-bytes": 3223
                 }
               },
               "required": [
@@ -5858,19 +5894,19 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "displayPath": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "routingToken": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     }
                   },
                   "required": [
@@ -5888,25 +5924,30 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
                     },
                     "summary": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "scopeLabel": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "scopeDisplayName": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "scopeUnitId": {
                       "type": "string",
@@ -5918,7 +5959,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "assigneeLabel": {
                       "anyOf": [
@@ -5926,7 +5967,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3226
+                          "x-happier-max-utf8-bytes": 3223
                         },
                         {
                           "const": null
@@ -5965,7 +6006,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "createdAtMs": {
                       "type": "integer",
@@ -5976,7 +6017,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "completedAtMs": {
                       "type": "integer",
@@ -6009,7 +6050,7 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3226
+                          "x-happier-max-utf8-bytes": 3223
                         },
                         "stage": {
                           "anyOf": [
@@ -6157,7 +6198,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "locator": {
                                     "type": "object",
@@ -6169,19 +6210,19 @@
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "displayPath": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       },
                                       "routingToken": {
                                         "type": "string",
                                         "minLength": 1,
                                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                        "x-happier-max-utf8-bytes": 3226
+                                        "x-happier-max-utf8-bytes": 3223
                                       }
                                     },
                                     "required": [
@@ -6328,7 +6369,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                "x-happier-max-utf8-bytes": 3226
+                                "x-happier-max-utf8-bytes": 3223
                               },
                               "state": {
                                 "type": "object",
@@ -6356,7 +6397,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "stage": {
                                     "anyOf": [
@@ -6458,7 +6499,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                "x-happier-max-utf8-bytes": 3226
+                                "x-happier-max-utf8-bytes": 3223
                               },
                               "state": {
                                 "type": "object",
@@ -6486,7 +6527,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "stage": {
                                     "anyOf": [
@@ -6534,7 +6575,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "kind": {
                                           "const": "text"
@@ -6560,7 +6601,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "kind": {
                                           "const": "number"
@@ -6586,7 +6627,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "kind": {
                                           "const": "choice"
@@ -6606,7 +6647,7 @@
                                                 "type": "string",
                                                 "minLength": 1,
                                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                "x-happier-max-utf8-bytes": 3226
+                                                "x-happier-max-utf8-bytes": 3223
                                               }
                                             },
                                             "required": [
@@ -6638,7 +6679,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "kind": {
                                           "const": "choices"
@@ -6658,7 +6699,7 @@
                                                 "type": "string",
                                                 "minLength": 1,
                                                 "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                                "x-happier-max-utf8-bytes": 3226
+                                                "x-happier-max-utf8-bytes": 3223
                                               }
                                             },
                                             "required": [
@@ -6690,7 +6731,7 @@
                                           "type": "string",
                                           "minLength": 1,
                                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                          "x-happier-max-utf8-bytes": 3226
+                                          "x-happier-max-utf8-bytes": 3223
                                         },
                                         "kind": {
                                           "const": "unsupported"
@@ -6724,6 +6765,54 @@
                       },
                       "additionalProperties": false
                     },
+                    "taskReadiness": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ready": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "ready"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ready": {
+                              "const": false
+                            },
+                            "reason": {
+                              "anyOf": [
+                                {
+                                  "const": "task_terminal"
+                                },
+                                {
+                                  "const": "task_review_pending"
+                                },
+                                {
+                                  "const": "task_claimed"
+                                },
+                                {
+                                  "const": "blocker_unreadable"
+                                },
+                                {
+                                  "const": "blocker_not_terminal"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "ready",
+                            "reason"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
                     "facts": {
                       "type": "array",
                       "items": {
@@ -6733,13 +6822,13 @@
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "label": {
                             "type": "string",
                             "minLength": 1,
                             "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                            "x-happier-max-utf8-bytes": 3226
+                            "x-happier-max-utf8-bytes": 3223
                           },
                           "importance": {
                             "anyOf": [
@@ -6766,7 +6855,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   }
                                 },
                                 "required": [
@@ -6785,7 +6874,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   }
                                 },
                                 "required": [
@@ -6863,7 +6952,7 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                                    "x-happier-max-utf8-bytes": 3226
+                                    "x-happier-max-utf8-bytes": 3223
                                   },
                                   "tone": {
                                     "anyOf": [
@@ -6944,6 +7033,12 @@
                       ],
                       "additionalProperties": false
                     },
+                    "previewKey": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    },
                     "branches": {
                       "type": "object",
                       "properties": {
@@ -6951,13 +7046,13 @@
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3226
+                          "x-happier-max-utf8-bytes": 3223
                         },
                         "base": {
                           "type": "string",
                           "minLength": 1,
                           "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                          "x-happier-max-utf8-bytes": 3226
+                          "x-happier-max-utf8-bytes": 3223
                         }
                       },
                       "required": [
@@ -7046,7 +7141,7 @@
                               "type": "string",
                               "minLength": 1,
                               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                              "x-happier-max-utf8-bytes": 3226
+                              "x-happier-max-utf8-bytes": 3223
                             }
                           },
                           "required": [
@@ -8125,13 +8220,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -8384,7 +8479,7 @@
               "type": "string",
               "minLength": 1,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-              "x-happier-max-utf8-bytes": 3226
+              "x-happier-max-utf8-bytes": 3223
             },
             "cursor": {
               "type": "object",
@@ -8396,7 +8491,7 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                  "x-happier-max-utf8-bytes": 180656
+                  "x-happier-max-utf8-bytes": 180488
                 }
               },
               "required": [
@@ -8446,7 +8541,7 @@
                         "type": "string",
                         "minLength": 1,
                         "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                        "x-happier-max-utf8-bytes": 3226
+                        "x-happier-max-utf8-bytes": 3223
                       },
                       "kindId": {
                         "type": "string",
@@ -8702,7 +8797,7 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 180656
+                      "x-happier-max-utf8-bytes": 180488
                     }
                   },
                   "required": [
@@ -8752,13 +8847,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -8827,13 +8922,13 @@
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "requiredPermissions": {
                       "type": "string",
                       "minLength": 1,
                       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
-                      "x-happier-max-utf8-bytes": 3226
+                      "x-happier-max-utf8-bytes": 3223
                     },
                     "retryNotBeforeMs": {
                       "type": "integer",
@@ -8973,13 +9068,6 @@
       {
         "source": "dynamic",
         "kind": "config",
-        "scope": "global",
-        "contentType": "application/json",
-        "id": "options/issue-investigation/acme-ledger"
-      },
-      {
-        "source": "dynamic",
-        "kind": "config",
         "contentType": "application/vnd.happier.declarative-document+json;version=1",
         "scope": "surface",
         "maxBytes": 8192,
@@ -9001,21 +9089,6 @@
           "resource": "options/issue-source/acme-ledger"
         },
         "id": "issue-source/acme-ledger"
-      },
-      {
-        "title": "Configured investigation",
-        "semantic": "triageConfiguredInvestigation",
-        "valueSchema": {
-          "$schema": "http://json-schema.org/draft-07/schema#",
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
-        },
-        "options": {
-          "resource": "options/issue-investigation/acme-ledger"
-        },
-        "id": "issue-investigation/acme-ledger"
       }
     ],
     "targetedPluginContributions": [
