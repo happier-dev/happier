@@ -1223,12 +1223,17 @@ describe('ApiMachineClient machine admission transport', () => {
       reloadConfiguration();
       identityStore.identity = { version: 1, installationId: 'target-child-installation', createdAt: 1,
         publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
-      let parentRead = false;
+      let restoreApiSpy: (() => void) | undefined;
+      const parentBearers: unknown[] = [];
+      let refuseParent = false;
       let emitted = false;
-      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const get = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 },
           statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
-        parentRead = true;
+        parentBearers.push(readHttpHeaders(options?.headers).get('Authorization'));
+        if (refuseParent) throw Object.assign(new Error('Physical Machine authorization revoked'), {
+          isAxiosError: true, response: { status: 401 },
+        });
         return { status: 200, data: { machine: { id: 'physical-parent', active: true, installationId: 'parent-installation',
           dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: null, metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, devcontainerChild: null } },
@@ -1254,7 +1259,12 @@ describe('ApiMachineClient machine admission transport', () => {
         expect(guestHome).toMatchObject({ profileId: guestProfileId, homeServerIdentityId: homeId });
         const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
           Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
-        const client = new ApiMachineClient(credentials.token, { ...createMachine('plain'), id: 'target-child' });
+        let activeCredentials = credentials;
+        const { ApiClient } = await import('./api');
+        const createApi = vi.spyOn(ApiClient, 'create');
+        restoreApiSpy = () => createApi.mockRestore();
+        const ownedApi = await ApiClient.create(credentials);
+        const client = await ownedApi.machineSyncClient({ ...createMachine('plain'), id: 'target-child' });
         const qualifier = homeId;
         const request = HandoffTargetReplacementPreflightV1Schema.parse({ v: 1, operationId: 'profile-preflight', serverId: qualifier,
           machineId: 'target-child', targetPath: '/child/workspace' });
@@ -1275,23 +1285,40 @@ describe('ApiMachineClient machine admission transport', () => {
         const target = new RpcHandlerManager({ scopePrefix: 'target-child', encryptionMode: 'plain', logger: () => {},
           authorizeRequest: received => authorizeMachineRpcRequest(received, { machineId: 'target-child',
             resolveInstallationId: () => 'target-child-installation', resolveCustodianAccountId: async () => 'owner',
+            resolveHomeServerIdentityId: async () => homeId,
             verifyMachineAdmission: received => verifyMachineRpcAdmissionCurrent({ ...received, privateKey: key.secretKey,
               daemonToken: credentials.token, serverHttpBaseUrl: homeUrl }) }) });
         target.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, async (_raw, received) =>
-          await client.callWorkspaceSyncTargetPhase({ machineId: 'physical-parent', credentials, request, routing,
+          await client.callWorkspaceSyncTargetPhase({ machineId: 'physical-parent', credentials: activeCredentials, request, routing,
             method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
             context: buildActionExecutorContextForRpc({ ...received, serverId: qualifier }) }));
-        const result = target.handleRequest({ method: `target-child:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`,
+        const invoke = () => target.handleRequest({ method: `target-child:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`,
           params: request, machineAdmission: admission, callerAuthority: 'present_user' });
         if (scenario === 'same-home') {
-          await expect(result).resolves.toEqual({ type: 'not_required' });
+          await expect(invoke()).resolves.toEqual({ type: 'not_required' });
+          await expect(invoke()).resolves.toEqual({ type: 'not_required' });
           expect(emitted).toBe(true);
+          expect(createApi).toHaveBeenCalledOnce();
+          const originalBearer = 'Bearer ' + credentials.token;
+          expect(parentBearers).toEqual([originalBearer, originalBearer]);
+          activeCredentials = { ...credentials, token: credentials.token.replace('fixture-signature', 'rotated-signature') };
+          const rotatedBearer = 'Bearer ' + activeCredentials.token;
+          await expect(invoke()).resolves.toEqual({ type: 'not_required' });
+          expect(createApi).toHaveBeenCalledTimes(2);
+          expect(parentBearers.at(-1)).toBe(rotatedBearer);
+
+          refuseParent = true;
+          emitted = false;
+          await expect(invoke()).resolves.toMatchObject({ error: expect.any(String) });
+          expect(parentBearers.slice(2)).toEqual([rotatedBearer, rotatedBearer]);
+          expect(emitted).toBe(false);
         } else {
-          await expect(result).resolves.toMatchObject({ error: 'Workspace source authority is unavailable' });
-          expect(parentRead).toBe(false);
+          await expect(invoke()).resolves.toMatchObject({ error: 'Workspace source authority is unavailable' });
+          expect(parentBearers).toEqual([]);
           expect(emitted).toBe(false);
         }
       } finally {
+        restoreApiSpy?.();
         get.mockRestore(); post.mockRestore(); vi.unstubAllGlobals(); identityStore.identity = priorIdentity;
         environment.restore(); reloadConfiguration();
       }

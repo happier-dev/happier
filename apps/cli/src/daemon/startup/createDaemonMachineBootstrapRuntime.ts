@@ -416,6 +416,7 @@ export function createDaemonMachineBootstrapRuntime(
       onError: (error) => logger.warn('[DAEMON RUN] Stopped watching the CLI update record; the next daemon start republishes it', error),
     }),
     credentials: params.credentials,
+    peerMediationApi: params.api,
     ...(params.machineRoles ? { machineRoles: params.machineRoles } : {}),
     providerAccountSettings: params.providerAccountSettings,
     ...(params.providerAccountUsageStore ? { providerAccountUsageStore: params.providerAccountUsageStore } : {}),

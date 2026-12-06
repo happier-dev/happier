@@ -61,7 +61,7 @@ import { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActio
 import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
 import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
-import { ApiClient } from '@/api/api';
+import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
@@ -609,6 +609,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
+  peerMediationApi?: Pick<ApiClient, 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
   providerAccountUsageStore?: Pick<ProviderAccountUsageStore, 'resolveBySource' | 'subscribeToAdvancedSnapshots'>;
   providerAccountSettings?: Pick<Parameters<typeof createProviderAccountSettingsController>[0],
     'scopeKey' | 'processEnv' | 'materializationBaseDir' | 'activeServerDir'>;
@@ -1332,11 +1333,12 @@ export async function bootstrapMachineSyncRuntime(
     const handoffInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
     const handoffAccountId = storedCredentials && readAccountIdFromToken(storedCredentials.token);
     const handoffServerId = configuration.activeServerId;
-    const handoffOpenCarrier = storedCredentials && handoffAccountId ? createWorkspaceMachineCarrierTunnelOpen({
+    const peerMediationApi = params.peerMediationApi;
+    const handoffOpenCarrier = storedCredentials && handoffAccountId && peerMediationApi ? createWorkspaceMachineCarrierTunnelOpen({
       accountId: handoffAccountId, localMachineId: params.machineId, runtime: params.machineIrohRuntime,
       resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
-      readTargetMachine: async (id, signal) => (await ApiClient.create(storedCredentials)).getMachineOperationCapabilities(id, { signal }),
-      mintGrant: async (request, signal) => (await ApiClient.create(storedCredentials)).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
+      readTargetMachine: (id, signal) => peerMediationApi.getMachineOperationCapabilities(id, { signal }),
+      mintGrant: (request, signal) => peerMediationApi.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
     }) : undefined;
     const acquireSessionHandoffPayloadTransport: MachineRpcHandlerDeps['acquireSessionHandoffPayloadTransport'] = async (request, context, authorization) => {
       const signer = readInstallationIdentityIfExistsSync();

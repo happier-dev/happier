@@ -641,6 +641,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     /** Application address of the daemon's resolved authenticated Home, separate from its transport listener. */
     homeApplicationUrl?: string;
     createCapabilitiesApiClient?: MachineRpcHandlerDeps['createCapabilitiesApiClient'];
+    readWorkspaceSyncParentMachine?: (credentials: StoredCredentials, machineId: string,
+        options?: Readonly<{ signal?: AbortSignal }>) => Promise<Machine | null>;
     /** Test seam for the canonical Resource lifecycle owner. */
     resourceSessionLifecycle?: Pick<
         PluginReloadController,
@@ -5477,10 +5479,14 @@ export class ApiMachineClient {
             // exact logical child route at the receiving installed controller.
             content = createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing });
         } else {
-            const { ApiClient } = await import('./api');
-            const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () =>
-                await (await ApiClient.create(input.credentials)).getMachine(input.machineId,
-                    input.signal ? { signal: input.signal } : undefined));
+            const options = input.signal ? { signal: input.signal } : undefined;
+            const parent = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, async () => {
+                if (this.lifecycleDependencies.readWorkspaceSyncParentMachine) {
+                    return this.lifecycleDependencies.readWorkspaceSyncParentMachine(input.credentials, input.machineId, options);
+                }
+                const { ApiClient } = await import('./api');
+                return (await ApiClient.create(input.credentials)).getMachine(input.machineId, options);
+            });
             if (!parent || this.socket !== socket || !socket.connected
                 || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
             const codec = createMachineContentCodec(parent);

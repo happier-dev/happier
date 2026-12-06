@@ -864,6 +864,7 @@ type OriginalAccountActionInput = Readonly<{
   /** Private result retained by the fresh preset origin, never read from Action input. */
   managedPresetOrigin?: Extract<ManagedPresetAcquireOriginV1, { kind: 'bound' }>;
   credentials: StoredCredentials;
+  readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
   serverHttpBaseUrl: string;
   serverIdentityId?: string;
   authority?: ActionExecutorContext['authority'];
@@ -1045,6 +1046,7 @@ export async function prepareOriginalAccountPresetAcquire(
 export async function executeOriginalAccountRequesterOperation(params: Readonly<{
   operation: RequesterOperationRequestV1;
   credentials: StoredCredentials;
+  readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
   serverIdentityId: string;
   serverHttpBaseUrl: string;
   requestId: string;
@@ -1089,10 +1091,13 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
     },
     // The reader's own decode of the executor's Machine content; a Machine it cannot open stays Home-vouched.
     readExecutorKeyPin: async machineId => {
-      const { ApiClient } = await import('@/api/api');
       try {
-        const machine = await runWithServerHttpBaseUrl(home, async () => await (await ApiClient.create(params.credentials))
-          .getMachine(machineId, params.signal ? { signal: params.signal } : undefined));
+        const options = params.signal ? { signal: params.signal } : undefined;
+        const machine = await runWithServerHttpBaseUrl(home, async () => {
+          if (params.readExecutorMachine) return params.readExecutorMachine(machineId, options);
+          const { ApiClient } = await import('@/api/api');
+          return (await ApiClient.create(params.credentials)).getMachine(machineId, options);
+        });
         await assertCurrent();
         return machine ? readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
           installationPublicKey: machine.metadata?.installationPublicKey }) : undefined;
@@ -1287,6 +1292,7 @@ async function prepareOriginalAccountAction(
     // The installed operation owner scopes the read to the requester Account.
     const result = await executeOriginalAccountRequesterOperation({
       operation: requesterOperation, requestId: input.requestId,
+      readExecutorMachine: input.readExecutorMachine,
       credentials: input.credentials, serverIdentityId: input.serverIdentityId, serverHttpBaseUrl: homeUrl,
       authority: input.authority, isCurrent, ...(input.signal ? { signal: input.signal } : {}) });
     if (result) return result;

@@ -107,6 +107,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     /** Installed Account custody for a background acquire sign-in after its invocation ends. */
     managedAcquireSignInCustody?: Readonly<{
       credentials: StoredCredentials;
+      readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
       signal: AbortSignal;
       isCurrent(): Promise<boolean>;
     }>;
@@ -227,7 +228,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       await answerAdmittedManagedAcquireSignIn({ credentials, serverId, serverIdentityId, serverUrl, signal,
         acquireInput: input, acquireResult: result,
         readOperation: operation => executeOriginalAccountRequesterOperation({ operation, credentials, serverIdentityId,
-          serverHttpBaseUrl: serverUrl, requestId: randomUUID(), authority: 'account_automation', isCurrent, signal }),
+          serverHttpBaseUrl: serverUrl, requestId: randomUUID(), authority: 'account_automation',
+          readExecutorMachine: custody.readExecutorMachine, isCurrent, signal }),
       });
     })().catch(error => {
       if (!signal.aborted) logger.warn('[managed] Following the admitted acquire sign-in failed', error);

@@ -95,7 +95,7 @@ import { decodeBase64, encodeBase64, encrypt, decrypt, getRandomBytes } from './
 import { PushNotificationClient } from './pushNotifications';
 import { configuration } from '@/configuration';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
-import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import {
   readSessionMetadataLayoutVersion,
   tryReadApiSessionMetadataForLayout,
@@ -298,6 +298,13 @@ export class ApiClient {
 
   static async create(credential: StoredCredentials) {
     return new ApiClient(credential);
+  }
+
+  /** Reuse the installed client only for the operation's exact credential custody. */
+  async forCredentials(credential: StoredCredentials): Promise<ApiClient> {
+    if (this.credential.requesterSessionCredentialScope === credential.requesterSessionCredentialScope
+      && sameStoredCredentials(this.credential, credential)) return this;
+    return ApiClient.create(credential);
   }
 
   private readonly credential: StoredCredentials;
@@ -1834,6 +1841,8 @@ export class ApiClient {
           return readServerIdentityIdFromFeaturesSnapshot(this.getCachedServerFeaturesSnapshot?.()) ?? null;
         }),
         loadMachine: lifecycleDependencies?.loadMachine ?? ((options) => this.getOwnMachine(machine.id, options, serverId)),
+        readWorkspaceSyncParentMachine: async (credentials, machineId, options) =>
+          (await this.forCredentials(credentials)).getMachine(machineId, options),
         createCapabilitiesApiClient:
           lifecycleDependencies?.createCapabilitiesApiClient
           ?? (async (credentials) => await ApiClient.create(credentials)),

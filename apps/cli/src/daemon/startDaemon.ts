@@ -28,7 +28,6 @@ import { reconcileRecoveredSessionMachineControl } from './sessions/reconcileRec
 import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pendingSessionActivationRecovery';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
-import { ApiClient } from '@/api/api';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransport';
 import { createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
@@ -2042,7 +2041,7 @@ export async function startDaemon(
         const requesterCredentials = authorization ? requester?.credentials : credentials;
         if (!runtime || !accountId || !requesterCredentials || !machineId) throw Object.assign(
           new Error('The private service carrier is unavailable'), { code: 'machine_carrier_unavailable' });
-        const requesterApi = await ApiClient.create(requesterCredentials);
+        const requesterApi = await api.forCredentials(requesterCredentials);
         const nativeForward = await createServiceExportMachineForward({ accountId, localMachineId: machineId, runtime,
           resolveTrustRoots: resolvePeerMediationTrustRoots,
           readTargetMachine: (targetMachineId, signal) => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(),
@@ -4563,7 +4562,7 @@ export async function startDaemon(
                 createRequesterMachineCarrierTunnel: ({ credentials: requesterCredentials, accountId }: Readonly<{
                   credentials: StoredCredentials; accountId: string;
                 }>) => {
-                  const requesterApi = ApiClient.create(requesterCredentials);
+                  const requesterApi = api.forCredentials(requesterCredentials);
                   return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: registeredMachineId,
                     runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots,
                     readTargetMachine: async (machineId, signal) => (await requesterApi).getMachineOperationCapabilities(machineId, { signal }),

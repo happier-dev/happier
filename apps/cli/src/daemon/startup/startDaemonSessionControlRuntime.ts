@@ -1259,7 +1259,7 @@ export async function startDaemonSessionControlRuntime(
       }>,
     ) => Promise<unknown>;
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
-    api: Parameters<typeof executeSpawnSessionRequest>[0]['api'];
+    api: Parameters<typeof executeSpawnSessionRequest>[0]['api'] & Partial<Pick<import('@/api/api').ApiClient, 'forCredentials'>>;
     readInstalledTeamCredentialProviderModel?: (
       input: Parameters<import('@/providers/broker/sessionTeamCredentialNativeBinding').SessionTeamCredentialInstalledModelRead>[0]
         & Readonly<{ providerSettingsOperationContext?: SavedSecretOperationContextV1 }>,
@@ -12455,6 +12455,7 @@ export async function startDaemonSessionControlRuntime(
             return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
           return await dispatchOriginalAccountAction({
             credentials: params.credentials,
+            readExecutorMachine: params.readMachine,
             serverHttpBaseUrl: params.serverBaseUrl,
             serverIdentityId: origin.serverIdentityId,
             actionId: request.actionId, input: request.input,

@@ -132,6 +132,7 @@ export function createDaemonExternalActionExecution({
   readGuestHomeHostIdentity?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readGuestHomeHostIdentity'];
   params: Readonly<{
 machineId: string;
+api?: Partial<Pick<import('@/api/api').ApiClient, 'forCredentials'>>;
 readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
 readDoctorResourceVitals?: () => Readonly<{ sample: MachineVitalsSampleV1 | null }>;
 projectProviderModels?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModels'];
@@ -920,7 +921,7 @@ resolveServerFeaturesSnapshot?: () =>
               preflightDependencies: {
                 savedSecretOperationContext: operation,
                 createApiClient: async credentials => await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
-                  async () => (await import('@/api/api')).ApiClient.create(credentials)),
+                  async () => params.api?.forCredentials?.(credentials) ?? (await import('@/api/api')).ApiClient.create(credentials)),
                 activatePurposeBindings: runtime.purposes.activatePurposeBindings,
                 connectedAccountsOwner: runtime.purposes.owner,
               },
@@ -1484,6 +1485,7 @@ resolveServerFeaturesSnapshot?: () =>
         // even though the finite approval request has released its private credential context.
         managedAcquireSignInCustody: {
           credentials: params.credentials,
+          readExecutorMachine: params.readMachine,
           signal: shutdownCancellationDomains.daemonWorkSignal,
           isCurrent: async () => sameStoredCredentials(params.credentials, await readStoredCredentialsForServerId(params.serverId)),
         },
