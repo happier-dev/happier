@@ -1999,24 +1999,22 @@ describe('createPluginSessionHookManagementHost', () => {
             }],
         });
 
-        expect(fixture.resolveInstallation).toHaveBeenCalledWith(
-            expect.objectContaining({
-                custody: {
-                    variantId: variant.variantId,
-                    targets: [{
-                        targetId: 'settings',
-                        absolutePath: '/private/tmp/agent-settings.json',
-                        entries: [{
-                            eventId: 'session-start',
-                            nativeEventName: 'SessionStart',
-                            entryIndex: 0,
-                            entry:
-                                fixturePreviewTargets[0]!.changes[0]!.entry,
-                        }],
+        expect(fixture.resolveInstallation.mock.calls[0]?.[0]).toMatchObject({
+            custody: {
+                variantId: variant.variantId,
+                targets: [{
+                    targetId: 'settings',
+                    absolutePath: '/private/tmp/agent-settings.json',
+                    entries: [{
+                        eventId: 'session-start',
+                        nativeEventName: 'SessionStart',
+                        entryIndex: 0,
+                        entry:
+                            fixturePreviewTargets[0]!.changes[0]!.entry,
                     }],
-                },
-            }),
-        );
+                }],
+            },
+        });
         expect(fixture.applyInstallationAction).not.toHaveBeenCalled();
         expect(fixture.listener.enable).not.toHaveBeenCalled();
     });
