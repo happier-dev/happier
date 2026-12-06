@@ -208,8 +208,9 @@ export async function bindMachineRegistrationCredentialInTx(
     const signInId = explicitlyRePairing ? credential.signInId : readMachineRegistrationCredentialToBind(machine, credential);
     const previousSignInId = machine.signInId;
     if (explicitlyRePairing && (
-        !supportsRegistrationCredentialBinding(machine, credential) || !previousSignInId || !signInId
+        !supportsRegistrationCredentialBinding(machine, credential) || !signInId
         || !matchesMachineInstallationIdentity(machine, explicitlyRePairing)
+        || await requireCurrentMachineInstallationSignInInTx(tx, machine.accountId, credential) !== signInId
     )) {
         throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
     }

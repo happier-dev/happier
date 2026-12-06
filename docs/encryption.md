@@ -3256,6 +3256,10 @@ composed reader admission and current writer evidence.
 When an L-only predecessor is restored after the switch, legacy registration
 requires a new Machine sign-in. An installation with an exact durable
 acknowledgement can still reconnect with its existing custody.
+Explicit re-pair binds the first live sign-in for a restored Machine with the
+same verified installation, including a released installation with a null
+sign-in selector. The new sign-in must be current in the transaction. The
+existing direct ACK still establishes current-root readiness independently.
 
 Review publication identities, review mutation commitments, deployment create
 commitments, Automation evidence equality keys, and plugin collection identity

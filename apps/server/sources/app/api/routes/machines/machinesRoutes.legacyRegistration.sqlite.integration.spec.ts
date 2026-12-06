@@ -10,7 +10,10 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
-import { createMachineContentRootAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+import {
+    computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
+    createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
+} from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -173,10 +176,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             });
             await f.storePredecessor(f.installation.publicKey);
             const offlineMachineId = randomUUID();
+            const offlineInstallationId = randomUUID();
+            const offlineInstallation = tweetnacl.sign.keyPair();
             if (outcome === "replacement") {
                 await db.machine.create({ data: {
                     id: offlineMachineId, accountId: f.account.id, metadata: "offline-predecessor",
                     active: false, installationKeyIsPredecessor: true,
+                    installationId: offlineInstallationId, installationPublicKey: offlineInstallation.publicKey,
                 } });
             }
             await getOrCreateServerIdentityId();
@@ -272,6 +278,51 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     headers: { authorization: `Bearer ${holder}` },
                 });
                 expect(undo.statusCode, undo.body).toBe(200);
+                expect(await readSwitch()).toEqual(switched);
+                const fresh = await auth.createToken(accountId, undefined, {
+                    signIn: "new", kind: "terminal", authority: "account_automation",
+                });
+                const signInId = (await auth.verifyToken(fresh))?.signIn?.id;
+                if (!signInId) throw new Error("Expected current terminal sign-in");
+                const repairProof = {
+                    version: 1 as const, accountId, machineId: offlineMachineId,
+                    installationId: offlineInstallationId, rePairSignInId: signInId,
+                };
+                const repaired = await f.register(fresh, {
+                    id: offlineMachineId, metadata: "offline-predecessor",
+                    installationId: offlineInstallationId, installationPublicKey: encode(offlineInstallation.publicKey),
+                    rePairSignIn: true,
+                    installationProof: signMachineInstallationProof({ payload: repairProof, privateKey: offlineInstallation.secretKey }),
+                });
+                expect(repaired.statusCode, repaired.body).toBe(200);
+                expect(repaired.json()).toMatchObject({ machineSignInRePair: true });
+
+                const upgradedRequest = {
+                    ...request, machineId: offlineMachineId, installationId: offlineInstallationId,
+                    signInId, installationEd25519Pk: encode(offlineInstallation.publicKey),
+                };
+                const directAck = {
+                    v: 1 as const, source: "local-recovery" as const, accountXWingPk: xWingDraft11Pk,
+                    requestId: computeMachineContentRootRequestIdV1(upgradedRequest),
+                };
+                const acknowledgement = createMachineContentRootDirectAcknowledgementInputV1(directAck);
+                const payload = {
+                    op: "acknowledge", ack: directAck,
+                    request: {
+                        op: "request", request: upgradedRequest,
+                        installationSignature: signMachineContentRootRequestV1(upgradedRequest, offlineInstallation.secretKey),
+                    },
+                    installationSignature: encode(tweetnacl.sign.detached(acknowledgement, offlineInstallation.secretKey)),
+                };
+                const submitDirectAck = (accountSignature?: string) => app.inject({
+                    method: "POST", url: `/v1/machines/${offlineMachineId}/content-root-upgrade`,
+                    headers: { authorization: `Bearer ${fresh}` },
+                    payload: { ...payload, accountSignature },
+                });
+                expect((await submitDirectAck()).statusCode).toBe(403);
+                const ready = await submitDirectAck(encode(await signAccountMlDsa65(acknowledgement, signing)));
+                expect(ready.statusCode, ready.body).toBe(200);
+                expect(ready.json()).toEqual({ phase: "ready" });
                 expect(await readSwitch()).toEqual(switched);
             }
             expect((await post(ack)).json()).toEqual({ phase: "ready" });
