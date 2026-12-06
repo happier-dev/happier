@@ -5807,6 +5807,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             agentId: identity.agentId,
                             providerSessionId: request.providerSessionId,
                             replay: request.replay,
+                            runtimeOwnsLiveToolEvents: request.runtimeOwnsLiveToolEvents,
                             signal,
                         });
                         if (result.status === 'unavailable') {

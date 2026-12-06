@@ -260,6 +260,7 @@ export type HostTerminalTranscriptFollowBindResult =
 export type HostTerminalTranscriptFollowService = Readonly<{
     bindProviderSession(request: Readonly<{
         replay?: 'historical' | 'fresh';
+        runtimeOwnsLiveToolEvents?: true;
         agentId: string;
         providerSessionId: string;
         admissionDeadlineAtMs?: number;

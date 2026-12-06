@@ -922,7 +922,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 if (!sourceFollow) throw new HostTerminalTranscriptFollowAdmissionError('plugin_external_follow_unavailable', 'bind', false);
                                                 const result = await sourceFollow.bindProviderSession({
                                                     agentId: nativeIdentity.agentId, providerSessionId: request.providerSessionId,
-                                                    replay: request.replay, signal,
+                                                    replay: request.replay, runtimeOwnsLiveToolEvents: request.runtimeOwnsLiveToolEvents, signal,
                                                 });
                                                 if (result.status === 'unavailable') throw new HostTerminalTranscriptFollowAdmissionError(result.code, 'bind', result.retryable);
                                                 let active = true;

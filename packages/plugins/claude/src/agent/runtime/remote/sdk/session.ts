@@ -932,6 +932,7 @@ export function createClaudeAgentSdkTurnOperations(
     // confined launches retain the hook bridge because its PreToolUse owner enforces scoped rules.
     const permissionHooksEnabled = params.unlistedTools === 'deny';
     const sessionWorkStateEnabled = params.enableSessionWorkState === true;
+    const publishSdkToolEvents = params.publishSdkMessages === true || params.publishTranscriptMessages === true;
     const happierSessionId = readString(params.happierSessionId);
     let promotedTranscriptPath: string | null = null;
     type SessionHookBinding = Readonly<{ pluginDir: string; dispose(): Promise<void> }>;
@@ -1223,8 +1224,11 @@ export function createClaudeAgentSdkTurnOperations(
         const acquisition = Promise.resolve().then(async () => {
             const followSource = sessionContext?.agentRuntime.transcripts.followSource;
             if (!followSource) throw new Error('Claude SDK work-state requires ordered source transcript following');
-            const handle = await followSource({ providerSessionId: nativeSessionId,
-                replay: currentBinding.replay });
+            const handle = await followSource({
+                providerSessionId: nativeSessionId,
+                replay: currentBinding.replay,
+                ...(publishSdkToolEvents ? { runtimeOwnsLiveToolEvents: true } : {}),
+            });
             if (runtimeDisposed || orderedSourceBinding !== currentBinding) { await handle.dispose(); return; }
             currentBinding.handle = handle;
             const noteSourceLost = (): void => {
@@ -2114,7 +2118,7 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 // The task projector decides first: a correlated hand-back waits for its terminal
                 // notification instead of becoming peer text. Publication order stays text before tool events.
-                const toolRuntimeEvents = params.publishSdkMessages === true || params.publishTranscriptMessages === true
+                const toolRuntimeEvents = publishSdkToolEvents
                     ? mapSdkToolRuntimeEvents({
                         message,
                         sessionId: readRuntimeEventSessionId(),
@@ -2154,7 +2158,7 @@ export function createClaudeAgentSdkTurnOperations(
                         usage: usage ?? {},
                     }));
                 }
-                if (params.publishSdkMessages === true || params.publishTranscriptMessages === true) {
+                if (publishSdkToolEvents) {
                     for (const { request: media } of readClaudeToolResultMediaRequests(message)) {
                         const publisher = params.ctx.sessions?.current.media;
                         if (!publisher?.publishToolResultMedia) {

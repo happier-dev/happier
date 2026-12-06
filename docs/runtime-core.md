@@ -3620,6 +3620,11 @@ histories still acquire their historical baseline at SessionStart. This source
 correction requires a fresh loaded-runtime replay; it does not clear a running
 Session's retained observation loss.
 
+The Claude SDK publishes live tool calls and results with the foreground runtime
+turn. Its ordered source binding continues to import historical tools and
+observe native rows. Physical terminal mode can publish live tools from the
+same source follow while its binding is active.
+
 The host follow owner classifies admission refusals as deterministic or retryable,
 carrying that fact through the private daemon/runner result and terminal bind error.
 Claude's SDK history binding settles either refusal class without invalidating

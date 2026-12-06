@@ -53,6 +53,59 @@ describe('createHostTerminalTranscriptFollowService', () => {
         })).rejects.toMatchObject({ reason: 'delivery_not_confirmed' });
         expect(writes).toEqual([expect.objectContaining({ localId: 'native-user', createdAt: 11 })]);
     });
+    it('imports historical tools and follows live tools only while a physical terminal needs them', async () => {
+        type SourceListener = Parameters<FollowProviderSession>[1];
+        const writes: unknown[] = [];
+        const session: RuntimeTranscriptProjectionSession = {
+            sessionId: 'native-tools',
+            enqueueAgentMessageCommitted: async (_provider, body) => {
+                writes.push(body);
+                return { persisted: true, delivered: true };
+            },
+        };
+        const frame = (callId: string): Extract<HostExternalTranscriptFollowEvent, { kind: 'data' }> => ({
+            kind: 'data', fromCursor: null, nextCursor: callId,
+            items: [{ id: callId, kind: 'event', data: {
+                role: 'agent', content: { type: 'tool-call', callId, name: 'Bash', input: { command: 'pwd' } },
+            } }],
+        });
+        let deliver: SourceListener | undefined;
+        const followProviderSession = vi.fn<FollowProviderSession>(async (_request, listener) => {
+            deliver = listener;
+            await listener({ ...frame('historical'), phase: 'initial_replay' });
+            await listener(frame('live-during-admission'));
+            return { status: 'following', startingCursor: 'live-during-admission', subscription: { dispose: async () => {} } };
+        });
+        const service = createHostTerminalTranscriptFollowService({
+            signal: new AbortController().signal,
+            loadCommittedLocalIdBaseline: loadCompleteBaseline,
+            followProviderSession,
+            publish: createExternalSessionTerminalFollowProjector({
+                sessionId: session.sessionId, agentId: 'claude',
+                projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
+                    session, provider: 'claude', event, admission, sourceReplayLocalId,
+                }),
+            }),
+        });
+        const identity = { agentId: 'claude', providerSessionId: 'native-session' };
+        try {
+            const runtime = await service.bindProviderSession({ ...identity, replay: 'historical', runtimeOwnsLiveToolEvents: true });
+            expect(runtime.status).toBe('following');
+            if (!deliver) throw new Error('Missing source subscription');
+            const terminal = await service.bindProviderSession(identity);
+            if (terminal.status !== 'following') throw new Error(terminal.code);
+            await deliver(frame('physical'));
+            await terminal.binding.dispose();
+            await deliver(frame('runtime-again'));
+            expect(followProviderSession).toHaveBeenCalledOnce();
+            expect(writes).toEqual([
+                expect.objectContaining({ type: 'tool-call', callId: 'historical' }),
+                expect.objectContaining({ type: 'tool-call', callId: 'physical' }),
+            ]);
+        } finally {
+            await service.releaseActiveBindings();
+        }
+    });
     it.each(['session', 'run-target'] as const)('keeps replay display custody at the writer while observing every source fact and preserving live corrections (%s)', async target => {
         const observations: string[] = [];
         const writes: Array<{ localId: string; createdAt?: number }> = [];

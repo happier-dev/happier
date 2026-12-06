@@ -16,6 +16,8 @@ export type ExternalSessionTerminalRuntimeEventProjectionResult =
 export type ExternalSessionTerminalFollowProjectionAdmission = CommittedTranscriptAdmission & Readonly<{
   /** The follow owner captured fresh catch-up before its source admission settled. */
   replay?: true;
+  /** A bound runtime already supplies the live tools and their turn identities. */
+  runtimeOwnsLiveToolEvents?: true;
 }>;
 
 export type ExternalSessionTerminalFollowProjector = (
@@ -43,6 +45,7 @@ function toRuntimeTranscriptEvent(params: Readonly<{
   sessionId: string;
   item: HostExternalTranscriptItem;
   phase?: 'initial_replay';
+  runtimeOwnsLiveToolEvents?: true;
   sequence: number;
 }>): AgentSessionRuntimeEvent | null {
   if (
@@ -125,6 +128,7 @@ function toRuntimeTranscriptEvent(params: Readonly<{
   const effectiveSidechainId = itemSidechainId
     ?? (Object.hasOwn(body, 'sidechainId') ? body.sidechainId : undefined);
   if (body.type === 'tool-call') {
+    if (params.runtimeOwnsLiveToolEvents) return null;
     return parseRuntimeTranscriptEvent({
       kind: 'tool-call',
       sequence: params.sequence,
@@ -140,6 +144,7 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     });
   }
   if (body.type === 'tool-result' || body.type === 'tool-call-result') {
+    if (params.runtimeOwnsLiveToolEvents) return null;
     return parseRuntimeTranscriptEvent({
       kind: 'tool-result',
       sequence: params.sequence,
@@ -220,6 +225,7 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
         sessionId: params.sessionId,
         item,
         sequence: sequence + 1,
+        runtimeOwnsLiveToolEvents: admission?.runtimeOwnsLiveToolEvents,
         ...(event.phase ? { phase: event.phase } : {}),
       });
       if (!runtimeEvent) continue;

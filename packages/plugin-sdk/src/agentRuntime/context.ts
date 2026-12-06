@@ -201,7 +201,12 @@ export interface AgentTranscriptSessionEventPublisher {
   reconcileSourceIdentities(request: AgentTranscriptSourceIdentityRequest): Promise<AgentTranscriptSourceIdentityResult>;
   /** Bind the Agent's exact native Session to the host's ordered durable source importer. */
   followSource?(
-    request: Readonly<{ providerSessionId: string; replay: 'historical' | 'fresh' }>,
+    request: Readonly<{
+      providerSessionId: string;
+      replay: 'historical' | 'fresh';
+      /** The runtime publishes live tool calls and results with their runtime turn. */
+      runtimeOwnsLiveToolEvents?: true;
+    }>,
   ): Promise<Readonly<{
     /** Unexpected source loss after admission; disposal leaves this pending. */
     failure?: Promise<Error>;
