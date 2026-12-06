@@ -44,7 +44,8 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
     const seen: string[] = [];
     const historyReads: (string | undefined)[] = [];
     const privateReads: string[] = [];
-    const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+    const database = vi.fn(async () => fixture.db);
+    const storage = { daemon: { database } } as unknown as PluginServices['storage'];
     const address = { serverId: 'home', environmentId: 'shop' };
     let now = 3000;
     let previousAt = 900;
@@ -152,8 +153,10 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         seen.length = 0;
         historyReads.length = 0;
         privateReads.length = 0;
+        database.mockClear();
         expect(await compare('product')).toMatchObject({ status: 'comparable', change: 1,
             liveDeploymentId: 'repeat', previousDeploymentId: 'previous', funnelConversion: { status: 'comparable', change: 1 } });
+        expect(database).toHaveBeenCalledTimes(1);
         expect(seen).toEqual(['shop']);
         expect(historyReads).toEqual([undefined, 'page-2']);
         expect(privateReads).toEqual(['shop']);

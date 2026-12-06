@@ -5,7 +5,7 @@ import { areDeploymentSourceLabelsEqualV1, projectNativeJsonValueForTransport, t
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
-import type { AnalyticsWindow } from './analytics/types.js';
+import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
@@ -55,11 +55,10 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
 }
 
-async function readProductWindows(context: PluginInvocationContext, input: EnvironmentAddress & { serviceName?: string },
+async function readProductWindows(store: AnalyticsStore, context: PluginInvocationContext, input: EnvironmentAddress & { serviceName?: string },
     kind: Exclude<AnalyticsMeasure, 'product'>, funnel: ReturnType<typeof selectFunnel>,
     windows: readonly [Pick<AnalyticsWindow, 'since' | 'until'>, Pick<AnalyticsWindow, 'since' | 'until'>]) {
     const { environmentId, serviceName } = input;
-    const store = localCaptureBackground.analyticsStore(context);
     const partition = telemetryPartition(environmentId);
 
     async function read(window: typeof windows[number]) {
@@ -162,28 +161,33 @@ export const telemetryRegressionActions = {
                 { since: boundary - duration, until: boundary },
                 { since: context.invokedAtMs - duration, until: context.invokedAtMs },
             ] as const;
-            if (product && input.measure.kind !== 'events' && !analytics) {
-                throw new PluginError({ code: 'deployment_target_role_unavailable' });
-            }
-            const funnelId = product && 'funnelId' in input ? input.funnelId : undefined;
-            const funnel = product && input.measure.kind !== 'events'
-                ? selectFunnel(resolveDeploymentTelemetryFunnelsV1(analytics?.funnel), funnelId)
-                : undefined;
-            const readProduct = (kind: Exclude<AnalyticsMeasure, 'product'>) =>
-                kind === 'funnelConversion' && funnelId !== undefined && !funnel
-                    ? Promise.resolve({ ...basis, ...inconclusive('funnel_not_found') })
-                    : readProductWindows(context, input, kind, funnel, windows).then(read => compareWindows(basis, read));
-            const result = await (product
-                ? input.measure.kind === 'product'
+            let result: ProtocolSchemaOutput<typeof regressionCompareResultSchema>;
+            if (product) {
+                if (input.measure.kind !== 'events' && !analytics) {
+                    throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                }
+                const store = localCaptureBackground.analyticsStore(context);
+                const funnelId = 'funnelId' in input ? input.funnelId : undefined;
+                const funnel = input.measure.kind === 'events'
+                    ? undefined
+                    : selectFunnel(resolveDeploymentTelemetryFunnelsV1(analytics?.funnel), funnelId);
+                const readProduct = (kind: Exclude<AnalyticsMeasure, 'product'>) =>
+                    kind === 'funnelConversion' && funnelId !== undefined && !funnel
+                        ? Promise.resolve({ ...basis, ...inconclusive('funnel_not_found') })
+                        : readProductWindows(store, context, input, kind, funnel, windows).then(read => compareWindows(basis, read));
+                result = await (input.measure.kind === 'product'
                     ? Promise.all([readProduct('events'), readProduct('funnelConversion')])
                         .then(([events, funnelConversion]) => ({ ...events, funnelConversion }))
-                    : readProduct(input.measure.kind)
-                : readKeyFlowWindows(runtime!, windows.map(window => ({
+                    : readProduct(input.measure.kind));
+            } else {
+                const read = await readKeyFlowWindows(runtime!, windows.map(window => ({
                     ...window, environmentId: input.environmentId, serviceName: input.serviceName, measure: input.measure,
-                })), context).then(results => compareWindows(basis, results.map(window => ({
+                })), context);
+                result = compareWindows(basis, read.map(window => ({
                     measurements: window.measurements,
                     evidence: evaluateKeyFlowWindow(window, undefined, context.invokedAtMs, admitted.collectorMachineId),
-                }))))) satisfies ProtocolSchemaOutput<typeof regressionCompareResultSchema>;
+                })));
+            }
             // The JSON projection only omits undefined optional members from the typed result.
             return projectNativeJsonValueForTransport(result) as typeof result;
         },
