@@ -984,6 +984,32 @@ it.each(['empty', 'retained', 'personal'] as const)('uses personal-reference dem
   expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('unrelated-ambient-account');
 });
 
+it('uses the admitted Provider catalog mode for opening an absent row source while retaining its guarded activation', async () => {
+  const accountId = 'provider-migration-source';
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  const reads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    reads.push(path);
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+      settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'absent' } };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+    return emptyAccountSettingsHistoryCaptureResponse(path) ?? { status: 404, data: {} };
+  });
+  const writes = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+    expect(new URL(String(input)).pathname).toBe('/v1/account/entity-rows/provider-connections');
+    expect(ProviderConnectionsRowMutationV1Schema.parse(body)).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
+  });
+
+  expect(await createCliProviderConnectionsStore({ credentials }).readCatalog()).toMatchObject({ status: 'ready', revision: 1 });
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
+});
+
 it('opens keyless Plain Provider rows and refuses a late row from a retired Account lifetime', async () => {
   const credentials = { token: 'provider-catalog-owner', encryption: null };
   const scopeKey = resolveAccountSettingsScopeKey(credentials);

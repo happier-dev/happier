@@ -139,8 +139,8 @@ function createCapturedStore(input: Readonly<{
     if (previous) await input.publishSource({ ...previous, source: 'network', rawSettings: raw,
       settings: accountSettingsParse(raw), settingsVersion: version, loadedAtMs: Date.now() });
   };
-  const readSourceSnapshot = async () => {
-    const context = await readStorageContext('identity');
+  const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
+    const context = admitted ?? await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -224,7 +224,9 @@ function createCapturedStore(input: Readonly<{
           modeVerifiedAfterReady = false;
           // The SavedSecret owner rewrites personal references before the domain
           // captures its first activation CAS. Raw census never calls this path.
-          const source = await readSourceSnapshot();
+          // Opening retained Settings uses the row's admission. Promotion,
+          // sealing and the final publication have their own authority checks.
+          const source = await readSourceSnapshot(context);
           if (!absent) return source;
           const retained = readRetainedMcpServerCatalogSourceV1(source.raw);
           if (retained.status !== 'opened' || !listMcpServerCatalogSavedSecretRefsV1(retained.catalog)
@@ -315,7 +317,8 @@ function createCapturedStore(input: Readonly<{
       code: `mcp_registry_update_${receipt.status}`, receipt,
     });
   };
-  return { assertCurrent: input.assertCurrent, readRow, readStorageContext, readSourceSnapshot, readCatalog, readCatalogForOperation, writeCatalog,
+  return { assertCurrent: input.assertCurrent, readRow, readStorageContext, readSourceSnapshot: () => readSourceSnapshot(),
+    readCatalog, readCatalogForOperation, writeCatalog,
     recordRegistryUpstream,
     mutate: async (change: McpServerCatalogMutationV1, expectedRevision?: number | 'absent', capturedCatalog?: McpServerCatalogSnapshotV1) => {
       await verifyCurrent();

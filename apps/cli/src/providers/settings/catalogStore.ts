@@ -138,8 +138,8 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return context;
   };
-  const readSourceSnapshot = () => observePhase('source', async () => {
-    const context = await readStorageContext();
+  const readSourceSnapshot = (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => observePhase('source', async () => {
+    const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -228,7 +228,9 @@ function createCapturedStore(input: Readonly<{
             && snapshot.providerConnectionsCatalog.cleanup?.status === 'cleanup-pending' });
       },
       readSourceSnapshot: async () => {
-        let source = await readSourceSnapshot();
+        // The row and retained source share one read admission. Activation,
+        // personal promotion and post-write verification still admit fresh authority.
+        let source = await readSourceSnapshot(context);
         // Only actual personal bindings in this inactive source require S2 promotion.
         if (initializeSource) {
           initializeSource = false;
@@ -257,6 +259,7 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };
   })();
-  return { assertCurrent: input.assertCurrent, verifyCurrent, readRow, readStorageContext, readSourceSnapshot, readCatalog,
+  return { assertCurrent: input.assertCurrent, verifyCurrent, readRow, readStorageContext,
+    readSourceSnapshot: () => readSourceSnapshot(), readCatalog,
     readCatalogForMutation, mutateCatalog };
 }

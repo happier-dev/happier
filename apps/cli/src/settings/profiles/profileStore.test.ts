@@ -162,10 +162,14 @@ it('refuses a newer predecessor source baseline than the issued Settings capture
     snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
   }));
+  const currentnessReads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
-    if (path.endsWith('/currentness')) return { status: 200, data: {
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path.endsWith('/currentness')) {
+      currentnessReads.push(path);
+      return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    }
     if (path.endsWith('/reference-guard')) return { status: 200, data: { status: 'ready', revision: 'absent' } };
     if (path.endsWith('/transfer')) return { status: 200, data: { status: 'absent' } };
     if (path.endsWith('/entity-rows/profiles')) return { status: 200, data: { status: 'listed', rows: [], complete: true,
@@ -175,10 +179,15 @@ it('refuses a newer predecessor source baseline than the issued Settings capture
   });
   const store = createCliProfileStoreForOperation({ operationContext: context });
   await expect(store.readProfileCatalog()).resolves.toEqual({ status: 'unavailable', reason: 'reference-conflict' });
+  expect(currentnessReads).toHaveLength(2);
   const snapshot = context.readSnapshot();
   if (!snapshot) throw new Error('Missing issued Account capture');
   expect(await context.replaceAccountSettings({ ...snapshot, settingsVersion: 2 })).toBe(true);
   await expect(store.readProfileCatalog()).resolves.toMatchObject({ status: 'ready', source: 'legacy' });
+  expect(currentnessReads).toHaveLength(4);
+
+  await expect(store.readSourceSnapshot()).resolves.toMatchObject({ version: 2, mode: 'plain' });
+  expect(currentnessReads).toHaveLength(5);
 });
 
 it.each(['ready', 'access_removed', 'stale_selection', 'stale_artifact'] as const)('captures private and inherited Artifact binding proofs without caller proofs, refusing %s references before mutation', async state => {

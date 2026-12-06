@@ -39,7 +39,8 @@ function initialCatalog() {
 async function withAccount(run: (fixture: {
   tracker: ReturnType<typeof createMcpRegistryUpdateTracker>;
   checker: ReturnType<typeof createCliRegistryUpdateCheck>;
-  catalog(): McpServerCatalogV1; revision(): number; writes(): number; reads(): number;
+  catalog(): McpServerCatalogV1; revision(): number; writes(): number; reads(): number; currentnessReads(): number;
+  markAbsent(): void;
   replace(catalog: McpServerCatalogV1): void;
   onWrite(callback: () => void): void;
 }) => Promise<void>) {
@@ -47,6 +48,8 @@ async function withAccount(run: (fixture: {
   let revision = 1;
   let writes = 0;
   let reads = 0;
+  let currentnessReads = 0;
+  let absent = false;
   let race: (() => void) | undefined;
   const errors: unknown[] = [];
   // Only the Home HTTP/persistent-row boundary is substituted. The captured
@@ -55,24 +58,26 @@ async function withAccount(run: (fixture: {
     response.setHeader('content-type', 'application/json');
     try {
       if (request.url === '/v1/account/encryption/currentness') {
+        currentnessReads++;
         response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint: null }));
       } else if (request.url === '/v1/account/entity-rows/mcp' && request.method === 'GET') {
         reads++;
-        response.end(JSON.stringify({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
+        response.end(JSON.stringify(absent ? { status: 'absent' } : { status: 'present', revision, content: { t: 'plain', v: catalog } }));
       } else if (request.url === '/v1/account/entity-rows/mcp' && request.method === 'POST') {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const mutation = McpServerCatalogRowMutationV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         writes++;
         const concurrent = race; race = undefined; concurrent?.();
-        if (mutation.expectedRevision !== revision) {
+        if (mutation.expectedRevision !== (absent ? 'absent' : revision)) {
           response.statusCode = 409;
           response.end(JSON.stringify({ status: 'conflict', revision }));
         } else {
           const opened = openMcpServerCatalogContentV1({ mode: 'plain', material: null, content: mutation.content });
           if (opened.status !== 'opened') throw new Error('Invalid catalog write');
           catalog = opened.catalog;
+          absent = false;
           response.end(JSON.stringify({ status: 'updated', revision: ++revision, cursor: revision }));
         }
       } else if (request.url === '/v2/account/settings') {
@@ -104,6 +109,7 @@ async function withAccount(run: (fixture: {
       const tracker = createMcpRegistryUpdateTracker({ store });
       await run({ tracker, checker: createCliRegistryUpdateCheck({ credentials }),
         catalog: () => catalog, revision: () => revision, writes: () => writes, reads: () => reads,
+        currentnessReads: () => currentnessReads, markAbsent: () => { absent = true; },
         replace: value => { catalog = McpServerCatalogV1Schema.parse(value); revision++; },
         onWrite: callback => { race = callback; } });
     });
@@ -152,6 +158,19 @@ describe('MCP registry update tracker', () => {
       expect(await fixture.tracker.list()).toEqual([]);
       expect((await fixture.checker.checkNow({ kind: 'mcpServer' })).results).toEqual([]);
       expect(fixture.writes()).toBe(0);
+    });
+  });
+
+  it('opens the absent MCP source under the captured Account identity and still admits the activation write', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => { throw new Error('Unexpected registry fetch'); }));
+    await withAccount(async fixture => {
+      fixture.markAbsent();
+
+      expect((await fixture.checker.checkNow({ kind: 'mcpServer' })).results).toEqual([]);
+
+      expect(fixture.catalog()).toEqual({ v: 1, servers: [], bindings: [] });
+      expect(fixture.writes()).toBe(1);
+      expect(fixture.currentnessReads()).toBe(3);
     });
   });
 

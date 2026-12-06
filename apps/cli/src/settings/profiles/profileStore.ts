@@ -128,7 +128,9 @@ function createCapturedCliProfileStore(input: Readonly<{
         })(),
       } } : {}),
       readSource: async () => {
-        captured.source = await readSourceSnapshot();
+        // The catalog's final Account and inventory checks fence this read.
+        // Explicit source baselines used for writes still admit fresh authority.
+        captured.source = await readSourceSnapshot(context);
         return captured.source.raw;
       } });
     const admitted = await readStorageContext('identity');
@@ -148,8 +150,8 @@ function createCapturedCliProfileStore(input: Readonly<{
     return captured;
   };
   const readProfileCatalog = async (options?: Readonly<{ migrateSkills: true }>) => (await readProfileCatalogCapture(options?.migrateSkills)).catalog;
-  const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+  const readSourceSnapshot = async (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => {
+    const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -182,7 +184,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     assertCurrent,
     readStorageContext,
     readProfileCatalog,
-    readSourceSnapshot,
+    readSourceSnapshot: () => readSourceSnapshot(),
     replaceSource: async (value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
       expectedProfileTransferRevision: number }>) => {
       const context = await readStorageContext();
