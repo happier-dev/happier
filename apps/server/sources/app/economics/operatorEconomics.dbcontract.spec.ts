@@ -43,5 +43,29 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
                 await db.account.deleteMany({ where: { id: account.id } });
             }
         });
+
+        it('includes an unmaterialized Voice day in a global period read', async () => {
+            const account = await db.account.create({ data: { publicKey: `cold-voice-${randomUUID()}` } });
+            await db.operatorCostRateVersion.upsert({ where: { version: 1 }, create: {
+                version: 1, rates: { v: 1, voice: {
+                    inputPerMillionTokens: 2, cachedInputPerMillionTokens: 0.5,
+                    outputPerMillionTokens: 8, sttPerMinute: 0.2, ttsPerMillionCharacters: 10,
+                }, storageUsdPerGiBMonth: 1 },
+            }, update: {} });
+            await db.voiceConversation.create({ data: {
+                accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(),
+                durationSeconds: 60, createdAt: new Date('2026-02-06T12:00:00.000Z'),
+                providerUsage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+                    sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false },
+            } });
+            try {
+                const period = await readOperatorEconomicsPeriod({ HAPPIER_PLANS__CONFIG: 'cloud' },
+                    '2026-02-06', '2026-02-07');
+                expect(period.costs.find(cost => cost.accountId === account.id)?.voiceCents).toBeGreaterThan(0);
+            } finally {
+                await db.voiceConversation.deleteMany({ where: { accountId: account.id } });
+                await db.account.delete({ where: { id: account.id } });
+            }
+        });
     },
 );

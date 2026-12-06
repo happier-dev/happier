@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { inTx } from '@/storage/inTx';
 import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, seedOperatorCostRateV1 } from './operatorCosts';
 import { readOperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 
 const dayKey = '2026-02-05';
 const cloudEnv = {
@@ -37,8 +38,9 @@ describe('operator cost sources on SQLite', () => {
         expect(await seedOperatorCostRateV1(cloudEnv)).toBe(true);
         expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06', account.id)).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 315, totalCents: 315 }]);
-        // Global period reads consume the indexed materialization; cold detail stays Account-scoped.
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs).toEqual([]);
+        // A cold day remains visible in global Economics before the retention pass materializes it.
+        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs)
+            .toMatchObject([{ accountId: account.id, voiceCents: 315, totalCents: 315 }]);
         expect(await seedOperatorCostRateV1({ ...cloudEnv, HAPPIER_COST_RATES__CONFIG: JSON.stringify({
             v: 1, voice: { inputPerMillionTokens: 99, cachedInputPerMillionTokens: 99,
                 outputPerMillionTokens: 99, sttPerMinute: 99, ttsPerMillionCharacters: 99 },
@@ -174,5 +176,26 @@ describe('operator cost sources on SQLite', () => {
         await db.account.delete({ where: { id: erased.id } });
         expect((await readOperatorEconomicsPeriod(cloudEnv, '2026-01-15', '2026-01-16')).costs)
             .toMatchObject([{ accountId: null, voiceCents: 20, totalCents: 20 }]);
+    });
+
+    it('materializes a late conversation from yesterday in the existing retention sweep', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+            createdAt: new Date(`${yesterday}T12:00:00.000Z`), providerUsage: {
+                inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false,
+            },
+        } });
+        const worker = startRetentionWorker({ readEnv: async () => cloudEnv });
+        try {
+            await vi.waitFor(async () => {
+                const row = await db.accountDailyCostRollup.findUnique({
+                    where: { accountId_dayKey: { accountId: account.id, dayKey: yesterday } },
+                });
+                expect(row?.voiceCents).toBeGreaterThan(0);
+            }, { timeout: 30_000 });
+        } finally { worker.stop(); }
     });
 });

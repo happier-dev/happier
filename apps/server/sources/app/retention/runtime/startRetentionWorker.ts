@@ -43,7 +43,9 @@ export function startRetentionWorker(params: Readonly<{
             lock = await acquireRetentionSweepLock({ ttlMs: retentionSweepLockTtlMs(policy) });
             if (!lock) return;
             try {
-                await materializeDailyAccountCosts(env, new Date().toISOString().slice(0, 10));
+                const today = new Date();
+                await materializeDailyAccountCosts(env, new Date(today.getTime() - 86_400_000).toISOString().slice(0, 10));
+                await materializeDailyAccountCosts(env, today.toISOString().slice(0, 10));
             } catch (error) {
                 logRetentionSweepFailed({ reason, error });
             }

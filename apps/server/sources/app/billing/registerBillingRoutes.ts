@@ -192,6 +192,7 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
                 await (typeof teamId === 'string' ? deps.reconcileTeam : deps.reconcile)(ref, request);
                 if (refund?.success && order) await recordVerifiedPolarRefund(order, refund.data,
+                    envelope.type as 'refund.created' | 'refund.updated',
                     deps.env ?? await readRequestHomeEnv(request));
                 if (dispute?.success && order) await recordVerifiedPolarDispute(order, dispute.data,
                     deps.env ?? await readRequestHomeEnv(request));

@@ -3,6 +3,8 @@ import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/host
 
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { db } from '@/storage/db';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 
 import { dayBounds, rateCardEffectiveAt, readOperatorCostRateVersions } from './operatorCosts';
 
@@ -21,6 +23,26 @@ export type OperatorEconomicsPeriod = Readonly<{
 
 function visibleAccountId(accountId: string | null): string | null {
     return accountId?.startsWith('erased:') ? null : accountId;
+}
+
+/** One indexed period query yields only Account/day keys absent from the daily cost source. */
+async function coldVoiceDays(start: Date, end: Date): Promise<readonly { accountId: string; dayKey: string }[]> {
+    const { sql, identifier: id } = storageSql();
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    const day = provider === 'sqlite'
+        ? sql.sql`strftime('%Y-%m-%d', vc.${id('createdAt')} / 1000, 'unixepoch')`
+        : provider === 'mysql'
+            ? sql.sql`DATE_FORMAT(vc.${id('createdAt')}, '%Y-%m-%d')`
+            : sql.sql`to_char(vc.${id('createdAt')}, 'YYYY-MM-DD')`;
+    return db.$queryRaw<{ accountId: string; dayKey: string }[]>(sql.sql`
+        SELECT DISTINCT vc.${id('accountId')} AS ${id('accountId')}, ${day} AS ${id('dayKey')}
+        FROM ${id('VoiceConversation')} vc
+        LEFT JOIN ${id('AccountDailyCostRollup')} rollup
+          ON rollup.${id('accountId')} = vc.${id('accountId')}
+         AND rollup.${id('dayKey')} = ${day}
+        WHERE vc.${id('createdAt')} >= ${provider === 'sqlite' ? start.getTime() : start}
+          AND vc.${id('createdAt')} < ${provider === 'sqlite' ? end.getTime() : end}
+          AND rollup.${id('accountId')} IS NULL`);
 }
 
 /** Complete indexed period sources; Voice is read from the source for cold and corrected detail. */
@@ -47,7 +69,7 @@ export async function readOperatorEconomicsPeriod(
             where: { monthKey: { gte: fromDay.slice(0, 7), lte: lastMonth } },
             select: { monthKey: true, category: true, amountCents: true, currency: true },
         }),
-        accountId ? readOperatorCostRateVersions() : Promise.resolve([]),
+        readOperatorCostRateVersions(),
     ]);
     const revenue = new Map<string, RevenueTotal>();
     for (const group of revenueGroups) {
@@ -83,38 +105,47 @@ export async function readOperatorEconomicsPeriod(
             measuredMask: previous ? previous.measuredMask & group.measuredMask : group.measuredMask,
         });
     }
-    if (accountId && rateVersions.length > 0) {
+    if (rateVersions.length > 0) {
+        const coldDays = accountId ? [] : await coldVoiceDays(start, end);
         const voiceDays = new Map<string, { accountId: string; dayKey: string; dollars: number }>();
         const incompleteVoiceAccounts = new Set<string>();
-        let cursor: string | undefined;
-        for (;;) {
-            const conversations = await db.voiceConversation.findMany({
-                where: { createdAt: { gte: start, lt: end }, ...accountWhere,
-                    ...(cursor ? { id: { gt: cursor } } : {}) },
-                orderBy: { id: 'asc' }, take: 900,
-                select: { id: true, accountId: true, createdAt: true, providerUsage: true },
-            });
-            if (conversations.length === 0) break;
-            cursor = conversations.at(-1)?.id;
-            for (const conversation of conversations) {
-                const dayKey = conversation.createdAt.toISOString().slice(0, 10);
-                const key = `${conversation.accountId}\0${dayKey}`;
-                const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
-                if (!usage.success) {
-                    incompleteVoiceAccounts.add(conversation.accountId);
-                    continue;
+        const batches = accountId ? [null] : Array.from({ length: Math.ceil(coldDays.length / 250) },
+            (_, index) => coldDays.slice(index * 250, (index + 1) * 250));
+        for (const batch of batches) {
+            let cursor: string | undefined;
+            for (;;) {
+                const conversations = await db.voiceConversation.findMany({
+                    where: { ...(batch ? { OR: batch.map(day => {
+                        const bounds = dayBounds(day.dayKey);
+                        return { accountId: day.accountId, createdAt: { gte: bounds.start, lt: bounds.end } };
+                    }) }
+                        : { createdAt: { gte: start, lt: end }, ...accountWhere }),
+                        ...(cursor ? { id: { gt: cursor } } : {}) },
+                    orderBy: { id: 'asc' }, take: 900,
+                    select: { id: true, accountId: true, createdAt: true, providerUsage: true },
+                });
+                if (conversations.length === 0) break;
+                cursor = conversations.at(-1)?.id;
+                for (const conversation of conversations) {
+                    const dayKey = conversation.createdAt.toISOString().slice(0, 10);
+                    const key = `${conversation.accountId}\0${dayKey}`;
+                    const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
+                    if (!usage.success) {
+                        incompleteVoiceAccounts.add(conversation.accountId);
+                        continue;
+                    }
+                    if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
+                    const rates = rateCardEffectiveAt(rateVersions, conversation.createdAt)!;
+                    const previous = voiceDays.get(key);
+                    voiceDays.set(key, { accountId: conversation.accountId, dayKey,
+                        dollars: (previous?.dollars ?? 0) + calculateHostedVoiceProviderCost(usage.data, rates.voice) });
                 }
-                if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
-                const rates = rateCardEffectiveAt(rateVersions, conversation.createdAt)!;
-                const previous = voiceDays.get(key);
-                voiceDays.set(key, { accountId: conversation.accountId, dayKey,
-                    dollars: (previous?.dollars ?? 0) + calculateHostedVoiceProviderCost(usage.data, rates.voice) });
             }
         }
         const voiceDayRows = [...voiceDays.values()];
         const materialized = new Set<string>();
         const lookupBatchSize = 400; // Two bound values per key stay below SQLite's 999 parameter limit.
-        for (let offset = 0; offset < voiceDayRows.length; offset += lookupBatchSize) {
+        for (let offset = 0; accountId && offset < voiceDayRows.length; offset += lookupBatchSize) {
             const batch = voiceDayRows.slice(offset, offset + lookupBatchSize);
             const rows = await db.accountDailyCostRollup.findMany({
                 where: { OR: batch.map(day => ({ accountId: day.accountId, dayKey: day.dayKey })) },

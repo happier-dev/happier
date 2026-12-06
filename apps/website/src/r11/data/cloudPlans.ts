@@ -28,6 +28,14 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return BASE_CATALOG;
   const liveTeam = record(raw.teams) ? raw.teams : null;
+  const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  const publishedAddOns = {
+    extraManagedServer: record(liveAddOns?.extraManagedServer),
+    voicePack: record(liveAddOns?.voicePack),
+    backupVaultStorageGb: Array.isArray(liveAddOns?.backupVault)
+      ? liveAddOns.backupVault.filter(record).map(tier => tier.storageGb).filter((value): value is number => typeof value === 'number')
+      : [],
+  };
   const freeSeats = liveTeam && Number.isInteger(liveTeam.freeSeats) && (liveTeam.freeSeats as number) >= 0
     ? liveTeam.freeSeats as number : BASE_CATALOG.team.freeMaxMembers;
   const teamPlanId = liveTeam && typeof liveTeam.limitsFromPlanId === 'string'
@@ -43,6 +51,7 @@ export function catalogWithPublicLimits(raw: unknown) {
   const events = (id: string, fallback: number) => livePlans.get(id)?.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
+    publishedAddOns,
     free: { ...BASE_CATALOG.free, limits: base.data },
     config: {
       ...BASE_CATALOG.config,
@@ -71,6 +80,10 @@ export function catalogWithPublicLimits(raw: unknown) {
 export const CATALOG = catalogWithPublicLimits(
   typeof __HAPPIER_PUBLIC_PLANS__ === 'undefined' ? null : __HAPPIER_PUBLIC_PLANS__,
 );
+export const PUBLISHED_ADD_ONS = 'publishedAddOns' in CATALOG ? CATALOG.publishedAddOns : {
+  extraManagedServer: true, voicePack: true,
+  backupVaultStorageGb: BASE_CATALOG.addOns.backupVault.map(tier => tier.storageGb),
+};
 
 
 const CURRENCY_NAME = { usd: 'US dollars' } as const;
@@ -346,7 +359,8 @@ export const VOICE_PACK = {
 export const EXTRA_SERVER = money(
   CATALOG.addOns.extraManagedServer.amountMinor,
 );
-export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
+export const BACKUP_VAULT = CATALOG.addOns.backupVault.filter(tier =>
+  PUBLISHED_ADD_ONS.backupVaultStorageGb.includes(tier.storageGb)).map((tier) => ({
   price: money(tier.amountMinor),
   storage: `${tier.storageGb} GB`,
 }));

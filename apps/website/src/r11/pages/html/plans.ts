@@ -12,6 +12,7 @@ import {
     type CloudAnalyticsAllowances,
     type PlanFact,
     PRO_PLAN_NAME,
+    PUBLISHED_ADD_ONS,
     SUPPORTER_FROM,
     TEAM_LIMITS_PLAN_NAME,
     TEAM_GUESTS_PER_SEAT,
@@ -122,7 +123,7 @@ const RUNS = [
     }] : []),
     ...(paidColumn('pro') || CATALOG.config.teams ? [{
         name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME}${CATALOG.config.teams ? ' and Team' : ''}`,
-        cloud: 'A voice engine run by Happier, with no keys to configure. Voice packs top it up and stop at zero.',
+        cloud: `A voice engine run by Happier, with no keys to configure.${PUBLISHED_ADD_ONS.voicePack ? ' Voice packs top it up and stop at zero.' : ''}`,
         self: 'Run a fully local Hear, Think and Speak pipeline on your device, or bring your own provider keys.',
     }] : []),
 ];
@@ -158,7 +159,10 @@ const ADDONS = [
         price: '', per: 'Through GitHub Sponsors', href: 'https://github.com/sponsors/happier-dev',
     },
 ];
-const ADDONS_HTML = ADDONS.map((a) => `<li class="addon" data-addon="${a.id}">
+const ADDONS_HTML = ADDONS.filter(a => a.id === 'company-sponsors'
+    || (a.id === 'extra-server' && PUBLISHED_ADD_ONS.extraManagedServer)
+    || (a.id === 'voice-pack' && PUBLISHED_ADD_ONS.voicePack)
+    || (a.id === 'backup-vault' && BACKUP_VAULT.length > 0)).map((a) => `<li class="addon" data-addon="${a.id}">
       <canvas data-dot-icon="${a.icon}" data-size="24" aria-hidden="true"></canvas>
       <div class="addon__t"><h3>${a.name}</h3><p>${a.desc}</p></div>
       <p class="addon__price">${a.price ? `<b>${a.price}</b>` : ''}${a.href ? `<a class="ul" href="${a.href}"${ext(a.href)}>${a.per}</a>` : `<small>${a.per}</small>`}</p>
@@ -167,8 +171,8 @@ const ADDONS_HTML = ADDONS.map((a) => `<li class="addon" data-addon="${a.id}">
 /* ── Questions ── */
 const FAQ: ReadonlyArray<readonly [string, string]> = [
     ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every feature is MIT-licensed and works on your own machines at no cost. Paid plans cover only what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections and managed servers, and Happier Voice. Every option keeps an equal path you can run yourself.'],
-    ['What happens when I reach a limit?', 'Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit. Voice packs and extra managed servers are separate purchases you choose.'],
-    ['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.sessionRetentionDays)} after their last activity, ${lite.pinnedSessions} pins and subagent transcripts for ${retention(lite.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`],
+    ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer ? ' Available add-ons are separate purchases you choose.' : ''}`],
+    ...(paidColumn('lite') ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.sessionRetentionDays)} after their last activity, ${lite.pinnedSessions} pins and subagent transcripts for ${retention(lite.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
     [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'Seven days before, the app shows it in Keep or let go. Pin it or keep working in it and it stays. Otherwise it leaves Happier Cloud and stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
     ['What happens if I cancel?', `Your subscription ends after the period you paid for. You keep your paid history limits for another ${CATALOG.config.graceDays} days, then Free limits apply. Pins above ${free.pinnedSessions} stay pinned.`],
     ['I self-host. Can I still get the Supporter Pack?', 'Yes. The Supporter Pack works from any server.'],
