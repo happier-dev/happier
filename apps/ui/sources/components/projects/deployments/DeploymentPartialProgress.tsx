@@ -106,10 +106,11 @@ export function DeploymentPartialProgress(props: Readonly<{
           const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line);
           return (
             <View key={`${lineNumber}`} style={styles.partialLogRow}>
-              <Text style={[styles.partialLogGutter, { minWidth: digits * 8 }]}>
+              <Text variant="meta" style={[styles.partialLogGutter, { minWidth: digits * 8 }]}>
                 {String(lineNumber)}
               </Text>
               <Text
+                variant="meta"
                 numberOfLines={1}
                 ellipsizeMode="tail"
                 style={[styles.partialLogLine, isError ? styles.partialLogError : null]}
@@ -255,11 +256,12 @@ const styles = StyleSheet.create((theme) => ({
   partialLogRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
   partialLogGutter: {
     ...Typography.mono(),
+    lineHeight: 18,
     color: theme.colors.text.tertiary,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },
-  partialLogLine: { ...Typography.mono(), color: theme.colors.text.primary, flex: 1, minWidth: 0 },
+  partialLogLine: { ...Typography.mono(), lineHeight: 18, color: theme.colors.text.primary, flex: 1, minWidth: 0 },
   partialLogError: { color: theme.colors.state.danger.textForeground },
   partialFacts: {
     paddingTop: theme.space.s12,

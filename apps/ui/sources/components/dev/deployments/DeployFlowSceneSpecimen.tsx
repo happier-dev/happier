@@ -1000,23 +1000,58 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
   const phone = useDeviceType() === 'phone';
   const activeServer = useActiveServerSnapshot();
   const serverId = activeServer.serverId || SERVER_ID;
-  const accountId = storage.getState().profileScope?.accountId || ACCOUNT_ID;
+  const initialAccountId = React.useMemo(
+    () => storage.getState().profileScope?.accountId || ACCOUNT_ID,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [serverId],
+  );
   const { setChrome, onClose } = props;
   const [frame, setFrame] = React.useState<DeploymentDraftFrame | null>(null);
   const [boundaryReady, setBoundaryReady] = React.useState(false);
+  const [resolvedAccountId, setResolvedAccountId] = React.useState(initialAccountId);
   const advancedRef = React.useRef(false);
 
-  React.useEffect(() => {
+  // Install the specimen fetch overlay synchronously in useLayoutEffect BEFORE any child mounts or fires effects,
+  // and keep it active across profileScope updates until SetupSceneModal unmounts (DEPLOY-R6-ACCEPT-1206 fix 1).
+  React.useLayoutEffect(() => {
     let active = true;
-    let disposeFetchOverlay: (() => void) | null = null;
+    setBoundaryReady(false);
     const previousMachines = storage.getState().machines;
     const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
     const endpointUrl = activeServer.serverUrl || 'https://specimen.happier.dev';
+    const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
+    const planBody = createSetupAlwaysOnPlanFixture(SETUP_MACHINE_ID);
+
+    let currentManagedMachine = createSetupManagedMachineFixture(homeId, initialAccountId, SETUP_MACHINE_ID);
+    let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
+
+    const disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
+      const rawUrl = input instanceof Request ? input.url : String(input);
+      const url = new URL(rawUrl, endpointUrl);
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (url.pathname.endsWith('/v1/account/plan') && method === 'GET') {
+        return new Response(JSON.stringify(planBody), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname.endsWith(managedListPath) && method === 'POST') {
+        return new Response(JSON.stringify({ machines: [currentManagedMachine] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (setupPlanBoundary) {
+        const handled = await setupPlanBoundary.handle(url, init);
+        if (handled) return handled;
+      }
+      return nextFetch(input, init);
+    });
 
     void (async () => {
       try {
         let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = undefined;
-        let resolvedAccountId = accountId;
+        let nextAccountId = initialAccountId;
         let resolvedHomeId = homeId;
         let resolvedEndpointUrl = endpointUrl;
         try {
@@ -1024,7 +1059,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
           try {
             const enc = await account.resolveAccountEncryption();
             encryption = enc.encryption;
-            resolvedAccountId = account.accountId || resolvedAccountId;
+            nextAccountId = account.accountId || nextAccountId;
             resolvedHomeId = account.serverIdentityId || resolvedHomeId;
             resolvedEndpointUrl = account.endpointUrl || resolvedEndpointUrl;
           } finally {
@@ -1035,10 +1070,11 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         }
         if (!active) return;
 
-        const setupPlanBoundary = await createExternalActionAccountHttpBoundary({
+        currentManagedMachine = createSetupManagedMachineFixture(resolvedHomeId, nextAccountId, SETUP_MACHINE_ID);
+        setupPlanBoundary = await createExternalActionAccountHttpBoundary({
           serverUrl: resolvedEndpointUrl,
           serverIdentityId: resolvedHomeId,
-          accountId: resolvedAccountId,
+          accountId: nextAccountId,
           machineId: SETUP_MACHINE_ID,
           installationId: SETUP_INSTALLATION_ID,
           actionId: 'machines.setup.plan',
@@ -1066,49 +1102,28 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         });
         if (!active) return;
 
-        const planBody = createSetupAlwaysOnPlanFixture(SETUP_MACHINE_ID);
-        const managedMachine = createSetupManagedMachineFixture(resolvedHomeId, resolvedAccountId, SETUP_MACHINE_ID);
-        const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
-
-        disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
-          const rawUrl = input instanceof Request ? input.url : String(input);
-          const url = new URL(rawUrl);
-          if (url.pathname === '/v1/account/plan' && (init?.method ?? 'GET').toUpperCase() === 'GET') {
-            return new Response(JSON.stringify(planBody), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          if (url.pathname === managedListPath && (init?.method ?? 'GET').toUpperCase() === 'POST') {
-            return new Response(JSON.stringify({ machines: [managedMachine] }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          const handled = await setupPlanBoundary.handle(url, init);
-          if (handled) return handled;
-          return nextFetch(input, init);
-        });
-
         const machine = createSpecimenMachine(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
         await publishMachineInventoryForTest(
-          { serverId, accountId: resolvedAccountId },
+          { serverId, accountId: nextAccountId },
           [
             createMachineFixture({
               id: SETUP_MACHINE_ID,
               installationId: SETUP_INSTALLATION_ID,
+              managedMachineRef: { homeId: resolvedHomeId, managedId: currentManagedMachine.id },
               active: true,
               activeAt: machine.activeAt,
               metadata: {
                 ...createMachineMetadataFixture(),
                 host: 'vps-1',
                 displayName: 'vps-1',
+                platform: 'linux',
               },
             }),
           ],
         );
         invalidateAccountPlan(serverId);
         await refreshAccountPlan().catch(() => {});
+        if (active) setResolvedAccountId(nextAccountId);
       } finally {
         if (active) setBoundaryReady(true);
       }
@@ -1116,19 +1131,19 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
 
     return () => {
       active = false;
-      disposeFetchOverlay?.();
+      disposeFetchOverlay();
       invalidateAccountPlan(serverId);
       storage.setState({ machines: previousMachines });
     };
-  }, [accountId, activeServer.serverUrl, serverId]);
+  }, [activeServer.serverUrl, initialAccountId, serverId]);
 
   const lifetime = React.useMemo<ServerAccountScopeLifetime>(
     () => ({
-      scope: { serverId, accountId },
+      scope: { serverId, accountId: resolvedAccountId },
       isCurrent: () => true,
       onRetire: () => NOOP_DISPOSABLE,
     }),
-    [accountId, serverId],
+    [resolvedAccountId, serverId],
   );
 
   const prepareRailpack = React.useMemo<DeploymentRailpackPreparation>(

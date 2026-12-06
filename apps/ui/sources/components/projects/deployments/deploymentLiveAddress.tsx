@@ -57,9 +57,9 @@ export const DeploymentLiveAddressActions = React.memo(
           title={t('common.open')}
           leading={
             <Icon
-              name="arrow-up-right"
+              name="arrow-square-out"
               size={14}
-              color={props.openEmphasis === 'secondary' ? theme.colors.text.secondary : theme.colors.button.primary.tint}
+              color={props.openEmphasis === 'secondary' ? theme.colors.text.primary : theme.colors.button.primary.tint}
             />
           }
           onPress={() => {

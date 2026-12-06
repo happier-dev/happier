@@ -55,12 +55,19 @@ describe('DeployFlowSceneSpecimen', () => {
     await where.unmount();
 
     setChrome.mockClear();
-    await homes.addHome({
+    const serverId = await homes.addHome({
       name: 'maya-mbp',
       serverUrl: 'https://deploy-specimen-d1.test',
       accountId: 'account-owner',
       serverIdentityId: `srv_${'5'.repeat(32)}`,
       currentAccount: true,
+    });
+    const escapedManagedListCalls: unknown[] = [];
+    homes.answer(serverId, 'POST /v1/machines/managed/actions/list', {
+      select: async (body) => {
+        escapedManagedListCalls.push(body);
+        return { status: 200, body: { machines: [] } };
+      },
     });
     const setup = await renderScreen(
       <DeployFlowSceneModal scene="f-d1" onClose={vi.fn()} setChrome={setChrome} />,
@@ -73,6 +80,10 @@ describe('DeployFlowSceneSpecimen', () => {
         expect(text).toContain('Restarts');
       }, { timeout: 10_000 });
     });
+    // Overlay must intercept POST /v1/machines/managed/actions/list before any child effect escapes to network (R6 fix 1).
+    expect(escapedManagedListCalls).toHaveLength(0);
+    const { PluginMark } = await import('@/components/settings/plugins/PluginMark');
+    expect(setup.findAllByType(PluginMark).some((node) => node.props.pluginId === 'happier.machine.hetzner')).toBe(true);
     expect(setChrome).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'card',
       header: 'question',
@@ -141,9 +152,13 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(partial.findByTestId('deploy-scene.partial')).not.toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.title')).toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.footer')).toBeNull();
-    expect(partial.findByTestId('deploy-scene.partial.log.error.1')?.props.numberOfLines).toBe(1);
-    expect(partial.findByTestId('deploy-scene.partial.log.error.2')?.props.numberOfLines).toBe(1);
-    expect(partial.findByTestId('deploy-scene.partial.log.error.3')?.props.numberOfLines).toBe(1);
+    for (const index of [1, 2, 3]) {
+      const logLine = partial.findByTestId(`deploy-scene.partial.log.error.${index}`);
+      expect(logLine?.props.numberOfLines).toBe(1);
+      const flatStyle = [logLine?.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(flatStyle.some((part) => part.fontSize === 12)).toBe(true);
+      expect(flatStyle.some((part) => part.lineHeight === 18)).toBe(true);
+    }
     expect(partial.getTextContent()).toContain('Created on Vercel');
     expect(partial.getTextContent()).toContain('Saved in Happier');
     expect(partial.getTextContent()).toContain('Stays until');
@@ -190,6 +205,12 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(liveText).toContain('Just now · took 2 min');
     expect(liveText).not.toContain('by you');
     expect(liveText).not.toContain('Serving now');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const openButton = live.findAllByType(RoundButton).find((node) => node.props.testID === 'newApp.deploy.live.open');
+    expect(openButton?.props.display).toBe('secondary');
+    expect(openButton?.props.size).toBe('small');
+    expect(openButton?.findAllByType(Icon).some((node) => node.props.name === 'arrow-square-out')).toBe(true);
     await live.unmount();
 
     const noAddress = await renderScreen(
