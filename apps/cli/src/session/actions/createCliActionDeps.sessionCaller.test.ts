@@ -583,6 +583,15 @@ describe('daemon Account Action Session caller context', () => {
       id: workerId, active: true, encryptionMode: 'plain',
       metadata: JSON.stringify({ path: '/worker/repo', machineId: 'caller-machine', flavor: 'codex' }),
     })]);
+    const readSession = fixture.get.getMockImplementation()!;
+    fixture.get.mockImplementation(async (url, options) => {
+      if (String(url).endsWith('/v1/machines/caller-machine')) {
+        return { status: 200, data: { machine: { id: 'caller-machine', kind: 'persistent', active: true,
+          presenceProtocolVersion: 1, managedMachineRef: null, revokedAt: null, replacedByMachineId: null,
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+      }
+      return await readSession(url, options);
+    });
     const received: unknown[] = [];
     const deps = createCliActionDeps({ ...fixture.params, sessionActionRpcTransport: async request => {
       received.push(request);
