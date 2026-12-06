@@ -153,11 +153,13 @@ describe('createClaudeUnifiedSteerCapabilityPublisher (Seam A)', () => {
 
   it('publishes the static inFlightConfigApplySupported capability at creation when enabled (lane Q)', () => {
     const captured = capture();
+    let active = false;
+    let now = 1234;
     const publisher = createClaudeUnifiedSteerCapabilityPublisher({
       publishStatus: captured.publishStatus,
       logger,
-      isCanonicalTurnActive: () => true,
-      nowMs: () => 1234,
+      isCanonicalTurnActive: () => active,
+      nowMs: () => now,
       inFlightConfigApplySupported: true,
     });
 
@@ -165,10 +167,15 @@ describe('createClaudeUnifiedSteerCapabilityPublisher (Seam A)', () => {
     expect(captured.writes).toBe(1);
     expect(captured.current().inFlightConfigurationApplySupported).toBe(true);
 
-    // The static write must not consume the snapshot dedup state: the first
-    // steer snapshot still writes immediately and carries the static capability along.
+    now = 2345;
+    publisher.publish({ available: false, reason: 'unsafe_window' });
+    expect(captured.writes).toBe(1);
+    expect(captured.current().stateUpdatedAtMs).toBe(1234);
+
+    active = true;
     publisher.publish({ available: false, reason: 'unsafe_window' });
     expect(captured.writes).toBe(2);
+    expect(captured.current().stateUpdatedAtMs).toBe(2345);
     expect(captured.current().steerUnavailableReason).toBe('unsafe_window');
     expect(captured.current().inFlightConfigurationApplySupported).toBe(true);
     publisher.dispose();

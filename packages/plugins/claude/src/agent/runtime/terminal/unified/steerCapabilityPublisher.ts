@@ -69,9 +69,8 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
     return canonicalActive ? (snapshot.reason ?? 'unsafe_window') : 'turn_settling';
   }
 
-  function write(snapshot: ClaudeUnifiedSteerAvailabilitySnapshot): void {
+  function write(snapshot: ClaudeUnifiedSteerAvailabilitySnapshot, reason = resolveReason(snapshot)): void {
     lastAvailability = snapshot;
-    const reason = resolveReason(snapshot);
     const terminalComposerDraftPresent = snapshot.reason === 'user_terminal_draft';
     const key = `${snapshot.available}:${reason ?? ''}:${terminalComposerDraftPresent}`;
     if (key === lastPublishedKey) return;
@@ -89,19 +88,10 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
     });
   }
 
-  // Lane Q: land the static capability immediately (outside the snapshot dedup
-  // bookkeeping) so the UI gate can open before the first steer-availability snapshot.
+  // The UI can learn the static capability before the first native observation.
+  // Retain that publication so an identical first observation keeps its timestamp.
   if (configApplySupported) {
-    publishStatus({
-      steerAvailable: false,
-      steerUnavailableReason: 'turn_settling',
-      stateUpdatedAtMs: nowMs(),
-      terminalComposerDraftPresent: false,
-      terminalComposerClearSupported: true,
-      inFlightConfigurationApplySupported: true,
-      pendingInputInterruptAndRunLocalId,
-      pendingInputInterruptAndRunStateAt,
-    });
+    write(lastAvailability, 'turn_settling');
   }
 
   return {
