@@ -177,9 +177,11 @@ function ManagedRunSurface(
 }
 
 /**
- * A failure's ways on, in one row at a phone's width (lab t-failed): the quiet ways out and back are text at the leading
- * edge, the ways forward are buttons closing the trailing edge, Retry last. Continue without setup, when the producer
- * offers it, takes the secondary button and Change machine joins the text.
+ * A failure's ways on, in one row at a phone's width (lab t-failed): the quiet ways out and back (Cancel, Edit settings,
+ * Change machine) are text at the leading edge, the ways forward are buttons closing the trailing edge, Retry last.
+ * Continue without setup, when the producer offers it, takes the secondary button. Change machine sits in the leading row
+ * in every failure (composer-progress ruling 2026-12-05, UI SYSTEM ORCH 12-06), so a failed creation and a failed setup
+ * read the same.
  */
 function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPresentation, { kind: 'run' }> }>) {
   const { run } = props;
@@ -188,14 +190,12 @@ function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPrese
     run.onCancel ? { label: t('common.cancel'), onPress: run.onCancel, testID: 'pendingMessages.managedRun.cancel' } : null,
     run.onEditSettings ? { label: t('managedMachines.creation.editSettings'), onPress: run.onEditSettings,
       testID: 'pendingMessages.managedRun.editSettings' } : null,
-    skip && run.onChooseAnother ? { label: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother,
+    run.onChooseAnother ? { label: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother,
       testID: 'pendingMessages.managedRun.chooseAnother' } : null,
   ].filter((action) => action !== null);
   const secondary = skip
     ? { title: t('managedMachines.creation.skipSetup'), onPress: skip, testID: 'pendingMessages.managedRun.continueWithoutSetup' }
-    : run.onChooseAnother
-      ? { title: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother, testID: 'pendingMessages.managedRun.chooseAnother' }
-      : null;
+    : null;
   if (!text.length && !secondary && !run.onRetry) return null;
   return (
     <View style={[styles.caption, styles.failureCaption, styles.fitted]}>
