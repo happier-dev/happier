@@ -280,6 +280,8 @@ export type ManagedMachineExecutionOptions = Readonly<{
     policySchedulerSignal?: AbortSignal;
     policyPurpose?: ManagedPolicyPurposeV1;
     policyMachine?: ManagedMachineReadSnapshotV1;
+    /** Reconnect scheduling consumes the private snapshot opened by Inspect. */
+    recordRenewalEligibility?: (eligible: boolean) => void;
     /** Exact pending request projected from Home's current retention admission. */
     retentionContinuationRequestId?: string;
     /** Original admitted finite request; distinct from the controller's native policy authority. */
@@ -718,6 +720,9 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         try { await work; } finally { if (inFlight.get(params.machine.id) === work) inFlight.delete(params.machine.id); }
     }
     const nativeLifetimeRenewal = (machine: ManagedMachineFullV1) => resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch)?.definition.actions.renew;
+    const canScheduleNativeLifetimeRenewal = (machine: ManagedMachineFullV1) =>
+        Boolean(nativeLifetimeRenewal(machine) && machine.observation?.availability === 'present'
+            && machine.observation.power === 'running' && machine.observation.nativeExpiry !== undefined);
     async function openPolicyMachine(machine: ManagedMachineV1, options: Pick<ManagedMachineExecutionOptions, 'requestId' | 'signal' | 'context' | 'policyPurpose' | 'policyMachine'>,
         action: ManagedMachineActionIdV1, hydrator: ManagedPresetHydrator, sessionId?: string): Promise<ManagedMachineFullV1> {
         if (!isManagedOpaquePresetMachineV1(machine)) {
@@ -1046,8 +1051,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const current = await openPolicyMachine(machine, { requestId: machine.id, ...options,
                 policyPurpose: { kind: 'retention' }, policyMachine: machine },
                 machine.desired === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set', hydrator);
-            return Boolean(nativeLifetimeRenewal(current) && current.observation?.availability === 'present'
-                && current.observation.power === 'running' && current.observation.nativeExpiry !== undefined);
+            return canScheduleNativeLifetimeRenewal(current);
         },
         async reconcileNativeCredentials(machine: ManagedMachineV1, options: ManagedMachineExecutionOptions): Promise<void> {
             if (!machine.controller) return;
@@ -1828,20 +1832,31 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 // The controller's reconnect already observes power. An outstanding Stop
                 // consumes that observation through the same intent report as Check now.
                 const submitted = retained.machine.submittedNativeEffect;
-                const result = submitted && (!options.policyPurpose || submitted.intent === 'stop')
-                    ? { machine: await reconcileManagedIntent({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action }) }
-                    : await reconcileManagedMachine({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action, hydrator });
-                if (result === null) return null;
-                if (typeof result !== 'object' || Array.isArray(result) || !('machine' in result)) {
-                    throw new ManagedMachineControllerError('invalid_request');
+                let observedMachine = retained.machine;
+                let result: JsonValue;
+                try {
+                    result = submitted && (!options.policyPurpose || submitted.intent === 'stop')
+                        ? { machine: await reconcileManagedIntent({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action }) }
+                        : await reconcileManagedMachine({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action, hydrator });
+                    if (result === null) return null;
+                    if (typeof result !== 'object' || Array.isArray(result) || !('machine' in result)) {
+                        throw new ManagedMachineControllerError('invalid_request');
+                    }
+                    const localMachine = ManagedMachineFullV1Schema.safeParse(result.machine);
+                    if (!localMachine.success) throw new ManagedMachineControllerError('invalid_request');
+                    observedMachine = localMachine.data;
+                } finally {
+                    // A refused Inspect can still classify the opened row. The
+                    // retention effect has its own Home admission.
+                    if (observedMachine.retention.kind === 'until-delete' && !options.signal?.aborted) {
+                        options.recordRenewalEligibility?.(canScheduleNativeLifetimeRenewal(observedMachine));
+                    }
                 }
-                const localMachine = ManagedMachineFullV1Schema.safeParse(result.machine);
-                if (!localMachine.success) throw new ManagedMachineControllerError('invalid_request');
                 const output = ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse({ ...result,
-                    machine: hydrator.structural(localMachine.data) });
+                    machine: hydrator.structural(observedMachine) });
                 const requester = options.context?.externalActionExecutionAuthorization?.binding.accountId;
                 if (inspection?.includeGuestDiagnostics) {
-                    const machine = localMachine.data;
+                    const machine = observedMachine;
                     const provisioner = resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch)?.definition;
                     output.guestDiagnostics = await readManagedGuestDiagnostics({ machine,
                         requesterAccountId: requester ?? readAccountIdFromToken(input.credentials.token) ?? undefined,

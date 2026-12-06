@@ -578,13 +578,15 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             withBoundDriver(params, request.options.signal, driver => driver.snapshotAdmitted(request)),
         supportsNativeLifetimeRenewal: async (machine: ManagedMachineV1, signal: AbortSignal): Promise<boolean> =>
             withBoundDriver(params, signal, async driver => driver.supportsNativeLifetimeRenewal(machine, { requestId: machine.id, signal })),
-        reconcileObservation: async (machine: ManagedMachineV1, signal: AbortSignal): Promise<ManagedMachineV1> =>
+        reconcileObservation: async (machine: ManagedMachineV1, signal: AbortSignal,
+            recordRenewalEligibility: (eligible: boolean) => void): Promise<ManagedMachineV1> =>
             withBoundDriver(params, signal, async driver => {
                 const actionId = 'machines.managed.inspect';
                 const input = { homeId: machine.homeId, managedId: machine.id };
                 const requestId = randomUUID();
                 const inspect = (context?: ManagedMachineOperationSettlementContext) => driver.execute(actionId, input, {
                     requestId, signal, context, policyMachine: machine, policyPurpose: { kind: 'retention' },
+                    recordRenewalEligibility,
                 });
                 // Bind the incumbent operation owner's private settlement port. A
                 // connection refresh is still an Inspect and creates no receipt.

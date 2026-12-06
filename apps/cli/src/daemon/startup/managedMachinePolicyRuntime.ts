@@ -178,16 +178,18 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             if (machine.archivedAt !== undefined || !(bound || canceledCleanup
                 && (opaque || machine.allocation === 'may-exist' && machine.nativeOperationRef))) return;
             if (machine.creationState !== 'active' && !canceledCleanup) return;
+            let renewalEligible: boolean | undefined;
             // A controller may have missed host/native power changes while down.
             // Inspect once at this connection boundary, never on our own report push.
             if (refreshObservations && machine.controller && machine.creationState === 'active' && bound
                 && params.reconcileObservation) {
                 try {
-                    machine = await params.reconcileObservation(machine, lifetime.signal);
+                    machine = await params.reconcileObservation(machine, lifetime.signal, eligible => { renewalEligible = eligible; });
                 } catch (error) {
                     lifetime.signal.throwIfAborted();
                     params.onUnavailable?.(error);
                 }
+                lifetime.signal.throwIfAborted();
             }
             const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
             if (scheduleNew && machine.creationState === 'active' && machine.resource
@@ -203,7 +205,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 ? firstWakeTargets.get(machine.id) : undefined;
             const purpose: ManagedPolicyPurposeV1 | null = canceledCleanup ? { kind: 'creation-cleanup' } : target
                 ? { kind: 'accepted-input-start', target }
-                : machine.retention.kind !== 'until-delete' || await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal)
+                : machine.retention.kind !== 'until-delete' || (renewalEligible ?? await params.supportsNativeLifetimeRenewal?.(machine, lifetime.signal))
                     ? { kind: 'retention' } : null;
             if (!purpose) return;
             const localGuestPolicy = !machine.controller && machine.enrolledMachineId === params.executorMachineId;

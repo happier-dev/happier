@@ -405,6 +405,49 @@ describe('creation environment stage', () => {
             expect(retained.submittedNativeEffect?.requestId).toBe('in-flight-start');
         } finally { await runtime.stop(); }
     });
+    it('opens an opaque retained context once when the native Inspect is refused at connection startup', async () => {
+        const { admission } = plainOpaqueSetupReplayFixture();
+        if (!('presetContent' in admission)) throw new Error('Expected an opaque retained preset');
+        const retained = ManagedMachineV1Schema.parse({ ...admission.machine,
+            observation: { observedAt: 1, availability: 'present', power: 'stopped' } });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const requests: string[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            requests.push(path.split('/').at(-1)!);
+            if (path.endsWith('/policies')) return { status: 200, data: { machines: [retained], targets: [] } };
+            if (path.endsWith('/context')) return { status: 200, data: {
+                machine: retained, presetContent: admission.presetContent, presetContentOverride: admission.presetContentOverride,
+                requestId: 'retained-request',
+            } };
+            throw new Error(`Unexpected Home POST ${path}`);
+        });
+        const runtimeRegistry = { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry;
+        const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, token, serverUrl: 'https://home.example',
+            homeId: 'home', controller, runtimeRegistry, credentials: { token, encryption: null },
+            externalActionMachineRequestPrivateKey: privateKey });
+        const executePolicy = vi.fn(async () => ({ ok: true as const, result: null }));
+        const unavailable = vi.fn();
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: signal => readManagedMachinePolicyCensus({ homeId: 'home', controller, custodianAccountId: 'owner',
+                privateKey, token, serverUrl: 'https://home.example', signal }),
+            reconcileObservation: async (row, signal, recordRenewalEligibility?: (eligible: boolean) => void) =>
+                ManagedControllerMachineOutputV1Schema.parse(await driver.execute('machines.managed.inspect',
+                    { homeId: row.homeId, managedId: row.id },
+                    { requestId: 'refresh', signal, policyMachine: row, policyPurpose: { kind: 'retention' },
+                        recordRenewalEligibility })).machine,
+            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { signal }),
+            executePolicy,
+            onUnavailable: unavailable,
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(unavailable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'provider_unavailable' }));
+            expect(executePolicy).not.toHaveBeenCalled();
+            expect(requests).toEqual(['policies', 'context']);
+        } finally { await runtime.stop(); }
+    });
     it('retries a transient Inspect report on the enrolled resource without changing isolation', async () => {
         let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: 'srv_retained_report', allocation: 'bound', enrolledMachineId: 'guest', bootstrapInstalled: true,
             enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget', adminAccessAtCreation: 'preauthorized' },

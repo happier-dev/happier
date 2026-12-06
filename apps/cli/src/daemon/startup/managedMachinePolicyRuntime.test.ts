@@ -20,6 +20,51 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 
 afterEach(() => vi.restoreAllMocks());
 describe('daemon managed policy census transport', () => {
+    it.each(['running', 'cancelled'] as const)('uses the reconnect observation for a stopped guest (%s)', async outcome => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const stopped = ManagedMachineV1Schema.parse({ id: 'guest', homeId: 'home', custodianAccountId: 'owner',
+            controller, allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            observation: { observedAt: 1, availability: 'present', power: 'stopped' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const running = ManagedMachineV1Schema.parse({ ...stopped, observation: { observedAt: 2, availability: 'present', power: 'running' } });
+        const inspectStarted = Promise.withResolvers<void>();
+        const inspectFinished = Promise.withResolvers<void>();
+        const openContextForRenewal = vi.fn(async () => false);
+        const executePolicy = vi.fn(async () => ({ ok: true as const, result: null }));
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [stopped], targets: [] }),
+            reconcileObservation: async (_row, _signal, recordRenewalEligibility?: (eligible: boolean) => void) => {
+                inspectStarted.resolve();
+                await inspectFinished.promise;
+                recordRenewalEligibility?.(true);
+                return running;
+            },
+            supportsNativeLifetimeRenewal: openContextForRenewal,
+            executePolicy,
+        });
+        const refreshed = runtime.notifyChanged();
+        try {
+            await inspectStarted.promise;
+            const shutdown = outcome === 'cancelled' ? runtime.stop() : undefined;
+            inspectFinished.resolve();
+            await refreshed;
+            await shutdown;
+            expect(openContextForRenewal).not.toHaveBeenCalled();
+            if (outcome === 'running') {
+                expect(executePolicy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    machine: running, purpose: { kind: 'retention' },
+                }));
+            } else {
+                expect(executePolicy).not.toHaveBeenCalled();
+            }
+        } finally {
+            inspectFinished.resolve();
+            await runtime.stop();
+        }
+    });
+
     it('completes an admitted wake during a sibling reconnect Inspect and sequences each row’s prerequisites', async () => {
         const controller = { machineId: 'controller', installationId: 'installation' };
         const background = ManagedMachineV1Schema.parse({ id: 'background', homeId: 'home', custodianAccountId: 'owner',
