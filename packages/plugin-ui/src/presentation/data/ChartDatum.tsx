@@ -22,7 +22,7 @@ export type HappierChartDatumInteraction = Readonly<{
   describedBy?: string;
 }>;
 export type HappierChartDatumTrigger = (interaction: HappierChartDatumInteraction) => ReactNode;
-type ChartControlOptions = Readonly<{
+export type ChartControlOptions = Readonly<{
   interaction?: HappierChartDatumInteraction;
   accessibilityLabel?: string;
   testID?: string;

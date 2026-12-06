@@ -10,7 +10,7 @@ import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { formatHappierDataValue } from './dataModel.js';
 import { HAPPIER_GRID_AXIS_ROW_PX, HAPPIER_GRID_MONTH_ROW_PX, HAPPIER_GRID_ROW_LABEL_GAP_PX, resolveHappierDataGridGeometry } from './gridGeometry.js';
-import { resolveChartColumnKey, type ChartDatumControl } from './ChartDatum.js';
+import { resolveChartColumnKey, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
 
 export type HappierGridAxis = Readonly<{ id: string; label: string }>;
 export type HappierGridCell = Readonly<{
@@ -144,7 +144,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       borderWidth: cell.emphasized || missing ? 1 : 0, borderColor: cell.emphasized ? props.theme.colors.info : props.theme.colors.divider }} />;
     const visual = circles ? <View style={{ width: '100%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' }}>{mark}</View> : mark;
     if (props.decorative) return <View key={cell.id} style={slot}>{visual}</View>;
-    const renderControl: ChartDatumControl = ({ interaction, accessibilityLabel, testID } = {}) => <HappierPressable
+    const renderControl: ChartDatumControl = ({ interaction, accessibilityLabel, testID }: ChartControlOptions = {}) => <HappierPressable
       key={cell.id}
       testID={testID ?? (props.testID ? `${props.testID}-cell-${cell.id}` : undefined)}
       accessibilityLabel={accessibilityLabel ?? exact(cell)} describedById={interaction?.describedBy}

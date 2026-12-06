@@ -14,7 +14,7 @@ import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { HappierDataTable } from './DataRows.js';
-import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartDatumControl } from './ChartDatum.js';
+import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
 import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
@@ -534,7 +534,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     hitReach: HappierHitReach, key: string | number = bucket.id, withDatum = false, decoration?: ReactNode) => {
     const datum = defaultDatum && withDatum;
     const exactReading = nativeDense ? datumOf(bucket) : null;
-    const control: ChartDatumControl = ({ interaction, accessibilityLabel, testID } = {}) => <HappierPressable
+    const control: ChartDatumControl = ({ interaction, accessibilityLabel, testID }: ChartControlOptions = {}) => <HappierPressable
     hitReach={hitReach}
     testID={testID ?? (props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined)}
     controlRef={(control) => { if (control) controls.current.set(bucket.id, control); else controls.current.delete(bucket.id); }}
