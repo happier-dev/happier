@@ -20691,6 +20691,8 @@ const zhHans: WorkflowsDestinationTranslations = {
         savedReview: "已保存。运行前需要审核。",
         yaml: "YAML",
         fileDiff: "文件差异",
+        compareFile: "与文件比较",
+        compareFileSubtitle: "你未保存的更改与当前文件的对比",
         commit: "提交",
     },
     description: '你的智能体在你的机器上运行的流程——在你需要时、按计划或在某件事发生时。',

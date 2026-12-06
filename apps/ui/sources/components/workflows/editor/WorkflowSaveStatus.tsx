@@ -157,6 +157,35 @@ type WorkflowSaveComparisonProps = Readonly<{
     testID: string;
 } & Pick<WorkflowSaveConflict, 'currentRevision' | 'savedBy' | 'savedAt'>>;
 
+/**
+ * The one workflow draft comparison (Plan D `UD3`): a save conflict, a repository file against its unsaved draft
+ * and every other "your draft against another version" open the same card over `listWorkflowDraftDifferences`.
+ * A host with no saver or revision (a file on disk) passes `null` for them and none is invented.
+ */
+export function useWorkflowDraftComparison(params: Readonly<{
+    /** The two drafts while the card is open; `null` closes it. */
+    comparison: Omit<WorkflowSaveComparisonProps, 'testID'> | null;
+    title: string;
+    testIDPrefix: string;
+    focusReturnRef?: Parameters<typeof useWorkflowCardModal>[0]['focusReturnRef'];
+    onRequestClose: () => void;
+}>): void {
+    const { comparison, testIDPrefix } = params;
+    const props = React.useMemo(() => comparison === null ? null
+        : { ...comparison, testID: `${testIDPrefix}-comparison-sheet` }, [comparison, testIDPrefix]);
+    useWorkflowCardModal({
+        open: props !== null,
+        component: WorkflowSaveComparisonSheet,
+        props,
+        title: params.title,
+        testID: `${testIDPrefix}-comparison-modal`,
+        phonePresentation: 'sheet',
+        ...(params.focusReturnRef === undefined ? {} : { focusReturnRef: params.focusReturnRef }),
+        scrollHost: 'bounded',
+        onRequestClose: params.onRequestClose,
+    });
+}
+
 type ComparisonRow = Readonly<{ key: string; label: string; word: string; values?: Readonly<{ yours: string; saved: string }> }>;
 
 const DIFFERENCE_WORD = {
@@ -352,17 +381,12 @@ export function WorkflowSaveStatus(props: Readonly<{
     const sheetComparison = React.useMemo(() => conflict === null || conflict.currentDraft === null ? null : {
         localDraft: props.localDraft, currentDraft: conflict.currentDraft, currentRevision: conflict.currentRevision,
         savedBy: conflict.savedBy, savedAt: conflict.savedAt, nowMs: props.nowMs,
-        testID: `${testIDPrefix}-comparison-sheet`,
-    }, [conflict, props.localDraft, props.nowMs, testIDPrefix]);
-    useWorkflowCardModal({
-        open: comparing,
-        component: WorkflowSaveComparisonSheet,
-        props: sheetComparison,
+    }, [conflict, props.localDraft, props.nowMs]);
+    useWorkflowDraftComparison({
+        comparison: comparing ? sheetComparison : null,
         title: t('workflows.save.conflictTitle'),
-        testID: `${testIDPrefix}-comparison-modal`,
-        phonePresentation: 'sheet',
+        testIDPrefix,
         focusReturnRef: comparisonFocusReturnRef,
-        scrollHost: 'bounded',
         onRequestClose: () => setComparing(false),
     });
 

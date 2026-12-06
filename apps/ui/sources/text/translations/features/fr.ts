@@ -20876,6 +20876,8 @@ const fr: WorkflowsDestinationTranslations = {
         savedReview: "Enregistré. Vérification requise avant l’exécution.",
         yaml: "YAML",
         fileDiff: "Modifications du fichier",
+        compareFile: "Comparer avec le fichier",
+        compareFileSubtitle: "Vos modifications non enregistrées face au fichier tel qu'il est maintenant",
         commit: "Commit",
     },
     description: 'Des recettes que tes agents exécutent sur tes machines — quand tu le décides, selon un planning ou quand quelque chose se produit.',

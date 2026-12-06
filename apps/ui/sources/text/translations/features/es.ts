@@ -20755,6 +20755,8 @@ const es: WorkflowsDestinationTranslations = {
         savedReview: "Guardado. Requiere revisión antes de ejecutarlo.",
         yaml: "YAML",
         fileDiff: "Cambios del archivo",
+        compareFile: "Comparar con el archivo",
+        compareFileSubtitle: "Tus cambios sin guardar frente al archivo tal como está ahora",
         commit: "Commit",
     },
     description: 'Recetas que tus agentes ejecutan en tus máquinas: cuando tú decidas, según un horario o cuando pase algo.',

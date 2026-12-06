@@ -20833,6 +20833,8 @@ const ca: WorkflowsDestinationTranslations = {
         savedReview: "Desat. Cal revisar-lo abans d’executar-lo.",
         yaml: "YAML",
         fileDiff: "Diferències del fitxer",
+        compareFile: "Compara amb el fitxer",
+        compareFileSubtitle: "Els teus canvis sense desar comparats amb el fitxer tal com és ara",
         commit: "Commit",
     },
     description: 'Receptes que els teus agents executen a les teves màquines: quan tu vulguis, segons un horari o quan passi alguna cosa.',

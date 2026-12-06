@@ -20843,6 +20843,8 @@ const pl: WorkflowsDestinationTranslations = {
         savedReview: "Zapisano. Przed uruchomieniem wymagany jest przegląd.",
         yaml: "YAML",
         fileDiff: "Różnice w pliku",
+        compareFile: "Porównaj z plikiem",
+        compareFileSubtitle: "Twoje niezapisane zmiany w porównaniu z aktualnym plikiem",
         commit: "Commit",
     },
     description: 'Przepisy, które twoi agenci wykonują na twoich maszynach — kiedy zechcesz, według harmonogramu albo gdy coś się wydarzy.',

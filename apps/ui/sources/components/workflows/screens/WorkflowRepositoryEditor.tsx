@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
@@ -34,6 +35,8 @@ import { workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory
 import { WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
+import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 
 type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
 type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
@@ -141,6 +144,24 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         setFailure(null);
         retry();
     };
+    /** The file as it is on disk now, for comparing an unsaved draft with it (never adopted as the baseline). */
+    const readFile = async (): Promise<Document | null> => {
+        if (!isCurrent()) return null;
+        try {
+            const current = await getRepositoryWorkflow({ ...seed, accountLifetime: lifetime });
+            return isCurrent() ? current : null;
+        } catch (error) {
+            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
+            return null;
+        }
+    };
+    // The YAML editor's draft is text, so its comparison with the file is the text comparison.
+    const compareYamlWithFile = async () => {
+        const current = await readFile();
+        if (current === null) return;
+        showTextComparison({ oldText: current.yaml, newText: editor.current?.getValue() ?? yaml, filePath: path,
+            subtitle: t('workflows.destination.repository.compareFileSubtitle') });
+    };
     const authorized = lifetime.isCurrent();
     if (!authorized && !baseline) return <SurfaceStateCard kind="empty" title={t('common.unavailable')} />;
     const disabled = pending || !authorized;
@@ -163,7 +184,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     if (baseline && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={`${attempt}:${baseline.digest}`}
         seed={seed} baseline={baseline} lifetime={lifetime} title={title} location={location}
         notice={notice} machineName={machine ? getMachineDisplayName(machine) : null}
-        pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty}
+        pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
         onSave={save} onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
             { id: 'yaml', title: t('workflows.destination.repository.yaml'), disabled: dirty || disabled, onSelect: switchMode },
@@ -178,6 +199,9 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.commit')}
                 testID="workflow-repository-editor:commit" disabled={!authorized} onPress={openCommit} />
             {baseline ? <>
+                {!run ? <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.compareFile')}
+                    testID="workflow-repository-editor:compare-file" disabled={!yamlDirty || !authorized}
+                    onPress={() => { void compareYamlWithFile(); }} /> : null}
                 <RoundButton size="small" display="inverted" title={t(run ? 'common.back' : 'workflows.start.start')}
                     testID="workflow-repository-editor:run" disabled={disabled || dirty} onPress={() => { if (isCurrent()) setRun(!run); }} />
                 {!run ? <>
@@ -213,6 +237,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     setDirty: (dirty: boolean) => void;
     onSave: (definition: WorkflowDefinitionV1) => Promise<boolean>;
     onRun: () => void;
+    readFile: () => Promise<Document | null>;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
     const [baseline] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
@@ -223,6 +248,24 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [selected, setSelected] = React.useState<string | null>(null);
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const host = useWorkflowAuthoringHost({ projectTarget: props.seed.project, serverId: props.lifetime.scope.serverId });
+    // Unsaved draft against the file as it is now (Plan D UD3), in the same comparison a save conflict opens. A
+    // file has no saver and no revision, so the card names none.
+    const [comparison, setComparison] = React.useState<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>(null);
+    useWorkflowDraftComparison({ comparison, title: t('workflows.destination.repository.compareFile'),
+        testIDPrefix: 'workflow-repository-editor', onRequestClose: () => setComparison(null) });
+    const compareWithFile = useEventCallback(async () => {
+        const current = await props.readFile();
+        if (current === null) return;
+        setComparison({ localDraft: draftStore.get(), currentRevision: null, savedBy: null,
+            currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: props.seed.workflow, name: props.title,
+                definition: current.document.definition }) });
+    });
+    // The parent rebuilds its actions each render, so this list is rebuilt with them.
+    const menuActions = [
+        { id: 'compareFile', title: t('workflows.destination.repository.compareFile'), disabled: !props.dirty || !props.authorized,
+            onSelect: () => { void compareWithFile(); } },
+        ...(props.menuActions ?? []),
+    ];
     return <WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
         onChange={draft => { draftStore.set(draft); props.setDirty(!workflowEditorSnapshotsEqual(draft, baseline)); }}
         machineName={props.machineName} projectTarget={props.seed.project}
@@ -238,7 +281,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
         runPending={props.dirty || props.pending || !props.authorized}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
-        savePending={props.pending} menuActions={props.menuActions} reviewNotice={props.notice}
+        savePending={props.pending} menuActions={menuActions} reviewNotice={props.notice}
         testIDPrefix="workflow-repository-editor" />;
 }
 

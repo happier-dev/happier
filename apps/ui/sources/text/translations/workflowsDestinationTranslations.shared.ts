@@ -21,6 +21,8 @@ export const en = {
         savedReview: "Saved. Review required before running.",
         yaml: "YAML",
         fileDiff: "File diff",
+        compareFile: "Compare with file",
+        compareFileSubtitle: "Your unsaved changes against the file as it is now",
         commit: "Commit",
     },
     description: 'Recipes your agents run on your machines — when you choose, on a schedule, or when something happens.',

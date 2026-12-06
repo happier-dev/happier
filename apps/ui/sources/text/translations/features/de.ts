@@ -20317,6 +20317,8 @@ const de: WorkflowsDestinationTranslations = {
         savedReview: "Gespeichert. Vor der Ausführung ist eine Prüfung erforderlich.",
         yaml: "YAML",
         fileDiff: "Dateivergleich",
+        compareFile: "Mit Datei vergleichen",
+        compareFileSubtitle: "Deine ungespeicherten Änderungen im Vergleich zur aktuellen Datei",
         commit: "Commit",
     },
     description: 'Abläufe, die deine Agenten auf deinen Rechnern ausführen – wann du willst, nach Zeitplan oder wenn etwas passiert.',

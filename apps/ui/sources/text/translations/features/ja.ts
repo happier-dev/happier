@@ -20751,6 +20751,8 @@ const ja: WorkflowsDestinationTranslations = {
         savedReview: "保存しました。実行前に確認が必要です。",
         yaml: "YAML",
         fileDiff: "ファイルの差分",
+        compareFile: "ファイルと比較",
+        compareFileSubtitle: "未保存の変更と現在のファイルの比較",
         commit: "コミット",
     },
     description: 'エージェントがあなたのマシンで実行するレシピ。好きなときに、スケジュールで、または何かが起きたときに。',

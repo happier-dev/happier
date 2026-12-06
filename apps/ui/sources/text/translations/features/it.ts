@@ -20815,6 +20815,8 @@ const it: WorkflowsDestinationTranslations = {
         savedReview: "Salvato. È necessaria una revisione prima di eseguirlo.",
         yaml: "YAML",
         fileDiff: "Modifiche del file",
+        compareFile: "Confronta con il file",
+        compareFileSubtitle: "Le tue modifiche non salvate rispetto al file così com'è ora",
         commit: "Commit",
     },
     description: 'Ricette che i tuoi agenti eseguono sulle tue macchine: quando vuoi tu, secondo una pianificazione o quando succede qualcosa.',

@@ -20691,6 +20691,8 @@ const zhHant: WorkflowsDestinationTranslations = {
         savedReview: "已儲存。執行前需要審查。",
         yaml: "YAML",
         fileDiff: "檔案差異",
+        compareFile: "與檔案比較",
+        compareFileSubtitle: "你未儲存的變更與目前檔案的比較",
         commit: "提交",
     },
     description: '你的代理在你的機器上執行的流程——在你需要時、依排程或在某件事發生時。',

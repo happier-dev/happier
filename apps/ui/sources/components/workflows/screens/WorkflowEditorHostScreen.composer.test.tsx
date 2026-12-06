@@ -777,6 +777,44 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('compares an edited repository draft with the file on disk through the shared draft comparison (Plan D UD3)', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/compare.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        let reads = 0;
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => {
+                reads += 1;
+                return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required',
+                    document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() }, yaml: 'version: 1\n' };
+            },
+        }));
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            // Nothing to compare until there is an unsaved draft.
+            expect(body().props.menuActions?.find((action: { id: string }) => action.id === 'compareFile')?.disabled).toBe(true);
+            await act(async () => body().props.onChange({ ...body().props.draftStore.get(), name: 'Local edit' }));
+            await act(async () => { await body().props.menuActions?.find((action: { id: string }) => action.id === 'compareFile')?.onSelect(); });
+            // Compare reads the file as it is now, then opens the one draft comparison with no invented saver.
+            await waitForHomeGovernance(() => expect(screen.root.findAll((node) =>
+                node.props.testID === 'workflow-repository-editor-comparison-sheet').length).toBeGreaterThan(0));
+            expect(reads).toBe(2);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     beforeEach(async () => {
         routeBoundary.params = {};
         routeBoundary.platform = 'ios';
