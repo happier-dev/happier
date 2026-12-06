@@ -68,7 +68,8 @@ export const ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES = 2;
 export const ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES = 24;
 export const ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES = 16;
 
-const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
+// Wire allocations shipped in server-v0.2.27.
+const RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE = Object.freeze({
   account_settings: 1,
   automation_template_payload: 2,
   connected_service_credential: 3,
@@ -77,8 +78,14 @@ const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   provider_account_usage_snapshot: 6,
   session_organization_display: 7,
   session_first_intent: 8,
-  qualified_connected_account_configuration: 9,
+  action_operation_snapshot: 9,
   account_session_draft_private_payload: 10,
+});
+
+// Domain tags are shared by both envelope formats. Account currentness selects the write format.
+const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
+  ...RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE,
+  qualified_connected_account_configuration: 9,
   review_comment_sensitive: 11,
   review_comment_event_sensitive: 12,
   plugin_declarative_settings: 13,
@@ -161,7 +168,9 @@ export function matchesAccountScopedBlobV1KindByte(
   trustedStoredField: boolean,
 ): boolean {
   return byte === getAccountScopedBlobKindByte(kind)
-    || (trustedStoredField && kind === 'action_operation_snapshot' && byte === 9);
+    || (trustedStoredField
+      && kind === 'action_operation_snapshot'
+      && byte === RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE.action_operation_snapshot);
 }
 
 /** Canonical admission shares the length scan; retained callers default to lenient decoding. */
