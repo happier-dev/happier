@@ -9,6 +9,7 @@ import { buildUsageJourney, usageJourneys } from './usage.mjs';
 import providersMinimum from './providers.minimum.json' with { type: 'json' };
 import providersIdleMinimum from './providersIdle.minimum.json' with { type: 'json' };
 import providerEditorMinimum from './providerEditor.minimum.json' with { type: 'json' };
+import newSessionBorrowedModelPickerMinimum from './newSessionBorrowedModelPicker.minimum.json' with { type: 'json' };
 import connectedAccountsMinimum from './connectedAccounts.minimum.json' with { type: 'json' };
 import pluginsSettingsMinimum from './pluginsSettings.minimum.json' with { type: 'json' };
 import storeMinimum from './store.minimum.json' with { type: 'json' };
@@ -165,6 +166,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'connected-account-resource-ready', ...phases('setupStartMs', 'resourceReadMs') },
   },
   newSessionBorrowedModelPicker: {
+    justification: newSessionBorrowedModelPickerMinimum,
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open New Session for the fixture Agent', 'open its Model picker', 'observe the borrowed Team model offer'],
     ade: { metric: 'borrowed-model-picker-open', ...phases('navigationStartMs', 'readyAtMs') },

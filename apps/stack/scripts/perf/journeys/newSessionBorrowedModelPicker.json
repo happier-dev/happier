@@ -1,17 +1,20 @@
 {
   "id": "newSessionBorrowedModelPicker",
-  "intent": "Open New Session and resolve the exact brokered Muse Contributor model offer on the owned Machine. Bind the Machine, compatible Agent target, Team, resource and its recorded revision in a copy passed with --journey.",
+  "intent": "From Home with the New Session composer closed, open it and resolve the exact brokered Muse Contributor model offer on the owned Machine. Bind the Machine, compatible Agent target, Team, resource and its recorded revision in a copy passed with --journey.",
   "prepare": [
     { "op": "open", "path": "/?happier_hmr=0" },
     { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"sidebar-start-new-session\"]"] },
     { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_MACHINE_ID','REPLACE_WITH_AGENT_TARGET_KEY','REPLACE_WITH_TEAM_ID','REPLACE_WITH_RESOURCE_ID','REPLACE_WITH_RESOURCE_REVISION'].some(value => value.startsWith('REPLACE_' + 'WITH_')) || !Number.isSafeInteger(Number('REPLACE_WITH_RESOURCE_REVISION'))) throw new Error('Bind the owned Team model offer and its revision'); true"] }
   ],
   "steps": [
-    { "op": "browser", "args": ["find", "role", "button", "click", "--name", "Start New Session", "--exact"] },
-    { "op": "browser", "args": ["wait", "[role=\"dialog\"] [data-testid=\"new-session-composer-input\"]"] },
-    { "op": "browser", "args": ["click", "[role=\"dialog\"] [data-testid=\"agent-input-machine-chip\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"sidebar-start-new-session\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"new-session-composer-band\"] [data-testid=\"new-session-composer-input\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"new-session-composer-band\"] [data-testid=\"agent-input-machine-chip\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"new-session-machine-option:REPLACE_WITH_MACHINE_ID\"]:not([aria-disabled=\"true\"])"] },
     { "op": "browser", "args": ["click", "[data-testid=\"new-session-machine-option:REPLACE_WITH_MACHINE_ID\"]:not([aria-disabled=\"true\"])"] },
-    { "op": "browser", "args": ["click", "[role=\"dialog\"] [data-testid=\"agent-input-agent-chip\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"new-session-composer-band\"] [data-testid=\"agent-input-agent-chip\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"agent-input-chip-picker.option:REPLACE_WITH_AGENT_TARGET_KEY\"]"] },
     { "op": "browser", "args": ["click", "[data-testid=\"agent-input-chip-picker.option:REPLACE_WITH_AGENT_TARGET_KEY\"]"] },
     { "op": "browser", "args": ["wait", "--fn", "(() => { const offerId = 'model-picker-overlay-option:' + JSON.stringify(['team_resource','REPLACE_WITH_TEAM_ID','REPLACE_WITH_RESOURCE_ID',Number('REPLACE_WITH_RESOURCE_REVISION'),'brokered','REPLACE_WITH_AGENT_TARGET_KEY','muse-spark-1.3-contributor']); const row = [...document.querySelectorAll('[data-testid^=\"model-picker-overlay-option:\"]')].find(item => item.getAttribute('data-testid') === offerId); return Boolean(row?.getClientRects().length && !row.closest('[aria-disabled=true], [disabled]')); })()"] }
   ]
