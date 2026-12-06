@@ -59,7 +59,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
-import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -1004,6 +1004,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       }
       const prepared = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const contributed = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: prepared.envelope });
+      const teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId, envelope: prepared.envelope });
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
       const workspaceSync = prepared.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, prepared.envelope.input)
         : prepared.envelope.workspaceSyncAdmission;
@@ -1024,6 +1025,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         installationId: 'alice-installation', actionId, requestId: prepared.envelope.requestId,
         target: prepared.envelope.target!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope),
         ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
+        ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}),
         ...(prepared.envelope.v === 2 ? { machineRuntimeDemand: prepared.envelope.machineRuntimeDemand } : {}),
         ...(workspaceSync ? { workspaceSyncAdmission: {
           relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(prepared.envelope.requestId),
@@ -1135,8 +1137,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     controllerPrivateKey: new Uint8Array([...controllerSeed, ...controllerPublicKey]) };
 }
 
-async function privateAccountDaemon(serverApiUrl: string, events: string[]) {
-  const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+async function privateAccountDaemon(serverApiUrl: string, events: string[], originalCredentials?: StoredCredentials) {
+  const credentials: StoredCredentials = originalCredentials ?? { token: token(), encryption: null, credentialProvenance: 'stored_session' };
   const executor = createCliActionExecutor({
     token: credentials.token, credentials, serverId: 'home', serverHttpBaseUrl: serverApiUrl,
     sessionId: '', mode: 'plain', ctx: null,
@@ -1153,6 +1155,13 @@ async function privateAccountDaemon(serverApiUrl: string, events: string[]) {
     externalActionApi: { currentServerId: 'home', currentAccountId: 'bob', executor,
       verifyPat: async () => { throw new Error('Private control does not verify PATs'); },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl }),
+      ...(originalCredentials ? { executeOriginalAccountAction: request => dispatchOriginalAccountAction({
+        actionId: request.actionId, input: request.input, requestId: request.actionRequestId!,
+        target: request.target ?? { kind: 'machine', machineId: 'alice-machine' },
+        credentials, serverHttpBaseUrl: serverApiUrl, serverIdentityId: homeIdentityId,
+        invocation: { caller: { kind: 'host' }, surface: request.surface ?? 'cli', authority: request.authority },
+        authority: request.authority, signal: request.signal,
+      }) } : {}),
     },
   });
   controlApps.push(app);
@@ -2117,6 +2126,39 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         if (separateHome) expect(control.readReceived()).toBeUndefined();
         if (!legacy) expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).executionAuthorization?.binding)
           .toMatchObject({ actionId: 'agents.models.list', machineId: 'alice-machine' });
+      } finally { Object.assign(configuration, originalConfiguration); }
+    });
+  });
+
+  it.each(['selected', 'incumbent'] as const)('carries Home admission to the %s local Machine for a Team quota read', async receiver => {
+    await withTempDir('happier-own-local-team-quota-', async taskDir => {
+      const originalConfiguration = { serversDir: configuration.serversDir };
+      Object.assign(configuration, { serversDir: join(taskDir, 'servers') });
+      try {
+        const events: string[] = [];
+        const actionId = 'connectedServices.quota.get';
+        const quotaFailure = { ok: false, errorCode: 'quota_unavailable', error: 'quota_unavailable' } as const;
+        const target = await home('e2ee', events, { custodianAccountId: 'bob', originalOwnAction: actionId,
+          authenticationKind: 'terminal', localDaemon: true, ownExecution: quotaFailure, localDaemonExecution: quotaFailure });
+        const credentials: StoredCredentials = { token: token('terminal'), credentialProvenance: 'stored_session',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+        const control = receiver === 'incumbent' ? await privateAccountDaemon(target.url, events, credentials) : target;
+        const serverDir = join(configuration.serversDir, 'home');
+        await mkdir(serverDir, { recursive: true });
+        await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify({ pid: process.pid,
+          httpPort: Number(new URL(control.url).port), startedAt: Date.now(), startedWithCliVersion: 'test',
+          machineId: 'alice-machine', accountId: 'bob', controlToken: 'test-daemon-control' }));
+        const executor = createCliActionExecutorFromCredentials({
+          credentials, externalActionClient: true, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+          ...(receiver === 'selected' ? { machineId: 'alice-machine' } : {}),
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+        });
+        await expect(executor.execute(actionId, { teamCredential: { resourceId: 'team-muse-share' } },
+          { surface: 'cli', actionRequestId: 'request-1' })).resolves.toMatchObject(quotaFailure);
+        expect(events).toEqual(receiver === 'incumbent' ? ['local-daemon', 'home-authorized', 'dispatch'] : ['home-authorized', 'dispatch']);
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).executionAuthorization?.binding)
+          .toMatchObject({ actionId, accountEncryptionMode: 'e2ee', accountId: 'bob', machineId: 'alice-machine',
+            teamCredentialResourceId: 'team-muse-share' });
       } finally { Object.assign(configuration, originalConfiguration); }
     });
   });

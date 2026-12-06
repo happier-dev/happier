@@ -91,7 +91,7 @@ import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSo
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -930,14 +930,23 @@ export function resolveOriginalAccountMachineActionProof(
 ): Readonly<{ ok: true; required: boolean }> | ActionExecuteFailure {
   const placement = resolveOriginalAccountActionPlacement(getActionSpec(actionId), input, context);
   if (!placement.ok) return placement;
-  return { ok: true, required: requiresOriginalAccountMachineActionProof(actionId, input, context, placement.placement) };
+  try {
+    return { ok: true, required: requiresOriginalAccountMachineActionProof(actionId, input, context, placement.placement, true) };
+  } catch (error) {
+    if (error instanceof z.core.$ZodError) return actionInputValidationFailure(error);
+    throw error;
+  }
 }
 
 /** Home-bound managed effects, Sync writes, native Agent inventory, finite work, owned-copy review and terminal access need Machine
  * admission even on an own target. Workflow birth also needs the authenticated
  * requester custody that private root control does not carry. */
 export function requiresOriginalAccountMachineActionProof(actionId: string, input?: unknown,
-  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>, placement?: OriginalActionPlacement): boolean {
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>, placement?: OriginalActionPlacement,
+  hasMachineReceiver = false): boolean {
+  // A Machine-hosted Team quota read needs the exact share, requester, and recipient Machine under Home custody.
+  // Without a Machine, the existing Account path can still read quota for a Plain lender.
+  if (hasMachineReceiver && projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined) return true;
   const action = ActionIdSchema.safeParse(actionId);
   const spec = action.success ? getActionSpec(action.data) : null;
   const hasSession = input !== null && typeof input === 'object' && 'sessionId' in input
@@ -1232,7 +1241,7 @@ async function prepareOriginalAccountAction(
     || requiresOriginalAccountMachineActionProof(input.actionId, input.input,
       input.installedWorkflow?.context ?? (input.invocation && {
         actionCaller: input.invocation.caller, surface: input.invocation.surface,
-      }));
+      }), undefined, input.target.kind === 'machine');
   const workflow = input.installedWorkflow;
   const workflowCaller = workflow?.context.actionCaller;
   const workflowAuthorization = workflowCaller?.kind === 'workflowRun'
