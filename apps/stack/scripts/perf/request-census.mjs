@@ -468,13 +468,20 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     if (active) active.closedAt = timestamp;
     push.delete(requestId);
   });
-  const isServer = url => { try { const u = new URL(url); return u.origin === serverOrigin || (/^\/v\d+\//.test(u.pathname) && !u.pathname.endsWith('.bundle')); } catch { return false; } };
+  const assetTypes = new Set(['Script', 'Stylesheet', 'Font', 'Image', 'Media', 'Manifest', 'TextTrack']);
+  const isServer = (url, type) => {
+    try {
+      const { origin, pathname } = new URL(url);
+      if (/^\/v\d+\//.test(pathname) && !pathname.endsWith('.bundle')) return true;
+      return origin === serverOrigin && !assetTypes.has(type);
+    } catch { return false; }
+  };
   // Engine.IO long-polling carries socket traffic; its bodies are not responses worth hashing.
   const isPolling = url => { try { return new URL(url).pathname.startsWith('/v1/updates'); } catch { return false; } };
   cdp.on('Network.requestWillBeSent', event => {
     const { method, url, postData } = event.request;
     if (!window || url.startsWith('data:') || url.startsWith('blob:')) return;
-    const kind = method === 'OPTIONS' || event.type === 'Preflight' ? 'preflight' : isServer(url) ? 'request' : 'asset';
+    const kind = method === 'OPTIONS' || event.type === 'Preflight' ? 'preflight' : isServer(url, event.type) ? 'request' : 'asset';
     if (kind !== 'asset') lastRequestAt = Date.now();
     const requestBytes = postData === undefined ? event.request.hasPostData ? null : 0 : Buffer.byteLength(postData);
     const row = { method, url, timestamp: event.timestamp, requestBytes, cached: false };
@@ -798,14 +805,25 @@ async function runAttached(options, cdp) {
       }
     };
     for (const flow of definitions) {
-      const { fixtureOverride } = journeys[flow].browser;
+      const { browser: { fixtureOverride, measureAde }, ade } = journeys[flow];
       if (fixtureOverride && !options.journey) {
         flows[flow] = { status: 'failed', reason: 'Bind the disposable fixture with --journey' };
         continue;
       }
       const definition = await readJourneyDefinition(flow, options.journey);
-      await prepare(async () => { await runSteps(definition.prepare ?? []); await settle(); });
-      await measure(flow, async () => { await runSteps(definition.steps); return settle(); });
+      if (definition.prepare?.length) {
+        await prepare(async () => { await runSteps(definition.prepare); await settle(); });
+      }
+      await measure(flow, async () => {
+        // Use the browser's absolute monotonic time across document navigations.
+        const start = measureAde ? await evaluate(cdp, 'performance.timeOrigin + performance.now()') : null;
+        await runSteps(definition.steps);
+        if (start === null) return settle();
+        const painted = await waitForPaint(cdp, paintMark('true', maxMs), maxMs);
+        if (painted === null) throw new Error('Journey data did not reach a paint opportunity');
+        const end = await evaluate(cdp, 'performance.timeOrigin') + painted;
+        return { readyMs: end - start, adeSample: { [ade.start]: start, [ade.end]: end }, ...(await settle()) };
+      });
     }
   }
   for (const flow of selected) {

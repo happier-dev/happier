@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { buildUsageJourney, usageJourneys } from './usage.mjs';
 
 const phases = (start, end) => ({ start, end });
 export const controlledIdleWindowMs = 300_000;
@@ -18,6 +19,7 @@ const surfaceOpen = (metric, browser) => ({
 // supply observations through the census projection when the journey crosses
 // process boundaries or needs a provisioned resource.
 export const journeys = Object.freeze({
+  ...usageJourneys,
   cold: { core: true, browser: { operation: 'cold' },
     ade: { metric: 'A1-web-cold', ...phases('navigationStartMs', 'firstSessionRowPaintMs') } },
   revisit: { browser: { operation: 'revisit' } },
@@ -201,8 +203,10 @@ export function adeMetric(metric) {
 
 export async function readJourneyDefinition(id, override) {
   if (!/^[a-zA-Z0-9._-]+$/.test(id)) throw new Error('Invalid journey id');
+  if (Object.hasOwn(usageJourneys, id) && !override) throw new Error('Bind the populated Usage fixture with --journey');
   const definition = JSON.parse(await readFile(override ?? new URL(`${id}.json`, import.meta.url), 'utf8'));
   if (definition.id !== id) throw new Error('Journey id does not match definition');
+  if (Object.hasOwn(usageJourneys, id)) return buildUsageJourney(id, definition.fixture);
   return definition;
 }
 

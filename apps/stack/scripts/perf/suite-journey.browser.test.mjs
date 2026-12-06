@@ -10,12 +10,17 @@ import { runSuite } from './suite.mjs';
 test('perf run counts the registered journey action and excludes preparation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'perf-suite-journey-' });
   const server = createServer((req, res) => {
+    if (req.url === '/app.js') {
+      res.setHeader('content-type', 'text/javascript');
+      res.end('window.appScriptLoaded = true;');
+      return;
+    }
     if (req.url.startsWith('/v1/')) {
       res.end('observed response');
       return;
     }
     res.setHeader('content-type', 'text/html');
-    res.end('<script>fetch("/v1/" + (location.pathname === "/" ? "prepare" : "storage-items")).then(r => r.text()).then(() => { document.body.textContent = "ready"; })</script><body></body>');
+    res.end('<script src="/app.js"></script><script>fetch("/v1/" + (location.pathname === "/" ? "prepare" : "storage-items")).then(r => r.text()).then(() => { document.body.textContent = window.appScriptLoaded ? "ready" : "missing script"; })</script><body></body>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -42,4 +47,18 @@ test('perf run counts the registered journey action and excludes preparation', a
   assert.equal(flow.requests, 1);
   assert.deepEqual(flow.requestDetails.map(row => row.endpoint), ['GET /v1/storage-items']);
   assert.equal(flow.bytes.httpDecoded, Buffer.byteLength('observed response'));
+
+  await writeFile(definition, JSON.stringify({
+    id: 'open-storage',
+    steps: [{ op: 'open', path: '/items' }, readyStep],
+  }));
+  const directOut = fixture.path('direct-report.json');
+  const opened = await runSuite(['--suite', 'requests,bytes', '--flow', 'open-storage', '--journey', definition,
+    '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', directOut]);
+  assert.equal(opened, 0);
+  const direct = JSON.parse(await readFile(directOut, 'utf8')).flows['open-storage'];
+  assert.deepEqual(direct.requestDetails.map(row => row.endpoint).filter(endpoint => endpoint.startsWith('GET /v1/')),
+    ['GET /v1/storage-items']);
+  assert.equal(direct.requestDetails.some(row => row.endpoint === 'GET /app.js'), false);
+  assert.equal(direct.bytes.assets, 1);
 });
