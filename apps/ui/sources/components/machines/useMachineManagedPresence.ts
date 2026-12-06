@@ -9,8 +9,10 @@ export function useMachineManagedPresence(
     machine: Parameters<typeof projectMachineManagedPresence>[0] | null,
 ) {
     const machineId = machine?.id;
-    const homes = React.useMemo(() => serverId && machineId ? [serverId] : [], [serverId, machineId]);
-    const inventory = useManagedMachineInventory(homes, undefined, undefined, false, machineId);
-    const managed = serverId && machineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[machineId] : undefined;
+    const confirmedUnmanaged = machine?.managedMachineRef === null && !machine.managedInputRuntime;
+    const enrolledMachineId = confirmedUnmanaged ? undefined : machineId;
+    const homes = React.useMemo(() => serverId && enrolledMachineId ? [serverId] : [], [serverId, enrolledMachineId]);
+    const inventory = useManagedMachineInventory(homes, undefined, undefined, false, enrolledMachineId);
+    const managed = serverId && enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[enrolledMachineId] : undefined;
     return React.useMemo(() => machine ? projectMachineManagedPresence(machine, managed) : null, [machine, managed]);
 }

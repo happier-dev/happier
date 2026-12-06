@@ -2,9 +2,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { renderHook, standardCleanup, flushHookEffects } from '@/dev/testkit';
+import { createMachineFixture, renderHook, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getStorage } from '@/sync/domains/state/storageStore';
 
 installApprovalCommonModuleMocks();
 const harness = createHomeGovernanceHarness();
@@ -77,5 +78,65 @@ describe('enrolled managed association demand', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().machine).toBeUndefined());
             await flushHookEffects();
         } finally { await hook.unmount(); if (!warm) await broad.unmount(); }
+    });
+
+    it('skips managed inventory reads for confirmed-unmanaged machines across subpage remounts and wakes on enrollment', async () => {
+        const homeId = 'srv_enrolled_unmanaged_skip';
+        const serverId = await harness.addHome({
+            name: 'Local',
+            serverUrl: 'https://enrolled-unmanaged-skip.test',
+            serverIdentityId: homeId,
+            accountId: 'owner',
+            currentAccount: true,
+        });
+        const managedRow = ManagedMachineV1Schema.parse({
+            id: 'managed-late-1',
+            homeId,
+            custodianAccountId: 'owner',
+            enrolledMachineId: 'local-daemon-1',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build VM', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' },
+            allocation: 'bound',
+            creationState: 'active',
+            resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
+            desired: 'start',
+            desiredWhen: 'now',
+            intentRevision: 1,
+            retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: false,
+        });
+        harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managedRow] } });
+
+        const store = getStorage();
+        const previous = store.getState();
+        const ordinary = createMachineFixture({ id: 'local-daemon-1', active: true, managedMachineRef: null });
+        await act(async () => store.getState().applyMachines([ordinary], true, { sourceServerId: serverId }));
+        try {
+            for (let mount = 0; mount < 3; mount += 1) {
+                const hook = await renderHook(() => useManagedEnrolledMachine({ serverId, enrolledMachineId: ordinary.id }));
+                try {
+                    await flushHookEffects({ cycles: 20 });
+                    expect(hook.getCurrent().machine).toBeUndefined();
+                } finally {
+                    await hook.unmount();
+                }
+            }
+            expect(harness.requestsFor('/v1/machines/managed/actions/list')).toHaveLength(0);
+
+            const hook = await renderHook(() => useManagedEnrolledMachine({ serverId, enrolledMachineId: ordinary.id }));
+            try {
+                await act(async () => store.getState().applyMachines(
+                    [{ ...ordinary, managedMachineRef: { homeId, managedId: managedRow.id } }],
+                    true,
+                    { sourceServerId: serverId },
+                ));
+                await waitForHomeGovernance(() => expect(hook.getCurrent().machine?.id).toBe(managedRow.id));
+                expect(harness.requestsFor('/v1/machines/managed/actions/list')).toHaveLength(1);
+            } finally {
+                await hook.unmount();
+            }
+        } finally {
+            store.setState(previous);
+        }
     });
 });

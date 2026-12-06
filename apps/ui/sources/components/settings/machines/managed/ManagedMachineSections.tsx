@@ -1065,20 +1065,26 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     </ManagedReceiptColumns>;
 }
 
+const selectMachineConfirmedUnmanaged = (
+    machine: Readonly<{ managedMachineRef?: unknown; managedInputRuntime?: unknown }> | null,
+): boolean => machine?.managedMachineRef === null && !machine.managedInputRuntime;
+
 /**
  * The enrolled association, derived from the same admitted managed inventory, never a Machine-side
  * copy. A Machine page reads it once and gives it to both its header and its managed sections.
  */
 export function useManagedEnrolledMachine(props: Readonly<{ enrolledMachineId: string | undefined; serverId: string; executeAction?: Execute }>): ManagedEnrolledMachine {
     const serverId = resolveServerProfileScopeIdForIdentifier(props.serverId) || props.serverId;
-    const serverIds = React.useMemo(() => serverId && props.enrolledMachineId ? [serverId] : [], [serverId, props.enrolledMachineId]);
-    const inventory = useManagedMachineInventory(serverIds, undefined, props.executeAction, false, props.enrolledMachineId);
+    const confirmedUnmanaged = useServerScopedMachine(serverId, props.enrolledMachineId ?? '', selectMachineConfirmedUnmanaged);
+    const enrolledMachineId = confirmedUnmanaged ? undefined : props.enrolledMachineId;
+    const serverIds = React.useMemo(() => serverId && enrolledMachineId ? [serverId] : [], [serverId, enrolledMachineId]);
+    const inventory = useManagedMachineInventory(serverIds, undefined, props.executeAction, false, enrolledMachineId);
     const executeAction = inventory.executeAction;
     const entry = inventory.entries[serverId];
     const entryRef = React.useRef(entry);
     entryRef.current = entry;
     const [denial, setDenial] = React.useState<ManagedMachineInventoryEntry | null>(null);
-    const found = props.enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[props.enrolledMachineId] : undefined;
+    const found = enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[enrolledMachineId] : undefined;
     const machine = !found || entry?.status === 'denied' || (denial && (entry?.status !== 'ready' || denial === entry)) ? undefined : found;
     const deny = React.useCallback(() => setDenial(entryRef.current ?? null), []);
     return { serverId, inventory, entry, machine, executeAction, deny };

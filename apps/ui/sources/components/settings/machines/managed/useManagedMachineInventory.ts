@@ -432,18 +432,16 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
                 let machines: readonly ManagedMachineV1[] | undefined;
                 if (sandboxController) {
                     machines = full.entry.machines.filter(machine => isCurrentManagedSandboxOnControllerV1(machine, sandboxController));
-                } else {
-                    let machine: ManagedMachineV1 | undefined;
-                    if (enrolledMachineId) {
-                        machine = live ? live.getEnrolledMachine(enrolledMachineId) : findLast(full.entry.machines, candidate =>
-                            candidate.enrolledMachineId === enrolledMachineId && candidate.archivedAt === undefined);
-                    } else if (managedId && !isActionApprovalRequiredForAccount('machines.managed.get', { surface: 'ui' }, { serverId, accountId })) {
-                        // A fleet row answers an exact Get only when that Get would not Ask first.
-                        machine = full.entry.machines.find(candidate => candidate.id === managedId);
-                    }
+                } else if (enrolledMachineId) {
+                    const machine = live ? live.getEnrolledMachine(enrolledMachineId) : findLast(full.entry.machines, candidate =>
+                        candidate.enrolledMachineId === enrolledMachineId && candidate.archivedAt === undefined);
+                    machines = machine ? [machine] : EMPTY_ROWS;
+                } else if (managedId && !isActionApprovalRequiredForAccount('machines.managed.get', { surface: 'ui' }, { serverId, accountId })) {
+                    // A fleet row answers an exact Get only when that Get would not Ask first.
+                    const machine = full.entry.machines.find(candidate => candidate.id === managedId);
                     if (machine) machines = [machine];
                 }
-                // A positive exact match borrows admission without keeping the fleet reader mounted.
+                // An exact fleet answer borrows admission without keeping the fleet reader mounted.
                 if (machines) retained = { ...full, entry: { ...full.entry, managedId, enrolledMachineId, sandboxController, includeArchived, machines } };
             }
         }

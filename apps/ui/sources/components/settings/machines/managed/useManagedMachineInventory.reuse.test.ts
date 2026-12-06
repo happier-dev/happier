@@ -132,4 +132,41 @@ describe('managed inventory reuse and narrowed worker wake (F11)', () => {
             await homes.dispose();
         }
     });
+
+    it('reuses a settled full inventory negative match for an unmanaged enrolledMachineId without extra list calls', async () => {
+        const homeId = 'srv_enrolled_negative_reuse';
+        const listPath = '/v1/machines/managed/actions/list';
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://enrolled-negative-reuse.test', serverIdentityId: homeId, accountId: 'owner' }],
+            route: request => {
+                if (request.path !== listPath) return undefined;
+                ManagedListInputV1Schema.parse(request.body);
+                return Response.json({ machines: [] });
+            },
+        });
+        const serverId = homes.homes.a!.id;
+        try {
+            const fleet = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, true));
+            try {
+                await waitForHomeGovernance(() => expect(fleet.getCurrent().entries[serverId]?.status).toBe('ready'));
+            } finally { await fleet.unmount(); }
+
+            const detail = await renderHook(() => useManagedMachineInventory([serverId], undefined, undefined, false, 'local-daemon-unmanaged'));
+            try {
+                await waitForHomeGovernance(() => expect(detail.getCurrent().entries[serverId]?.status).toBe('ready'));
+                await flushHookEffects();
+                expect(detail.getCurrent().machinesByServerId[serverId]).toEqual([]);
+                expect(homes.requests.filter(request => request.path === listPath).map(request => request.body)).toEqual([
+                    { homeId, archived: 'all' },
+                ]);
+
+                await act(async () => publishHomeAccountChange(serverId));
+                await waitForHomeGovernance(() => expect(homes.requests.filter(request => request.path === listPath)).toHaveLength(2));
+                expect(homes.requests.filter(request => request.path === listPath).at(-1)?.body).toEqual({
+                    homeId,
+                    enrolledMachineId: 'local-daemon-unmanaged',
+                });
+            } finally { await detail.unmount(); }
+        } finally { await homes.dispose(); }
+    });
 });
