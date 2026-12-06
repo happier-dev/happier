@@ -48,6 +48,44 @@ export function isSourceServerGeneratedInput(path) {
 
 export { readNativeTestSourceInputs, readNativeTestPreparationDemand } from './nativeTestInputs.mjs';
 
+// Node scripts the Plugin UI producer runs beside its host app.
+const SOURCE_PLUGIN_UI_COMPILER_TOOLING = Object.freeze([
+  'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
+  'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs',
+  'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
+  'apps/stack/scripts/build/build_source_web_ui.mjs',
+  'apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs',
+  'packages/cli-common/registerSourceRuntime.mjs',
+  'packages/cli-common/sourceRuntimeEntries.mjs',
+  'scripts/workspaces/sourcePluginUiBuildOptions.mjs',
+  'scripts/workspaces/buildInputConvergence.mjs',
+  'apps/ui/scripts/sourcePluginUiGraph.mjs',
+]);
+
+/** Repository files reached from `entries` through relative imports. A capture
+ * holds what these scripts load wherever it lives (e.g. an `apps/ui/sources`
+ * helper of a compiler script), not only what a package root inventory admits. */
+function readRelativeImportClosure(repoDir, entries) {
+  const closure = new Set();
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const path = pending.pop();
+    if (closure.has(path)) continue;
+    const absolute = join(repoDir, path);
+    if (!lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) continue;
+    closure.add(path);
+    if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+    for (const specifier of cliDistBuildManifest.extractRelativeModuleSpecifiers(readFileSync(absolute, 'utf8'))) {
+      const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+      if (target.startsWith('../') || target.split('/').some(part => part === 'node_modules' || part === 'dist' || part === 'package-dist')
+        || isWorkspaceBuildInputIgnoredPath(target)) continue;
+      // Source runtime resolves a TypeScript module through its emitted `.js` name.
+      pending.push(target, ...(target.endsWith('.js') ? [target.replace(/\.js$/, '.ts')] : []));
+    }
+  }
+  return [...closure];
+}
+
 // Retained source daemon emission and its preparation watcher consume the same
 // compiler/inventory inputs; neither borrows the app's unrelated source tree.
 export function resolveSourcePluginUiBuildInputPaths(repoDir) {
@@ -82,18 +120,7 @@ export async function readSourcePluginUiBuildInputs({ repoDir, pluginDirectory, 
   // takes bundled installed packages by content instead
   // (readSourcePluginUiInstalledIdentity). Inventory observation keeps both.
   const hostTooling = !inventory && compiler;
-  if (compiler) for (const path of [
-    'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
-    'apps/ui/scripts/generateBundledPluginUiArtifacts.mjs',
-    'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
-    'apps/stack/scripts/build/build_source_web_ui.mjs',
-    'apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs',
-    'packages/cli-common/registerSourceRuntime.mjs',
-    'packages/cli-common/sourceRuntimeEntries.mjs',
-    'scripts/workspaces/sourcePluginUiBuildOptions.mjs',
-    'scripts/workspaces/buildInputConvergence.mjs',
-    'apps/ui/scripts/sourcePluginUiGraph.mjs',
-  ]) files.add(path);
+  if (compiler) for (const path of SOURCE_PLUGIN_UI_COMPILER_TOOLING) files.add(path);
   const packageRoots = new Set([...packages.values()].map(({ root }) => relative(repoDir, root).split(sep).join('/')));
   for (const path of [...files]) {
     let parent = posix.dirname(path);
@@ -365,6 +392,10 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
   if (component === 'daemon') for (const path of resolveSourcePluginUiBuildInputPaths(repoDir)) {
     if (existsSync(path)) files.add(relative(repoDir, path).split(sep).join('/'));
     watchPaths.add(path);
+  }
+  if (component === 'daemon') for (const path of readRelativeImportClosure(repoDir, SOURCE_PLUGIN_UI_COMPILER_TOOLING)) {
+    files.add(path);
+    watchPaths.add(join(repoDir, path));
   }
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/sources/app/account/profile/render/publicProfileFonts.ts'))) {
     const { readPublicProfileAssetFiles } = await import('../../../../server/scripts/buildPublicProfileRenderer.mjs');
