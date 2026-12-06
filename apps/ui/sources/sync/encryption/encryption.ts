@@ -961,7 +961,7 @@ export class Encryption {
         } finally { cancellation.dispose(); }
     }
 
-    private deriveFromContentRoot(derive: (root: Uint8Array) => Uint8Array): Uint8Array | undefined {
+    private deriveFromContentRoot<T>(derive: (root: Uint8Array) => T): T | undefined {
         if (this.pairedContentRoot) return derive(this.pairedContentRoot);
         if (this.useDataKeyFallback) return undefined;
         const root = deriveAccountContentRootV2(this.masterSecret);
