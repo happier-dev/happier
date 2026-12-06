@@ -8,13 +8,13 @@ import { useSessionCockpitChromeRegistration } from '@/components/workspaceCockp
 import { getStorage, useMachine } from '@/sync/domains/state/storage';
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
-import { useSessionTerminalAvailability } from './useSessionTerminalAvailability';
+import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
 
 export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
     | 'missing_machine'
-    | 'terminal_disabled'
+    | TerminalDisabledReason
     | 'cli_update_required';
 
 /**
@@ -49,11 +49,10 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null): Readon
         ? sessionAttachability
         : !machineTarget
             ? 'missing_machine'
-            : !terminalAvailability.terminalEnabled
-                ? 'terminal_disabled'
-                : machine?.metadata?.daemonTerminalSessionAttachSupported !== true
+            : terminalAvailability.terminalDisabledReason
+                ?? (machine?.metadata?.daemonTerminalSessionAttachSupported !== true
                     ? 'cli_update_required'
-                    : null;
+                    : null);
     const available = unavailableReason === null;
     const open = React.useCallback(() => {
         if (!available) return;

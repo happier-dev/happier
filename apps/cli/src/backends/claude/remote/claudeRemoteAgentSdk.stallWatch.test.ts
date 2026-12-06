@@ -39,10 +39,7 @@ it('observes a main permission request before its decision and excludes replayed
             },
             onReady() {}, onSessionFound() {}, onMessage() {},
             onProviderEvent: () => lifecycle.observeProviderTurnEvent(),
-            createQuery: ({ options }) => {
-                const { canUseTool } = (options ?? {}) as Pick<Options, 'canUseTool'>;
-                if (!canUseTool) throw new Error('SDK permission callback is missing');
-                // Only the external SDK's hook registration shape is asserted at this boundary.
+            createQuery: ({ options }: { options?: Options }) => {
                 const hooks = options?.hooks as {
                     PostToolUse: Array<{ hooks: ObservationHook[] }>;
                 };
@@ -50,6 +47,7 @@ it('observes a main permission request before its decision and excludes replayed
                     async *[Symbol.asyncIterator]() {
                         yield { type: 'system', subtype: 'init', session_id: 'native-main' } as SDKMessage;
                         await vi.advanceTimersByTimeAsync(75);
+                        const canUseTool = options!.canUseTool!;
                         const pending = canUseTool('Bash', {}, {
                             toolUseID: 'permission-1', signal: new AbortController().signal,
                         });
