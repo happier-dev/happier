@@ -45,3 +45,47 @@ test('a process freeze is reported once with operation context, even after the o
         stop();
     }
 });
+
+test('does not fire sampling timers while idle and disarms again after observed work settles', async () => {
+    let samples = 0;
+    const warnings = [];
+    const stop = startEventLoopFreezeWatch('session-host', (fields) => {
+        warnings.push(fields);
+    }, {
+        onSample: () => {
+            samples += 1;
+        },
+    });
+    try {
+        // Completely idle: 0 timer ticks across more than one report interval.
+        await delay(1_250);
+        assert.equal(samples, 0, 'idle watch must not wake on a 1s interval');
+
+        // A quick async operation arms the watch for one sample window, then disarms back to idle.
+        await observeEventLoopOperation('runner_preload', async () => {
+            await delay(20);
+        });
+        await delay(1_250);
+        assert.equal(samples, 1, 'watch should flush once for the completed operation');
+
+        // After settling back to idle, no further periodic ticks may fire.
+        await delay(1_250);
+        assert.equal(samples, 1, 'watch must disarm to 0 idle wakeups after flushing');
+        assert.equal(warnings.length, 0);
+
+        // Re-arming for a later operation still detects a post-await event-loop stall.
+        await observeEventLoopOperation('later_async_stall', async () => {
+            await delay(40);
+            const until = performance.now() + 260;
+            while (performance.now() < until) {
+                // Synchronous block after an async turn.
+            }
+        });
+        await delay(1_250);
+        assert.equal(warnings.length, 1, 're-armed watch must detect post-await stalls');
+        assert.deepEqual(warnings[0].operations, ['later_async_stall']);
+        assert.ok(warnings[0].maxDelayMs >= 200);
+    } finally {
+        stop();
+    }
+});
