@@ -3,6 +3,7 @@ import type { TurnAssistantTextSnapshotStore } from './turns/assistantTextSnapsh
 import type { SendAgentSessionMediaCommittedRequest } from './client/transcript/sessionMediaBridge';
 import type { EphemeralSendResult } from './client/transcript/ephemeralSendOutcome';
 import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3 } from '@happier-dev/protocol';
+import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
 export type CommittedTranscriptAdmission = Readonly<{
   signal: AbortSignal;
@@ -68,7 +69,9 @@ export type CommittedTranscriptAppend = Readonly<{
   length: number;
 }>;
 
-export type CommittedTranscriptOriginal = Readonly<{ localId: string; committedSequence: number }>;
+export type CommittedTranscriptOriginal = Readonly<{ localId: string; committedSequence: number;
+  /** Home's terminal follow facts from this write's ack; consumed only by the Follow notification of this commit. */
+  followRoutes?: SessionFollowTerminalAckFactsV1 }>;
 
 /** Native child input observations retain their Run's existing transcript sidechain. */
 export type CommittedTranscriptUserMessageOptions = CommittedTranscriptMessageOptions & Readonly<{

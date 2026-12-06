@@ -895,6 +895,37 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         } finally { controller.abort(); await outbox.close(); }
     });
 
+    it('[p03redesign.T4] asks Home for the terminal follow facts only for an observed commit and hands them to the observer', async () => {
+        persistenceMocks.save.mockResolvedValue(undefined);
+        const followRoutes = { edges: 'none', originalCreatedAt: 200, currentAccountFacts: {
+            defaultRelationships: { assigned: true, direct: false, team: false, group: false },
+            personalFollowSuppressed: false, hasPersistentFollow: false } } as const;
+        const sent: Record<string, unknown>[] = [];
+        const socket = { connected: true, emit: () => undefined,
+            emitWithAck: answeringTranscriptBatches(async (event: string, payload: unknown) => {
+                if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) return { ok: true, capability: 'session-transcript-observation-v1' };
+                const observation = payload as Record<string, unknown>;
+                sent.push(observation);
+                return { ok: true, status: 'observed', id: 'message-id', seq: sent.length, localId: String(observation.localId),
+                    didWrite: true, ingestedAt: 200, ...(observation.followFacts === true ? { followRoutes } : {}) };
+            }) };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        const controller = new AbortController();
+        try {
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.enqueueTranscriptMessage(createTranscriptMutation({ localId: 'streamed', sidechainId: null, text: 'chunk' }));
+            const terminal = await outbox.enqueueTranscriptMessage(createTranscriptMutation({
+                localId: 'terminal', sidechainId: null, text: 'done' }), { observeCommitSignal: controller.signal });
+            await expect(terminal.whenCommitted).resolves.toEqual({ localId: 'terminal', committedSequence: 2, followRoutes });
+            expect(sent.map(observation => [observation.localId, observation.followFacts ?? null]))
+                .toEqual([['streamed', null], ['terminal', true]]);
+            // The request is per attempt, never part of the retained journal.
+            expect(JSON.stringify(persistenceMocks.save.mock.calls)).not.toContain('followFacts');
+        } finally { controller.abort(); await outbox.close(); }
+    });
+
     it('records each failed transcript delivery attempt in the Session runner log', async () => {
         persistenceMocks.save.mockResolvedValue(undefined);
         const { logger } = await import('@/ui/logger');

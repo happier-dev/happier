@@ -420,6 +420,7 @@
     "src/agent/runtime/session/follow/prepareSessionFollowSourceKey.test.ts",
     "src/agent/runtime/session/follow/sessionFollowContextBudget.test.ts",
     "src/agent/runtime/session/follow/sessionFollowContextReconciler.test.ts",
+    "src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.ackFacts.test.ts",
     "src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.receiverRange.test.ts",
     "src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.run.test.ts",
     "src/agent/runtime/session/follow/sessionFollowOriginalWork.test.ts",

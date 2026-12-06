@@ -9,6 +9,7 @@ import {
     type CommittedTranscriptOriginal,
 } from '@/api/session/transcriptPort';
 import { isDeepStrictEqual } from 'node:util';
+import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { configuration } from '@/configuration';
 import { isAuthenticationError, readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -475,6 +476,7 @@ type DurableMutationDeliveryOutcome = Readonly<{
     delivered: boolean;
     beginApplied?: boolean;
     committedSequence?: number;
+    followRoutes?: SessionFollowTerminalAckFactsV1;
     ignoredLossy?: boolean;
     unsupportedCapability?: boolean;
     terminalFailureDiagnostic?: Record<string, unknown>;
@@ -1371,7 +1373,10 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     let nextRegisteredFieldAdmissionOrder: number | null = 1;
     const registeredFieldSettlements = new Map<string, RegisteredFieldSettlementGroup>();
     const awaitedDeliveryMutationCounts = new Map<string, number>();
-    const acknowledgedAwaitedDeliveryMutations = new Map<string, Readonly<{ committedSequence?: number; beginApplied?: boolean }>>();
+    const acknowledgedAwaitedDeliveryMutations = new Map<string, Readonly<{ committedSequence?: number; beginApplied?: boolean;
+        followRoutes?: SessionFollowTerminalAckFactsV1 }>>();
+    /** Rows with an in-process commit observer: their delivery asks Home for the terminal follow facts. */
+    const followFactsMutationIds = new Set<string>();
     const awaitedDeliveryListeners = new Map<string, Set<(error?: Error) => void>>();
 
     function releaseAwaitedDelivery(mutationId: string): void {
@@ -1944,7 +1949,8 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     // plain full-body write that worked before appends existed.
     function readTranscriptAttemptPayload(mutation: TranscriptAppendMutation) {
         const { append: _append, ...withoutAppend } = mutation.payload as TranscriptMessageAppendMutationV1;
-        return mutation.attempts === 0 ? mutation.payload : withoutAppend;
+        const payload = mutation.attempts === 0 ? mutation.payload : withoutAppend;
+        return followFactsMutationIds.has(mutation.mutationId) ? { ...payload, followFacts: true as const } : payload;
     }
 
     function interpretTranscriptMessageDelivery(
@@ -1980,6 +1986,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         return {
             delivered: result.delivered,
             ...(result.delivered && result.ack ? { committedSequence: result.ack.seq } : {}),
+            ...(result.delivered && result.ack?.followRoutes ? { followRoutes: result.ack.followRoutes } : {}),
         };
     }
 
@@ -2465,6 +2472,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                             acknowledgedAwaitedDeliveryMutations.set(mutation.mutationId, {
                                 ...(outcome.committedSequence === undefined ? {} : { committedSequence: outcome.committedSequence }),
                                 ...(outcome.beginApplied === undefined ? {} : { beginApplied: outcome.beginApplied }),
+                                ...(outcome.followRoutes ? { followRoutes: outcome.followRoutes } : {}),
                             });
                             notifyAwaitedDelivery(mutation.mutationId);
                         }
@@ -2738,7 +2746,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             rejectRegisteredFieldAdmission?: (error: unknown) => void;
         }> = {},
     ): Promise<Readonly<{ delivered: boolean; persisted: boolean; committedSequence?: number; beginApplied?: boolean;
-        whenCommitted?: Promise<Readonly<{ committedSequence: number }> | null> }>> {
+        whenCommitted?: Promise<Readonly<{ committedSequence: number; followRoutes?: SessionFollowTerminalAckFactsV1 }> | null> }>> {
         await ready;
         assertCommittedTranscriptAdmission(opts.admission);
         if (closed) return { delivered: false, persisted: false };
@@ -2861,14 +2869,19 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         }
         // Reuse the exact ACK waiter; observation does not hold local publication
         // or change the canonical retained mutation's retry/cancellation custody.
+        if (opts.observeCommitSignal && admittedMutation.kind === 'transcript_message_append') followFactsMutationIds.add(deliveryMutationId);
         const whenCommitted = opts.observeCommitSignal
             ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: opts.observeCommitSignal })
                 .then(() => {
-                    const seq = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId)?.committedSequence;
-                    return typeof seq === 'number' ? { committedSequence: seq } : null;
+                    const ack = acknowledgedAwaitedDeliveryMutations.get(deliveryMutationId);
+                    return typeof ack?.committedSequence === 'number' ? { committedSequence: ack.committedSequence,
+                        ...(ack.followRoutes ? { followRoutes: ack.followRoutes } : {}) } : null;
                 })
                 .catch(() => null)
-                .finally(() => releaseAwaitedDelivery(deliveryMutationId))
+                .finally(() => {
+                    followFactsMutationIds.delete(deliveryMutationId);
+                    releaseAwaitedDelivery(deliveryMutationId);
+                })
             : undefined;
         const requiredDelivery = opts.admission?.requireDelivery === true
             ? waitForAcknowledgedDelivery(deliveryMutationId, opts.admission)

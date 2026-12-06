@@ -115,6 +115,8 @@ export type TranscriptMessageAppendMutationV1 = Readonly<{
     toolOutputPart?: StrictSessionStoredMessageContentEnvelope;
     approvalRequestArtifactId?: string;
     append?: TranscriptMessageAppendDeltaV1;
+    /** Set per delivery attempt for a row whose commit is observed in this process; never journaled. */
+    followFacts?: true;
 }>;
 
 /** Recovery-only shape for public-dev journals written before provenance became mandatory. */

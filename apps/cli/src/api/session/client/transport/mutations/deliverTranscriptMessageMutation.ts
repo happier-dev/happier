@@ -11,6 +11,7 @@ import {
     SessionTranscriptObservationProvenanceV1Schema,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { MessageAckResponseSchema } from '@happier-dev/protocol/updates';
+import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionClientConnectionContractResult } from '../sessionClientConnectionContract';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 
@@ -37,6 +38,8 @@ export type TranscriptMessageMutationDeliveryAck = Readonly<{
     localId: string | null;
     didWrite?: boolean;
     didUpdate?: boolean;
+    /** Home's answer to this row's `followFacts` request. */
+    followRoutes?: SessionFollowTerminalAckFactsV1;
 }>;
 
 type TranscriptSocketDeliveryResult =
@@ -65,6 +68,7 @@ function buildTranscriptObservationPayload(mutation: TranscriptMessageAppendMuta
             ? { approvalRequestArtifactId: mutation.approvalRequestArtifactId } : {}),
         ...(mutation.sessionEventType ? { sessionEventType: mutation.sessionEventType } : {}),
         ...(mutation.append ? { append: mutation.append } : {}),
+        ...(mutation.followFacts ? { followFacts: true } : {}),
     };
 }
 
@@ -85,6 +89,7 @@ function readTranscriptObservationAck(raw: unknown, localId: string): Transcript
             localId: parsed.data.localId,
             didWrite: parsed.data.didWrite,
             ...(typeof parsed.data.didUpdate === 'boolean' ? { didUpdate: parsed.data.didUpdate } : {}),
+            ...(parsed.data.followRoutes ? { followRoutes: parsed.data.followRoutes } : {}),
         },
     };
 }

@@ -80,6 +80,16 @@ export type SessionFollowOccurrenceDispatch = Readonly<
     occurrence?: never; destinationSessionId?: never; contextSessionId?: string }
 >;
 
+/** Home's terminal-write ack facts on a source occurrence (message or Turn original only). */
+function readAckFollowRoutes(occurrence: SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence) {
+  return 'sourcePublisher' in occurrence && !('sourceRequests' in occurrence) ? occurrence.followRoutes : undefined;
+}
+
+function withoutFollowRoutes<T extends object>(occurrence: T): T {
+  const { followRoutes: _ackRoutes, ...original } = occurrence as T & Readonly<{ followRoutes?: unknown }>;
+  return original as T;
+}
+
 /** One captured Account daemon: original read, current predicate, route union, existing Pending admission. */
 export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string;
@@ -369,13 +379,19 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         }
         const admitted = await normalizeAdmittedSessionFollowTerminalSourceOccurrence({ ...input, occurrence, isCurrent: current });
         if (!admitted) return;
-        const normalized = admitted.occurrence;
+        const ackRoutes = readAckFollowRoutes(occurrence);
+        const normalized = ackRoutes ? { ...admitted.occurrence, followRoutes: ackRoutes } : admitted.occurrence;
         // The transport that just admitted this Turn's committed row is this
         // pass's source admission; preparation does not acquire it again.
         return dispatch(normalized, receiverSessionId, fromSourceRange,
           normalized.evidence.event.kind === occurrence.evidence.event.kind ? occurrence : undefined, occurrence.sourceMessage,
           sourceTransport ?? admitted.transport, readSourceFacts, originalRevision);
       }
+      // The terminal write's ack answered the source evaluator's route read for this original
+      // (Home's facts for this Account's own publisher). Only a source pass may use it; it never
+      // travels further with the original, and delivery-time re-checks still read the routes.
+      const ackRoutes = receiverSessionId ? undefined : readAckFollowRoutes(occurrence);
+      occurrence = withoutFollowRoutes(occurrence);
       let finishWork: ((outcome: 'held' | 'settled' | 'admitted', waitingFor?: 'source' | 'receiver') => void) | null = null;
       let workOutcome: 'held' | 'settled' | 'admitted' = 'held';
       let workWaitingFor: 'source' | 'receiver' = 'source';
@@ -525,7 +541,10 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
               requests: original.sourceRequests.requests.map(request => ({ ...request, currentHandler: handler })) } }
           : original;
         checkpoint(diagnostic, 'routes', 'started');
-        const ordinary = await readRoutes(routeOriginal, receiverSessionId);
+        const ordinary: Awaited<ReturnType<typeof readRoutes>> = ackRoutes?.edges === 'none' && !('sourceRequests' in original)
+          ? { ok: true, v: 1, sourceSessionId: original.sourceSessionId, routes: [],
+              originalCreatedAt: ackRoutes.originalCreatedAt, currentAccountFacts: ackRoutes.currentAccountFacts }
+          : await readRoutes(routeOriginal, receiverSessionId);
         if (ordinary === null) {
           checkpoint(diagnostic, 'routes', 'held', { reason: 'source_routes_unavailable' });
           if (receiverSessionId) return;
