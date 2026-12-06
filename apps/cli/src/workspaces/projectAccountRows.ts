@@ -675,7 +675,7 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
       const store = createCliPromptLibraryStore(input);
       const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-      const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
+      const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false, demandKey: 'skill-rules' });
       const rules = readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' });
       if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') return { status: 'unavailable' };
       const layer = { kind: 'project' as const, projectKey: input.projectKey };
@@ -690,9 +690,10 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
         expectedRevision: rules.revision });
       if (result.status !== 'updated') return { status: 'unavailable' };
       if (input.operationContext) {
+        const launchRead = input.operationContext.captureLaunchCatalogRead?.('skillRules');
         const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
         const snapshot = input.operationContext.readSnapshot();
-        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog })) {
+        if (!snapshot || !await input.operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
           return { status: 'unavailable' };
         }
       } else {

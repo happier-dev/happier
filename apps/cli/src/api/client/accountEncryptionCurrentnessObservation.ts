@@ -1,3 +1,5 @@
+import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
 import { createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, sameAccountEncryptionIdentity,
     waitForAccountEncryptionObservation, type AccountE2eeCustody, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -57,8 +59,16 @@ export type ReadHomeSessionDefaults = (
 const isHomeSessionDefaultsChange = (entityId: string) =>
     entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || entityId === 'self';
 
+const launchCatalogKeys = {
+    mcp: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,
+    skillRules: buildPromptLibraryPhysicalKeyV1('skill-rules'),
+} as const;
+export type RequesterLaunchCatalog = keyof typeof launchCatalogKeys;
+type CaptureLaunchCatalogRead = (catalog: RequesterLaunchCatalog) => (() => boolean) | undefined;
+
 type Observation = Readonly<{
     readHomeSessionDefaults: ReadHomeSessionDefaults;
+    captureLaunchCatalogRead: CaptureLaunchCatalogRead;
     subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void, onRetired?: () => void): () => void;
     read(signal?: AbortSignal, options?: Readonly<{ requireLiveObservation?: true }>): Promise<AccountEncryptionIdentity>;
     readWitness(signal?: AbortSignal, options?: WitnessReadOptions): Promise<AccountEncryptionCurrentnessResponse>;
@@ -89,8 +99,9 @@ type FollowPageEffects = {
     recoveringReceivers: boolean; sessionIds: Set<string> | null; environmentIds: Set<string>;
     resetEnvironmentAccess: boolean; environmentAccessRetired: boolean; resetInventory: boolean; inventoryUnavailable: boolean;
 };
-type SharedObservation = Omit<Observation, 'readHomeSessionDefaults'> & {
+type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureLaunchCatalogRead'> & {
     readHomeSessionDefaults(token: string, ...args: Parameters<ReadHomeSessionDefaults>): ReturnType<ReadHomeSessionDefaults>;
+    captureLaunchCatalogRead(token: string, catalog: RequesterLaunchCatalog): ReturnType<CaptureLaunchCatalogRead>;
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
     peek(): AccountEncryptionIdentity | null;
@@ -357,6 +368,10 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
         readHomeSessionDefaults: (homeId, readSigned, signal) =>
             owned.readHomeSessionDefaults(scope.token, homeId, readSigned,
                 signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal),
+        captureLaunchCatalogRead(catalog) {
+            const captured = !released && owned.captureLaunchCatalogRead(scope.token, catalog);
+            return captured ? () => !released && captured() : undefined;
+        },
         read: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
             : owned.read(signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal, options),
         readWitness: (signal, options) => released ? Promise.reject(new AccountEncryptionCurrentnessUnavailableError())
@@ -486,6 +501,13 @@ function createObservation(scope: Scope): SharedObservation {
     let followSyncRequested = false;
     let followRequestedCursor: number | undefined;
     let followSyncPending: Promise<void> | null = null;
+    const launchCatalogRevision = { mcp: 0, skillRules: 0 };
+    let launchCatalogWake: number | undefined;
+    const invalidateLaunchCatalogs = (entityIds?: readonly string[]) => {
+        for (const kind of ['mcp', 'skillRules'] as const) {
+            if (!entityIds?.length || entityIds.includes(launchCatalogKeys[kind])) launchCatalogRevision[kind]++;
+        }
+    };
     let homeDefaults: Readonly<{ homeId: string; value: HomeSessionDefaultsProjectionV1 }> | undefined;
     let homeDefaultsRevision = 0;
     let homeDefaultsWake: number | undefined;
@@ -554,6 +576,8 @@ function createObservation(scope: Scope): SharedObservation {
         followCursorAcknowledged = false;
         homeDefaultsWake = undefined;
         invalidateHomeDefaults();
+        launchCatalogWake = undefined;
+        invalidateLaunchCatalogs();
         currentness.invalidate();
     };
     /** One classification of a consumed Account feed page for every follow reader. */
@@ -565,6 +589,9 @@ function createObservation(scope: Scope): SharedObservation {
         for (const change of changes) {
             if (change.kind === 'account' && isHomeSessionDefaultsChange(change.entityId)
                 && (homeDefaultsWake === undefined || change.cursor > homeDefaultsWake)) invalidateHomeDefaults();
+            if (change.kind === 'account') {
+                invalidateLaunchCatalogs([change.entityId]);
+            }
             if (change.kind === 'machine') publishRunAvailability({ kind: 'machine', machineId: change.entityId });
             if (environmentAccessListeners.size > 0) {
                 const deployment = readDeploymentAccountChangeV1(change);
@@ -669,6 +696,8 @@ function createObservation(scope: Scope): SharedObservation {
                         more = isChangesPageFull(result.response, DEFAULT_ACCOUNT_CHANGES_PAGE_LIMIT);
                     } else {
                         invalidateHomeDefaults();
+                        invalidateLaunchCatalogs();
+                        launchCatalogWake = undefined;
                         // A gap/failed classification cannot preserve a trusted cached rule set.
                         publishFollow(true);
                         publishSource(null);
@@ -745,6 +774,13 @@ function createObservation(scope: Scope): SharedObservation {
                                 homeDefaultsWake = Math.max(homeDefaultsWake ?? 0, parsed.data.seq);
                             }
                         }
+                        if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
+                            && (!wake.entityIds?.length || wake.entityIds.some(id => Object.values(launchCatalogKeys).some(key => key === id)))) {
+                            invalidateLaunchCatalogs(wake?.entityIds);
+                            if (parsed.success && parsed.data.seq > followCursor) {
+                                launchCatalogWake = Math.max(launchCatalogWake ?? 0, parsed.data.seq);
+                            }
+                        }
                         // A wake routed only to kinds no follow reader classifies (for example first-boot
                         // plugin availability claims) carries nothing here; the cursor stays where it is,
                         // and the next relevant wake reads from it. Unrouted wakes stay coarse.
@@ -764,6 +800,7 @@ function createObservation(scope: Scope): SharedObservation {
                     lifetime = new AbortController();
                     followCursorAcknowledged = false;
                     invalidateHomeDefaults();
+                    invalidateLaunchCatalogs();
                     publishEnvironmentAccess({ kind: 'retired' });
                     publishInventory({ kind: 'currentness' });
                     if (inventoryListeners.size) syncFollowChanges();
@@ -982,6 +1019,14 @@ function createObservation(scope: Scope): SharedObservation {
             const readerSignal = await prepareRead(signal, options);
             return unsupported ? projectAccountEncryptionIdentity(await readFallback(readerSignal))
                 : await currentness.read(readerSignal);
+        },
+        captureLaunchCatalogRead(token, catalog) {
+            const ready = () => !disposed && token === activeToken && references.has(token) && connected
+                && hasFollowDemand() && followCursorAcknowledged && !followSyncPending
+                && (launchCatalogWake === undefined || launchCatalogWake <= followCursor);
+            if (!ready()) return undefined;
+            const revision = launchCatalogRevision[catalog];
+            return () => revision === launchCatalogRevision[catalog] && ready();
         },
         async readHomeSessionDefaults(token, homeId, readSigned, signal) {
             const callerSignal = signal ?? retirement.signal;

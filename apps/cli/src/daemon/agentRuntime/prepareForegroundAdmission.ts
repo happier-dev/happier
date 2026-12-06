@@ -1,3 +1,4 @@
+import { createRequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
@@ -869,6 +870,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const bridge = await prepareForegroundAgentRuntimeBootstrapForLease({
       target: request.backendTarget,
       lease,
+      requesterCatalogs: createRequesterLaunchCatalogDemand(requester, request.machineId,
+        request.existingSessionId ? dependencies.readExistingSessionMetadata?.() : undefined),
       ...(request.runtimeDescriptorV1 ? { launch: { runtimeDescriptorV1: request.runtimeDescriptorV1,
         ...projectAgentIsolationSessionBootstrap(dependencies.agentIsolation, agentLaunchMaterials),
       } } : {}),

@@ -77,7 +77,7 @@ export function createCliMcpServerStoreForOperation(input: Readonly<{
       if (!await context.isCurrent()) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' });
       await input.assertEffectCurrent?.();
     },
-    publishCatalog: async catalog => { if (!await context.commitMcpCatalog(catalog)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' }); },
+    publishCatalog: async (catalog, launchRead) => { if (!await context.commitMcpCatalog(catalog, launchRead)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' }); },
     prepareMutationPublication: async () => async acknowledged => {
       if (!await context.commitMcpCatalog(acknowledged)) throw Object.assign(new Error('Captured MCP Account retired'), { code: 'scope-retired' });
     },
@@ -90,7 +90,7 @@ function createCapturedStore(input: Readonly<{
   resolveAuthorizationHeaders?: McpServerStoreAuthorization;
   assertCurrent(): void; verifyCurrent?(): Promise<void>; readSnapshot(): ActiveAccountSettingsSnapshot | null;
   prepareMutationPublication?(): Promise<(acknowledged: McpServerCatalogSnapshotV1) => Promise<void>>;
-  publishCatalog?(catalog: McpServerCatalogSnapshotV1): Promise<void>;
+  publishCatalog?(catalog: McpServerCatalogSnapshotV1, launchRead?: () => boolean): Promise<void>;
   publishSource(snapshot: ActiveAccountSettingsSnapshot): Promise<void>;
 }>) {
   const base = input.base.replace(/\/+$/, '');
@@ -204,6 +204,7 @@ function createCapturedStore(input: Readonly<{
   let admittedCatalog: McpServerCatalogSnapshotV1 | undefined;
   const readCatalog = async (onReady?: (catalog: McpServerCatalogSnapshotV1) => void,
     options?: Readonly<{ maintainSource?: false }>) => {
+    const launchRead = input.operationContext?.captureLaunchCatalogRead?.('mcp');
     const context = await readStorageContext('identity');
     let absent = false;
     let modeVerifiedAfterReady = false;
@@ -216,7 +217,7 @@ function createCapturedStore(input: Readonly<{
         if (admitted.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
         modeVerifiedAfterReady = true;
         admittedCatalog = catalog;
-        await input.publishCatalog?.(catalog);
+        await input.publishCatalog?.(catalog, launchRead);
         onReady?.(catalog);
       },
       transfer: {
@@ -273,7 +274,7 @@ function createCapturedStore(input: Readonly<{
     // Maintenance may attach cleanup metadata, but cannot invalidate the
     // immutable first-ready capture merely by returning a different object.
     if (result.status !== 'ready' || admittedCatalog === undefined) admittedCatalog = result;
-    if (!modeVerifiedAfterReady) await input.publishCatalog?.(result);
+    if (!modeVerifiedAfterReady) await input.publishCatalog?.(result, launchRead);
     return result;
   };
   /** Finite operations use the same admission owner without starting optional retained maintenance. */

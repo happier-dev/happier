@@ -1,3 +1,4 @@
+import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
@@ -433,10 +434,21 @@ export const AgentIsolationMemberNativeIdentitySchema = lazyZodSchema(() => z.st
   agentUid: z.number().check(z.int(), z.positive()), agentGid: z.number().check(z.int(), z.positive()),
 }));
 
+/** Exact Account row references. The bootstrap never carries opened catalog content. */
+const RequesterLaunchCatalogsSchema = lazyZodSchema(() => z.strictObject({
+  accountId: BoundedIdSchema,
+  homeServerIdentityId: BoundedIdSchema,
+  machineId: BoundedIdSchema,
+  selection: asHostProtocolZod(SessionCapabilitySelectionAuthoringV1Schema),
+  mcp: z.optional(z.number().check(z.int(), z.nonnegative())),
+  skillRules: z.optional(z.number().check(z.int(), z.nonnegative())),
+}));
+
 /** Private launch inputs, separate from Agent identity and daemon operation authority. */
 export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
+  requesterCatalogs: z.optional(RequesterLaunchCatalogsSchema),
   /** The daemon's launch permission when Machine policy imposes a ceiling. */
   admittedPermission: z.optional(z.strictObject({
     mode: z.enum(SESSION_PERMISSION_MODES),

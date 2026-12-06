@@ -6,7 +6,7 @@ import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/cat
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import type { PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 
 import type { ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
@@ -21,6 +21,10 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 
 import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState, SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+
+type LaunchCatalogRead = () => boolean;
+type LaunchCatalogCapture = (key: import('@/api/client/accountEncryptionCurrentnessObservation').RequesterLaunchCatalog) => LaunchCatalogRead | undefined;
+export type RequesterLaunchCatalogRevisions = Readonly<{ mcp?: number; skillRules?: number }>;
 
 /** Invocation-owned Account custody; it never publishes to the daemon Account. */
 export type SavedSecretOperationContextV1 = Readonly<{
@@ -40,11 +44,13 @@ export type SavedSecretOperationContextV1 = Readonly<{
   commitApprovalProfileCatalog(catalog: NonNullable<ActiveAccountSettingsSnapshot['approvalProfileCatalog']>): Promise<boolean>;
   commitNotificationChannelCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: NotificationChannelCatalogSnapshotV1; signal?: AbortSignal }>): Promise<boolean>;
   commitAcpCatalog(input: Readonly<{ catalog: AcpCatalogSnapshotV1 }>): Promise<AcpCatalogSnapshotV1 | null>;
-  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1): Promise<boolean>;
+  captureLaunchCatalogRead?: LaunchCatalogCapture;
+  readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
+  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead): Promise<boolean>;
   subscribeMcpCatalog(listener: () => void): () => void;
   commitProviderConnectionsCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProviderConnectionsCatalogSnapshotV1 }>): Promise<boolean>;
   commitConnectedAccountCatalog(input: Readonly<{ key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1 }>): Promise<boolean>;
-  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1 }>): Promise<boolean>;
+  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1; launchRead?: LaunchCatalogRead }>): Promise<boolean>;
   beginRefresh(resourceIds?: readonly string[]): boolean;
   commitCatalog(input: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>): boolean;
   withdrawCatalog(): void;
@@ -66,6 +72,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot;
+  captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   serverHttpBaseUrl: string;
@@ -76,10 +83,14 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
   let snapshot: ActiveAccountSettingsSnapshot | null = captureInvocationSecretMaterial(input.snapshot);
+  let mcpLaunchRead: LaunchCatalogRead | undefined;
+  let skillRulesLaunchRead: LaunchCatalogRead | undefined;
   const settingsListeners = new Set<ActiveAccountSettingsSnapshotListener>();
   const replaceSnapshot = (next: ActiveAccountSettingsSnapshot | null) => {
     const previous = snapshot;
     snapshot = next;
+    if (previous?.mcpServerCatalog !== next?.mcpServerCatalog) mcpLaunchRead = undefined;
+    if (previous?.promptLibraryCatalog !== next?.promptLibraryCatalog) skillRulesLaunchRead = undefined;
     if (previous === next) return;
     for (const listener of settingsListeners) {
       try { listener(previous, next); } catch { logger.debug('[Settings] Captured subscriber failed'); }
@@ -90,6 +101,20 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ? snapshot.acpCatalog.revision : undefined;
   let mcpRevision = snapshot.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number'
     ? snapshot.mcpServerCatalog.revision : undefined;
+  const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
+    const current = readSnapshot();
+    if (!current) return {};
+    const mcp = current.mcpServerCatalog;
+    const library = current.promptLibraryCatalog;
+    const skillRules = library && skillRulesLaunchRead?.()
+      ? readPromptLibraryCatalogRecordV1({ catalog: library, key: 'skill-rules' }) : undefined;
+    return {
+      ...(mcp?.status === 'ready' && mcp.authority === 'active' && typeof mcp.revision === 'number'
+        && mcpLaunchRead?.() ? { mcp: mcp.revision } : {}),
+      ...(skillRules?.status === 'ready' && skillRules.authority === 'active' && typeof skillRules.revision === 'number'
+        ? { skillRules: skillRules.revision } : {}),
+    };
+  };
   const subscribeAccountSettings = (listener: () => void, keys: ActiveAccountSettingsKeys) => {
     if (!snapshot) return () => undefined;
     const changed: ActiveAccountSettingsSnapshotListener = (previous, next) => {
@@ -153,6 +178,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     credentials: input.credentials,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     readSnapshot,
+    ...(input.captureLaunchCatalogRead ? { captureLaunchCatalogRead: input.captureLaunchCatalogRead, readLaunchCatalogRevisions } : {}),
     subscribeAccountSettings,
     isCurrent,
     replaceAccountSettings: async (next: ActiveAccountSettingsSnapshot, signal?: AbortSignal) => {
@@ -202,7 +228,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       replaceSnapshot({ ...snapshot, acpCatalog: catalog });
       return catalog;
     },
-    commitMcpCatalog: async (catalog: McpServerCatalogSnapshotV1) => {
+    commitMcpCatalog: async (catalog, launchRead) => {
       if (!await isCurrent() || !snapshot) return false;
       // An inactive source observation is not confirmed destination authority.
       if (catalog.status === 'ready' && catalog.revision === 'absent') return false;
@@ -213,6 +239,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       if (!isDeepStrictEqual(snapshot.mcpServerCatalog, catalog)) {
         replaceSnapshot({ ...snapshot, mcpServerCatalog: catalog });
       }
+      if (launchRead?.()) mcpLaunchRead = launchRead;
       return true;
     },
     subscribeMcpCatalog: (listener: () => void) => subscribeAccountSettings(listener, { facets: ['mcpServerCatalog'] }),
@@ -235,9 +262,10 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       replaceSnapshot(replaceNotificationChannelCatalogInSnapshot(snapshot, notification.catalog));
       return await isCurrent(notification.signal) && snapshot !== null && snapshot.settingsVersion === notification.expectedSettingsVersion;
     },
-    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitPromptLibraryCatalog']>[0]) => {
+    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion, launchRead }: Parameters<SavedSecretOperationContextV1['commitPromptLibraryCatalog']>[0]) => {
       if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== expectedSettingsVersion) return false;
       if (!isDeepStrictEqual(snapshot.promptLibraryCatalog, catalog)) replaceSnapshot({ ...snapshot, promptLibraryCatalog: catalog });
+      if (launchRead?.()) skillRulesLaunchRead = launchRead;
       return true;
     },
     commitCatalog: (catalog: Parameters<SavedSecretOperationContextV1['commitCatalog']>[0]) => {

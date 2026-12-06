@@ -69,10 +69,11 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       const owned: OperationRead = { completion: Promise.resolve(), rowsObserved: false, readers: new Set() };
       entry = owned;
       reads.set(input.signal, owned);
+      const launchRead = input.key === 'skill-rules' ? operation.captureLaunchCatalogRead?.('skillRules') : undefined;
       const publish = async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {
         if (reads.get(input.signal) !== owned) return;
         const snapshot = operation.readSnapshot();
-        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog })) {
+        if (!snapshot || !await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead })) {
           throw Object.assign(new Error('Captured Prompt library Account retired'), { code: 'scope-retired' });
         }
         owned.rowsObserved = true;

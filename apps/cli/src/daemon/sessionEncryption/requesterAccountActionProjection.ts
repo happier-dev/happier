@@ -857,7 +857,8 @@ async function admitRequesterAccountActionContextForAccount(
       machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
-      isCurrent: authorization.requesterAccountProjection!.isCurrent });
+      isCurrent: authorization.requesterAccountProjection!.isCurrent,
+      captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
     savedSecrets = savedSecretOperationContext;
     settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
     const context = createAdmittedRequesterAccountActionContext({ input, authorization, currentness,

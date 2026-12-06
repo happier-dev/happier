@@ -1,3 +1,4 @@
+import { projectRequesterLaunchCatalogs, type RequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
@@ -556,6 +557,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
     publicReleaseRing: PublicReleaseRing;
     descriptor: AgentRuntimeDaemonSessionDescriptorV1;
     launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+    requesterCatalogs?: RequesterLaunchCatalogDemand;
     admittedPermission?: AgentRuntimeRunnerBootstrapV1['admittedPermission'];
     transcriptSecretValues?: readonly string[];
   }>,
@@ -590,6 +592,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
       publicReleaseRing: params.publicReleaseRing,
     });
   const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
+    requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs),
     ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}),
     ...(params.transcriptSecretValues?.length ? { transcriptSecretValues: [...params.transcriptSecretValues] } : {}) });
   await writePrivateBearerFile({
@@ -622,6 +625,7 @@ export async function createForegroundAgentRuntimeBootstrapAuthorization(params:
   capability: string;
   descriptor: AgentRuntimeDaemonSessionDescriptorV1;
   launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+  requesterCatalogs?: RequesterLaunchCatalogDemand;
 }>): Promise<Readonly<{
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
   childEnv: Readonly<Record<
@@ -667,7 +671,8 @@ export async function createForegroundAgentRuntimeBootstrapAuthorization(params:
   });
   await writePrivateBearerFile({
     path: bootstrapFilePath,
-    contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}) }))}\n`,
+    contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
+      requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs) }))}\n`,
   });
   return Object.freeze({
     authorization: Object.freeze({

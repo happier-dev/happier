@@ -1,3 +1,4 @@
+import { createRequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
 import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
@@ -1629,6 +1630,9 @@ export async function executeSpawnSessionRequest(
                     happyHomeDir: configuration.happyHomeDir,
                     publicReleaseRing: configuration.publicReleaseRing,
                     descriptor: runnerAgentSessionDescriptor,
+                    requesterCatalogs: createRequesterLaunchCatalogDemand(requesterRuntime?.bootstrap,
+                        options.machineId ?? params.machineId, launchSessionAttachPayload?.snapshot?.metadata,
+                        options.capabilitySelection),
                     ...(organizationAdmission?.permissionMode === undefined ? {} : { admittedPermission: {
                         mode: organizationAdmission.permissionMode,
                         ...(permissionModeUpdatedAt === undefined ? {} : { updatedAt: permissionModeUpdatedAt }),

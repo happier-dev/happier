@@ -1,3 +1,4 @@
+import type { RequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
 import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { randomBytes } from 'node:crypto';
 
@@ -29,6 +30,7 @@ export async function prepareForegroundAgentRuntimeBootstrapForLease(input: Read
   target: BackendTargetRefV2;
   lease: PluginRuntimeRegistryLease;
   launch?: AgentRuntimeRunnerBootstrapLaunchV1;
+  requesterCatalogs?: RequesterLaunchCatalogDemand;
 }>) {
   const descriptor =
     await resolveRunnerAgentSessionDescriptorForLease(input);
@@ -38,6 +40,7 @@ export async function prepareForegroundAgentRuntimeBootstrapForLease(input: Read
     publicReleaseRing: configuration.publicReleaseRing,
     capability: randomBytes(32).toString('base64url'),
     descriptor,
+    requesterCatalogs: input.requesterCatalogs,
     ...(input.launch ? { launch: input.launch } : {}),
   });
 }

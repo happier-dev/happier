@@ -172,13 +172,24 @@ export function createCliPromptLibraryStore(input: Readonly<{
       } });
     return { context, catalog };
   };
-  const readPromptLibraryCatalog = async (...args: Parameters<typeof preparePromptLibraryCatalog>) => {
+  const publishSelectedSkillRules = async (catalog: PromptLibraryCatalogSnapshotV1,
+    launchRead: (() => boolean) | undefined) => {
+    if (!launchRead?.() || !operation) return;
+    const snapshot = operation.readSnapshot();
+    if (snapshot) await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead });
+  };
+  const readPromptLibraryCatalog = async (onReady?: Parameters<typeof preparePromptLibraryCatalog>[0],
+    options?: Readonly<{ maintainSource?: false; demandKey?: 'skill-rules' }>) => {
+    const { demandKey, ...preparationOptions } = options ?? {};
+    const launchRead = demandKey && operation?.captureLaunchCatalogRead?.('skillRules');
     // Only reads share requester evidence. Every transfer/migration callback
     // above that can publish or mutate leaves preparation before its fences.
-    const { context, catalog } = await (() => preparePromptLibraryCatalog(...args))();
+    const { context, catalog } = await (() => preparePromptLibraryCatalog(onReady, preparationOptions))();
     const admitted = await readStorageContext('identity');
     assertCurrent();
-    return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
+    const observed = admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
+    await publishSelectedSkillRules(observed, launchRead);
+    return observed;
   };
   const readSourceSnapshot = async () => {
     const context = await readStorageContext('identity');
@@ -224,7 +235,10 @@ export function createCliPromptLibraryStore(input: Readonly<{
   };
   // Join only concurrent reads in this captured store and cancellation lifetime. Nothing is retained
   // after settlement: the next invocation observes new rows, including remote edits/deletions.
-  const catalogReads = new Map<AbortSignal | undefined, Promise<PromptLibraryCatalogSnapshotV1>>();
+  const catalogReads = new Map<AbortSignal | undefined, Readonly<{
+    catalog: Promise<PromptLibraryCatalogSnapshotV1>;
+    launchRead?: () => boolean;
+  }>>();
   const readCatalog: ArtifactFolderActionPortV1['readCatalog'] = async (signal = input.signal, key = 'folders') => {
     assertCurrent(); signal?.throwIfAborted();
     const transport: Readonly<{ readPromptLibraryCatalog: typeof readPromptLibraryCatalog; readSourceSnapshot: typeof readSourceSnapshot }> =
@@ -232,12 +246,18 @@ export function createCliPromptLibraryStore(input: Readonly<{
       : createCliPromptLibraryStore({ ...input, signal });
     let pending = catalogReads.get(signal);
     if (!pending) {
-      const owned = transport.readPromptLibraryCatalog(undefined, { maintainSource: false })
-        .finally(() => { if (catalogReads.get(signal) === owned) catalogReads.delete(signal); });
+      const launchRead = operation?.captureLaunchCatalogRead?.('skillRules');
+      const owned = {
+        launchRead,
+        catalog: transport.readPromptLibraryCatalog(undefined, { maintainSource: false })
+          .finally(() => { if (catalogReads.get(signal) === owned) catalogReads.delete(signal); }),
+      };
       catalogReads.set(signal, owned);
       pending = owned;
     }
-    const catalog = await pending;
+    const catalog = await pending.catalog;
+    assertCurrent(); signal?.throwIfAborted();
+    if (key === 'skill-rules') await publishSelectedSkillRules(catalog, pending.launchRead);
     assertCurrent(); signal?.throwIfAborted();
     const occupied = (catalog.status === 'ready' || catalog.status === 'partial') &&
       (catalog.rows.some(row => row.record.key === key) || catalog.tombstones.some(row => row.key === key) ||

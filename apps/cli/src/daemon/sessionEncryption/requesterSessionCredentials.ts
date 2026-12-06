@@ -37,7 +37,7 @@ import type { ApiClient } from '@/api/api';
 import type { ExecuteSpawnSessionRequestParams } from '../startup/executeSpawnSessionRequest';
 import type { startDaemonConnectedServiceRuntime } from '../startup/startDaemonRuntimeBootstrap';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1, type RequesterLaunchCatalogRevisions } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -397,6 +397,7 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   accountEncryptionMode: import('@happier-dev/protocol').AccountEncryptionCurrentnessResponse['mode'];
   accountSettingsContext: AccountSettingsContext;
   savedSecretOperationContext: SavedSecretOperationContextV1;
+  readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
   ensureAccountSettingsCurrent(signal?: AbortSignal): Promise<boolean>;
   refreshAccountSettings(minSettingsVersion?: number, signal?: AbortSignal): Promise<boolean>;
   subscribeAccountSettings: SavedSecretOperationContextV1['subscribeAccountSettings'];
@@ -590,7 +591,20 @@ async function prepareRequesterSessionBootstrapForAccount(
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       machineAdmission,
-      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent });
+      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
+      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead });
+    const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
+      if (!live || currentnessSignal().aborted || !accountObservation.isCurrent(currentness)) return {};
+      const snapshot = savedSecretOperationContext.readSnapshot();
+      if (!snapshot) return {};
+      const current = savedSecretOperationContext.readLaunchCatalogRevisions?.();
+      const borrowed = admittedSettings ? account?.savedSecretOperationContext.readLaunchCatalogRevisions?.() : undefined;
+      // A catalog read by this Session owns its withdrawal as well.
+      return {
+        mcp: snapshot.mcpServerCatalog ? current?.mcp : borrowed?.mcp,
+        skillRules: snapshot.promptLibraryCatalog ? current?.skillRules : borrowed?.skillRules,
+      };
+    };
     const settingsPublication = createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
@@ -656,7 +670,7 @@ async function prepareRequesterSessionBootstrapForAccount(
         && isCustodianMachineAdmission(machineAdmission),
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
-      savedSecretOperationContext, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
+      savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
