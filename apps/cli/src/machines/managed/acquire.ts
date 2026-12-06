@@ -1833,16 +1833,17 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 // consumes that observation through the same intent report as Check now.
                 const submitted = retained.machine.submittedNativeEffect;
                 let observedMachine = retained.machine;
-                let result: JsonValue;
+                let result: Record<string, unknown> | undefined;
                 try {
-                    result = submitted && (!options.policyPurpose || submitted.intent === 'stop')
+                    const reconciled = submitted && (!options.policyPurpose || submitted.intent === 'stop')
                         ? { machine: await reconcileManagedIntent({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action }) }
                         : await reconcileManagedMachine({ input, options: recoveryOptions, client: recoveryClient, machine: retained.machine, action, hydrator });
-                    if (result === null) return null;
-                    if (typeof result !== 'object' || Array.isArray(result) || !('machine' in result)) {
+                    if (reconciled === null) return null;
+                    if (typeof reconciled !== 'object' || Array.isArray(reconciled) || !('machine' in reconciled)) {
                         throw new ManagedMachineControllerError('invalid_request');
                     }
-                    const localMachine = ManagedMachineFullV1Schema.safeParse(result.machine);
+                    result = reconciled;
+                    const localMachine = ManagedMachineFullV1Schema.safeParse(reconciled.machine);
                     if (!localMachine.success) throw new ManagedMachineControllerError('invalid_request');
                     observedMachine = localMachine.data;
                 } finally {
