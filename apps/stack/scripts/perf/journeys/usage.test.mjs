@@ -51,29 +51,24 @@ test('period drilldown rejects the previous value as its post-interaction witnes
   assert.match(steps.at(-1).args[2], /20 tokens/);
 });
 
-test('opening a Usage popover waits for its deferred choice before interacting', async () => {
+test('opening the Agent popover waits for its deferred choice before interacting', async () => {
   const overview = witness('usage-area.widget.fixture.total', '120 tokens');
   const agentOption = 'usage-filters.agents:claude';
-  const recapJson = 'usage-area.widget.fixture.body.json';
-  const fixtures = [
-    [buildUsageJourney('usageAgentDrilldown', { overview, agent: witness(overview.testId, '20 tokens'), agentOption }), agentOption, 'click'],
-    [buildUsageJourney('usageExport', { recap: overview, recapMenu: 'usage-area.widget.fixture.menuTrigger', recapJson,
-      downloadPath: '/disposable/usage.json' }), recapJson, 'download'],
-  ];
-  for (const [journey, choice, operation] of fixtures) {
-    const selector = `[data-testid="${choice}"]`;
-    let visible = false;
-    let completed = false;
-    for (const step of journey.steps) {
-      await runBrowserJourneyStep(step, { url: 'http://127.0.0.1', browser: async ([command, target]) => {
-        if (target !== selector) return;
-        if (command === 'wait') visible = true;
-        if (command === operation) {
-          assert.ok(visible, 'The browser cannot interact with an unmounted popover choice');
-          completed = true;
-        }
-      } });
-    }
-    assert.ok(completed);
+  const { steps } = buildUsageJourney('usageAgentDrilldown', {
+    overview, agent: witness(overview.testId, '20 tokens'), agentOption,
+  });
+  const selector = `[data-testid="${agentOption}"]`;
+  let visible = false;
+  let completed = false;
+  for (const step of steps) {
+    await runBrowserJourneyStep(step, { url: 'http://127.0.0.1', browser: async ([command, target]) => {
+      if (target !== selector) return;
+      if (command === 'wait') visible = true;
+      if (command === 'click') {
+        assert.ok(visible, 'The browser cannot interact with an unmounted popover choice');
+        completed = true;
+      }
+    } });
   }
+  assert.ok(completed);
 });

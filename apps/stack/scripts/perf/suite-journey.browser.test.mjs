@@ -10,6 +10,15 @@ import { runSuite } from './suite.mjs';
 test('perf run counts the registered journey action and excludes preparation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'perf-suite-journey-' });
   const server = createServer((req, res) => {
+    if (req.url.startsWith('/settings/usage')) {
+      res.setHeader('content-type', 'text/html');
+      res.end(`<div data-testid="usage-area.widget.fixture.headline">Seeded Recap</div>
+        <button data-testid="recap.menu" onclick="document.querySelector('a').hidden = false">Menu</button>
+        <a data-testid="recap.json" hidden download="usage.json" href="data:application/json,%7B%22v%22%3A1%7D">Download JSON</a>
+        <style>a {position:fixed;left:8px;top:80px} div.cover {position:fixed;left:0;top:70px;width:200px;height:60px}</style>
+        <div class="cover"></div>`);
+      return;
+    }
     if (req.url === '/app.js') {
       res.setHeader('content-type', 'text/javascript');
       res.end('window.appScriptLoaded = true;');
@@ -61,4 +70,19 @@ test('perf run counts the registered journey action and excludes preparation', a
     ['GET /v1/storage-items']);
   assert.equal(direct.requestDetails.some(row => row.endpoint === 'GET /app.js'), false);
   assert.equal(direct.bytes.assets, 1);
+
+  await writeFile(definition, JSON.stringify({
+    id: 'usageExport',
+    fixture: {
+      recap: { testId: 'usage-area.widget.fixture.headline', text: 'Seeded Recap' },
+      recapMenu: 'recap.menu', recapJson: 'recap.json', downloadDirectory: fixture.path('.'),
+    },
+  }));
+  const downloadReport = fixture.path('download-report.json');
+  const exported = await runSuite(['--suite', 'requests,bytes', '--flow', 'usageExport', '--journey', definition,
+    '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--max-ms', '5000', '--out', downloadReport]);
+  const capture = JSON.parse(await readFile(downloadReport, 'utf8')).flows.usageExport;
+  assert.equal(exported, 0, capture.reason);
+  assert.deepEqual(JSON.parse(await readFile(fixture.path('usage.json'), 'utf8')), { v: 1 });
+  assert.equal(capture.requests, 0);
 });

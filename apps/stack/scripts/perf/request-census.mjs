@@ -799,7 +799,9 @@ async function runAttached(options, cdp) {
     const browser = await bindJourneyBrowser(options.cdp, cdp.pageId);
     const runSteps = async steps => {
       for (const step of steps) {
-        if (!await runBrowserJourneyStep(step, { url: appUrl, browser })) {
+        if (!await runBrowserJourneyStep(step, {
+          url: appUrl, browser, cdp: options.cdp, pageId: cdp.pageId, waitMs: maxMs,
+        })) {
           throw new Error(`Unsupported census journey operation: ${step.op}`);
         }
       }

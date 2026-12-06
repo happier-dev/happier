@@ -155,7 +155,9 @@ async function journey(id, options, runtime = {}) {
     phase = step.op;
     marks.push({ phase, atMs: Date.now() });
     if (runtime.runStep && await runtime.runStep(step, { capture, browser, signal: abort.signal })) { /* Fixture action consumed by the existing journey window. */ }
-    else if (await runBrowserJourneyStep(step, { url: options.url, browser })) { /* Shared browser action. */ }
+    else if (await runBrowserJourneyStep(step, {
+      url: options.url, browser, cdp: options.cdp, pageId: capture.cdp.pageId, signal: abort.signal,
+    })) { /* Shared browser action. */ }
     else if (step.op === 'home') await browser(['wait', options['home-selector']]);
     else if (step.op === 'idle') await delay(step.ms, undefined, { signal: abort.signal });
     else if (step.op === 'restore') {

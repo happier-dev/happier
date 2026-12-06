@@ -85,13 +85,14 @@ const definitions = {
     return drilldown(fixture, 'agent', [...openAgentChooser, waitForElement(fixture.agentOption), click(fixture.agentOption)]);
   }],
   usageExport: ['choose the Recap JSON export', 'complete the browser download', fixture => {
-    if (typeof fixture.downloadPath !== 'string' || !isAbsolute(fixture.downloadPath)
+    if (typeof fixture.downloadDirectory !== 'string' || !isAbsolute(fixture.downloadDirectory)
       || !testIdPattern.test(fixture.recapMenu ?? '') || !testIdPattern.test(fixture.recapJson ?? '')) {
-      throw new Error('Usage fixture requires the Recap export controls and a disposable absolute download path');
+      throw new Error('Usage fixture requires the Recap export controls and a disposable browser download directory');
     }
     return {
       prepare: [open(usagePath('recap')), viewReady('recap', fixture.recap)],
-      steps: [click(fixture.recapMenu), waitForElement(fixture.recapJson), browser('download', selector(fixture.recapJson), fixture.downloadPath)],
+      steps: [click(fixture.recapMenu), waitForElement(fixture.recapJson),
+        { op: 'download', selector: selector(fixture.recapJson), filename: 'usage.json', directory: fixture.downloadDirectory }],
     };
   }],
   settingsLimits: ['expand Limits on Settings Overview', 'observe the seeded allowance', fixture => ({
