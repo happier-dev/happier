@@ -751,6 +751,14 @@ export type TeamsActionResultById = {
             currency: string;
         };
         checkoutAvailable: boolean;
+        autoApproveSeats: boolean;
+        pendingRequests: {
+            id: string;
+            accountId: string;
+            requestedRole: 'admin' | 'member' | 'owner';
+            status: 'pending_approval' | 'pending_confirmation';
+            createdAt: string;
+        }[];
     };
     readonly "teams.sharedResources.summary": {
         teamId: string;

@@ -20,5 +20,13 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     currency: z.string().check(z.minLength(1)),
   })),
   checkoutAvailable: z.boolean(),
+  autoApproveSeats: z.boolean(),
+  pendingRequests: z.array(z.strictObject({
+    id: z.string().check(z.minLength(1)),
+    accountId: z.string().check(z.minLength(1)),
+    requestedRole: z.enum(['owner', 'admin', 'member']),
+    status: z.enum(['pending_approval', 'pending_confirmation']),
+    createdAt: z.string().check(z.iso.datetime({ offset: true })),
+  })),
 }));
 export type TeamSeatsV1 = z.infer<typeof TeamSeatsV1Schema>;

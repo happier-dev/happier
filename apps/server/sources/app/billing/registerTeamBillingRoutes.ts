@@ -46,14 +46,15 @@ async function readTeamBillingOfferInTx(tx: Tx, teamId: string, env: NodeJS.Proc
     const offer = readHostedTeamOffer(env);
     if (!offer) return null;
     const team = await tx.team.findUniqueOrThrow({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true },
+        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, autoApproveSeats: true },
     });
     const active = hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx));
     const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
     const checkoutAvailable = !active
         && isTeamOfferConfiguredForCheckout(offer)
         && (maxMembers === null || maxMembers > offer.freeSeats);
-    return { offer, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0, checkoutAvailable };
+    return { offer, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0,
+        autoApproveSeats: team.autoApproveSeats, checkoutAvailable };
 }
 
 export function registerTeamBillingRoutes(
@@ -85,11 +86,22 @@ export function registerTeamBillingRoutes(
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
                 select: { account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } },
             });
+            const requests = await tx.teamSeatRequest.findMany({
+                where: { teamId, status: { in: ["pending_approval", "pending_confirmation"] } },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                select: { id: true, accountId: true, requestedRole: true, status: true, createdAt: true },
+            });
+            const pendingRequests = requests.flatMap(row =>
+                row.requestedRole !== "guest" && (row.status === "pending_approval" || row.status === "pending_confirmation")
+                    ? [{ id: row.id, accountId: row.accountId, requestedRole: row.requestedRole,
+                        status: row.status, createdAt: row.createdAt.toISOString() }] : []);
             const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
             return { ok: true, seats: {
                 freeSeats: billing.freeSeats,
                 paidSeats: billing.paidSeats,
                 checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable,
+                autoApproveSeats: billing.autoApproveSeats,
+                pendingRequests,
                 monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
                 members: members.map(({ account }) => ({ accountId: account.id, profile: projectAccountDisplayProfileV1(account) })),
             } } as const;

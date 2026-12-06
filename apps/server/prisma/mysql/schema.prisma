@@ -150,6 +150,7 @@ model Account {
     AccountApiToken        AccountApiToken[]
     AccountEmail           AccountEmail[]
     AccountPasswordCredential AccountPasswordCredential?
+    teamSeatRequests        TeamSeatRequest[]
     teamMemberships        TeamMembership[]
     provisionedTeamIdentities TeamProvisionedIdentity[]
     teamInvitationsCreated TeamInvitation[] @relation("TeamInvitationCreator")
@@ -312,6 +313,13 @@ enum TeamMembershipStatus {
     suspended
 }
 
+enum TeamSeatRequestStatus {
+    pending_approval
+    pending_confirmation
+    confirmed
+    cancelled
+}
+
 enum TeamSessionCreationPolicy {
     private_default
     team_default
@@ -337,8 +345,10 @@ enum TeamAdmissionMode {
 
 model Team {
     paidSeats                   Int                       @default(0)
+    autoApproveSeats            Boolean                   @default(false)
     planEndsAt                  DateTime?
     planVoiceBillingBlocked     Boolean                   @default(false)
+    seatRequests TeamSeatRequest[]
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
@@ -526,6 +536,27 @@ model TeamMembership {
     @@unique([id, teamId])
     @@index([accountId, status, teamId])
     @@index([teamId, createdAt, id])
+}
+
+model TeamSeatRequest {
+    id                       String                @id @default(cuid())
+    teamId                   String
+    accountId                String
+    invitationId             String?               @unique
+    requestedRole            TeamRole
+    historyAccess            SessionHistoryAccess
+    status                   TeamSeatRequestStatus @default(pending_approval)
+    provisionedIdentityId    String?
+    teamIdentityConnectionId String?
+    createdAt                DateTime              @default(now())
+    updatedAt                DateTime              @updatedAt
+
+    team                     Team                  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    account                  Account               @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    invitation               TeamInvitation?       @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+
+    @@unique([teamId, accountId])
+    @@index([teamId, status, createdAt, id])
 }
 
 /// Exact JIT management owner for one membership lifetime. The paired Team FKs
@@ -1017,6 +1048,7 @@ model TeamInvitation {
     team              Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
     createdByAccount  Account? @relation("TeamInvitationCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
     acceptedByAccount Account? @relation("TeamInvitationAccepter", fields: [acceptedByAccountId], references: [id], onDelete: SetNull)
+    seatRequest TeamSeatRequest?
 
     @@index([teamId, createdAt, id])
 }
