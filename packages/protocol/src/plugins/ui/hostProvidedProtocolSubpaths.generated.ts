@@ -2412,6 +2412,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/reviews/scope',
     '@happier-dev/protocol/rpc',
     '@happier-dev/protocol/rpc/answeringClient',
+    '@happier-dev/protocol/rpc/errorIdentity',
     '@happier-dev/protocol/rpc/errors',
     '@happier-dev/protocol/rpc/index',
     '@happier-dev/protocol/rpc/machineWatchWindow',

@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isRpcError, isRpcMethodNotFoundError, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isRpcError, isRpcMethodNotFoundError, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';

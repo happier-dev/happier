@@ -2413,6 +2413,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/reviews/scope': () => require('@happier-dev/protocol/reviews/scope'),
     '@happier-dev/protocol/rpc': () => require('@happier-dev/protocol/rpc'),
     '@happier-dev/protocol/rpc/answeringClient': () => require('@happier-dev/protocol/rpc/answeringClient'),
+    '@happier-dev/protocol/rpc/errorIdentity': () => require('@happier-dev/protocol/rpc/errorIdentity'),
     '@happier-dev/protocol/rpc/errors': () => require('@happier-dev/protocol/rpc/errors'),
     '@happier-dev/protocol/rpc/index': () => require('@happier-dev/protocol/rpc/index'),
     '@happier-dev/protocol/rpc/machineWatchWindow': () => require('@happier-dev/protocol/rpc/machineWatchWindow'),

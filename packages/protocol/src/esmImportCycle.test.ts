@@ -26,6 +26,10 @@ async function importInFreshProcess(relativeEntryPath: string, afterImport = '',
 }
 
 describe('protocol ESM import safety', () => {
+  it('loads deployment failure recovery first under the native source runtime', async () => {
+    await importInFreshProcess('deployments/deploymentFailureRecoveryV1.ts', '', true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
   it.each(['reviews/comments/actions.ts', 'reviews/comments/mutation.ts'])(
     'reads stored work boards with %s first under the native source runtime',
     async (entryPath) => {

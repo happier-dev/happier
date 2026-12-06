@@ -2414,6 +2414,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/reviews/scope': () => import('../../reviews/scope.js'),
     '@happier-dev/protocol/rpc': () => import('../../rpc/index.js'),
     '@happier-dev/protocol/rpc/answeringClient': () => import('../../rpc/answeringClient.js'),
+    '@happier-dev/protocol/rpc/errorIdentity': () => import('../../rpc/errorIdentity.js'),
     '@happier-dev/protocol/rpc/errors': () => import('../../rpc/errors.js'),
     '@happier-dev/protocol/rpc/index': () => import('../../rpc/index.js'),
     '@happier-dev/protocol/rpc/machineWatchWindow': () => import('../../rpc/machineWatchWindow.js'),

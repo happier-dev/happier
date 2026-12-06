@@ -5,9 +5,9 @@ import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessio
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
-import { isPluginError } from '../plugins/errors.js';
+import { isPluginError } from '../plugins/errorPredicate.js';
 import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { ActionIdSchema } from './actionIds.js';
