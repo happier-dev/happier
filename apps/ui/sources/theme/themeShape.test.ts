@@ -88,7 +88,7 @@ describe('canonical theme color shape', () => {
     it('uses canonical semantic, text, message, syntax, version-control, and diff color groups', () => {
         expect(darkTheme.colors).toHaveProperty('text.primary', '#EFEFEF');
         expect(darkTheme.colors).toHaveProperty('text.secondary', '#A6A39F');
-        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#8E8A86');
+        expect(darkTheme.colors).toHaveProperty('text.tertiary', '#938F8B');
         expect(darkTheme.colors).toHaveProperty('text.link', '#9EB9FF');
         expect(darkTheme.colors).toHaveProperty('text.destructive', '#EE6E6C');
         expect(darkTheme.colors).toHaveProperty('composer.chipTint', '#A5A19D');

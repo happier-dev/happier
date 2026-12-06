@@ -291,27 +291,40 @@ describe('browser and local-services corridor contrast', () => {
 
 /**
  * Informational meta (D8) is read, so `text.tertiary` keeps the 4.5:1 text floor on the page, its
- * sheets, inset surfaces and the elevated chip fill, in the base themes and every built-in profile.
+ * sheets, inset surfaces and the elevated chip fill, in the base themes and every built-in profile. In
+ * the base themes it also holds on floating surfaces (menus, popovers: the machine popover's facts),
+ * the segmented track (a tab's quiet count) and a selected row on the page (a session row's meta).
  */
 const TERTIARY_BACKGROUNDS = ['background.canvas', 'surface.base', 'surface.inset', 'surface.elevated'] as const;
+const BASE_THEME_TERTIARY_BACKGROUNDS = [...TERTIARY_BACKGROUNDS, 'edge.floatingFill', 'segmentedControl.trackBackground'] as const;
 
-function tertiaryFailures(colors: unknown, label: string): string[] {
+function tertiaryFailures(colors: unknown, label: string, backgrounds: ReadonlyArray<string> = TERTIARY_BACKGROUNDS): string[] {
     const canvas = readTokenPath(colors, 'background.canvas');
     const ink = readTokenPath(colors, 'text.tertiary');
-    return TERTIARY_BACKGROUNDS.flatMap((background) => {
+    return backgrounds.flatMap((background) => {
         const ratio = contrastRatio(ink, readTokenPath(colors, background), canvas);
         return ratio >= 4.5 ? [] : [`${label}: text.tertiary (${ink}) on ${background} (${readTokenPath(colors, background)}) = ${ratio.toFixed(2)}:1`];
     });
 }
 
+/** The selection is a translucent ink tint laid over the page, so the meta on it is measured as painted there. */
+function selectedRowTertiaryFailures(colors: unknown, label: string): string[] {
+    const ink = readTokenPath(colors, 'text.tertiary');
+    const row = compositeOver(parseColor(readTokenPath(colors, 'surface.selected')), parseColor(readTokenPath(colors, 'surface.base')));
+    const ratio = contrastRatio(ink, `rgba(${row.red}, ${row.green}, ${row.blue}, 1)`, readTokenPath(colors, 'background.canvas'));
+    return ratio >= 4.5 ? [] : [`${label}: text.tertiary (${ink}) on surface.selected over surface.base = ${ratio.toFixed(2)}:1`];
+}
+
 describe('tertiary meta contrast', () => {
-    it('keeps text.tertiary readable on the page, its sheets, inset surfaces and the elevated fill', () => {
-        expect([
-            ...tertiaryFailures(lightTheme.colors, 'light'),
-            ...tertiaryFailures(darkTheme.colors, 'dark'),
-        ]).toEqual([]);
+    it('keeps text.tertiary readable on the page, its sheets, floating surfaces, the segmented track and a selected row', () => {
+        expect((['light', 'dark'] as const).flatMap((name) => {
+            const colors = (name === 'light' ? lightTheme : darkTheme).colors;
+            return [...tertiaryFailures(colors, name, BASE_THEME_TERTIARY_BACKGROUNDS), ...selectedRowTertiaryFailures(colors, name)];
+        })).toEqual([]);
     });
 
+    // Built-in profiles author their own ink, and most of their floating and selection fills do not yet reach
+    // the floor (measured in UISYS-PALETTE-CONTRAST-1206); they keep the page-and-sheets floor here.
     for (const definition of BUILT_IN_THEME_PROFILES) {
         it(`keeps text.tertiary readable on every surface in ${definition.presetId}`, () => {
             expect((['light', 'dark'] as const).flatMap((mode) =>

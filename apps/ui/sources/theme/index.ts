@@ -476,8 +476,9 @@ const darkThemeBase = {
         text: {
             primary: HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground,
             secondary: HAPPIER_DEFAULT_SURFACE_COLORS.dark.secondary,
-            // Informational meta is read: at least 4.5:1 on the canvas, the page and its cards.
-            tertiary: '#8E8A86',
+            // Informational meta is read: at least 4.5:1 on the canvas, the page, its cards, floating surfaces
+            // (menus, popovers), the segmented track and a selected row.
+            tertiary: '#938F8B',
             link: HAPPIER_DEFAULT_SURFACE_COLORS.dark.link,
             destructive: '#EE6E6C',
             // Placeholder ink is read: the lowest text step, still at least 4.5:1 on fields and sheets (WCAG AA).
