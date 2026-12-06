@@ -742,9 +742,18 @@ export function HappierListItem({
   const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
   const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
     && !precisePointer;
-  const accessory = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
+  const endCellContent = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
     : authoredAccessory == null ? overflow
       : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
+  // A table row's ⋯ at rest stands in the row's flow, so its cells end before the header's: the cell reports its width
+  // and holds the table's widest, and the Collection keeps that slot after its last title (Settings › Storage, cut 92).
+  const restingEndCell = rowActionsAtRest && overflow != null ? collectionItem?.restingEndCell : undefined;
+  const accessory = restingEndCell === undefined ? endCellContent : (
+    <View style={{ minWidth: restingEndCell.slotPx, alignItems: 'flex-end' }}
+      onLayout={(event) => { restingEndCell.report(event.nativeEvent.layout.width); }}>
+      {endCellContent}
+    </View>
+  );
   // The open row (its detail is showing) carries the edge; a row in the bulk set is filled without one.
   const openRow = useContext(HappierListRowOpenContext);
   const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);

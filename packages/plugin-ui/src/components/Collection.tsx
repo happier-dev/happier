@@ -2161,6 +2161,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     ? `${suppliedLabel}, ${description}` : suppliedLabel;
   const toggle = stage.toggleExpanded;
   const peekable = stage.expandable && anatomy.peek?.(item) != null;
+  const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
   // A list row's open peek is part of the row: the hairline moves beneath the peek (`CollectionPeek`).
   const divided = stage.dividedKeys?.has(itemKey) === true && !props.beforePeek;
   const reducedMotionPeek = useHappierUiAccessibility().reducedMotion;
@@ -2180,9 +2181,13 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   const holdsNoCell = rowAccessory == null && listAction === null;
   // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
   // under their titles (Database Activity: only an active session can be cancelled).
-  const tableSlot = geometry === 'table' && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
+  // A table row that holds its ⋯ at rest ends in a cell the row item lays out (its control, if any, then the ⋯). That
+  // cell reports and holds the table's slot (`restingEndCell`), so this one neither measures nor pads itself.
+  const restingActions = geometry === 'table' && rowActionsAtRest
+    && (peekable || (actions.onSecondaryAction !== undefined && (actions.secondaryActions?.length ?? 0) > 0));
+  const tableSlot = geometry === 'table' && !restingActions && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
   const accessory = holdsNoCell ? (tableSlot === null ? null : <View aria-hidden style={[lineStyle, tableSlot]} />) : (
-    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && actions.accessory !== undefined
+    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && !restingActions && actions.accessory !== undefined
       ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
         // A directory's action ends on the row's inset (the page text edge). It does not reach a hit pad further:
@@ -2314,7 +2319,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     <HappierCollectionTableRowContext.Provider value={stage.directoryRow !== null && geometry === 'list' ? stage.directoryRow
       : stage.wrapTitles && !stage.restingRuled ? RESTING_LIST_ROW
       : catalog && geometry === 'list' && !stage.wrapTitles ? CATALOG_SIDE_ROW
-      : geometry === 'table' ? { ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW), ruleStartPx: stage.tableRuleStartPx }
+      : geometry === 'table' ? { ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW), ruleStartPx: stage.tableRuleStartPx,
+        ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null) }
       : props.beforeBand ? RULED_ROW_BEFORE_BAND
       : geometry === 'list' && stage.dividedKeys === null ? RULED_LIST_ROW : RULED_ROW}>
       <HappierCollectionTreeRowContext.Provider value={treeFacts}>

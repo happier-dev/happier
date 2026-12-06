@@ -4083,6 +4083,46 @@ describe('render scope', () => {
       expect(headerEnd() - before).toBe(124 + 8);
     } finally { view.unmount(); }
   });
+  it("keeps a table's column titles over their figures when its rows hold their ⋯ at rest", () => {
+    // Settings › Storage, Biggest items (cut 92, 1440): each row's ⋯ stands in the row's flow, so its cells end 40 px
+    // before the header's; "Kind", "Changed" and "Size" stood 40 px right of their figures, "Size" over the ⋯.
+    const { peek: _peek, ...rowWithoutPeek } = anatomy;
+    const view = mount({
+      presentation: 'table', detail: 'none', rowActionsAtRest: true,
+      anatomy: { ...rowWithoutPeek, fields: [{ key: 'age', title: 'Age', render: (entry) => entry.age, minWidth: 64, priority: 1, align: 'end' }] },
+      // Only the first row has actions: the other still ends its figures where that one does.
+      useRowActions: (entry) => entry.id === 'a'
+        ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined } : {},
+    });
+    try {
+      view.measure(1200);
+      const headerEnd = () => {
+        const title = [...view.container.querySelectorAll<HTMLElement>('[aria-hidden="true"] *')]
+          .find((node) => node.textContent === 'Age' && node.children.length === 0)!;
+        for (let node: HTMLElement | null = title; node !== null; node = node.parentElement) {
+          const inset = getComputedStyle(node).paddingRight;
+          if (inset !== '' && inset !== '0px') return Number.parseFloat(inset);
+        }
+        return 0;
+      };
+      const before = headerEnd();
+      const row = view.query('row:a')!;
+      let item: HTMLElement = row;
+      const trigger = view.container.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      while (!item.contains(trigger)) item = item.parentElement!;
+      let cell: HTMLElement | null = trigger;
+      while (cell !== null && cell !== item && Reflect.get(cell, '__reactLayoutHandler') === undefined) cell = cell.parentElement;
+      const layout = cell === null || cell === item ? undefined
+        : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
+      act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 28, height: 28 } } }));
+      // The header keeps the ⋯'s measured cell and its end inset after its last title, as it does for a row's own control.
+      expect(headerEnd() - before).toBe(28 + 8);
+      // The row without actions holds the same slot after its cells.
+      const holdsSlot = [...view.query('row:b:cell')!.querySelectorAll<HTMLElement>('*')]
+        .some((node) => getComputedStyle(node).minWidth === '28px');
+      expect(holdsSlot).toBe(true);
+    } finally { view.unmount(); }
+  });
   it('keeps the figures of a table row without its own control under their titles beside rows that have one', () => {
     // Database Activity (cut 68, 1440): only active sessions carry "Cancel activity"; the idle-in-a-transaction
     // holder and an idle session ran their cells into the control's slot, so "2:38" stood under "Waiting on".

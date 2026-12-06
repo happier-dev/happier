@@ -487,6 +487,11 @@ export type HappierCollectionTableRowFacts = Readonly<{
    * A table row uses the table's focus and accessory geometry.
    */
   table?: boolean;
+  /**
+   * A table row that holds its `⋯` at rest (`CollectionProps.rowActionsAtRest`): the row reports its end cell's laid-out
+   * width and holds the table's widest one, so the header keeps that slot and every title stays over its figures.
+   */
+  restingEndCell?: Readonly<{ slotPx: number; report: (width: number) => void }>;
 }>;
 export const HappierCollectionTableRowContext = createContext<HappierCollectionTableRowFacts | null>(null);
 
