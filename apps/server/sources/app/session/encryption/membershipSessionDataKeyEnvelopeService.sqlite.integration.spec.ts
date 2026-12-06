@@ -1,3 +1,4 @@
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -311,6 +312,65 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             envelope: new Uint8Array(stored.encryptedDataKey),
             recipientSecretKeyOrSeed: target.keys.contentSecretKey,
         })).toEqual(dataKey);
+    });
+
+    it("atomically refuses a predecessor history page that would replace a protected OTHER tuple", async () => {
+        const { manager, target, team, subject } = await history();
+        const fresh = await grantedSession(team, manager);
+        const protectedSession = await grantedSession(team, manager);
+        const xWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const protectedEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "other", purpose: "session", dataKey: protectedSession.dataKey,
+            recipientPublicKey: xWing.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
+        const protectedTuple = { sessionId: protectedSession.sessionId, recipientAccountId: target.id };
+        await db.sessionDataKeyEnvelope.create({ data: { ...protectedTuple, encryptedDataKey: Buffer.from(protectedEnvelope) } });
+
+        expect(await applyMembershipSessionDataKeyEnvelopes({
+            actorAccountId: manager.id, authentication, subject,
+            request: {
+                recipientAccountId: target.id,
+                entries: [fresh, protectedSession].map(({ sessionId, dataKey }) => ({
+                    sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
+                })),
+            },
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fresh.sessionId, recipientAccountId: target.id } })).toBe(0);
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: { sessionId_recipientAccountId: protectedTuple } });
+        expect(new Uint8Array(stored.encryptedDataKey)).toEqual(protectedEnvelope);
+    });
+
+    it("refuses a predecessor history page with a missing recipient tuple on a SELF-protected Session", async () => {
+        const { manager, target, team, subject } = await history();
+        const predecessor = await grantedSession(team, manager);
+        const owner = await e2eeAccount();
+        const protectedSession = await grantedSession(team, owner);
+        await db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: protectedSession.sessionId,
+            accountId: manager.id, createdByAccountId: owner.id, accessLevel: 'admin',
+        } });
+        await db.sessionDataKeyEnvelope.create({ data: {
+            sessionId: protectedSession.sessionId, recipientAccountId: manager.id,
+            encryptedDataKey: Buffer.from(seal(protectedSession.dataKey, manager.keys.contentPublicKey)),
+        } });
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey: protectedSession.dataKey,
+            contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        });
+        await db.sessionDataKeyEnvelope.update({
+            where: { sessionId_recipientAccountId: { sessionId: protectedSession.sessionId, recipientAccountId: owner.id } },
+            data: { encryptedDataKey: Buffer.from(ownerEnvelope) },
+        });
+
+        expect(await applyMembershipSessionDataKeyEnvelopes({
+            actorAccountId: manager.id, authentication, subject,
+            request: { recipientAccountId: target.id, entries: [predecessor, protectedSession].map(({ sessionId, dataKey }) => ({
+                sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
+            })) },
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.count({ where: {
+            recipientAccountId: target.id, sessionId: { in: [predecessor.sessionId, protectedSession.sessionId] },
+        } })).toBe(0);
     });
 
     it("excludes Sessions the caller cannot manage from both the items and the exception counts", async () => {

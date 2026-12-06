@@ -1,8 +1,8 @@
 import { decodeBase64 } from "privacy-kit";
 import { classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesV1Schema, type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1, type SessionDataKeyEnvelopeStateV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
-import { writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
+import { writePredecessorSessionDataKeyEnvelopePageInTx } from "./sessionDataKeyEnvelopePersistence";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectRecipientContentKey,
@@ -120,7 +120,7 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
 }
 
 type CollectionAuthorization =
-    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain" }>
+    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain"; ownerAccountId: string }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_data_key_unavailable"> }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_not_found" | "forbidden" | "session_access_authentication_required" | "session_access_authentication_unavailable"> }>;
 
@@ -158,13 +158,13 @@ async function authorizeCollection(
 
     const session = await tx.session.findUnique({
         where: { id: input.sessionId },
-        select: { encryptionMode: true },
+        select: { encryptionMode: true, accountId: true },
     });
     if (!session) return { ok: false, error: "session_not_found" };
     if (session.encryptionMode !== "e2ee" && session.encryptionMode !== "plain") {
         return { ok: false, error: "session_data_key_unavailable" };
     }
-    return { ok: true, encryptionMode: session.encryptionMode };
+    return { ok: true, encryptionMode: session.encryptionMode, ownerAccountId: session.accountId };
 }
 
 async function readAudienceChunk(
@@ -274,7 +274,7 @@ export async function readSessionDataKeyEnvelopePage(input: Readonly<{
     });
 }
 
-type ValidatedEntry = Readonly<{ recipientAccountId: string; envelope: Uint8Array }>;
+type ValidatedEntry = Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>;
 
 function validateEntries(
     entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string }>[],
@@ -289,8 +289,10 @@ function validateEntries(
         } catch {
             return null;
         }
-        if (parseEncryptedDataKeyEnvelopeV1(envelope) === null) return null;
-        validated.push({ recipientAccountId: entry.recipientAccountId, envelope });
+        // The batch remains a predecessor writer until Account activation can fence every
+        // OTHER recipient against its current admission before any tuple is written.
+        if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return null;
+        validated.push({ recipientAccountId: entry.recipientAccountId, encryptedDataKey: envelope });
     }
     return validated;
 }
@@ -300,7 +302,7 @@ function validateEntries(
  *
  * Every check runs before the first write, so a single bad entry leaves the
  * collection exactly as it was rather than half prepared. Repeating or
- * replacing a structurally valid envelope is allowed: randomized ciphertext for
+ * replacing a structurally valid predecessor envelope is allowed: randomized ciphertext for
  * the same data key is semantically equivalent, and last-write-wins is what
  * makes `Prepare again` a real repair path without a revision or digest.
  */
@@ -362,19 +364,10 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        for (const entry of validated) {
-            // The tuple row and its recipient-private `session` invalidation have
-            // one writer, shared with Session creation and direct grants, so this
-            // resource cannot drift into a second persistence path.
-            const written = await writeSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: input.sessionId,
-                recipientAccountId: entry.recipientAccountId,
-                encryptedDataKey: entry.envelope,
-                markRecipientChanged: true,
-            });
-            if (!written.ok) return { ok: false, error: "invalid_request" };
-        }
-
-        return { ok: true, appliedCount: validated.length };
+        return await writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            sessionId: input.sessionId,
+            ownerAccountId: authorization.ownerAccountId,
+            entries: validated,
+        });
     }, { isolationLevel: "ReadCommitted" /* Account key/mode transitions and grant changes share the admitted Account/Session locks. */ });
 }

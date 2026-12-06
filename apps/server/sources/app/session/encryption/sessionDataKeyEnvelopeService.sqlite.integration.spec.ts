@@ -1,3 +1,4 @@
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -447,6 +448,53 @@ describe("Session data-key envelope collection (SQLite)", () => {
         expect(after.ownerMetadata).toBe(before.ownerMetadata);
         expect(after.metadataVersion).toBe(before.metadataVersion);
         expect(after.agentStateVersion).toBe(before.agentStateVersion);
+    });
+
+    it("atomically refuses a predecessor repair page that would replace a protected OTHER tuple", async () => {
+        const { owner, session } = await managedSession();
+        const fresh = await e2eeAccount();
+        const protectedRecipient = await e2eeAccount();
+        await shareWith(session.id, owner.id, fresh.id);
+        await shareWith(session.id, owner.id, protectedRecipient.id);
+        const xWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const protectedEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "other", purpose: "session", dataKey: tweetnacl.randomBytes(32),
+            recipientPublicKey: xWing.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
+        const protectedTuple = { sessionId: session.id, recipientAccountId: protectedRecipient.id };
+        await db.sessionDataKeyEnvelope.create({ data: { ...protectedTuple, encryptedDataKey: Buffer.from(protectedEnvelope) } });
+
+        expect(await applySessionDataKeyEnvelopes({
+            actorAccountId: owner.id, sessionId: session.id, authentication,
+            entries: [
+                { recipientAccountId: fresh.id, encryptedDataKey: encodeBase64(envelopeFor(fresh.binding.contentPublicKey)) },
+                { recipientAccountId: protectedRecipient.id, encryptedDataKey: encodeBase64(envelopeFor(protectedRecipient.binding.contentPublicKey)) },
+            ],
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: session.id, recipientAccountId: fresh.id } })).toBe(0);
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: { sessionId_recipientAccountId: protectedTuple } });
+        expect(new Uint8Array(stored.encryptedDataKey)).toEqual(protectedEnvelope);
+    });
+
+    it("refuses a predecessor repair for a recipient without a tuple on a SELF-protected Session", async () => {
+        const { owner, session } = await managedSession();
+        const recipient = await e2eeAccount();
+        await shareWith(session.id, owner.id, recipient.id);
+        const ownerTuple = { sessionId: session.id, recipientAccountId: owner.id };
+        const targetTuple = { sessionId: session.id, recipientAccountId: recipient.id };
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey: tweetnacl.randomBytes(32),
+            contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        });
+        await db.sessionDataKeyEnvelope.update({
+            where: { sessionId_recipientAccountId: ownerTuple }, data: { encryptedDataKey: Buffer.from(ownerEnvelope) },
+        });
+
+        expect(await applySessionDataKeyEnvelopes({
+            actorAccountId: owner.id, sessionId: session.id, authentication,
+            entries: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(envelopeFor(recipient.binding.contentPublicKey)) }],
+        })).toEqual({ ok: false, error: "recipient_changed" });
+        expect(await db.sessionDataKeyEnvelope.findUnique({ where: { sessionId_recipientAccountId: targetTuple } })).toBeNull();
     });
 
     it("writes nothing when any single entry in the bounded page is malformed", async () => {

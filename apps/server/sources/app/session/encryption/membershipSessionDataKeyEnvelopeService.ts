@@ -1,4 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import type { Prisma } from "@prisma/client";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { decodeMembershipSessionDataKeyEnvelopeCursorV1, encodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKeyEnvelopeErrorCodeV1Schema, MembershipSessionDataKeyEnvelopeErrorV1Schema, PatchMembershipSessionDataKeyEnvelopesV1Schema, type MembershipSessionDataKeyEnvelopeExceptionsV1, type MembershipSessionDataKeyEnvelopeItemV1, type MembershipSessionDataKeyEnvelopeErrorCodeV1, type MembershipSessionDataKeyEnvelopePageQueryV1, type MembershipSessionDataKeyEnvelopePageV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -17,7 +18,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import {
     isStructurallyValidSessionDataKeyEnvelope,
-    writeSessionDataKeyEnvelopeInTx,
+    writePredecessorSessionDataKeyEnvelopePageInTx,
 } from "./sessionDataKeyEnvelopePersistence";
 import {
     projectRecipientContentKey,
@@ -524,7 +525,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
     });
 }
 
-type ValidatedEntry = Readonly<{ sessionId: string; envelope: Uint8Array }>;
+type ValidatedEntry = Readonly<{ sessionId: string; encryptedDataKey: Uint8Array }>;
 
 /**
  * Parses the whole bounded request before the transaction opens.
@@ -550,8 +551,8 @@ function validateRequest(request: unknown): Readonly<{
         } catch {
             return null;
         }
-        if (!isStructurallyValid(envelope)) return null;
-        entries.push({ sessionId: entry.sessionId, envelope });
+        if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return null;
+        entries.push({ sessionId: entry.sessionId, encryptedDataKey: envelope });
     }
     return { recipientAccountId: parsed.data.recipientAccountId, entries };
 }
@@ -561,8 +562,8 @@ function validateRequest(request: unknown): Readonly<{
  *
  * Every recheck runs before the first write, so one lost membership, one
  * withdrawn Session or one malformed entry leaves the collection exactly as it
- * was rather than half prepared. A structurally valid current tuple may be
- * overwritten: `Prepare again` produces legitimately different ciphertext for
+ * was rather than half prepared. A structurally valid predecessor tuple may
+ * be overwritten: `Prepare again` produces legitimately different ciphertext for
  * the same data key, and last-write-wins is what makes repair work without a
  * revision, digest or receipt.
  */
@@ -605,7 +606,7 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
 
         const authorized = await tx.session.findMany({
             where: { AND: [eligibleSessionWhere(subject.where, null), { id: { in: sessionIds } }] },
-            select: { id: true },
+            select: { id: true, accountId: true },
         });
         // Access loss and a Session that was never eligible are one answer: the
         // caller may not disclose this Session's key now, whichever it is.
@@ -627,16 +628,10 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        for (const entry of validated.entries) {
-            const written = await writeSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: entry.sessionId,
-                recipientAccountId: subject.recipientAccountId,
-                encryptedDataKey: entry.envelope,
-                markRecipientChanged: true,
-            });
-            if (!written.ok) return { ok: false, error: "invalid_request" };
-        }
-
-        return { ok: true, appliedCount: validated.entries.length };
+        return await writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            recipientAccountId: subject.recipientAccountId,
+            sessions: authorized,
+            entries: validated.entries,
+        });
     }, { isolationLevel: "ReadCommitted" });
 }

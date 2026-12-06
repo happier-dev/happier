@@ -8370,6 +8370,13 @@ readiness, and successful envelope opening remain separate facts. The Home owns 
 and readiness and validates envelope structure; only the recipient can authenticate
 and open the envelope.
 
+The predecessor Session and membership-history repair preflight covers each
+target tuple and its Session owner's tuple under the same fence. A stored SELF
+or OTHER in that set returns `recipient_changed` before any envelope update or
+invalidation, including when a protected Session recipient has no tuple yet.
+The predecessor repair path can still replace v0 or malformed historical bytes
+on a predecessor Session.
+
 The released 0.2 direct-share routes (`/v1/sessions/:id/shares`) were removed under the
 one-way 0.3 upgrade: no 0.3 client calls them, and a 0.2 client is not a supported peer.
 Direct grants, their envelopes, Team, Group, and history preparation all go through the

@@ -143,6 +143,26 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
         expect(changes).toEqual([{ kind: "session", entityId: session.id }]);
     });
 
+    it("only accepts a SELF envelope from its admitted tuple writer and exposes it for local preview", async () => {
+        const owner = await createAccount("self-owner");
+        const session = await createSession(owner.id, "e2ee");
+        const contentRoot = tweetnacl.randomBytes(32);
+        const dataKey = tweetnacl.randomBytes(32);
+        const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+        });
+        const attempt = { sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey, markRecipientChanged: false };
+        await expect(inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, attempt)))
+            .resolves.toEqual({ ok: false, error: "invalid_envelope" });
+        await expect(inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { ...attempt, suite: "self" })))
+            .resolves.toEqual({ ok: true });
+        const row = await db.session.findUniqueOrThrow({
+            where: { id: session.id }, select: createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: owner.id }),
+        });
+        expect(projectViewerSessionDataKey(row)).toBe(encodeBase64(encryptedDataKey));
+        expect(resolveViewerSessionNotificationContentAvailability(row)).toBe(true);
+    });
+
     it("raises the notification content ceiling only from the canonical recipient readiness result", async () => {
         const owner = await createAccount("notification-owner");
         const recipient = await createAccount("notification-recipient");
