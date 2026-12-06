@@ -71,6 +71,12 @@ model Account {
     contentPublicKey Bytes?
     /// Ed25519 signature binding contentPublicKey to publicKey
     contentPublicKeySig Bytes?
+    /// Active pure ML-DSA-65 verifier. publicKey remains the stable Ed25519 locator.
+    pqSigningPublicKey Bytes?
+    xWingContentPublicKey Bytes?
+    pqEnrollmentIncumbentSignature Bytes?
+    pqEnrollmentPossessionSignature Bytes?
+    pqEnrollmentPredecessorInstallations Json?
     seq             Int         @default(0)
     /// Minimum cursor a client must have for `/v2/changes?after=...` to be considered reliable.
     /// When we prune orphaned AccountChange rows (e.g. for deleted sessions), we bump this floor so

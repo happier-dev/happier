@@ -4000,6 +4000,17 @@ ciphertext subsequently obtained under those keys, including content the former 
 had not previously opened. Current authorization must therefore gate future retrieval;
 removing access is not cryptographic revocation.
 
+### Account signing enrollment storage (unreleased 0.3)
+
+The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields
+for the ML-DSA-65 signing key, draft-11 X-Wing recipient, two proofs and the
+signed predecessor installation cohort. Existing Accounts start with all five
+fields unset. The incumbent Ed25519 public key remains the Account locator.
+The internal admission owner verifies the incumbent and possession signatures
+against the exact Home, Account and cohort under the Account mutation fence.
+Noble supplies pure, hedged ML-DSA-65 and loads on demand. Public enrollment
+and the Account write switch stay closed in this development slice.
+
 ### Optional API credential content material (development)
 
 The development Protocol implements `wrapApiTokenEncryptionAccessV1` and
