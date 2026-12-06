@@ -18,9 +18,9 @@ import {
 
 export type AccountSecurityProjectionV1 = AccountSecurityGetResponseV1;
 
-function preparedCredentialOrThrow<T>(build: () => T): T {
+async function preparedCredentialOrThrow<T>(build: () => T | Promise<T>): Promise<T> {
     try {
-        return build();
+        return await build();
     } catch (error) {
         if (error instanceof Error && error.message === 'password_credential_challenge_identity_mismatch') {
             throw createHomeIdentityMismatchFailure();
@@ -390,7 +390,7 @@ export async function prepareAccountEncryptionModePasswordCredential(
             },
         );
         assertAccountEncryptionMigrationScopeCurrent(input.scope);
-        const targetCredential = preparedCredentialOrThrow(
+        const targetCredential = await preparedCredentialOrThrow(
             () => readE2eePasswordPreparationV1(prepared, material.envelope).targetCredential,
         );
         return { expectedRevision: input.expectedCredentialRevision, credential: targetCredential };
@@ -422,25 +422,28 @@ export async function prepareAccountEncryptionModePasswordCredential(
     // which does not inherit narrowing of a property path.
     const challenge = prepared.challenge;
     const targetCredential = prepared.targetCredential;
+    const proof = await preparedCredentialOrThrow(() => createE2eePasswordMutationChallengeProofV1(
+        input.secret,
+        challenge,
+        input.expectedAudience,
+        {
+            v: 1,
+            action: 'change',
+            accountId: input.accountId,
+            expectedCredentialRevision: input.expectedCredentialRevision,
+            normalizedNativeEmail: input.normalizedNativeEmail,
+            newCredentialDigest: createPasswordCredentialTargetDigestV1(
+                targetCredential,
+                transitionRequestDigest,
+            ),
+        },
+        prepared.proofSuite,
+    ));
+    assertAccountEncryptionMigrationScopeCurrent(input.scope);
     return {
         expectedRevision: input.expectedCredentialRevision,
         credential: targetCredential,
-        proof: preparedCredentialOrThrow(() => createE2eePasswordMutationChallengeProofV1(
-            input.secret,
-            challenge,
-            input.expectedAudience,
-            {
-                v: 1,
-                action: 'change',
-                accountId: input.accountId,
-                expectedCredentialRevision: input.expectedCredentialRevision,
-                normalizedNativeEmail: input.normalizedNativeEmail,
-                newCredentialDigest: createPasswordCredentialTargetDigestV1(
-                    targetCredential,
-                    transitionRequestDigest,
-                ),
-            },
-        )),
+        proof,
     };
 }
 

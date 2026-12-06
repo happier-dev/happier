@@ -27,7 +27,9 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { authChallenge } from '@/auth/flows/challenge';
+import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
+import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     createServerFetchAtEndpoint,
     serverFetch,
@@ -36,6 +38,8 @@ import { isSessionSharingSupported } from '@/sync/api/capabilities/sessionSharin
 import { getAuthProvider } from '@/auth/providers/registry';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { createHomeOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
+import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
@@ -486,48 +490,48 @@ function OAuthProviderReturnBody() {
                     })
                     : serverFetch;
 
-                const payload: any =
-                    params.mode === 'plain'
-                        ? {
-                            pending: ctx.pending,
-                            proof: ctx.proof,
-                            ...(ctx.username ? { username: ctx.username } : {}),
-                        }
-                        : (() => {
-                            const secretBytes = decodeBase64(secret!, 'base64url');
-                            const { challenge, signature, publicKey } = authChallenge(secretBytes);
-                            const keyedBody: any = {
-                                pending: ctx.pending,
-                                publicKey: encodeBase64(publicKey),
-                                challenge: encodeBase64(challenge),
-                                signature: encodeBase64(signature),
-                                ...(ctx.proof ? { proof: ctx.proof } : {}),
-                                ...(ctx.username ? { username: ctx.username } : {}),
-                            };
-                            if (ctx.intent === 'reset') {
-                                keyedBody.reset = true;
-                            }
-                            return keyedBody;
-                        })();
-
-                if (params.mode === 'e2ee') {
+                const signal = ctx.continuationCustody?.signal;
+                const sendFinalize = async (body: object) => await request(finalizePath, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body), signal,
+                }, { includeAuth: false, retry: 'none' });
+                const pending = {
+                    pending: ctx.pending,
+                    ...(ctx.proof ? { proof: ctx.proof } : {}),
+                    ...(ctx.username ? { username: ctx.username } : {}),
+                };
+                let response: Response;
+                let pqEnrollmentHome: CreatedAccountHome | undefined;
+                if (params.mode === 'plain') {
+                    response = await sendFinalize(pending);
+                } else {
                     const secretBytes = decodeBase64(secret!, 'base64url');
-                    const supportsSharing = await isSessionSharingSupported({
-                        ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                    });
-                    if (supportsSharing) {
-                        const binding = await buildContentKeyBinding(secretBytes);
-                        payload.contentPublicKey = binding.contentPublicKey;
-                        payload.contentPublicKeySig = binding.contentPublicKeySig;
+                    try {
+                        const reset = ctx.intent === 'reset';
+                        const address = base || getActiveServerSnapshot().serverUrl;
+                        const origin = canonicalizeKeyChallengeV2AudienceOrigin(address);
+                        const features = await probeServerFeaturesAtUrl({ endpointUrl: address, ...acquired?.transport,
+                            serverId: ctx.serverId, signal });
+                        const serverIdentityId = ctx.accountContinuation?.homeServerIdentityId
+                            ?? (features.status === 'ready' ? features.serverIdentityId : null);
+                        if (!origin || !serverIdentityId) throw new Error('OAuth Key Challenge Home identity is unavailable');
+                        if (base) pqEnrollmentHome = {
+                            endpointUrl: base, canonicalServerUrl: base,
+                            serverIdentityId, serverId: ctx.serverId ?? serverIdentityId,
+                        };
+                        const supportsSharing = await isSessionSharingSupported({ ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
+                        const binding = supportsSharing ? await buildContentKeyBinding(secretBytes) : {};
+                        response = await finalizeKeyedExternalOAuth({
+                            providerId: ctx.providerId,
+                            pending: { ...pending, ...binding, ...(reset ? { reset: true } : {}) },
+                            secret: secretBytes, expectedAudience: { origin, serverIdentityId },
+                            credentialKind: 'account', bootstrapping: reset || ctx.intent === 'signup' || !ctx.secret,
+                            request, ownsCustody: ownsContinuation, signal,
+                        });
+                    } finally {
+                        secretBytes.fill(0);
                     }
                 }
-
-                const response = await request(finalizePath, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                    ...(ctx.continuationCustody ? { signal: ctx.continuationCustody.signal } : {}),
-                }, { includeAuth: false, retry: 'none' });
                 const json = await response.json().catch(() => ({}));
                 if (!await ownsContinuation()) return;
 
@@ -587,6 +591,12 @@ function OAuthProviderReturnBody() {
                                 : await auth.login(String(json.token), secret!, persistenceOptions),
                         onCompleted: async () => {
                             if (!await ownsContinuation()) return;
+                            if (json.accountCreated === true && pqEnrollmentHome) {
+                                const home = pqEnrollmentHome;
+                                scheduleCreatedAccountPqEnrollment(home, String(json.token), ctx.accountContinuation
+                                    ? () => acquireAccountServiceAuthTransport(home)
+                                    : undefined);
+                            }
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page claims it exactly once.
                             if (!ctx.teamContinuation) {

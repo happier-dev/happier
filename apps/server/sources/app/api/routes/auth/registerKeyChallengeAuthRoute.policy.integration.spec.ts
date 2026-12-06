@@ -6,10 +6,11 @@ import tweetnacl from "tweetnacl";
 
 import {
     createExpectedAccountKeyChallengeSigningInputV1,
-    createKeyChallengeV2SigningInput,
     KeyChallengeV2IssueResponseSchema,
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
@@ -54,6 +55,82 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("refuses a prior proof and accepts the current full-size proof exactly once for the enrolled locator", async () => {
+        harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: "srv_pqc_account_prior_proof" });
+        await auth.init();
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const signingSeed = new Uint8Array(32).fill(84);
+        const contentPublicKeySig = signAccountContentKeyBindingV1({
+            accountSigningSecretKey: signing.secretKey, contentPublicKey,
+        });
+        const account = await db.account.create({
+            data: {
+                publicKey: privacyKit.encodeHex(signing.publicKey),
+                encryptionMode: "e2ee",
+                contentPublicKey,
+                contentPublicKeySig,
+                pqSigningPublicKey: await deriveAccountMlDsa65PublicKey(signingSeed),
+            },
+        });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        try {
+            const issued = await app.inject({
+                method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: account.id },
+            });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+            const signature = tweetnacl.sign.detached(
+                createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: signing.publicKey,
+                    challenge: { ...challenge, expectedAccountId: account.id },
+                }),
+                signing.secretKey,
+            );
+            const response = await app.inject({
+                method: "POST", url: "/v1/auth",
+                payload: {
+                    publicKey: privacyKit.encodeBase64(signing.publicKey),
+                    signature: privacyKit.encodeBase64(signature),
+                    challengeId: challenge.challengeId,
+                    expectedAccountId: account.id,
+                },
+            });
+            expect(response.statusCode).toBeGreaterThanOrEqual(400);
+            await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(0);
+            await expect(db.keyChallengeV2.findUniqueOrThrow({ where: { id: challenge.challengeId } }))
+                .resolves.toMatchObject({ consumedAt: null });
+
+            const proofSuite = "ml-dsa-65";
+            const proofInput = createKeyChallengeProofSigningInputV3({
+                proofSuite, purpose: "account", credentialKind: "account", locator: signing.publicKey,
+                challenge: { ...challenge, expectedAccountId: account.id },
+            });
+            const pqSignature = privacyKit.encodeBase64(await signAccountMlDsa65(proofInput, signingSeed));
+            expect(pqSignature).toHaveLength(4412);
+            const redeem = () => app.inject({
+                method: "POST", url: "/v1/auth", payload: {
+                    publicKey: privacyKit.encodeBase64(signing.publicKey),
+                    signature: pqSignature,
+                    proofSuite,
+                    challengeId: challenge.challengeId,
+                    expectedAccountId: account.id,
+                    contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                },
+            });
+            const accepted = await redeem();
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toMatchObject({ success: true, token: expect.any(String) });
+            const replay = await redeem();
+            expect(replay.statusCode, replay.body).toBe(401);
+            await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(1);
+        } finally {
+            await app.close();
+        }
     });
 
     it("preserves ordinary Home v1 when its compatibility switch is disabled", async () => {
@@ -204,6 +281,87 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         expect(resolveStableKeyChallengeV2AudienceOrigin(env)).toBe("https://stable.example.test");
     });
 
+    it.each(["home", "terminal", "directory"] as const)(
+        "requires the enrolled ML-DSA-65 proof for the %s credential",
+        async (role) => {
+            harness.resetEnv({
+                HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+                HAPPIER_SERVER_IDENTITY_ID: "srv_pqc_account_admission",
+            });
+            const signing = tweetnacl.sign.keyPair();
+            const content = tweetnacl.box.keyPair();
+            const pqSeed = new Uint8Array(32).fill(83);
+            const contentPublicKeySig = signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey,
+                contentPublicKey: content.publicKey,
+            });
+            const account = await db.account.create({
+                data: {
+                    publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
+                    encryptionMode: "e2ee",
+                    contentPublicKey: new Uint8Array(content.publicKey),
+                    contentPublicKeySig,
+                    pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(pqSeed)),
+                },
+            });
+            const app = createTestApp();
+            registerKeyChallengeAuthRoute(app);
+            const path = role === "directory" ? "/v1/auth/account-directory" : "/v1/auth";
+            try {
+                const issued = await app.inject({
+                    method: "POST",
+                    url: `${path}/challenge`,
+                    payload: { expectedAccountId: account.id },
+                });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+                const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", purpose: role === "directory" ? "account_directory" : "account",
+                    credentialKind: role === "directory" ? "account_directory" : role,
+                    locator: signing.publicKey, challenge: { ...challenge, expectedAccountId: account.id },
+                }), signing.secretKey);
+                const payload = {
+                    challengeId: challenge.challengeId,
+                    proofSuite: "ed25519",
+                    expectedAccountId: account.id,
+                    publicKey: privacyKit.encodeBase64(signing.publicKey),
+                    signature: privacyKit.encodeBase64(signature),
+                    contentPublicKey: privacyKit.encodeBase64(content.publicKey),
+                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                    ...(role === "terminal" ? { credentialKind: "terminal" } : {}),
+                };
+                const result = await app.inject({
+                    method: "POST",
+                    url: path,
+                    payload,
+                });
+                expect(result.statusCode, result.body).toBe(401);
+                await expect(db.keyChallengeV2.findUniqueOrThrow({ where: { id: challenge.challengeId } }))
+                    .resolves.toMatchObject({ consumedAt: null });
+                await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(0);
+
+                const pqSignature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ml-dsa-65",
+                    purpose: role === "directory" ? "account_directory" : "account",
+                    credentialKind: role === "directory" ? "account_directory" : role === "terminal" ? "terminal" : "account",
+                    locator: signing.publicKey,
+                    challenge: { ...challenge, expectedAccountId: account.id },
+                }), pqSeed);
+                const pqPayload = {
+                    ...payload,
+                    proofSuite: "ml-dsa-65",
+                    signature: privacyKit.encodeBase64(pqSignature),
+                };
+                const admitted = await app.inject({ method: "POST", url: path, payload: pqPayload });
+                expect(admitted.statusCode, admitted.body).toBe(200);
+                const replay = await app.inject({ method: "POST", url: path, payload: pqPayload });
+                expect(replay.statusCode, replay.body).toBe(401);
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
     it.each(["invitation", "credential"] as const)(
         "rolls back the fresh invitation and one-time challenge after a %s refusal",
         async (failure) => {
@@ -234,10 +392,13 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
                 expect(issued.statusCode, issued.body).toBe(200);
                 const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
-                const signature = tweetnacl.sign.detached(createKeyChallengeV2SigningInput(challenge), signing.secretKey);
+                const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: signing.publicKey, challenge,
+                }), signing.secretKey);
                 const payload = {
                     publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
                     challengeId: challenge.challengeId,
+                    proofSuite: "ed25519",
                     signature: privacyKit.encodeBase64(new Uint8Array(signature)),
                     contentPublicKey: privacyKit.encodeBase64(new Uint8Array(content.publicKey)),
                     contentPublicKeySig: privacyKit.encodeBase64(signAccountContentKeyBindingV1({

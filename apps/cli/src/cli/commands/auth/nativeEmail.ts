@@ -5,12 +5,12 @@ import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 
-import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1, NativeAuthEmailAcceptedResponseV1Schema, NativeEmailVerifyRequestV1Schema, NativePasswordResetRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1, NativeAuthEmailAcceptedResponseV1Schema, NativeEmailVerifyRequestV1Schema, NativePasswordResetRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, PlainPasswordResetSubmitResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, ACCOUNT_EMAIL_CHANGE_PATH_V1, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, AccountEmailChangeCompleteRequestV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeV2SigningInput } from '@happier-dev/protocol/auth/keyChallenge';
+import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
@@ -180,11 +180,18 @@ async function postNative(params: Readonly<{
   return { status: response.status, data: response.data };
 }
 
+class InvalidNativeAccountProof extends NativeEmailCommandError {
+  constructor() {
+    super('authentication_failed');
+  }
+}
+
 async function redeemNativePasswordChallenge(input: Readonly<{
   captured: CapturedNativeAttempt;
   expectedAccountId?: string;
   requireExistingAccount?: true;
   challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
+  proofSuite?: 'ml-dsa-65';
   secret: Uint8Array;
   signal?: AbortSignal;
 }>): Promise<string> {
@@ -199,20 +206,35 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(input.secret);
   const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;
   contentPrivateKey.fill(0);
-  const contentPublicKeySig = signAccountContentKeyBindingV1({
-    accountSigningSecretKey: keyPair.secretKey,
-    contentPublicKey,
-  });
-  const signingInput = createKeyChallengeV2SigningInput({
+  const challenge = {
     ...input.challenge,
     ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
-    ...(input.requireExistingAccount ? { requireExistingAccount: true } : {}),
-  });
+    ...(input.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
+  };
+  const { signature, contentPublicKeySig } = await (async () => {
+    try {
+      const contentPublicKeySig = signAccountContentKeyBindingV1({
+        accountSigningSecretKey: keyPair.secretKey, contentPublicKey,
+      });
+      const proofSuite = input.proofSuite ?? 'ed25519';
+      const signingInput = createKeyChallengeProofSigningInputV3({
+        proofSuite, purpose: 'account', credentialKind: 'terminal', locator: keyPair.publicKey, challenge,
+      });
+      if (proofSuite === 'ml-dsa-65') {
+        const { signInitialAccountMlDsa65Proof } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        return { contentPublicKeySig, signature: await signInitialAccountMlDsa65Proof(signingInput, input.secret) };
+      }
+      return { contentPublicKeySig, signature: tweetnacl.sign.detached(signingInput, keyPair.secretKey) };
+    } finally {
+      keyPair.secretKey.fill(0);
+    }
+  })();
   const request = KeyChallengeV2AuthRequestSchema.parse({
     credentialKind: 'terminal',
     challengeId: input.challenge.challengeId,
     publicKey: encodeBase64(keyPair.publicKey),
-    signature: encodeBase64(tweetnacl.sign.detached(signingInput, keyPair.secretKey)),
+    signature: encodeBase64(signature),
+    proofSuite: input.proofSuite ?? 'ed25519',
     contentPublicKey: encodeBase64(contentPublicKey),
     contentPublicKeySig: encodeBase64(contentPublicKeySig),
     ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}),
@@ -225,6 +247,10 @@ async function redeemNativePasswordChallenge(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (response.status < 200 || response.status >= 300) {
+    if (response.status === 401 && response.data && typeof response.data === 'object'
+      && 'error' in response.data && response.data.error === 'Invalid signature') {
+      throw new InvalidNativeAccountProof();
+    }
     throwNativeResponseFailure(response.data);
   }
   // /v1/auth includes `success: true`; the native-email finalizer's response
@@ -232,7 +258,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(NativeEmailPasswordLoginResponseV1Schema).parse(response.data).token;
 }
 
-/** Verified existing-Account sign-in shared by explicit recovery and retained-secret repair. */
+/** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
 export async function authenticateExistingAccountWithLegacySecret(input: Readonly<{
   secret: Uint8Array;
   serverApiUrl: string;
@@ -247,22 +273,31 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     normalizedEmail: '',
     invitationToken: null,
   };
-  const issued = await postNative({
-    path: '/v1/auth/challenge',
-    body: {},
-    serverApiUrl: input.serverApiUrl,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
-  if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
-  const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
-  assertStillCaptured(captured);
-  const token = await redeemNativePasswordChallenge({
-    captured,
-    challenge,
-    secret: input.secret,
-    requireExistingAccount: true,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  const redeem = async (proofSuite?: 'ml-dsa-65') => {
+    input.signal?.throwIfAborted();
+    assertStillCaptured(captured);
+    const issued = await postNative({
+      path: '/v1/auth/challenge',
+      body: {},
+      serverApiUrl: input.serverApiUrl,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
+    const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
+    assertStillCaptured(captured);
+    return await redeemNativePasswordChallenge({
+      captured, challenge, secret: input.secret, requireExistingAccount: true,
+      ...(proofSuite ? { proofSuite } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+  };
+  let token: string;
+  try {
+    token = await redeem('ml-dsa-65');
+  } catch (error) {
+    if (!(error instanceof InvalidNativeAccountProof)) throw error;
+    token = await redeem();
+  }
   assertStillCaptured(captured);
   return token;
 }
@@ -367,6 +402,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
           captured,
           expectedAccountId: unlocked.expectedAccountId,
           challenge: unlocked.challenge,
+          ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
           secret,
           ...(signal ? { signal } : {}),
         });
@@ -550,9 +586,11 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
         secret: recoverySecret,
         ...(signal ? { signal } : {}),
       });
+      const continuation = createNativeEmailProvisionContinuationV1({ email: emailFlag, admission });
+      if (!continuation) throw new NativeEmailCommandError('authentication_failed');
       const issued = await postNative({
         path: '/v1/auth/challenge',
-        body: {},
+        body: { continuation },
         serverApiUrl: captured.serverApiUrl,
         ...(signal ? { signal } : {}),
       });
@@ -579,9 +617,17 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
             envelope: prepared.envelope,
             proof: {
               challengeId: challenge.challengeId,
+              proofSuite: 'ed25519',
               publicKey: encodeBase64(signingKeyPair.publicKey),
               signature: encodeBase64(tweetnacl.sign.detached(
-                createKeyChallengeV2SigningInput(challenge),
+                createKeyChallengeProofSigningInputV3({
+                  challenge,
+                  proofSuite: 'ed25519',
+                  purpose: continuation.kind,
+                  credentialKind: 'terminal',
+                  locator: signingKeyPair.publicKey,
+                  continuation: continuation.digest,
+                }),
                 signingKeyPair.secretKey,
               )),
               contentPublicKey: prepared.contentPublicKey,

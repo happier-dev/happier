@@ -1,3 +1,4 @@
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -12,7 +13,6 @@ import {
     createPasswordMutationChallengeSigningInputV1,
     encodePasswordCredentialFieldV1,
     normalizeVerifiedEmail,
-    createKeyChallengeV2SigningInput,
     KeyChallengeV2IssueResponseSchema,
     signAccountContentKeyBindingV1,
     type AccountPasswordCredentialV1,
@@ -556,7 +556,10 @@ describe("native password public-owner provider contract", () => {
             const response = await app.inject({ method: "POST", url: "/v1/auth", payload: {
                 publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
                 challengeId: challenge.challengeId,
-                signature: privacyKit.encodeBase64(tweetnacl.sign.detached(createKeyChallengeV2SigningInput(challenge), signing.secretKey)),
+                proofSuite: "ed25519",
+                signature: privacyKit.encodeBase64(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: signing.publicKey, challenge,
+                }), signing.secretKey)),
                 contentPublicKey: privacyKit.encodeBase64(new Uint8Array(content.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: new Uint8Array(signing.secretKey), contentPublicKey: new Uint8Array(content.publicKey),

@@ -2,9 +2,10 @@ import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod/mini";
-import { canonicalizeKeyChallengeV2AudienceOrigin, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
+import { canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
+import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { createPasswordCredentialMutationDigestV1, createPasswordMutationChallengeSigningInputV1, PasswordMutationChallengeV1Schema, PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1, type PasswordCredentialMutationV1, type PasswordMutationChallengeProofV1, type PasswordMutationChallengeV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
+import { createPasswordCredentialMutationDigestV1, createPasswordMutationChallengeSigningInputV1, createPasswordMutationChallengeSigningInputV3, PasswordMutationChallengeV1Schema, PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1, type PasswordCredentialMutationV1, type PasswordMutationChallengeProofV1, type PasswordMutationChallengeV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -15,6 +16,11 @@ const KEY_CHALLENGE_V2_TTL_MS = 5 * 60_000;
 const ACCOUNT_DIRECTORY_CHALLENGE_ID_PREFIX = "account_directory:";
 
 export type KeyChallengeV2LoginPurpose = "account" | "account_directory";
+
+type KeyChallengeV2Operation = KeyChallengeContinuationV1 | Readonly<{
+    kind: typeof PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1;
+    digest: string;
+}>;
 
 export interface IssuedKeyChallengeV2 extends KeyChallengeV2IssueResponse {
     audience: { origin: string; serverIdentityId: string };
@@ -67,6 +73,7 @@ export async function issueKeyChallengeV2(params: Readonly<{
     expectedAccountId?: string;
     env: NodeJS.ProcessEnv;
     passwordMutation?: PasswordCredentialMutationV1;
+    continuation?: KeyChallengeContinuationV1;
     /**
      * Set only by a server-side verifier that has already proven this exact
      * Account's native factor. It is never derived from request input.
@@ -77,11 +84,11 @@ export async function issueKeyChallengeV2(params: Readonly<{
     writer?: Pick<Tx, "keyChallengeV2" | "simpleCache">;
 }>): Promise<IssuedKeyChallengeV2 | null> {
     if (params.passwordMutation && (params.purpose !== "account"
-        || params.expectedAccountId !== params.passwordMutation.accountId)) {
+        || params.expectedAccountId !== params.passwordMutation.accountId || params.continuation)) {
         throw new Error("Password mutation challenge Account/purpose mismatch");
     }
     if ((params.verifiedNativeMethodId || params.verifiedNativePasswordEvidence !== undefined)
-        && (params.purpose !== "account" || !params.expectedAccountId || params.passwordMutation)) {
+        && (params.purpose !== "account" || !params.expectedAccountId || params.passwordMutation || params.continuation)) {
         // Native evidence only makes sense on an ordinary Account-bound login
         // challenge. A mutation challenge mints no token, and a challenge with
         // no expected Account could be redeemed for a different one.
@@ -112,9 +119,9 @@ export async function issueKeyChallengeV2(params: Readonly<{
             audienceOrigin,
             audienceServerIdentityId,
             expectedAccountId: params.expectedAccountId ?? null,
-            operationKind: params.passwordMutation ? PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1 : null,
+            operationKind: params.passwordMutation ? PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1 : params.continuation?.kind ?? null,
             operationDigest: params.passwordMutation
-                ? createPasswordCredentialMutationDigestV1(params.passwordMutation) : null,
+                ? createPasswordCredentialMutationDigestV1(params.passwordMutation) : params.continuation?.digest ?? null,
             verifiedNativeMethodId: params.verifiedNativeMethodId === "email_password"
                 ? encodeVerifiedNativePasswordEvidenceV1(params.verifiedNativePasswordEvidence!)
                 : null,
@@ -139,7 +146,7 @@ async function readCurrentKeyChallengeV2(reader: Pick<Tx, "keyChallengeV2" | "si
     expectedAccountId?: string;
     purpose: KeyChallengeV2LoginPurpose;
     env: NodeJS.ProcessEnv;
-    operationDigest?: string;
+    operation?: KeyChallengeV2Operation;
 }>) {
     if (!isChallengeIdForPurpose(params.challengeId, params.purpose)) return null;
     const challenge = await reader.keyChallengeV2.findUnique({ where: { id: params.challengeId } });
@@ -148,8 +155,8 @@ async function readCurrentKeyChallengeV2(reader: Pick<Tx, "keyChallengeV2" | "si
         ? await readCurrentServerIdentityId(params.env, reader) : null;
     if (!challenge
         || challenge.consumedAt
-        || challenge.operationKind !== (params.operationDigest ? PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1 : null)
-        || challenge.operationDigest !== (params.operationDigest ?? null)
+        || challenge.operationKind !== (params.operation?.kind ?? null)
+        || challenge.operationDigest !== (params.operation?.digest ?? null)
         || challenge.expiresAt.getTime() <= Date.now()
         || !configuredAudienceOrigin
         || challenge.audienceOrigin !== configuredAudienceOrigin
@@ -173,15 +180,15 @@ export function readKeyChallengeV2ForLogin(params: Readonly<{
 async function consumeKeyChallengeV2(
     reader: Pick<Tx, "keyChallengeV2">,
     challengeId: string,
-    operationDigest: string | null,
+    operation: KeyChallengeV2Operation | null,
 ): Promise<boolean> {
     const now = new Date();
     const result = await reader.keyChallengeV2.updateMany({
         where: {
             id: challengeId,
             consumedAt: null,
-            operationKind: operationDigest ? PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1 : null,
-            operationDigest,
+            operationKind: operation?.kind ?? null,
+            operationDigest: operation?.digest ?? null,
             expiresAt: { gt: now },
         },
         data: { consumedAt: now },
@@ -191,6 +198,45 @@ async function consumeKeyChallengeV2(
 
 export function consumeLoginKeyChallengeV2(reader: Pick<Tx, "keyChallengeV2">, challengeId: string): Promise<boolean> {
     return consumeKeyChallengeV2(reader, challengeId, null);
+}
+
+/** Loads a proof that can authorize only this exact continuation and credential role. */
+export async function readAccountContinuationProof(params: Readonly<{
+    challengeId: string;
+    expectedAccountId?: string;
+    operation: KeyChallengeContinuationV1;
+    credentialKind: "account" | "terminal" | "account_directory";
+    proofSuite: KeyChallengeProofSuite;
+    locator: Uint8Array;
+    signature: Uint8Array;
+    env: NodeJS.ProcessEnv;
+    reader?: Pick<Tx, "keyChallengeV2" | "simpleCache">;
+}>): Promise<Readonly<{
+    verify: (pqSigningPublicKey: Uint8Array | null) => Promise<boolean>;
+    consumeInTx: (tx: Tx) => Promise<boolean>;
+}> | null> {
+    if (params.locator.length !== tweetnacl.sign.publicKeyLength) return null;
+    const challenge = await readCurrentKeyChallengeV2(params.reader ?? db, { ...params, purpose: "account" });
+    if (!challenge) return null;
+    const signingInput = createKeyChallengeProofSigningInputV3({
+        proofSuite: params.proofSuite,
+        purpose: params.operation.kind,
+        credentialKind: params.credentialKind,
+        locator: params.locator,
+        continuation: params.operation.digest,
+        challenge: {
+            challengeId: challenge.id,
+            nonce: challenge.nonce,
+            issuedAt: challenge.issuedAt.toISOString(),
+            expiresAt: challenge.expiresAt.toISOString(),
+            audience: { origin: challenge.audienceOrigin, serverIdentityId: challenge.audienceServerIdentityId },
+            ...(challenge.expectedAccountId === null ? {} : { expectedAccountId: challenge.expectedAccountId }),
+        },
+    });
+    return {
+        verify: pqSigningPublicKey => verifyAccountKeyChallengeProof({ ...params, signingInput, pqSigningPublicKey }),
+        consumeInTx: tx => consumeKeyChallengeV2(tx, challenge.id, params.operation),
+    };
 }
 
 /** Issues a password-only proof over the same challenge row, with no login authority. */
@@ -224,19 +270,20 @@ export async function consumePasswordMutationKeyChallengeInTx(tx: Tx, params: Re
     env: NodeJS.ProcessEnv;
 }>): Promise<boolean> {
     const operationDigest = createPasswordCredentialMutationDigestV1(params.mutation);
+    const operation = { kind: PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1, digest: operationDigest };
     const challenge = await readCurrentKeyChallengeV2(tx, {
         challengeId: params.proof.challengeId,
         expectedAccountId: params.mutation.accountId,
         purpose: "account",
-        operationDigest,
+        operation,
         env: params.env,
     });
     if (!challenge) return false;
     const account = await tx.account.findUnique({
         where: { id: params.mutation.accountId },
-        select: { publicKey: true, encryptionMode: true, status: true },
+        select: { publicKey: true, pqSigningPublicKey: true, encryptionMode: true, status: true },
     });
-    if (!account?.publicKey || account.encryptionMode !== "e2ee") return false;
+    if (!account?.publicKey || account.encryptionMode !== "e2ee" || !isActiveHomeAccountStatus(account.status)) return false;
     let publicKey: Uint8Array;
     let signature: Uint8Array;
     try {
@@ -245,9 +292,10 @@ export async function consumePasswordMutationKeyChallengeInTx(tx: Tx, params: Re
     } catch {
         return false;
     }
-    if (publicKey.length !== 32 || signature.length !== 64
+    if (publicKey.length !== tweetnacl.sign.publicKeyLength
         || privacyKit.encodeHex(new Uint8Array(publicKey)) !== account.publicKey) return false;
-    const signingInput = createPasswordMutationChallengeSigningInputV1({
+    const proofSuite = params.proof.proofSuite ?? "ed25519";
+    const facts: PasswordMutationChallengeV1 = {
         v: 1,
         challengeId: challenge.id,
         nonce: challenge.nonce,
@@ -257,10 +305,36 @@ export async function consumePasswordMutationKeyChallengeInTx(tx: Tx, params: Re
         expectedAccountId: params.mutation.accountId,
         operationKind: PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1,
         operationDigest,
-    });
-    if (!await verifyKeyChallengeSignature(signingInput, signature, publicKey)) return false;
-    if (!isActiveHomeAccountStatus(account.status)) return false;
-    return consumeKeyChallengeV2(tx, challenge.id, operationDigest);
+    };
+    const signingInput = proofSuite === "ml-dsa-65"
+        ? createPasswordMutationChallengeSigningInputV3(facts, publicKey)
+        : createPasswordMutationChallengeSigningInputV1(facts);
+    if (!await verifyAccountKeyChallengeProof({
+        proofSuite,
+        signingInput,
+        signature,
+        locator: publicKey,
+        pqSigningPublicKey: account.pqSigningPublicKey,
+    })) return false;
+    return consumeKeyChallengeV2(tx, challenge.id, operation);
+}
+
+/** The stored verifier, never the requested suite, determines Account proof authority. */
+export function verifyAccountKeyChallengeProof(params: Readonly<{
+    proofSuite: KeyChallengeProofSuite;
+    signingInput: Uint8Array;
+    signature: Uint8Array;
+    locator: Uint8Array;
+    pqSigningPublicKey: Uint8Array | null;
+}>): Promise<boolean> {
+    if (params.pqSigningPublicKey !== null) {
+        return params.proofSuite === "ml-dsa-65"
+            ? verifyAccountMlDsa65(params.signingInput, params.signature, params.pqSigningPublicKey)
+            : Promise.resolve(false);
+    }
+    return params.proofSuite === "ed25519"
+        ? verifyKeyChallengeSignature(params.signingInput, params.signature, params.locator)
+        : Promise.resolve(false);
 }
 
 /** One Ed25519 verification boundary serves incumbent login and password proofs. */

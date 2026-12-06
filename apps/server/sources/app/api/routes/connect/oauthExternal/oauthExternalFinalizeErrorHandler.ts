@@ -2,11 +2,18 @@ import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { deleteOAuthPendingBestEffort } from "../connectRoutes.oauthPending";
-import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR, OAuthProviderConfigurationChangedError } from "./oauthExternalErrors";
+import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR, ExternalOAuthAccountProofRejected, OAuthProviderConfigurationChangedError } from "./oauthExternalErrors";
 import { TeamOAuthAdmissionAbort } from "@/app/teams/memberships/teamOAuthAdmission";
 import { InvalidUsernameError, UsernameTakenError } from "@/app/social/usernameUpdate";
 
 export async function oauthExternalFinalizeErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    if (error.validation) {
+        return reply.code(400).send({ error: 'invalid-proof' });
+    }
+    if (error instanceof ExternalOAuthAccountProofRejected) {
+        reply.code(400).send({ error: 'invalid-signature' });
+        return reply;
+    }
     if (error instanceof UsernameTakenError) {
         reply.code(409).send({ error: 'username-taken' });
         return reply;

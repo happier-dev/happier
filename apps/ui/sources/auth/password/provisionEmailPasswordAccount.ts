@@ -1,9 +1,9 @@
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
-import { NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionResponseV1Schema, type NativeAccountAdmissionV1, type NativeEmailPasswordProvisionResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionResponseV1Schema, type NativeAccountAdmissionV1, type NativeEmailPasswordProvisionResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { z } from 'zod/mini';
 
-import { authChallengeV2 } from '@/auth/flows/challenge';
+import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -115,10 +115,13 @@ export async function provisionEmailPasswordAccount(
             ...(input.signal ? { signal: input.signal } : {}),
         });
         assertCurrent();
+        const operation = createNativeEmailProvisionContinuationV1(input);
+        if (!operation) throw new HappyError('Account creation failed', false, { kind: 'auth' });
+        const credentialKind = input.credentialTarget ?? 'account';
         const issueResponse = await request('/v1/auth/challenge', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ continuation: operation }),
         }, { includeAuth: false, retry: 'none' });
         if (!issueResponse.ok) {
             throw new HappyError('Account creation failed', issueResponse.status >= 500, {
@@ -136,9 +139,11 @@ export async function provisionEmailPasswordAccount(
                 expected: expectedAudience,
             });
         assertCurrent();
-        const assertion = authChallengeV2(secret, {
+        const assertion = await authChallengeProofV3(secret, {
+            proofSuite: "ed25519", purpose: operation.kind, credentialKind,
             challenge,
             expectedAudience,
+            continuation: { operation, credentialKind },
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });
         const binding = await buildContentKeyBinding(secret);
@@ -153,6 +158,7 @@ export async function provisionEmailPasswordAccount(
                 envelope: prepared.envelope,
                 proof: {
                     challengeId: challenge.challengeId,
+                    proofSuite: 'ed25519',
                     publicKey: encodeBase64(assertion.publicKey),
                     signature: encodeBase64(assertion.signature),
                     contentPublicKey: binding.contentPublicKey,

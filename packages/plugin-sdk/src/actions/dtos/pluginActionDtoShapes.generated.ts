@@ -15757,13 +15757,6 @@ export type ActionDtoShape_4e59f0a40fb0fe82 = [
 export type ActionDtoShape_4e62bd393bb00948 = [
     undefined | ActionDtoShape_4198e196d256f426
 ][0];
-export type ActionDtoShape_4e7479e7f90d5df2 = [
-    {
-        challengeId: string;
-        publicKey: string;
-        signature: string;
-    }
-][0];
 export type ActionDtoShape_4e78689ee1858106 = [
     {
         [x: string]: unknown;
@@ -39279,6 +39272,14 @@ export type ActionDtoShape_c94aff47ff8d4136 = [
         label?: null | string | undefined;
         lastOpenedAtMs?: null | number | undefined;
         repositoryObservation?: ActionDtoShape_c21139e893b615e7;
+    }
+][0];
+export type ActionDtoShape_c962fd78f9452ed5 = [
+    {
+        challengeId: string;
+        publicKey: string;
+        signature: string;
+        proofSuite?: 'ed25519' | 'ml-dsa-65' | undefined;
     }
 ][0];
 export type ActionDtoShape_c9659d1931a4beff = [

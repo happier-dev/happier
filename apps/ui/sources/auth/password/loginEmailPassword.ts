@@ -103,6 +103,7 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             secret,
             expectedAccountId: unlocked.expectedAccountId,
             requireKeyChallengeV2: true,
+            ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
             ...(input.credentialTarget === 'account_directory'
                 // The unlock challenge is Home-purpose; the directory credential is redeemed at
                 // its own Key Challenge, for the Account the unlock named and no other.

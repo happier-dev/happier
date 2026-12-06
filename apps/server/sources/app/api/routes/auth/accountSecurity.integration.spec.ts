@@ -21,6 +21,7 @@ import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolic
 import { setTeamPolicyInTx } from "@/app/teams/policy";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
 import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1 } from "@happier-dev/protocol";
+import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("Account Security native password lifecycle", () => {
@@ -37,6 +38,39 @@ describe("Account Security native password lifecycle", () => {
                 HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
     afterAll(async () => { await harness.close(); });
+
+    it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            publicKey: privacyKit.encodeHex(signing.publicKey),
+            encryptionMode: "e2ee",
+            pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(91))),
+        } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        try {
+            const request = {
+                method: "POST" as const,
+                url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
+                payload: { v: 1, action: "remove", normalizedNativeEmail: null, expectedCredentialRevision: 1 },
+            };
+            const unauthenticated = await app.inject(request);
+            expect(unauthenticated.statusCode).toBe(401);
+            expect(unauthenticated.json()).not.toHaveProperty("proofSuite");
+            const response = await app.inject({ ...request, headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                proofSuite: "ml-dsa-65",
+                challenge: { expectedAccountId: account.id, operationKind: "password_credential_mutation_v1" },
+            });
+        } finally {
+            await app.close();
+        }
+    });
 
     it("maps real password-hash admission pressure to a retryable failure after reading the Home settings", async () => {
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });

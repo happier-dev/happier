@@ -1,7 +1,9 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { encodeBase64 } from '../crypto/base64.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
+import { ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 } from '../crypto/accountContentKeyBindingFormatV1.js';
+import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { normalizeServerIdentityIdCapability } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
@@ -10,6 +12,10 @@ const ExpectedAccountIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z
 const ChallengeIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(128)));
 const ChallengeNonceSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256)));
 const ChallengeInstantSchema = lazyZodSchema(() => z.string().check(z.iso.datetime({ offset: true })));
+
+export const KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH = 4 * Math.ceil(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES / 3);
+export const KeyChallengeProofSuiteSchema = lazyZodSchema(() => z.enum(['ed25519', 'ml-dsa-65']));
+export type KeyChallengeProofSuite = z.infer<typeof KeyChallengeProofSuiteSchema>;
 
 export function canonicalizeKeyChallengeV2AudienceOrigin(
   value: unknown,
@@ -39,8 +45,18 @@ export type KeyChallengeV2Audience = z.infer<
   typeof KeyChallengeV2AudienceSchema
 >;
 
+const KeyChallengeContinuationKindV1Schema = lazyZodSchema(() => z.enum([
+  'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration',
+]));
+export const KeyChallengeContinuationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: KeyChallengeContinuationKindV1Schema,
+  digest: z.string().check(z.length(43), z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
+}));
+export type KeyChallengeContinuationV1 = z.infer<typeof KeyChallengeContinuationV1Schema>;
+
 export const KeyChallengeV2IssueRequestSchema = lazyZodSchema(() => z.strictObject({
     expectedAccountId: z.optional(ExpectedAccountIdSchema),
+    continuation: z.optional(KeyChallengeContinuationV1Schema),
   }));
 export type KeyChallengeV2IssueRequest = z.infer<
   typeof KeyChallengeV2IssueRequestSchema
@@ -62,36 +78,32 @@ const KeyChallengeV2SigningFactsSchema = lazyZodSchema(() => (<T extends z.ZodMi
   requireExistingAccount: z.optional(z.literal(true)),
 })));
 
-const KEY_CHALLENGE_SIGNING_DOMAIN_V2 = 'happier.key-challenge.v2';
+type KeyChallengeV2SigningFacts = KeyChallengeV2IssueResponse & {
+  expectedAccountId?: string;
+  requireExistingAccount?: true;
+};
 
-export function createKeyChallengeV2SigningInput(
-  params: Readonly<{
-    challengeId: string;
-    nonce: string;
-    issuedAt: string;
-    expiresAt: string;
-    audience: KeyChallengeV2Audience;
-    expectedAccountId?: string;
-    requireExistingAccount?: true;
-  }>,
-): Uint8Array {
-  const facts = KeyChallengeV2SigningFactsSchema.parse(params);
-  return new TextEncoder().encode(
-    createCanonicalJsonSigningInput({
-      domain: KEY_CHALLENGE_SIGNING_DOMAIN_V2,
-      challengeId: facts.challengeId,
-      nonce: facts.nonce,
-      issuedAt: facts.issuedAt,
-      expiresAt: facts.expiresAt,
-      audience: facts.audience,
-      ...(facts.expectedAccountId
-        ? { expectedAccountId: facts.expectedAccountId }
-        : {}),
-      ...(facts.requireExistingAccount
-        ? { requireExistingAccount: true }
-        : {}),
-    }),
-  );
+/** Bind the admitted route and credential kind to the issued challenge and stable Account locator. */
+export function createKeyChallengeProofSigningInputV3(params: Readonly<{
+  proofSuite: KeyChallengeProofSuite;
+  purpose: string;
+  credentialKind: string;
+  locator: Uint8Array;
+  challenge: Readonly<KeyChallengeV2SigningFacts>;
+  continuation?: string;
+}>): Uint8Array {
+  if (params.locator.length !== ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1) {
+    throw new Error('Invalid Account signing locator');
+  }
+  const challenge = KeyChallengeV2SigningFactsSchema.parse(params.challenge);
+  return new TextEncoder().encode(createCanonicalJsonSigningInput({
+    domain: 'happier:key-challenge-proof:v3',
+    proofSuite: params.proofSuite,
+    purpose: params.purpose,
+    credentialKind: params.credentialKind,
+    locator: encodeBase64(params.locator, 'base64url'),
+    challenge: params.continuation === undefined ? challenge : { ...challenge, continuation: params.continuation },
+  }));
 }
 
 function validateContentKeyPair(
@@ -131,7 +143,8 @@ export type KeyChallengeV1AuthRequest = z.infer<
 export const KeyChallengeV2AuthRequestSchema = lazyZodSchema(() => z.strictObject({
     challengeId: ChallengeIdSchema,
     publicKey: z.string(),
-    signature: z.string(),
+    signature: z.string().check(z.maxLength(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
+    proofSuite: KeyChallengeProofSuiteSchema,
     contentPublicKey: z.optional(z.string()),
     contentPublicKeySig: z.optional(z.string()),
     expectedAccountId: z.optional(ExpectedAccountIdSchema),
@@ -139,7 +152,12 @@ export const KeyChallengeV2AuthRequestSchema = lazyZodSchema(() => z.strictObjec
     requireExistingAccount: z.optional(z.literal(true)),
     /** Narrows a Home login to a terminal credential; never widens authority. */
     credentialKind: z.optional(z.literal('terminal')),
-  }).check(z.superRefine(validateContentKeyPair)));
+  }).check(
+    z.superRefine(validateContentKeyPair),
+    z.refine(({ proofSuite, signature }) => proofSuite !== 'ml-dsa-65'
+      || (signature.length === KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH
+        && readCanonicalPaddedBase64DecodedLength(signature) === ACCOUNT_ML_DSA_65_SIGNATURE_BYTES)),
+  ));
 export type KeyChallengeV2AuthRequest = z.infer<
   typeof KeyChallengeV2AuthRequestSchema
 >;

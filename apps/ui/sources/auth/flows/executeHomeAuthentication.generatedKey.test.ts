@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { decodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 
 installTokenStorageWebPlatformMocks();
@@ -41,6 +43,9 @@ vi.mock(
 
 const homeUrl = 'https://plain-home.example.test';
 const homeId = 'srv_plain_home';
+const newAccountId = 'generated-account';
+const e2eeBearerFor = (accountId: string) =>
+  `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
 const target = {
   kind: 'descriptor' as const,
   authority: 'trusted_enrollment' as const,
@@ -71,10 +76,13 @@ const json = (body: unknown, status = 200) =>
  * The Home is the boundary: it records the signing identity and content-key binding
  * the device registers at `/v1/auth`, and reports the provisioned Account mode.
  */
-function installHome(mode: 'plain' | 'e2ee'): {
+function installHome(mode: 'plain' | 'e2ee', accountId = newAccountId, changeCohortOnFirstProof = false): {
   registered: () => { publicKey: string; contentPublicKey: string };
+  enrolled: () => boolean;
 } {
   let registered: { publicKey: string; contentPublicKey: string } | null = null;
+  let enrolled = false;
+  let cohortChanged = false;
   boundary.request.mockImplementation(async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path === '/v1/features') {
@@ -107,12 +115,27 @@ function installHome(mode: 'plain' | 'e2ee'): {
         publicKey: body.publicKey,
         contentPublicKey: body.contentPublicKey,
       };
-      return json({ token: `${mode}-account-token` });
+      return json({ token: mode === 'e2ee' ? e2eeBearerFor(accountId) : 'plain-account-token' });
+    }
+    if (path === '/v1/account/encryption' && init?.method === 'PATCH') {
+      if (!registered) throw new Error('Enrollment precedes Account creation');
+      const { operation, mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = JSON.parse(String(init.body));
+      const expected = { homeId, accountId, ed25519Pk: encodeBase64(decodeBase64(registered.publicKey), 'base64url') };
+      if (changeCohortOnFirstProof && operation === 'enroll_pq') cohortChanged = true;
+      const predecessorInstallations = cohortChanged
+        ? [computeAccountPqEnrollmentPredecessorInstallationId('machine-admitted-during-proof', new Uint8Array(32).fill(2))]
+        : [];
+      const facts = { ...expected, predecessorInstallations };
+      if (operation === 'prepare_pq_enrollment') return json({ status: 'ready', ...facts });
+      const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+      enrolled = operation === 'enroll_pq' && await verifyAccountPqEnrollmentV1(enrollment, expected) !== null;
+      return enrolled ? json({ status: 'enrolled', enrollment }) : json({ error: 'account_pq_enrollment_conflict' }, 409);
     }
     if (path === '/v1/account/encryption') return json({ mode, updatedAt: 1 });
     return new Response('{}', { status: 404 });
   });
   return {
+    enrolled: () => enrolled,
     registered: () => {
       if (!registered) throw new Error('The device registered no Account keys');
       return registered;
@@ -203,11 +226,41 @@ describe('generated-key provisioning on a Plain Home', () => {
     const create = vi.spyOn(Encryption, 'create');
     try {
       const { credentials, registered } = await provisionAccount('e2ee');
-      expect(credentials).toEqual({ token: 'e2ee-account-token', secret: expect.any(String) });
+      expect(credentials).toEqual({ token: e2eeBearerFor(newAccountId), secret: expect.any(String) });
       expect(registered.contentPublicKey).toEqual(expect.any(String));
       expect(create.mock.calls.length).toBe(0);
     } finally {
       create.mockRestore();
+    }
+  });
+
+  it('lets the creating device commit and paint before it prepares and signs PQ enrollment', async () => {
+    const home = installHome('e2ee', 'created-after-launch', true);
+    let curtainUp = true;
+    vi.stubGlobal('document', { documentElement: { classList: {
+      contains: (name: string) => curtainUp && name === 'launch-planet',
+      remove: () => { curtainUp = false; },
+    } } });
+    const releaseLaunchHold = holdLaunchCurtain();
+    const enrollmentRequests = () => boundary.request.mock.calls.filter(([url, init]) =>
+      new URL(String(url)).pathname === '/v1/account/encryption' && init?.method === 'PATCH');
+    try {
+      const loginWithCredentials = async (credentials: AuthCredentials) => {
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId })).toMatchObject(credentials);
+        return { kind: 'completed' as const };
+      };
+      expect(enrollmentRequests()).toHaveLength(0);
+      await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/', keyChallengeV2Available: true });
+      expect(enrollmentRequests()).toHaveLength(0);
+      finishLaunchCurtain();
+      await vi.waitFor(() => expect(home.enrolled()).toBe(true));
+      expect(enrollmentRequests().map(([, init]) => JSON.parse(String(init?.body)).operation)).toEqual([
+        'prepare_pq_enrollment', 'enroll_pq', 'prepare_pq_enrollment', 'enroll_pq',
+      ]);
+    } finally {
+      releaseLaunchHold();
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -19,6 +19,7 @@ export type AccountServiceKeyAuthOutcome =
 export async function authenticateSelectedAccountServiceWithKey(input: Readonly<{
     service: VerifiedAccountServiceAuthority;
     secret: Uint8Array;
+    action?: 'login' | 'provision';
     signal?: AbortSignal;
     transport?: AccountDirectoryAuthTransport;
 }>): Promise<AccountServiceKeyAuthOutcome> {
@@ -32,6 +33,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
             endpointServerIdentityId: service.serverIdentityId,
             canonicalServerUrl: service.canonicalServerUrl,
             secret,
+            action: input.action,
             signal: input.signal,
             ...input.transport,
             verifiedServerFeaturesSnapshot: service.snapshot,
@@ -68,6 +70,7 @@ export async function authenticateSelectedAccountServiceWithGeneratedKey(input: 
         return await authenticateSelectedAccountServiceWithKey({
             service: input.service,
             secret,
+            action: 'provision',
             signal: input.signal,
             transport: input.transport,
         });

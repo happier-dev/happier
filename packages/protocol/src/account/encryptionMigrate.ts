@@ -41,6 +41,7 @@ import { utf8ToBytes } from '@noble/hashes/utils';
 
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { AccountPasswordCredentialV1Schema } from '../auth/accountPasswordCredential.js';
+import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, type KeyChallengeContinuationV1 } from '../auth/keyChallenge.js';
 import { PasswordMutationChallengeProofV1Schema } from '../auth/passwordMutationChallenge.js';
 import { AccountExternalAuthProofV1Schema } from '../auth/accountExternalAuthProof.js';
 import {
@@ -199,10 +200,27 @@ export type AccountEncryptionMigrateUnsignedKeyProof = z.infer<
   typeof AccountEncryptionMigrateUnsignedKeyProofSchema
 >;
 
-export const AccountEncryptionMigrateKeyProofSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionMigrateKeyProofSchema = lazyZodSchema(() => z.union([
+  z.strictObject({
     ...AccountEncryptionMigrateUnsignedKeyProofShape,
     signature: z.string().check(z.minLength(1), z.maxLength(4096)),
-  }).check(z.superRefine(refineAccountEncryptionMigrateContentKeyBinding)));
+  }).check(z.superRefine(refineAccountEncryptionMigrateContentKeyBinding)),
+  z.strictObject({
+    ...AccountEncryptionMigrateUnsignedKeyProofShape,
+    proofSuite: z.literal('ml-dsa-65'),
+    challengeId: z.string().check(z.minLength(1), z.maxLength(128)),
+    signature: z.string().check(z.length(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
+  }).check(z.superRefine(refineAccountEncryptionMigrateContentKeyBinding)),
+]));
+
+export function createAccountEncryptionMigrationContinuationV1(digest: string): KeyChallengeContinuationV1 {
+  return {
+    kind: 'account_encryption_migration',
+    digest: AccountEncryptionMigrateRequestBindingDigestV1Schema.parse(digest)
+      .slice(ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_BINDING_DIGEST_V1_PREFIX.length),
+  };
+}
+
 export type AccountEncryptionMigrateKeyProof = z.infer<
   typeof AccountEncryptionMigrateKeyProofSchema
 >;

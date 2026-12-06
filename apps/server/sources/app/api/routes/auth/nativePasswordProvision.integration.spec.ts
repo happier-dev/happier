@@ -10,7 +10,9 @@ import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invita
 import { mintTeamInvitationToken } from "@/app/teams/invitations/token";
 import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
 import { authRoutes } from "./authRoutes";
-import { createKeyChallengeV2SigningInput, encodePasswordCredentialFieldV1, KeyChallengeV2IssueResponseSchema, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { encodePasswordCredentialFieldV1, KeyChallengeV2IssueResponseSchema, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { createNativeEmailProvisionContinuationV1, type NativeAccountAdmissionV1 } from "@happier-dev/protocol/auth/nativeAuthEmailRoutes";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -854,19 +856,38 @@ describe("native fresh Account admission through the registered method", () => {
         } finally { await server.close(); }
     });
 
-    it("verifies signing possession and content binding before any E2EE Account write", async () => {
+    it.each(["validation", "wrong purpose"] as const)("applies %s checks before E2EE Account provisioning", async (scenario) => {
         harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0" });
         const server = app();
         try {
             const issued = await proof();
             const signing = tweetnacl.sign.keyPair();
             const content = tweetnacl.box.keyPair();
-            // Native E2EE construction uses this shared protocol even when ordinary
-            // recovery-key login is disabled. Exercise production composition.
-            const challengeResponse = await server.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
-            expect(challengeResponse.statusCode, challengeResponse.body).toBe(200);
-            const challenge = KeyChallengeV2IssueResponseSchema.parse(challengeResponse.json());
             const encode = (bytes: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(bytes));
+            // Native issuance is independent of ordinary Key Challenge login.
+            async function issueProof(admission: NativeAccountAdmissionV1, wrongPurpose = false) {
+                const continuation = createNativeEmailProvisionContinuationV1({ email: "signup@example.test", admission });
+                if (!continuation) throw new Error("Invalid test provisioning continuation");
+                const response = await server.inject({ method: "POST", url: "/v1/auth/challenge",
+                    payload: wrongPurpose ? {} : { continuation } });
+                expect(response.statusCode, response.body).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(response.json());
+                const signingInput = createKeyChallengeProofSigningInputV3({
+                    challenge, proofSuite: "ed25519", credentialKind: "account", locator: signing.publicKey,
+                    purpose: wrongPurpose ? "account" : continuation.kind,
+                    ...(wrongPurpose ? {} : { continuation: continuation.digest }),
+                });
+                return {
+                    challengeId: challenge.challengeId,
+                    proofSuite: "ed25519" as const,
+                    publicKey: encode(signing.publicKey),
+                    signature: encode(tweetnacl.sign.detached(signingInput, signing.secretKey)),
+                    contentPublicKey: encode(content.publicKey),
+                    contentPublicKeySig: encode(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })),
+                };
+            }
+            const admission = { kind: "native_email_verification" as const, token: issued.rawBearer };
+            const proofInput = await issueProof(admission, scenario === "wrong purpose");
             const envelope = {
                 v: 1, accountSigningPublicKey: encodePasswordCredentialFieldV1(signing.publicKey),
                 kdf: { algorithm: "argon2id13", salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(23)),
@@ -874,22 +895,24 @@ describe("native fresh Account admission through the registered method", () => {
                 cipher: { algorithm: "aes256gcm", nonce: encodePasswordCredentialFieldV1(new Uint8Array(12).fill(11)),
                     ciphertext: encodePasswordCredentialFieldV1(new Uint8Array(48).fill(17)) },
             };
-            const proofInput = {
-                challengeId: challenge.challengeId, publicKey: encode(signing.publicKey),
-                signature: encode(tweetnacl.sign.detached(createKeyChallengeV2SigningInput(challenge), signing.secretKey)),
-                contentPublicKey: encode(content.publicKey),
-                contentPublicKeySig: encode(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey })),
-            };
             const payload = {
-                v: 1, email: "signup@example.test", admission: { kind: "native_email_verification", token: issued.rawBearer },
+                v: 1, email: "signup@example.test", admission,
                 account: { mode: "e2ee", authKey: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(7)), envelope, proof: proofInput },
             };
+            if (scenario === "wrong purpose") {
+                const refused = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload });
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(await db.account.count()).toBe(0);
+                expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } }))
+                    .toMatchObject({ consumedAt: null });
+                return;
+            }
             const invalid = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 ...payload, account: { ...payload.account, proof: { ...proofInput, signature: encode(new Uint8Array(64)) } },
             } });
             expect(invalid.statusCode).toBe(401);
             expect(await db.account.count()).toBe(0);
-            expect(await db.keyChallengeV2.findUnique({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: null });
+            expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } })).toMatchObject({ consumedAt: null });
             const invalidBinding = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 ...payload, account: { ...payload.account, proof: { ...proofInput, contentPublicKeySig: encode(new Uint8Array(64)) } },
             } });
@@ -900,7 +923,7 @@ describe("native fresh Account admission through the registered method", () => {
             } });
             expect(swappedEnvelope.statusCode).toBe(401);
             expect(await db.account.count()).toBe(0);
-            expect(await db.keyChallengeV2.findUnique({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: null });
+            expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } })).toMatchObject({ consumedAt: null });
 
             const preExisting = await db.account.create({ data: {
                 encryptionMode: "e2ee",
@@ -917,7 +940,7 @@ describe("native fresh Account admission through the registered method", () => {
             expect(await db.accountIdentity.count()).toBe(0);
             expect(await db.accountEmail.count()).toBe(0);
             expect(await db.accountPasswordCredential.count()).toBe(0);
-            expect(await db.keyChallengeV2.findUnique({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: null });
+            expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } })).toMatchObject({ consumedAt: null });
             expect(await inTx((tx) => readNativeAuthOneTimeOperation(tx, {
                 purpose: "verify_native_email",
                 token: issued.rawBearer,
@@ -926,9 +949,12 @@ describe("native fresh Account admission through the registered method", () => {
 
             const invited = await invitation();
             const repeatKeysBeforeMismatch = await db.repeatKey.findMany({ orderBy: { key: "asc" } });
+            const inviteAdmission = { kind: "team_invitation" as const, token: invited.token };
+            const invitationProof = await issueProof(inviteAdmission);
             const mismatch = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
                 ...payload,
-                admission: { kind: "team_invitation", token: invited.token },
+                admission: inviteAdmission,
+                account: { ...payload.account, proof: invitationProof },
             } });
             expect(mismatch.statusCode).toBe(403);
             expect(mismatch.json()).toEqual({ error: "email_mismatch" });
@@ -939,7 +965,7 @@ describe("native fresh Account admission through the registered method", () => {
             expect(await db.teamMembership.count()).toBe(1);
             expect(await db.teamInvitation.findUnique({ where: { id: invited.invitation.id } }))
                 .toMatchObject({ acceptedAt: null, acceptedByAccountId: null });
-            expect(await db.keyChallengeV2.findUnique({ where: { id: challenge.challengeId } }))
+            expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } }))
                 .toMatchObject({ consumedAt: null });
             expect(await db.repeatKey.findMany({ orderBy: { key: "asc" } })).toEqual(repeatKeysBeforeMismatch);
 
@@ -950,7 +976,7 @@ describe("native fresh Account admission through the registered method", () => {
                 contentPublicKey: new Uint8Array(content.publicKey),
             });
             expect(await db.accountPasswordCredential.findFirst()).toMatchObject({ credential: { kind: "e2ee_password_envelope", envelope } });
-            expect(await db.keyChallengeV2.findUnique({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: expect.any(Date) });
+            expect(await db.keyChallengeV2.findUnique({ where: { id: proofInput.challengeId } })).toMatchObject({ consumedAt: expect.any(Date) });
         } finally { await server.close(); }
     });
 });

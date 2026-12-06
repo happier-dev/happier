@@ -1,7 +1,7 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
-import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeV2SigningInput } from '@happier-dev/protocol/auth/keyChallenge';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -98,6 +98,28 @@ export function parseCliAccountServiceRecoveryKey(input: string): Uint8Array | n
   return parsed.ok ? parsed.bytes : null;
 }
 
+async function signDirectoryChallenge(input: Readonly<{
+  key: Uint8Array;
+  keyPair: ReturnType<typeof tweetnacl.sign.keyPair.fromSeed>;
+  challenge: KeyChallengeV2IssueResponse;
+  proofSuite: KeyChallengeProofSuite;
+  continuation?: KeyChallengeContinuationV1;
+}>) {
+  const { key, keyPair, challenge, proofSuite, continuation } = input;
+  const transcript = createKeyChallengeProofSigningInputV3({
+    proofSuite, purpose: continuation?.kind ?? 'account_directory', credentialKind: 'account_directory', locator: keyPair.publicKey, challenge, continuation: continuation?.digest,
+  });
+  const signature = proofSuite === 'ml-dsa-65'
+    ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(transcript, key)
+    : tweetnacl.sign.detached(transcript, keyPair.secretKey);
+  return {
+    challengeId: challenge.challengeId,
+    proofSuite,
+    signature: encodeBase64(signature),
+    publicKey: encodeBase64(keyPair.publicKey),
+  };
+}
+
 export async function authenticateCliAccountService(
   input: Readonly<{
     service: CliAccountServiceSelection;
@@ -128,27 +150,46 @@ export async function authenticateCliAccountService(
         : null;
       const key = input.key ?? generatedKey;
       if (!(key instanceof Uint8Array) || key.byteLength !== 32) return { kind: 'key_required' };
-      const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
-        '/v1/auth/account-directory/challenge',
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' , signal: input.signal },
-      )));
-      if (!issue.success) return { kind: 'update_required' };
-      if (issue.data.audience.origin !== canonicalOrigin
-        || issue.data.audience.serverIdentityId !== input.service.serverIdentityId) {
-        return { kind: 'identity_mismatch' };
-      }
+      const bootstrap = input.method.action === 'provision';
       const keyPair = tweetnacl.sign.keyPair.fromSeed(key);
-      const signature = tweetnacl.sign.detached(createKeyChallengeV2SigningInput(issue.data), keyPair.secretKey);
-      const authPayload = await readJson(await request('/v1/auth/account-directory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: input.signal,
-        body: JSON.stringify({
-          challengeId: issue.data.challengeId,
-          signature: encodeBase64(signature),
-          publicKey: encodeBase64(keyPair.publicKey),
-        }),
-      }));
+      const redeem = async (proofSuite: KeyChallengeProofSuite) => {
+        input.signal?.throwIfAborted();
+        const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
+          '/v1/auth/account-directory/challenge',
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: input.signal },
+        )));
+        if (!issue.success) return { kind: 'update_required' as const };
+        if (issue.data.audience.origin !== canonicalOrigin
+          || issue.data.audience.serverIdentityId !== input.service.serverIdentityId) {
+          return { kind: 'identity_mismatch' as const };
+        }
+        input.signal?.throwIfAborted();
+        const proof = await signDirectoryChallenge({ key, keyPair, challenge: issue.data, proofSuite });
+        input.signal?.throwIfAborted();
+        const response = await request('/v1/auth/account-directory', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: input.signal,
+          body: JSON.stringify(proof),
+        });
+        return { kind: 'response' as const, response };
+      };
+
+      let authPayload: unknown;
+      try {
+        let attempt = await redeem(bootstrap ? 'ed25519' : 'ml-dsa-65');
+        if (attempt.kind !== 'response') return attempt;
+        if (!bootstrap && attempt.response.status === 401) {
+          const failure: unknown = await attempt.response.clone().json().catch(() => null);
+          if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') {
+            attempt = await redeem('ed25519');
+          }
+        }
+        if (attempt.kind !== 'response') return attempt;
+        authPayload = await readJson(attempt.response);
+      } finally {
+        keyPair.secretKey.fill(0);
+      }
       const token = typeof authPayload === 'object' && authPayload !== null && typeof (authPayload as { token?: unknown }).token === 'string'
         ? (authPayload as { token: string }).token.trim()
         : '';
@@ -237,22 +278,44 @@ export async function authenticateCliAccountService(
       || callback.canonicalServerUrl !== expected.canonicalServerUrl) {
       return { kind: 'destination_mismatch' };
     }
-    const finalizeBody = recoveryKey
-      ? (() => {
-          const challenge = randomBytes(32);
-          const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
-          return {
-            pending: callback.pending,
-            publicKey: encodeBase64(keyPair.publicKey),
-            challenge: encodeBase64(challenge),
-            signature: encodeBase64(tweetnacl.sign.detached(challenge, keyPair.secretKey)),
-          };
-        })()
-      : { pending: callback.pending, proof: proof! };
-    const finalizeResponse = await request(
+    const finalize = async (finalizeBody: object) => await request(
       `/v1/auth/external/${encodeURIComponent(providerId)}/${admittedOAuthMode === 'keyless' ? 'finalize-keyless' : 'finalize'}`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(finalizeBody), signal: input.signal },
     );
+    let finalizeResponse: Response;
+    if (recoveryKey) {
+      const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
+      const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
+      const redeem = async (proofSuite: KeyChallengeProofSuite) => {
+        const issue = KeyChallengeV2IssueResponseSchema.parse(await readJson(await request('/v1/auth/challenge', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ continuation: operation }), signal: input.signal,
+        })));
+        if (issue.audience.serverIdentityId !== expected.endpointServerIdentityId
+          || issue.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(expected.canonicalServerUrl)) {
+          throw new Error('Sign-in destination mismatch');
+        }
+        input.signal?.throwIfAborted();
+        const proof = await signDirectoryChallenge({
+          key: recoveryKey, keyPair, challenge: issue, proofSuite, continuation: operation,
+        });
+        input.signal?.throwIfAborted();
+        return await finalize({ pending: callback.pending, ...proof });
+      };
+      try {
+        finalizeResponse = await redeem(input.method.action === 'provision' ? 'ed25519' : 'ml-dsa-65');
+        if (input.method.action !== 'provision' && finalizeResponse.status === 400) {
+          const failure: unknown = await finalizeResponse.clone().json().catch(() => null);
+          if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
+            finalizeResponse = await redeem('ed25519');
+          }
+        }
+      } finally {
+        keyPair.secretKey.fill(0);
+      }
+    } else {
+      finalizeResponse = await finalize({ pending: callback.pending, proof: proof! });
+    }
     if (!finalizeResponse.ok) {
       const failure = await finalizeResponse.json().catch(() => null) as { error?: unknown } | null;
       return typeof failure?.error === 'string' && /key|e2ee/iu.test(failure.error)

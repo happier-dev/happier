@@ -1,4 +1,8 @@
 import { createServer } from 'node:http';
+import tweetnacl from 'tweetnacl';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -129,7 +133,7 @@ describe('CLI Account Service authentication', () => {
   });
 
   it('applies redirect refusal to an injected request before error mapping', async () => {
-    let redirectMode: RequestRedirect | undefined;
+    let redirectMode: RequestInit['redirect'];
     const request = async (_path: string, init?: RequestInit) => {
       redirectMode = init?.redirect;
       return new Response(null, { status: 307, headers: { Location: 'https://other.example.test/?secret=private' } });
@@ -141,14 +145,23 @@ describe('CLI Account Service authentication', () => {
   });
 
   it('uses the dedicated V2 Account Directory challenge and retains the derived Account content key with its restricted token', async () => {
-    const request = vi.fn(async (path: string) => {
+    let issuedCount = 0;
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
-        challengeId: 'challenge_123',
+        challengeId: `directory-challenge-${++issuedCount}`,
         nonce: 'bm9uY2U',
         audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
         issuedAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }), { status: 200 });
+      const proof: unknown = JSON.parse(String(init?.body));
+      if (issuedCount === 1) {
+        expect(proof).toMatchObject({
+          challengeId: 'directory-challenge-1', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
+        });
+        return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 401 });
+      }
+      expect(proof).toMatchObject({ challengeId: 'directory-challenge-2', proofSuite: 'ed25519' });
       return new Response(JSON.stringify({ token: 'restricted-directory-token' }), { status: 200 });
     });
 
@@ -163,6 +176,8 @@ describe('CLI Account Service authentication', () => {
       token: 'restricted-directory-token', accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoveryKey),
     } });
     expect(request.mock.calls.map(([path]) => path)).toEqual([
+      '/v1/auth/account-directory/challenge',
+      '/v1/auth/account-directory',
       '/v1/auth/account-directory/challenge',
       '/v1/auth/account-directory',
     ]);
@@ -234,6 +249,15 @@ describe('CLI Account Service authentication', () => {
   });
 
   it('executes an admitted keyed provisioning tuple and returns its recovery key', async () => {
+    const operation = createExternalOAuthFinalizeContinuationV1({ providerId: 'github', pending: 'pending_keyed' });
+    const challenge = {
+      challengeId: 'directory-provision-proof',
+      nonce: 'provision-nonce',
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+    };
+    let issued = false;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path.includes('/params?')) {
         const query = new URL(path, selection.endpoint).searchParams;
@@ -250,8 +274,22 @@ describe('CLI Account Service authentication', () => {
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         }), { status: 200 });
       }
+      const body: unknown = JSON.parse(String(init?.body));
+      if (path === '/v1/auth/challenge') {
+        expect(body).toEqual({ continuation: operation });
+        issued = true;
+        return new Response(JSON.stringify(challenge), { status: 200 });
+      }
       expect(path).toBe('/v1/auth/external/github/finalize');
-      expect(JSON.parse(String(init?.body))).toMatchObject({ pending: 'pending_keyed' });
+      expect(issued).toBe(true);
+      const proof = ExternalOAuthFinalizeAuthRequestSchema.parse(body);
+      expect(proof).toMatchObject({ pending: 'pending_keyed', challengeId: challenge.challengeId, proofSuite: 'ed25519' });
+      const locator = decodeBase64(proof.publicKey);
+      const transcript = createKeyChallengeProofSigningInputV3({
+        proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account_directory',
+        locator, challenge, continuation: operation.digest,
+      });
+      expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(proof.signature), locator)).toBe(true);
       return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token' }), { status: 200 });
     });
     const recoveryKey = new Uint8Array(32).fill(11);

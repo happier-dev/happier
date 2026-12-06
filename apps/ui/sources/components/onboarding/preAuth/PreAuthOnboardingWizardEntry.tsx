@@ -233,6 +233,11 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             onAuthenticated: async (result) => {
                 return await completeEmailPasswordAuthentication({
                     outcome: result,
+                    pqEnrollmentHome: {
+                        ...resolvedTarget,
+                        ...(authEntryOptions.homeTransport?.runtimeOrigin ? { runtimeOrigin: authEntryOptions.homeTransport.runtimeOrigin } : {}),
+                        ...(authEntryOptions.homeTransport?.homeCarrier ? { homeCarrier: authEntryOptions.homeTransport.homeCarrier } : {}),
+                    },
                     target: {
                         serverUrl: resolvedTarget.canonicalServerUrl,
                         serverId: resolvedTarget.serverId ?? resolvedTarget.serverIdentityId,

@@ -382,7 +382,6 @@ export {
   KeyChallengeV2IssueResponseSchema,
   KeyChallengeV2AudienceSchema,
   createExpectedAccountKeyChallengeSigningInputV1,
-  createKeyChallengeV2SigningInput,
   canonicalizeKeyChallengeV2AudienceOrigin,
   isKeyChallengeV2AuthRequest,
   type KeyChallengeAuthRequest,

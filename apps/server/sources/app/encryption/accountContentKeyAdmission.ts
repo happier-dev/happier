@@ -231,7 +231,7 @@ export async function admitAccountPqEnrollmentInTx(
         throw error;
     }
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    if (!state) return { status: "conflict" };
+    if (!state || state.mode !== "e2ee") return { status: "conflict" };
     const { expected } = state;
     if (state.status === "enrolled") {
         if (request.operation === "enroll_pq") {
@@ -242,7 +242,6 @@ export async function admitAccountPqEnrollmentInTx(
         }
         return { status: "enrolled", enrollment: state.enrollment };
     }
-    if (state.mode !== "e2ee") return { status: "conflict" };
     const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
     const cohort = await readMachinePredecessorInstallationsInTx(tx, accountId);
     const predecessorInstallations = [...new Set(cohort.map(({ machineId, installationPublicKey }) =>

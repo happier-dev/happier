@@ -6,7 +6,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 
 import { fetchJson } from './http';
-import { createKeyChallengeV2SigningInput, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 
 export type TestSigningAuth = {
   token: string;
@@ -30,10 +30,10 @@ export async function createTestTerminalAuth(baseUrl: string, auth: TestAuth): P
   if (issue.status !== 200) throw new Error(`Terminal challenge failed (${issue.status})`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
   const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
-  const signature = tweetnacl.sign.detached(createKeyChallengeV2SigningInput(challenge), signing.secretKey);
+  const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose: "account", credentialKind: "terminal", locator: signing.publicKey, challenge }), signing.secretKey);
   const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
+    body: JSON.stringify({ proofSuite: 'ed25519', challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
       signature: privacyKit.encodeBase64(Uint8Array.from(signature)), credentialKind: 'terminal' }),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`Terminal login failed (${response.status})`);

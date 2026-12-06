@@ -19,7 +19,9 @@ import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { digest } from '@/platform/digest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import { authChallenge, deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
@@ -79,6 +81,7 @@ export type AccountDirectoryOAuthStartResult = Readonly<{
 }>;
 
 export type AccountDirectoryKeyLoginInput = Readonly<{
+    action?: 'login' | 'provision';
     endpointUrl: string;
     endpointServerIdentityId: string;
     canonicalServerUrl: string;
@@ -570,6 +573,7 @@ export const accountDirectoryAuthClient = {
             serverIdentityId: endpointServerIdentityId,
             secret: input.secret,
             requireKeyChallengeV2: true,
+            proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
             credentialTarget: 'account_directory',
             verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
             signal: input.signal,
@@ -728,37 +732,40 @@ export const accountDirectoryAuthClient = {
             if (verified.canonicalServerUrl !== canonicalServerUrl) return failed('canonical-url-changed');
             if (verified.capability?.homeDirectory !== true) return failed('service-unavailable');
             input.signal?.throwIfAborted();
-            let payload: Record<string, string>;
-            if (pending.mode === 'keyless') {
-                if (!pending.proof) return failed('invalid-pending');
-                payload = { pending: input.pendingKey, proof: pending.proof };
-            } else {
-                if (!pending.secret) return failed('invalid-pending');
-                const secret = decodeBase64(pending.secret, 'base64url');
-                try {
-                    if (secret.length !== 32) return failed('invalid-pending');
-                    const challenge = authChallenge(secret);
-                    payload = {
-                        pending: input.pendingKey,
-                        publicKey: encodeBase64(challenge.publicKey),
-                        challenge: encodeBase64(challenge.challenge),
-                        signature: encodeBase64(challenge.signature),
-                        ...(pending.proof ? { proof: pending.proof } : {}),
-                    };
-                } finally {
-                    secret.fill(0);
-                }
-            }
             const request = createServerFetchAtEndpoint({
                 endpointUrl: endpoint, serverId: pending.serverIdentityId, credentials: null, signal: input.signal,
                 ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
             });
-            const response = await request(
-                `/v1/auth/external/${encodeURIComponent(input.providerId)}/${pending.mode === 'keyless' ? 'finalize-keyless' : 'finalize'}`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: input.signal },
-                { includeAuth: false, retry: 'none' },
-            );
+            let response: Response;
+            if (pending.mode === 'keyless') {
+                if (!pending.proof) return failed('invalid-pending');
+                response = await request(
+                    `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize-keyless`,
+                    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof }), signal: input.signal },
+                    { includeAuth: false, retry: 'none' },
+                );
+            } else {
+                const origin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl);
+                if (!origin || !pending.secret) return failed('invalid-pending');
+                const secret = decodeBase64(pending.secret, 'base64url');
+                try {
+                    if (secret.length !== 32) return failed('invalid-pending');
+                    // Directory OAuth start creates an attempt-local key. Existing enrolled
+                    // Accounts use the Directory recovery-key sign-in with their actual key.
+                    response = await finalizeKeyedExternalOAuth({
+                        providerId: input.providerId,
+                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}) },
+                        secret,
+                        expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
+                        credentialKind: 'account_directory', bootstrapping: true,
+                        request, ownsCustody, signal: input.signal,
+                    });
+                } finally {
+                    secret.fill(0);
+                }
+            }
             const body: unknown = await response.json();
             input.signal?.throwIfAborted();
             if (!response.ok) {

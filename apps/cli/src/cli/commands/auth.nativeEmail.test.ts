@@ -6,13 +6,15 @@ import { readFile } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-  createKeyChallengeV2SigningInput,
   decodeBase64,
   deriveAccountMachineKeyFromRecoverySecret,
   formatRecoveryKey,
   machineStoredContentMatchesAccountMode,
   verifyAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 
 // Load the Ink auth UI eagerly so module-readiness errors surface instead of
 // the command's secret-safe projection.
@@ -187,7 +189,7 @@ describe('native email and recovery CLI commands', () => {
     ? ['canonical', 'stdin', 'inline'] as const
     : index === 2 || index === 5
       ? ['canonical', 'stdin'] as const
-    : ['canonical'] as const).map((entry) => ({ ...scenario, entry }))))('binds $entry recovery login to canonical $canonicalUrl and audience $audienceOrigin / $identity ($failRegistration)', async ({ canonicalUrl, audienceOrigin, identity, succeeds, failRegistration, failureCode, entry }) => {
+    : ['canonical'] as const).map((entry) => ({ ...scenario, entry, enrolled: index === 0 && entry === 'canonical' }))))('binds $entry recovery login to canonical $canonicalUrl and audience $audienceOrigin / $identity ($failRegistration)', async ({ canonicalUrl, audienceOrigin, identity, succeeds, failRegistration, failureCode, entry, enrolled }) => {
     env.patch({ HAPPIER_PUBLIC_SERVER_URL: canonicalUrl, HAPPIER_LOCAL_SERVER_URL: 'http://account.test', HAPPIER_ACTIVE_SERVER_ID: 'stack_qa__id_default' });
     reloadConfiguration();
     const app = fastify();
@@ -199,22 +201,37 @@ describe('native email and recovery CLI commands', () => {
       issuedAt: '2026-09-10T10:00:00.000Z',
       expiresAt: '2026-09-10T18:00:00.000Z',
       audience: { origin: audienceOrigin, serverIdentityId: identity },
-    } as const;
+    };
     let redeemed = false;
-    app.post('/v1/auth/challenge', async () => challenge);
-    app.post('/v1/auth', async (request) => {
-      redeemed = true;
-      expect(request.body).toMatchObject({
-        challengeId: 'challenge-existing-account',
-        requireExistingAccount: true,
-        credentialKind: 'terminal',
+    let issueCount = 0;
+    const issued = new Map<string, typeof challenge>();
+    const redeemedSuites: string[] = [];
+    app.post('/v1/auth/challenge', async () => {
+      const next = { ...challenge, challengeId: `${challenge.challengeId}-${++issueCount}` };
+      issued.set(next.challengeId, next);
+      return next;
+    });
+    app.post('/v1/auth', async (request, reply) => {
+      expect(request.body).toMatchObject({ requireExistingAccount: true, credentialKind: 'terminal' });
+      const body = request.body as { challengeId: string; proofSuite: 'ed25519' | 'ml-dsa-65'; publicKey: string; signature: string; contentPublicKey?: string; contentPublicKeySig?: string };
+      const facts = issued.get(body.challengeId);
+      if (!facts || !issued.delete(body.challengeId)) throw new Error('Recovery retried with a consumed challenge');
+      redeemedSuites.push(body.proofSuite);
+      const locator = decodeBase64(body.publicKey);
+      const signature = decodeBase64(body.signature);
+      const signingInput = createKeyChallengeProofSigningInputV3({
+        proofSuite: body.proofSuite, purpose: 'account', credentialKind: 'terminal', locator,
+        challenge: { ...facts, requireExistingAccount: true },
       });
-      const body = request.body as { publicKey: string; signature: string; contentPublicKey?: string; contentPublicKeySig?: string };
-      expect(tweetnacl.sign.detached.verify(
-        createKeyChallengeV2SigningInput({ ...challenge, requireExistingAccount: true }),
-        decodeBase64(body.signature),
-        decodeBase64(body.publicKey),
-      )).toBe(true);
+      if (body.proofSuite === 'ml-dsa-65') {
+        if (!enrolled) return reply.code(401).send({ error: 'Invalid signature' });
+        const verifier = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+        expect(await verifyAccountMlDsa65(signingInput, signature, verifier)).toBe(true);
+      } else {
+        if (enrolled) return reply.code(401).send({ error: 'Invalid signature' });
+        expect(tweetnacl.sign.detached.verify(signingInput, signature, locator)).toBe(true);
+      }
+      redeemed = true;
       const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
       expect(decodeBase64(body.contentPublicKey ?? '')).toEqual(
         tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey,
@@ -269,6 +286,7 @@ describe('native email and recovery CLI commands', () => {
         expect(await readStoredCredentials()).toBeNull();
       }
       expect(redeemed).toBe(succeeds);
+      expect(redeemedSuites).toEqual(succeeds ? (enrolled ? ['ml-dsa-65'] : ['ml-dsa-65', 'ed25519']) : []);
       expect(output.logs.join('\n')).not.toContain(recoveryKey);
     } finally {
       axios.interceptors.response.eject(interceptor);

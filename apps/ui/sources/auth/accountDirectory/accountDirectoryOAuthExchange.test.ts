@@ -6,7 +6,10 @@ import {
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
     TokenStorage,
 } from '@/auth/storage/tokenStorage';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import sodium from '@/encryption/libsodium.lib';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { IrohError } from '@happier-dev/iroh-native';
@@ -328,6 +331,38 @@ describe('Account Directory OAuth exchange custody', () => {
         const secret = new Uint8Array(32).fill(23);
         const record = { ...input.pending!, mode: 'keyed' as const, proof: undefined, secret: encodeBase64(secret, 'base64url') };
         expect(await TokenStorage.setPendingAccountDirectoryAuth(record)).toBe(true);
+        const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, pending: input.pendingKey });
+        const challenge = {
+            challengeId: 'directory-oauth-proof',
+            nonce: 'cHJvb2Y',
+            issuedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
+        };
+        let issued = false;
+        boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (path === '/v1/auth/challenge') {
+                const payload: unknown = JSON.parse(String(init?.body));
+                expect(payload).toEqual({ continuation: operation });
+                issued = true;
+                return new Response(JSON.stringify(challenge), { headers: { 'Content-Type': 'application/json' } });
+            }
+            if (path === '/v1/auth/external/github/finalize') {
+                const parsed = ExternalOAuthFinalizeAuthRequestSchema.safeParse(JSON.parse(String(init?.body)));
+                if (!issued || !parsed.success || parsed.data.challengeId !== challenge.challengeId || parsed.data.proofSuite !== 'ed25519') {
+                    return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
+                }
+                const locator = decodeBase64(parsed.data.publicKey);
+                const transcript = createKeyChallengeProofSigningInputV3({
+                    proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account_directory',
+                    locator, challenge, continuation: operation.digest,
+                });
+                if (!sodium.crypto_sign_verify_detached(decodeBase64(parsed.data.signature), transcript, locator)) {
+                    return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
+                }
+            }
+            return fixture.request(endpoint, path, init);
+        });
         const exchanged = await accountDirectoryAuthClient.exchangeOAuth({ ...input, mode: 'keyed', pending: await TokenStorage.getPendingAccountDirectoryAuth(record) });
         if (exchanged.kind !== 'authenticated') throw new Error('Exchange failed');
         expect(JSON.stringify(exchanged)).not.toContain(record.secret);

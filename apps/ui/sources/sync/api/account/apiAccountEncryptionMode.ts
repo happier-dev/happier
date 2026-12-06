@@ -525,6 +525,7 @@ async function readReportedAccountEncryptionCurrentness(
                                 secret,
                                 requireExistingAccount: true,
                                 requireKeyChallengeV2: true,
+                                proofSuite: 'ed25519',
                                 ...(options.signal ? { signal: options.signal } : {}),
                             });
                             const current = getActiveServerSnapshot();

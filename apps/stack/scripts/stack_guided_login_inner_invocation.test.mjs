@@ -6,7 +6,8 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { createHash, createPrivateKey, createPublicKey, randomBytes, verify } from 'node:crypto';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, createKeyChallengeV2SigningInput, formatRecoveryKey } from '@happier-dev/protocol';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, formatRecoveryKey } from '@happier-dev/protocol';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 
 import {
   assertGuidedAuthWebappReadyOrThrow,
@@ -50,20 +51,24 @@ test('stack recovery redeems the existing Account through its listener while pre
       minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' } } };
   let redeemed = false;
   let registered = false;
-  let challengeIssued = false;
+  let challengesIssued = 0;
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
     const send = (data, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
     if (req.url === '/v1/features' || req.url === '/v1/features/authenticated') return send(features);
-    if (req.url === '/v1/auth/challenge') { challengeIssued = true; return send(challenge); }
+    if (req.url === '/v1/auth/challenge') return send({ ...challenge, challengeId: `${challenge.challengeId}-${++challengesIssued}` });
     if (req.url === '/v1/auth') {
-      redeemed = body.requireExistingAccount === true && body.challengeId === challenge.challengeId
+      const challengeId = `${challenge.challengeId}-${challengesIssued}`;
+      if (body.proofSuite === 'ml-dsa-65') return send({ error: 'Invalid signature' }, 401);
+      redeemed = body.requireExistingAccount === true && body.challengeId === challengeId && body.proofSuite === 'ed25519'
         && Buffer.from(body.publicKey ?? '', 'base64').equals(account.publicKey)
-        && verify(null, createKeyChallengeV2SigningInput({ ...challenge, requireExistingAccount: true }),
-          createPublicKey(privateKey), Buffer.from(body.signature ?? '', 'base64'));
-      if (!redeemed) return send({ error: 'authentication_failed' }, 401);
+        && verify(null, createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: 'account', credentialKind: 'terminal', locator: account.publicKey,
+          challenge: { ...challenge, challengeId, requireExistingAccount: true },
+        }), createPublicKey(privateKey), Buffer.from(body.signature ?? '', 'base64'));
+      if (!redeemed) return send({ error: 'Invalid signature' }, 401);
       const token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: account.id, exp: 4_000_000_000,
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
       return send({ success: true, token });
@@ -88,7 +93,7 @@ test('stack recovery redeems the existing Account through its listener while pre
   const result = await runCommandCapture(invocation.command, invocation.args, { cwd: rootDir, env: invocation.env, input });
   const envelope = result.stdout.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }).find(value => value.kind === 'auth_recovery_key_login');
   if (envelope?.ok !== true) console.log(JSON.stringify({ recoveryFailure: { code: envelope?.error?.code, phase: envelope?.error?.phase, exitCode: result.code } }));
-  assert.equal(challengeIssued, true, 'the real CLI must reach the Home challenge before the redemption assertion');
+  assert.equal(challengesIssued, 2, 'the unenrolled Account requires a fresh challenge before the Ed25519 attempt');
   assert.equal(redeemed, true, 'the existing Account must redeem a proof bound to its canonical Home through the private listener');
   assert.equal(registered, true, 'successful redemption must reach real machine registration');
   assert.equal(envelope?.ok, true, 'the real recovery command must accept the versioned stdin envelope');

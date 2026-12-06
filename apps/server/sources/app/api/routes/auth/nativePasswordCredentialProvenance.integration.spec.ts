@@ -3,8 +3,9 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fas
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import {
-    createKeyChallengeV2SigningInput,
     encodePasswordCredentialFieldV1,
     KeyChallengeV2IssueResponseSchema,
     NativeEmailPasswordUnlockResponseV1Schema,
@@ -94,18 +95,20 @@ describe("native password credential provenance through Key Challenge finalizati
     function redeemPayload(
         enrolled: Awaited<ReturnType<typeof createEnrolledAccount>>,
         challenge: KeyChallengeV2IssueResponse,
+        credentialKind: "account" | "terminal" = "account",
     ) {
         const { origin, serverIdentityId } = challenge.audience;
         if (!serverIdentityId) throw new Error("challenge audience is missing its server identity");
         const signature = tweetnacl.sign.detached(
-            createKeyChallengeV2SigningInput({
-                challengeId: challenge.challengeId, nonce: challenge.nonce,
-                issuedAt: challenge.issuedAt, expiresAt: challenge.expiresAt,
-                audience: { origin, serverIdentityId }, expectedAccountId: enrolled.account.id,
+            createKeyChallengeProofSigningInputV3({
+                proofSuite: "ed25519", purpose: "account", credentialKind, locator: enrolled.signing.publicKey,
+                challenge: { ...challenge, audience: { origin, serverIdentityId }, expectedAccountId: enrolled.account.id },
             }),
             enrolled.signing.secretKey,
         );
         return {
+            ...(credentialKind === "terminal" ? { credentialKind } : {}),
+            proofSuite: "ed25519" as const,
             challengeId: challenge.challengeId,
             publicKey: privacyKit.encodeBase64(new Uint8Array(enrolled.signing.publicKey)),
             signature: privacyKit.encodeBase64(new Uint8Array(signature)),
@@ -127,7 +130,7 @@ describe("native password credential provenance through Key Challenge finalizati
             expect(unlocked.expectedAccountId).toBe(enrolled.account.id);
 
             const redeemed = await app.inject({ method: "POST", url: "/v1/auth",
-                payload: { ...redeemPayload(enrolled, unlocked.challenge), credentialKind: "terminal" } });
+                payload: redeemPayload(enrolled, unlocked.challenge, "terminal") });
             expect(redeemed.statusCode, redeemed.body).toBe(200);
             const verified = await auth.verifyToken(redeemed.json().token);
             expect(verified).toMatchObject({
@@ -141,6 +144,42 @@ describe("native password credential provenance through Key Challenge finalizati
             const replayed = await app.inject({ method: "POST", url: "/v1/auth",
                 payload: redeemPayload(enrolled, unlocked.challenge) });
             expect(replayed.statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
+    it("redeems the exact password unlock as ML-DSA after Account signing enrollment", async () => {
+        const email = "pq-provenance@example.test";
+        const enrolled = await createEnrolledAccount(email);
+        const pqSeed = new Uint8Array(32).fill(109);
+        await db.account.update({ where: { id: enrolled.account.id }, data: {
+            pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(pqSeed)),
+        } });
+        const app = createApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/auth/email/unlock", payload: {
+                v: 1, email, authKey: encodePasswordCredentialFieldV1(authKey),
+            } });
+            expect(response.statusCode).toBe(200);
+            // A successful password unlock may select the required proof without making
+            // enrollment discoverable at the public challenge issuer.
+            expect(response.json()).toMatchObject({ proofSuite: "ml-dsa-65", expectedAccountId: enrolled.account.id });
+            const unlocked = NativeEmailPasswordUnlockResponseV1Schema.parse(response.json());
+            const input = createKeyChallengeProofSigningInputV3({
+                proofSuite: "ml-dsa-65", purpose: "account", credentialKind: "terminal",
+                locator: enrolled.signing.publicKey,
+                challenge: { ...unlocked.challenge, expectedAccountId: unlocked.expectedAccountId },
+            });
+            const signature = await signAccountMlDsa65(input, pqSeed);
+            const payload = redeemPayload(enrolled, unlocked.challenge, "terminal");
+            expect((await app.inject({ method: "POST", url: "/v1/auth", payload })).statusCode).toBe(401);
+            const redeemed = await app.inject({ method: "POST", url: "/v1/auth", payload: {
+                ...payload, proofSuite: "ml-dsa-65", signature: privacyKit.encodeBase64(signature),
+            } });
+            expect(redeemed.statusCode).toBe(200);
+            expect(await auth.verifyToken(redeemed.json().token)).toMatchObject({
+                userId: enrolled.account.id, authTokenKind: "terminal",
+                authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+            });
         } finally { await app.close(); }
     });
 

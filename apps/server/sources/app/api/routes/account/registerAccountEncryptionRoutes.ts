@@ -4,9 +4,12 @@ import { z } from "zod/mini";
 import { inTx } from "@/storage/inTx";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountPqEnrollmentMutationRequestV1Schema, AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
 import {
+    admitAccountPqEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -114,18 +117,25 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
+    const requireEncryptionOptOut = createServerFeatureGatePreHandler("encryption.accountOptOut");
     app.patch(
         "/v1/account/encryption",
         {
+            bodyLimit: 12 * 1024,
             preHandler: [
-                createServerFeatureGatePreHandler("encryption.accountOptOut"),
+                async (request, reply) => {
+                    if (!("operation" in request.body)) {
+                        return await requireEncryptionOptOut(request, reply);
+                    }
+                },
                 app.authenticate,
                 requirePresentUser,
             ],
             schema: {
-                body: AccountEncryptionModeUpdateRequestSchema,
+                body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
                 response: {
-                    200: AccountEncryptionModeResponseSchema,
+                    200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
+                    409: z.strictObject({ error: z.literal("account_pq_enrollment_conflict") }),
                     400: z.object({
                         error: z.enum([
                             "invalid-params",
@@ -140,10 +150,16 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const requestedMode = request.body.mode;
-            const mode = requestedMode === "plain" ? "plain" : "e2ee";
-
+            const body = request.body;
             try {
+                if ("operation" in body) {
+                    await getOrCreateServerIdentityId();
+                    const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
+                    return result.status === "conflict"
+                        ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
+                        : reply.send(result);
+                }
+                const mode = body.mode;
                 const result = await updateAccountEncryptionMode({
                     accountId: request.userId,
                     mode,

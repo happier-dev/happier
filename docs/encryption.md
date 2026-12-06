@@ -3200,6 +3200,22 @@ the content fence through their mutation. The selected Settings and connected-se
 re-seal uses the existing revisioned mutation owners after activation. Ordinary
 KV opens preserve the observed revision and perform no write.
 
+The 0.3 Account enrollment mutation admits the original signing locator, the
+ML-DSA-65 verifier, the X-Wing recipient and the exact signed Machine cohort
+under one Account fence. Fresh E2EE Home provisioning queues this mutation
+once local credentials are committed and the app has painted. If the Home's
+cohort changes while the client signs, the client can prepare and sign the
+current cohort using the same still-current credential. Plain Accounts keep
+that mutation unavailable. Ordinary Home startup adds no enrollment request.
+
+Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
+for an enrolled Account. The signed input includes the Home audience, locator,
+route purpose and credential role, plus the operation binding where required.
+Explicit recovery tries ML-DSA-65 first and can retry a generic proof refusal
+with a fresh Ed25519 challenge for an unenrolled Account. Held password-unlock
+challenges are redeemed with the suite admitted at unlock. Keyed OAuth reset
+uses the fresh Account proof and schedules enrollment after credential commit.
+
 The 0.3 development upgrade uses one slot per own persistent Machine. The
 automatic path admits a current predecessor sign-in and the exact installation
 from the immutable signed Account enrollment cohort. The recovery holder seals

@@ -4,7 +4,7 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
-import { KeyChallengeV2AudienceSchema, KeyChallengeV2IssueResponseSchema } from './keyChallenge.js';
+import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, KeyChallengeV2AudienceSchema, KeyChallengeV2IssueResponseSchema, createKeyChallengeProofSigningInputV3 } from './keyChallenge.js';
 import { normalizeVerifiedEmail, VERIFIED_EMAIL_MAX_SCALARS } from './verifiedEmail.js';
 import {
   AccountPasswordCredentialV1Schema,
@@ -75,7 +75,8 @@ export type PasswordMutationChallengeV1 = z.infer<typeof PasswordMutationChallen
 export const PasswordMutationChallengeProofV1Schema = lazyZodSchema(() => z.strictObject({
   challengeId: KeyChallengeV2IssueResponseSchema.shape.challengeId,
   publicKey: z.string().check(z.maxLength(512)),
-  signature: z.string().check(z.maxLength(4096)),
+  signature: z.string().check(z.maxLength(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
+  proofSuite: z.optional(KeyChallengeProofSuiteSchema),
 }));
 export type PasswordMutationChallengeProofV1 = z.infer<typeof PasswordMutationChallengeProofV1Schema>;
 
@@ -85,4 +86,19 @@ export function createPasswordMutationChallengeSigningInputV1(value: PasswordMut
     domain: 'happier.password-credential-mutation.v1',
     ...facts,
   }));
+}
+
+export function createPasswordMutationChallengeSigningInputV3(
+  value: PasswordMutationChallengeV1,
+  locator: Uint8Array,
+): Uint8Array {
+  const { v, operationKind, operationDigest, ...challenge } = PasswordMutationChallengeV1Schema.parse(value);
+  return createKeyChallengeProofSigningInputV3({
+    proofSuite: 'ml-dsa-65',
+    purpose: operationKind,
+    credentialKind: 'account',
+    locator,
+    challenge,
+    continuation: operationDigest,
+  });
 }

@@ -627,6 +627,10 @@ describe('accountDirectoryAuthClient', () => {
             signal: controller.signal,
         })).resolves.toEqual({ token: 'restricted-directory-token' });
 
+        const redeem = network.calls.find(({ path }) => path === '/v1/auth/account-directory');
+        expect(JSON.parse(String(redeem?.init?.body))).toMatchObject({
+            challengeId: 'directory-challenge', proofSuite: 'ml-dsa-65', signature: expect.stringMatching(/^.{4412}$/),
+        });
         // The verified discovery snapshot is reused: only the restricted Directory key routes are called.
         expect(network.calls.map(({ endpoint, path }) => `${endpoint}${path}`)).toEqual([
             `${service.endpointUrl}/v1/auth/account-directory/challenge`,

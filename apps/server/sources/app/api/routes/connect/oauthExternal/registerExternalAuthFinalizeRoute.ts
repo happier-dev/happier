@@ -30,7 +30,7 @@ import {
     RECOVERY_DISABLED_ERROR,
 } from "./oauthExternalErrors";
 import { authPendingSchema, hasInvalidOAuthSecurityBinding } from "./oauthExternalSchemas";
-import { ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -38,7 +38,7 @@ import {
     verifyAccountContentKeyBinding,
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import {
     replaceAccountForProviderResetInTx,
     type ProviderResetAccountReplacementResult,
@@ -63,6 +63,8 @@ import {
     claimTeamInvitationPostAuthContinuationInTx,
     discardClaimedTeamInvitationPostAuthContinuationInTx,
 } from "@/app/teams/invitations/postAuthContinuation";
+import { readAccountContinuationProof } from "@/app/auth/keyChallengeV2";
+import { ExternalOAuthAccountProofRejected } from "./oauthExternalErrors";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 type ProviderResetAccountReplacementRejection = Extract<
@@ -80,6 +82,7 @@ class ProviderResetAccountReplacementRejected extends Error {
 export function registerExternalAuthFinalizeRoute(app: Fastify) {
     app.post("/v1/auth/external/:provider/finalize", {
         errorHandler: oauthExternalFinalizeErrorHandler,
+        bodyLimit: 8192,
         schema: {
             params: z.object({ provider: z.string() }),
             body: ExternalOAuthFinalizeAuthRequestSchema,
@@ -122,24 +125,15 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
         if (!pendingKey) return reply.code(400).send({ error: "invalid-pending" });
 
         let publicKeyBytes: Uint8Array;
-        let challengeBytes: Uint8Array;
         let signatureBytes: Uint8Array;
         try {
             publicKeyBytes = privacyKit.decodeBase64(request.body.publicKey);
-            challengeBytes = privacyKit.decodeBase64(request.body.challenge);
             signatureBytes = privacyKit.decodeBase64(request.body.signature);
         } catch {
             return reply.code(400).send({ error: "invalid-public-key" });
         }
         if (publicKeyBytes.length !== tweetnacl.sign.publicKeyLength) {
             return reply.code(400).send({ error: "invalid-public-key" });
-        }
-        if (signatureBytes.length !== tweetnacl.sign.signatureLength) {
-            return reply.code(400).send({ error: "invalid-signature" });
-        }
-        const signatureOk = tweetnacl.sign.detached.verify(challengeBytes, signatureBytes, publicKeyBytes);
-        if (!signatureOk) {
-            return reply.code(400).send({ error: "invalid-signature" });
         }
         const publicKeyHex = privacyKit.encodeHex(new Uint8Array(publicKeyBytes));
 
@@ -207,6 +201,33 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             await deleteOAuthPendingBestEffort(pendingKey);
             return reply.code(400).send({ error: "invalid-pending" });
         }
+        const resetRequested = request.body.reset === true;
+        if (isAccountDirectory && resetRequested) return reply.code(403).send({ error: "forbidden" });
+        const proof = await readAccountContinuationProof({
+            challengeId: request.body.challengeId,
+            operation: createExternalOAuthFinalizeContinuationV1({ providerId, pending: pendingKey, reset: resetRequested, username: request.body.username }),
+            credentialKind: isAccountDirectory ? "account_directory" : "account",
+            proofSuite: request.body.proofSuite,
+            locator: publicKeyBytes,
+            signature: signatureBytes,
+            env: requestHomeEnv,
+        });
+        if (!proof) return reply.code(400).send({ error: "invalid-signature" });
+
+        // The Account fence already held by each effect pins the verifier used
+        // here. A fresh insert has no predecessor Account and must create its locator.
+        async function claimAccountProofInTx(tx: Tx, admittedProof: NonNullable<typeof proof>, accountId?: string, linkedDirectory = false) {
+            const account = accountId ? await tx.account.findUnique({
+                where: { id: accountId }, select: { publicKey: true, pqSigningPublicKey: true },
+            }) : null;
+            if ((accountId && !account)
+                || (account && account.publicKey !== publicKeyHex && (!linkedDirectory || account.pqSigningPublicKey !== null))
+                || !await admittedProof.verify(account?.pqSigningPublicKey ?? null)
+                || !await admittedProof.consumeInTx(tx)) {
+                throw new ExternalOAuthAccountProofRejected();
+            }
+        }
+
         const pendingFormat =
             (parsedValue as { v?: unknown }).v === 2
                 ? ("v2" as const)
@@ -339,11 +360,9 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     admission: parsedValue.securityBinding?.admission, intent: "exclusive",
                 });
                 await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
-                const consumed = await consumeValidOAuthPendingInTx(
-                    tx,
-                    pending,
-                );
-                if (!consumed) return null;
+                await claimAccountProofInTx(tx, proof, alreadyLinked.accountId, true);
+                const consumed = await consumeValidOAuthPendingInTx(tx, pending);
+                if (!consumed) throw new ExternalOAuthAccountProofRejected();
                 if (sameServiceBootstrapPreparation) {
                     await ensureSameServiceHomeEntryInTx(tx, {
                         accountId: alreadyLinked.accountId,
@@ -389,12 +408,8 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             }
         }
 
-        const resetRequested = request.body.reset === true;
         if (isTeamAdmission && resetRequested) {
             throw new TeamOAuthAdmissionAbort("team_authentication_unavailable");
-        }
-        if (isAccountDirectory && resetRequested) {
-            return reply.code(403).send({ error: "forbidden" });
         }
         if (alreadyLinked && !resetRequested) {
             return reply.code(409).send({ error: PROVIDER_ALREADY_LINKED_ERROR, provider: providerId });
@@ -487,6 +502,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         actionId: "provision",
                         mode: "keyed",
                     })) throw new OAuthProviderConfigurationChangedError(pendingKey);
+                    await claimAccountProofInTx(tx, proof);
                     if (!await consumeValidOAuthPendingInTx(tx, pending)) throw new Error('invalid-pending');
 
                     // Transfer Home ownership and memberships before the
@@ -584,7 +600,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 return reply.code(409).send({ error: PROVIDER_ALREADY_LINKED_ERROR, provider: providerId });
             }
 
-            return reply.send({ success: true, token: replacementOutcome.token });
+            return reply.send({ success: true, token: replacementOutcome.token, accountCreated: true });
         }
 
         if (!existingAccount && !alreadyLinked) {
@@ -618,7 +634,6 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             let freshAccountWrite:
                 | Readonly<{ status: "provider_disabled" }>
                 | Readonly<{ status: "provision_denied" }>
-                | Readonly<{ status: "invalid_pending" }>
                 | Readonly<{ status: "written"; token: string }>
                 | null = null;
             try {
@@ -649,8 +664,9 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         methodId: providerId,
                         mode: "keyed",
                     })) return { status: "provision_denied" as const };
+                    await claimAccountProofInTx(tx, proof);
                     const consumed = await consumeValidOAuthPendingInTx(tx, pending);
-                    if (!consumed) return { status: "invalid_pending" as const };
+                    if (!consumed) throw new ExternalOAuthAccountProofRejected();
 
                     const account = await provisionFreshAccountInTx(tx, {
                         insertSemantics: { kind: "must_create", accountId: proposedAccountId },
@@ -745,10 +761,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 if (freshAccountWrite.status === "provision_denied") {
                     return reply.code(403).send({ error: "forbidden" });
                 }
-                if (freshAccountWrite.status === "invalid_pending") {
-                    return reply.code(400).send({ error: "invalid-pending" });
-                }
-                return reply.send({ success: true, token: freshAccountWrite.token });
+                return reply.send({ success: true, token: freshAccountWrite.token, accountCreated: true });
             }
         }
 
@@ -812,6 +825,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             actionId: "provision",
                             mode: "keyed",
                         })) return { status: "provider_disabled" as const };
+                    await claimAccountProofInTx(tx, proof, existingAccount.id);
                     const invitationSource = isTeamAdmission
                         && parsedValue.securityBinding?.admission?.kind === "team_invitation"
                         ? parsedValue.securityBinding.admission
@@ -827,7 +841,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     const consumed = invitationSource
                         ? claimedInvitation !== null
                         : await consumeValidOAuthPendingInTx(tx, pending);
-                    if (!consumed) return { status: "invalid_pending" as const };
+                    if (!consumed) throw new ExternalOAuthAccountProofRejected();
 
                     if (contentKeyBinding) {
                         const admission = await admitAccountContentKey(tx, {

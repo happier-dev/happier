@@ -135,7 +135,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
-            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, signal: cancellation.signal, isCurrent });
+            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, proofSuite: 'discover', signal: cancellation.signal, isCurrent });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const { mode } = await fetchAccountEncryptionMode(authenticated, {

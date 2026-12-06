@@ -31,6 +31,7 @@ import {
     resolveHomeAuthenticationTarget,
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
+import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
@@ -300,6 +301,9 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 // A generated key is how this device signs in from now on.
                 run: () => options.loginWithCredentials(committedCredentials, { target: persistenceTarget, signInMethodId: request.method.id }),
                 onCompleted: async () => {
+                    if (mode === 'e2ee') {
+                        scheduleCreatedAccountPqEnrollment({ ...resolvedTarget, ...transportFields(options.transport) }, committedCredentials.token);
+                    }
                     await options.onProvisioned?.();
                     await authenticated(committedCredentials, options.teamAdmission?.teamId);
                 },

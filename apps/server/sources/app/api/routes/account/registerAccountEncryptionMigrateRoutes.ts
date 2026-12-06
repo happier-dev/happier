@@ -10,7 +10,7 @@ import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema } from '@happier-dev/protocol/reviews/comments/content';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -93,7 +93,7 @@ import {
     accountEncryptionMigrationReplayBindingsEqualV1,
     createAccountEncryptionMigrationReplayBindingV1,
 } from "@/app/encryption/accountEncryptionMigrationReplayBindingV1";
-import { consumePasswordMutationKeyChallengeInTx } from "@/app/auth/keyChallengeV2";
+import { consumePasswordMutationKeyChallengeInTx, readAccountContinuationProof } from "@/app/auth/keyChallengeV2";
 import {
     consumeAccountEncryptionFirstKeyExternalAuthProofInTx,
 } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
@@ -179,7 +179,7 @@ type VerifiedMigrationKeyProof = Readonly<{
 
 function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     keyProof: AccountEncryptionMigrateKeyProof;
-    signingInput: Uint8Array;
+    signingInput: Uint8Array | null;
 }>): VerifiedMigrationKeyProof | null {
     let publicKeyBytes: Uint8Array;
     let signatureBytes: Uint8Array;
@@ -199,12 +199,10 @@ function verifyAccountEncryptionMigrationKeyProof(params: Readonly<{
     }
     if (
         publicKeyBytes.length !== tweetnacl.sign.publicKeyLength
-        || signatureBytes.length !== tweetnacl.sign.signatureLength
-        || !tweetnacl.sign.detached.verify(
-            params.signingInput,
-            signatureBytes,
-            publicKeyBytes,
-        )
+        || (params.signingInput !== null && (
+            signatureBytes.length !== tweetnacl.sign.signatureLength
+            || !tweetnacl.sign.detached.verify(params.signingInput, signatureBytes, publicKeyBytes)
+        ))
     ) {
         return null;
     }
@@ -237,6 +235,9 @@ function verifyMigrationKeyProof(params: Readonly<{
 }>): VerifiedMigrationKeyProof | null {
     const keyProof = params.request.keyProof;
     if (!keyProof) return null;
+    // ML-DSA authorization is checked by the challenge owner before a new
+    // mutation. In an exact durable replay this only reads the stored binding.
+    if ("proofSuite" in keyProof) return verifyAccountEncryptionMigrationKeyProof({ keyProof, signingInput: null });
     let signingInput: Uint8Array;
     try {
         signingInput = createAccountEncryptionMigrateProofSigningInputV1({
@@ -418,6 +419,28 @@ function accountEncryptionTransitionModePolicyFailure(
     }
     return null;
 }
+
+async function readMigrationAccountContinuationProof(params: Readonly<{
+    tx: Tx;
+    env: NodeJS.ProcessEnv;
+    accountId: string;
+    requestDigest: string;
+    keyProof: Extract<AccountEncryptionMigrateKeyProof, { proofSuite: "ml-dsa-65" }>;
+    pqSigningPublicKey: Uint8Array;
+}>) {
+    const proof = await readAccountContinuationProof({
+        reader: params.tx, env: params.env,
+        challengeId: params.keyProof.challengeId,
+        expectedAccountId: params.accountId,
+        operation: createAccountEncryptionMigrationContinuationV1(params.requestDigest),
+        credentialKind: "account", proofSuite: params.keyProof.proofSuite,
+        locator: privacyKit.decodeBase64(params.keyProof.publicKey),
+        signature: privacyKit.decodeBase64(params.keyProof.signature),
+    });
+    return proof && await proof.verify(params.pqSigningPublicKey) ? proof : null;
+}
+
+class MigrationAccountProofRejected extends Error {}
 
 async function authorizeAccountEncryptionTransitionFromHttpRequestInTx(
     params: Readonly<{
@@ -1510,18 +1533,30 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.restore_required,
                         };
                     }
-                    publicKeyHexUpdate =
-                        verifiedKeyProof.publicKeyHex;
-                    contentKeyBinding =
-                        verifiedKeyProof.contentKeyBinding;
+                    publicKeyHexUpdate = verifiedKeyProof.publicKeyHex;
+                    contentKeyBinding = verifiedKeyProof.contentKeyBinding;
                 }
 
-                const protocolRequestDigest =
-                    createAccountEncryptionMigrateRequestBindingDigestV1({
-                        request: migrationRequest,
-                        accountId: userId,
-                        sourceMode: currentMode,
+                const protocolRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
+                    request: migrationRequest, accountId: userId, sourceMode: currentMode,
+                });
+                let migrationProof: Awaited<ReturnType<typeof readMigrationAccountContinuationProof>> = null;
+                if (toMode === "e2ee") {
+                    const { pqSigningPublicKey } = await tx.account.findUniqueOrThrow({
+                        where: { id: userId }, select: { pqSigningPublicKey: true },
                     });
+                    if (pqSigningPublicKey !== null) {
+                        if (!keyProof || !("proofSuite" in keyProof)) return { type: "invalid-params" as const };
+                        migrationProof = await readMigrationAccountContinuationProof({
+                            tx, accountId: userId, requestDigest: protocolRequestDigest,
+                            keyProof, pqSigningPublicKey, env: requestHomeEnv,
+                        });
+                        if (!migrationProof) return { type: "invalid-params" as const };
+                    } else if (keyProof && "proofSuite" in keyProof) {
+                        return { type: "invalid-params" as const };
+                    }
+                }
+
                 const accountEncryptionMigrationReplayBinding =
                     createAccountEncryptionMigrationReplayBindingV1({
                         accountId: userId,
@@ -1631,6 +1666,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         };
                     }
                 }
+
+                if (migrationProof && !await migrationProof.consumeInTx(tx)) throw new MigrationAccountProofRejected();
 
                 const authoringMemoryMigration = await migrateAuthoringMemoryForAccountModeInTx(tx, {
                     accountId: userId, toMode, directive: authoringMemory,
@@ -2163,6 +2200,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
+            if (error instanceof MigrationAccountProofRejected) return reply.code(400).send({ error: "invalid-params" });
             if (error instanceof InactiveAccountError) throw error;
             if (
                 error

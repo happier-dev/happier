@@ -125,7 +125,10 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (!passwordHashWork.ok) return reply.code(503).send({ error: "password_hash_overloaded" });
         const prepared = passwordHashWork.value;
         if (prepared && !prepared.ok) return reply.code(400).send({ error: "invalid_request" });
-        const account = await db.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true } });
+        const account = await db.account.findUnique({
+            where: { id: request.userId },
+            select: { status: true, encryptionMode: true, publicKey: true, pqSigningPublicKey: true },
+        });
         if (!account || account.status !== "active") return reply.code(403).send({ error: "account-disabled" });
         if (account.encryptionMode === "e2ee"
             && prepared?.credential.kind === "e2ee_password_envelope"
@@ -144,11 +147,14 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             ? await issuePasswordMutationKeyChallengeV1({ env: requestHomeEnv, mutation: passwordMutation })
             : null;
         if (account.encryptionMode === "e2ee" && !challenge) return reply.code(503).send({ error: "challenge_unavailable" });
+        const proofPolicy = challenge && account.pqSigningPublicKey !== null
+            ? { proofSuite: "ml-dsa-65" as const }
+            : {};
         if (!prepared) {
             if (!challenge) return reply.code(400).send({ error: "invalid_request" });
-            return reply.send({ challenge });
+            return reply.send({ challenge, ...proofPolicy });
         }
-        return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}) });
+        return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}), ...proofPolicy });
     });
 
     app.post(NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, { attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.reset.submit") }, schema: { body: PlainPasswordResetSubmitRequestV1Schema, response: { 200: PlainPasswordResetSubmitResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {

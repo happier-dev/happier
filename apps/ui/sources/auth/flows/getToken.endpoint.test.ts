@@ -117,6 +117,41 @@ describe('explicit endpoint authentication foundations', () => {
         expect(authBody).not.toHaveProperty(serverIdentityId ? 'challenge' : 'challengeId');
     });
 
+    it('tries the current ML-DSA verifier and refreshes the challenge for one bootstrap retry', async () => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const issued: string[] = [];
+        const proofs: Array<{ proofSuite?: string; challengeId: string; signature: string }> = [];
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return jsonResponse(createRootLayoutFeaturesResponse({
+                capabilities: keyChallengeV2Capabilities('srv_pq_home'),
+            }));
+            if (path === '/v1/auth/challenge') {
+                const challengeId = `pq-challenge-${issued.length}`;
+                issued.push(challengeId);
+                return jsonResponse({ challengeId, nonce: 'nonce', issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: 'https://pq.example.test', serverIdentityId: 'srv_pq_home' } });
+            }
+            if (path === '/v1/auth') {
+                const proof = JSON.parse(String(init?.body)) as (typeof proofs)[number];
+                proofs.push(proof);
+                return proof.proofSuite === 'ml-dsa-65'
+                    ? jsonResponse({ error: 'Invalid signature' }, 401)
+                    : jsonResponse({ token: 'bootstrap-token' });
+            }
+            throw new Error(`Unexpected authentication request: ${path}`);
+        });
+        await expect(authGetTokenAtEndpoint({
+            endpointUrl: 'https://pq.example.test', serverIdentityId: 'srv_pq_home',
+            secret: new Uint8Array(32).fill(54), requireKeyChallengeV2: true, proofSuite: 'discover',
+        })).resolves.toEqual({ token: 'bootstrap-token' });
+        expect(proofs).toMatchObject([
+            { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) },
+            { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' },
+        ]);
+    });
+
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         const authorizations = new Map<string, string | null>();
@@ -158,7 +193,6 @@ describe('explicit endpoint authentication foundations', () => {
         repaired ? 200 : 400));
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (url.endsWith('/v1/auth/ping')) return jsonResponse({ ok: true });
             if (url.endsWith('/v1/account/encryption/currentness')) return request();
             if (url.endsWith('/v1/features')) return jsonResponse({ features: {}, capabilities: keyChallengeV2Capabilities('srv_home') });
             if (url.endsWith('/v1/auth/challenge')) return jsonResponse({
@@ -183,7 +217,6 @@ describe('explicit endpoint authentication foundations', () => {
         const result = await fetchAccountEncryptionCurrentness(credentials).catch((error: unknown) => error);
         expect(readCredentials).toHaveBeenCalledWith('https://focused.example.test', { serverId: focusedSnapshot.serverId });
         expect(runtimeFetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
-            'https://focused.example.test/v1/auth/ping',
             'https://focused.example.test/v1/account/encryption/currentness',
             'https://focused.example.test/v1/features',
             'https://focused.example.test/v1/auth/challenge',

@@ -1,5 +1,5 @@
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
-import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema, NativeEmailPasswordProvisionErrorResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NativeEmailPasswordPreloginRequestV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NativeEmailPasswordLoginRequestV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordErrorResponseV1Schema, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NativeEmailPasswordUnlockRequestV1Schema, NativeEmailPasswordUnlockResponseV1Schema, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema, NativeEmailPasswordProvisionErrorResponseV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { decodePasswordCredentialFieldV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import type { Fastify } from "../../types";
 import { registerNativePasswordStepUpRoutes } from "./registerNativePasswordStepUpRoutes";
@@ -26,9 +26,8 @@ import {
 import { randomUUID } from "node:crypto";
 import { auth } from "@/app/auth/auth";
 import * as privacyKit from "privacy-kit";
-import { createKeyChallengeV2SigningInput } from '@happier-dev/protocol/auth/keyChallenge';
 import { verifyAccountContentKeyBinding } from "@/app/encryption/accountContentKeyAdmission";
-import { readKeyChallengeV2ForLogin, verifyKeyChallengeSignature, consumeLoginKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
+import { readAccountContinuationProof } from "@/app/auth/keyChallengeV2";
 import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveTeamInvitationAuthEntryContextInTx } from "@/app/teams/invitations/invitationService";
 import { TeamInvitationAcceptanceAbort } from "@/app/teams/invitations/accept";
@@ -85,6 +84,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             action.id === "provision" && action.enabled
             && (action.mode === "either" || action.mode === (mode === "plain" ? "keyless" : "keyed"))));
     app.post(NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, {
+        bodyLimit: 8192,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.email.login") },
         schema: {
             body: NativeEmailPasswordProvisionRequestV1Schema,
@@ -124,21 +124,25 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         if (admissionTargetsTeam && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv })) {
             return reply.code(403).send({ error: "method_not_available" });
         }
-        let e2eeAdmission: { publicKeyHex: string; contentKeyBinding: ReturnType<typeof verifyAccountContentKeyBinding>; challengeId: string } | null = null;
+        let e2eeAdmission: { publicKeyHex: string; contentKeyBinding: ReturnType<typeof verifyAccountContentKeyBinding>; challenge: NonNullable<Awaited<ReturnType<typeof readAccountContinuationProof>>> } | null = null;
         if (body.account.mode === "e2ee") {
             try {
                 const proof = body.account.proof;
-                const challenge = await readKeyChallengeV2ForLogin({ challengeId: proof.challengeId, purpose: "account", env: requestHomeEnv });
-                if (!challenge) return reply.code(401).send({ error: "authentication_failed" });
+                const operation = createNativeEmailProvisionContinuationV1(body);
+                if (!operation) return reply.code(401).send({ error: "authentication_failed" });
                 const publicKey = privacyKit.decodeBase64(proof.publicKey);
-                const signature = privacyKit.decodeBase64(proof.signature);
-                if (!await verifyKeyChallengeSignature(createKeyChallengeV2SigningInput({
-                    challengeId: challenge.id,
-                    nonce: challenge.nonce,
-                    issuedAt: challenge.issuedAt.toISOString(),
-                    expiresAt: challenge.expiresAt.toISOString(),
-                    audience: { origin: challenge.audienceOrigin, serverIdentityId: challenge.audienceServerIdentityId },
-                }), signature, publicKey)) return reply.code(401).send({ error: "authentication_failed" });
+                const challenge = await readAccountContinuationProof({
+                    challengeId: proof.challengeId,
+                    operation,
+                    credentialKind: directoryCredential ? "account_directory" : body.credentialKind ?? "account",
+                    proofSuite: proof.proofSuite,
+                    locator: publicKey,
+                    signature: privacyKit.decodeBase64(proof.signature),
+                    env: requestHomeEnv,
+                });
+                // This route always creates a new locator. A collision rolls
+                // back the entire transaction and never joins an existing Account.
+                if (!challenge || !await challenge.verify(null)) return reply.code(401).send({ error: "authentication_failed" });
                 const contentPublicKey = privacyKit.decodeBase64(proof.contentPublicKey);
                 const contentPublicKeySig = privacyKit.decodeBase64(proof.contentPublicKeySig);
                 const contentKeyBinding = verifyAccountContentKeyBinding({ accountSigningPublicKey: publicKey, contentPublicKey, contentPublicKeySignature: contentPublicKeySig });
@@ -147,7 +151,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                 if (!isE2eePasswordEnvelopeBoundToAccount(envelope, privacyKit.encodeHex(publicKey))) {
                     return reply.code(401).send({ error: "authentication_failed" });
                 }
-                e2eeAdmission = { publicKeyHex: privacyKit.encodeHex(publicKey), contentKeyBinding, challengeId: proof.challengeId };
+                e2eeAdmission = { publicKeyHex: privacyKit.encodeHex(publicKey), contentKeyBinding, challenge };
             } catch { return reply.code(401).send({ error: "authentication_failed" }); }
         }
         let preparedPasswordCredential: AccountPasswordCredentialV1;
@@ -259,7 +263,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                     teamId, accountIds: [accountId], affectedAccountIds: [accountId],
                     membershipChange: { kind: "teamMembership", teamId }, intent: "exclusive",
                 });
-            if (e2eeAdmission && !await consumeLoginKeyChallengeV2(tx, e2eeAdmission.challengeId)) {
+            if (e2eeAdmission && !await e2eeAdmission.challenge.consumeInTx(tx)) {
                 abortFreshAccountProvision("key_challenge_not_current");
             }
             const account = await provisionFreshAccountInTx(tx, {
@@ -422,6 +426,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             return reply.send({
                 envelope: result.envelope, expectedAccountId: result.expectedAccountId,
                 challenge: result.challenge,
+                ...(result.proofSuite ? { proofSuite: result.proofSuite } : {}),
             });
         } catch (error) {
             if (error instanceof PasswordHashOverloadedError) return reply.code(503).send({ error: "password_hash_overloaded" });

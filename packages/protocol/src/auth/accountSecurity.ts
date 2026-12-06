@@ -254,8 +254,12 @@ export const PasswordMutationPreparationResponseV1Schema = lazyZodSchema(() =>
     z.strictObject({
       targetCredential: AccountPasswordCredentialV1Schema,
       challenge: z.optional(PasswordMutationChallengeV1Schema),
+      proofSuite: z.optional(z.literal('ml-dsa-65')),
     }),
-    z.strictObject({ challenge: PasswordMutationChallengeV1Schema }),
+    z.strictObject({
+      challenge: PasswordMutationChallengeV1Schema,
+      proofSuite: z.optional(z.literal('ml-dsa-65')),
+    }),
   ]),
 );
 

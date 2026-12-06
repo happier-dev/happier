@@ -160,11 +160,15 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 writer: tx,
             });
             if (!challenge) return { ok: false, statusCode: 503, error: "challenge_unavailable" } as const;
+            const verifier = await tx.account.findUniqueOrThrow({
+                where: { id: current.account.id }, select: { pqSigningPublicKey: true },
+            });
             return {
                 ok: true,
                 envelope: current.parsed.credential.envelope,
                 expectedAccountId: current.account.id,
                 challenge,
+                proofSuite: verifier.pqSigningPublicKey === null ? undefined : "ml-dsa-65",
             } as const;
         });
         if (!result.ok) return result;

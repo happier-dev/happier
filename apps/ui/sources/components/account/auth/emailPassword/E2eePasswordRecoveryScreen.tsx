@@ -160,6 +160,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const isCurrent = () => mountedRef.current && !signal.aborted;
         try {
             const credentials = await authGetTokenAtEndpoint({
+                proofSuite: 'discover',
                 ...target,
                 secret: input.secret,
                 requireKeyChallengeV2: true,

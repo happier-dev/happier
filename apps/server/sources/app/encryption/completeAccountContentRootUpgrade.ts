@@ -1,4 +1,5 @@
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { pqcWriterActivationEnabled as accountScopedV2WriteActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 
 import { isMachineContentRootUpgradeReady } from "@/app/machines/machineContentRootReadiness";
@@ -6,9 +7,6 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from "./accountEncryptionCurrentness";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "./accountSessionOwnerMetadataFence";
-
-// Account Activation owns this cutover after the composed loaded gate.
-const accountScopedV2WriteActivationEnabled: boolean = false;
 
 /** The caller acquires exclusive admission at entry, before changing enrollment or reader eligibility. */
 export async function completeAccountContentRootUpgradeInTx(

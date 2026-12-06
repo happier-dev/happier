@@ -1,8 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { KeyChallengeV2IssueResponseSchema } from './keyChallenge.js';
+import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { NativeAuthOneTimeBearerV1Schema } from './nativeAuthOneTimeOperation.js';
-import { VERIFIED_EMAIL_MAX_SCALARS } from './verifiedEmail.js';
+import { normalizeVerifiedEmail, VERIFIED_EMAIL_MAX_SCALARS } from './verifiedEmail.js';
 import { PASSWORD_MAX_UTF8_BYTES_V1, PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretV1Schema, decodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 
@@ -75,13 +77,15 @@ export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPassw
 export const NativeEmailPasswordUnlockResponseV1Schema = z.strictObject({
     envelope: PasswordWrappedRecoverySecretV1Schema, expectedAccountId: z.string().check(z.minLength(1)),
     challenge: KeyChallengeV2IssueResponseSchema,
+    proofSuite: z.optional(z.literal('ml-dsa-65')),
 });
 export type NativeEmailPasswordUnlockResponseV1 = z.infer<typeof NativeEmailPasswordUnlockResponseV1Schema>;
 
 const NativeEmailPasswordProvisionProofV1Schema = z.strictObject({
     challengeId: z.string().check(z.minLength(1), z.maxLength(256)),
     publicKey: z.string().check(z.minLength(1), z.maxLength(256)),
-    signature: z.string().check(z.minLength(1), z.maxLength(256)),
+    signature: z.string().check(z.minLength(1), z.maxLength(KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH)),
+    proofSuite: KeyChallengeProofSuiteSchema,
     contentPublicKey: z.string().check(z.minLength(1), z.maxLength(256)),
     contentPublicKeySig: z.string().check(z.minLength(1), z.maxLength(256)),
 });
@@ -96,6 +100,22 @@ const NativeEmailPasswordProvisionAdmissionV1Schema = z.discriminatedUnion('kind
     }))),
 ]);
 export type NativeAccountAdmissionV1 = z.infer<typeof NativeEmailPasswordProvisionAdmissionV1Schema>;
+
+export function createNativeEmailProvisionContinuationV1(input: Readonly<{
+    email: string;
+    admission: NativeAccountAdmissionV1;
+}>): KeyChallengeContinuationV1 | null {
+    const email = normalizeVerifiedEmail(input.email);
+    if (!email) return null;
+    const facts = createCanonicalJsonSigningInput({
+        email: email.normalizedEmail,
+        admission: NativeEmailPasswordProvisionAdmissionV1Schema.parse(input.admission),
+    });
+    return {
+        kind: 'native_email_provision',
+        digest: computeCanonicalDomainSeparatedDigest('happier:native-email-provision:v1', [facts]),
+    };
+}
 
 const NativeEmailPasswordProvisionAccountV1Schema = z.discriminatedUnion('mode', [
     z.strictObject({

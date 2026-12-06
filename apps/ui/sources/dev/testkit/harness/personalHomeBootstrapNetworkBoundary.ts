@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { createKeyChallengeV2SigningInput, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { ServerCredentialLookupOptions } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -121,10 +121,14 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
         if (path === '/v1/auth') {
             const body = KeyChallengeV2AuthRequestSchema.parse(JSON.parse(String(init?.body)));
             const { default: sodium } = await import('@/encryption/libsodium.lib');
-            const signingInput = createKeyChallengeV2SigningInput({
+            const signingInput = createKeyChallengeProofSigningInputV3({
+                proofSuite: body.proofSuite, purpose: 'account', credentialKind: body.credentialKind ?? 'account',
+                locator: decodeBase64(body.publicKey),
+                challenge: {
                 ...challenge,
                 ...(body.expectedAccountId ? { expectedAccountId: body.expectedAccountId } : {}),
                 ...(body.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
+                },
             });
             if (body.challengeId !== challenge.challengeId || !sodium.crypto_sign_verify_detached(
                 decodeBase64(body.signature), signingInput, decodeBase64(body.publicKey),

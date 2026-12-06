@@ -80,7 +80,11 @@ import {
     type ReviewCommentV1,
 } from "@happier-dev/protocol";
 import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createAccountEncryptionMigrationContinuationV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
+import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
     captureAccountStoredContentCompatibilityForHttpRequest,
@@ -3616,19 +3620,22 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await app.close();
     });
 
-    it("admits keyed plain -> e2ee only with the exact request-bound proof", async () => {
+    it.each(["classical", "enrolled"] as const)("admits keyed plain -> e2ee under the %s Account proof policy", async (cohort) => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://migration.example.test",
         });
 
         const kp = tweetnacl.sign.keyPair();
         const publicKey = Uint8Array.from(kp.publicKey);
         const secretKey = Uint8Array.from(kp.secretKey);
+        const pqSeed = new Uint8Array(32).fill(39);
         const account = await db.account.create({
             data: {
                 publicKey: privacyKit.encodeHex(publicKey),
                 encryptionMode: "plain",
+                ...(cohort === "enrolled" ? { pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(pqSeed)) } : {}),
                 settings: null,
                 settingsVersion: 0,
             },
@@ -3731,15 +3738,38 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 account.encryptionModeUpdatedAt,
         });
 
-        const response = await app.inject({
+        const migrate = (payload: AccountEncryptionMigrateRequest) => app.inject({
             method: "POST",
             url: "/v1/account/encryption/migrate",
             headers: {
                 "content-type": "application/json",
                 "x-test-user-id": account.id,
             },
-            payload: signedRequest,
+            payload,
         });
+        let response = await migrate(signedRequest);
+        if (cohort === "enrolled") {
+            expect(response.statusCode, response.body).toBe(400);
+            await expect(db.account.findUniqueOrThrow({ where: { id: account.id } }))
+                .resolves.toMatchObject({ encryptionMode: "plain", seq: account.seq });
+            const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
+                request: unsignedRequest, accountId: account.id, sourceMode: "plain",
+            }));
+            const challenge = await issueKeyChallengeV2({
+                purpose: "account", expectedAccountId: account.id, continuation, env: process.env,
+            });
+            if (!challenge || !signedRequest.keyProof) throw new Error("Missing migration proof facts");
+            const input = createKeyChallengeProofSigningInputV3({
+                proofSuite: "ml-dsa-65", purpose: continuation.kind, credentialKind: "account",
+                locator: publicKey, challenge: { ...challenge, expectedAccountId: account.id }, continuation: continuation.digest,
+            });
+            const payload = { ...signedRequest, keyProof: {
+                ...signedRequest.keyProof, proofSuite: "ml-dsa-65" as const,
+                challengeId: challenge.challengeId, signature: privacyKit.encodeBase64(await signAccountMlDsa65(input, pqSeed)),
+            } };
+            expect((await migrate({ ...payload, connectedServices: { action: "clear" } })).statusCode).toBe(400);
+            response = await migrate(payload);
+        }
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toEqual({
             success: true,

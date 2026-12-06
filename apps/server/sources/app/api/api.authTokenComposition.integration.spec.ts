@@ -1,3 +1,4 @@
+import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { createHash } from "node:crypto";
 import {
@@ -10,7 +11,6 @@ import tweetnacl from "tweetnacl";
 import {
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     createHomeCredentialDestinationDigestV1,
-    createKeyChallengeV2SigningInput,
     decodeBase64,
     encodeBase64,
     openBoxBundle,
@@ -71,11 +71,12 @@ function createDirectoryKeyLoginPayload(
     challenge: KeyChallengeV2IssueResponse,
 ) {
     return {
+        proofSuite: "ed25519",
         challengeId: challenge.challengeId,
         publicKey: encodeOwned(signing.publicKey),
         signature: encodeOwned(
             tweetnacl.sign.detached(
-                createKeyChallengeV2SigningInput(challenge),
+                createKeyChallengeProofSigningInputV3({ proofSuite: "ed25519", purpose: "account_directory", credentialKind: "account_directory", locator: signing.publicKey, challenge }),
                 signing.secretKey,
             ),
         ),
