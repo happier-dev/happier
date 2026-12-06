@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const SELF_HOST_INSTALL_TIMEOUT_MS = 420_000;
@@ -112,7 +113,7 @@ test(
     const serviceName = `happier-server-e2e-${Date.now().toString(36).slice(-6)}`;
     const serverPort = await reserveLocalhostPort();
     const commonEnv = {
-      PATH: process.env.PATH ?? '',
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
       HAPPIER_SELF_HOST_INSTALL_ROOT: installRoot,
       HAPPIER_SELF_HOST_BIN_DIR: binDir,
       HAPPIER_SELF_HOST_CONFIG_DIR: configDir,

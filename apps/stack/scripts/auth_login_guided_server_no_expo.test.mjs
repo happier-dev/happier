@@ -1,5 +1,6 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -266,7 +267,7 @@ async function buildGuidedNoExpoFixture({
   const port = serverFixture?.port ?? (await reserveUnusedPort());
   const serverUrl = `http://127.0.0.1:${port}`;
   const authEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
     HAPPIER_STACK_STACK: stackName,
     HAPPIER_ACTIVE_SERVER_ID: `stack_${stackName}__id_default`,
   };
@@ -351,7 +352,7 @@ async function buildGuidedNoExpoFixture({
     sourceCliDir,
     sourceEntrypoint,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,
