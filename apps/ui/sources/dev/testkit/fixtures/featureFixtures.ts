@@ -87,6 +87,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         // Current Homes advertise deployments by default; schema omission models an older Home.
         deployments: { enabled: true },
         bots: FeatureGatesSchema.shape.bots.parse(undefined),
+        plans: FeatureGatesSchema.shape.plans.parse(undefined),
         teams: FeatureGatesSchema.shape.teams.parse(undefined),
         bugReports: { enabled: true },
         e2ee: {

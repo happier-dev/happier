@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_0c7678e6d4d79877, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_968a7793d24a089b, ActionDtoShape_a9992be6a0621417, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_c4a1321546be07f8, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_0c7678e6d4d79877, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_84608b3a9c6cc5d2, ActionDtoShape_968a7793d24a089b, ActionDtoShape_a9992be6a0621417, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -93,7 +93,7 @@ export type ArtifactsActionInputById = {
         title?: string | undefined;
         mime?: string | undefined;
         kind?: string | undefined;
-        requestedCapabilities?: ActionDtoShape_c4a1321546be07f8;
+        requestedCapabilities?: ActionDtoShape_84608b3a9c6cc5d2;
     };
     readonly "artifact.revisions.list": {
         artifactId: string;

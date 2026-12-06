@@ -1,5 +1,6 @@
 import type {
   TeamInvitationRowV1,
+  TeamSeatsV1,
   TeamSummaryV1,
 } from '@happier-dev/protocol/teams';
 
@@ -87,6 +88,13 @@ export function teamOverviewSettingsSummary(team: TeamSummaryV1): string {
 }
 
 export type TeamOverviewAttentionItem =
+  | Readonly<{
+      kind: 'seat_request';
+      requestId: string;
+      accountId: string;
+      requestedRole: TeamSeatsV1['pendingRequests'][number]['requestedRole'];
+      askedAt: string;
+    }>
   | Readonly<{ kind: 'directory_failed'; sourceId: string; name: string }>
   | Readonly<{
       kind: 'invitation_undelivered';
@@ -95,8 +103,10 @@ export type TeamOverviewAttentionItem =
     }>;
 
 /**
- * What needs the Team's managers (lab `tsOverview-T`): a directory that could not sync, then a
- * waiting invitation whose email did not arrive. Healthy is empty, and the section is not drawn.
+ * What needs the Team's managers (lab `tsOverview-T`, `ts2Overview-A`): a seat waiting for the
+ * billing owner's yes, a directory that could not sync, then a waiting invitation whose email did
+ * not arrive. Healthy is empty, and the section is not drawn. A seat already approved and being
+ * added by billing needs no one.
  * Whether an email is undelivered is the invitation presenter's answer, not a second rule here.
  */
 export function resolveTeamOverviewAttention(
@@ -107,10 +117,21 @@ export function resolveTeamOverviewAttention(
       failed: boolean;
     }>[];
     invitations: readonly TeamInvitationRowV1[];
+    seatRequests?: TeamSeatsV1['pendingRequests'];
     now: number;
   }>,
 ): readonly TeamOverviewAttentionItem[] {
   const items: TeamOverviewAttentionItem[] = [];
+  for (const request of input.seatRequests ?? []) {
+    if (request.status === 'pending_approval')
+      items.push({
+        kind: 'seat_request',
+        requestId: request.id,
+        accountId: request.accountId,
+        requestedRole: request.requestedRole,
+        askedAt: request.createdAt,
+      });
+  }
   for (const source of input.sources) {
     if (source.failed)
       items.push({

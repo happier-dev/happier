@@ -54,7 +54,7 @@ const MONTH_ORDER: readonly PlanQuotaMetric[] = [
   'growth_social_jobs',
 ];
 
-function metricCopy(
+export function metricCopy(
   metric: PlanQuotaMetric,
 ): Readonly<{ label: string; sub: string }> {
   switch (metric) {
@@ -92,7 +92,7 @@ function metricCopy(
 }
 
 /** The plan's limit as the person reads it: voice in whole minutes, everything else a count. */
-function toDisplayUnits(metric: PlanQuotaMetric, value: number): number {
+export function toDisplayUnits(metric: PlanQuotaMetric, value: number): number {
   return metric === 'voice_seconds' ? Math.floor(value / 60) : value;
 }
 
@@ -217,6 +217,33 @@ function isIncluded(meter: AccountPlanQuotaV1['meters'][number]): boolean {
   return meter.limit === null || meter.limit > 0 || meter.used > 0;
 }
 
+/**
+ * The month meters a plan includes, in the plan's order: the person's plan, or a Team's pooled one. While the
+ * quota is read (`null`) every meter keeps its place with its label, and only the figures wait.
+ */
+export function buildQuotaMonthRows(
+  quota: AccountPlanQuotaV1 | null,
+  locale = getPreferredLanguage(),
+): PlanLimitRowModel[] {
+  if (!quota) {
+    return MONTH_ORDER.map((metric) => ({
+      id: metric,
+      metric,
+      ...metricCopy(metric),
+      value: null,
+      tail: '',
+      fillPct: 0,
+      state: 'ok' as const,
+    }));
+  }
+  return MONTH_ORDER.flatMap((metric) => {
+    const meter = quota.meters.find((entry) => entry.metric === metric);
+    return meter && isIncluded(meter)
+      ? [buildMonthRow(meter, quota.expiresAt, locale)]
+      : [];
+  });
+}
+
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
   locale = getPreferredLanguage(),
@@ -297,23 +324,8 @@ export function buildPlanQuotaGroups(
       ),
     );
   }
-  const month: PlanLimitRowModel[] = quota
-    ? MONTH_ORDER.flatMap((metric) => {
-        const meter = quota.meters.find((entry) => entry.metric === metric);
-        return meter && isIncluded(meter)
-          ? [buildMonthRow(meter, quota.expiresAt, locale)]
-          : [];
-      })
-    : // Read on demand: the rows keep their places while it arrives.
-      MONTH_ORDER.map((metric) => ({
-        id: metric,
-        metric,
-        ...metricCopy(metric),
-        value: null,
-        tail: '',
-        fillPct: 0,
-        state: 'ok' as const,
-      }));
+  // Read on demand: the rows keep their places while it arrives.
+  const month = buildQuotaMonthRows(quota ?? null, locale);
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {
     const used = usage.artifactStorageBytes;

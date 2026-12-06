@@ -1,0 +1,539 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import type {
+  TeamMembershipV1,
+  TeamSeatsV1,
+} from '@happier-dev/protocol/teams';
+
+import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
+import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+
+import { TeamSection } from '../TeamSection';
+import { teamRoleLabel } from '../teamLabels';
+import { teamReadFailureLabel } from '../teamMutationPresentation';
+import type { TeamSectionContext } from '../teamSectionContext';
+import {
+  seatRequestRoleWords,
+  seatRequestSubject,
+  showTeamSeatReview,
+  type TeamSeatReviewSubject,
+} from './TeamSeatReviewSheet';
+import { shownTeamSeatPrice } from './teamPlanOverviewSummary';
+import { useTeamPlanRead } from './useTeamPlanRead';
+
+/** Guests a seat admits (docs/teams.md: free guests, five per seated member). */
+const GUESTS_PER_SEAT = 5;
+const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
+
+/**
+ * Team › Seats (lab `ts2Seats-A/F`): one seat per member and admin, guests free and capped, the requests an owner
+ * says yes to, and who holds a seat. A seat follows the role; there are no seat switches. The Home answers this page
+ * for the Team's billing owner only.
+ */
+function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
+  const { context } = props;
+  const locale = getPreferredLanguage();
+  const seats = useTeamPlanRead(context, readTeamSeats);
+  const roster = useTeamMembersRoster({
+    scope: context.scope,
+    address: context.address,
+    filter: 'all',
+    enabled: true,
+  });
+  const rows = roster.rows ?? NO_ROWS;
+  const value = seats.value;
+  const people = React.useMemo(() => {
+    const map = new Map<string, TeamSeatsV1['members'][number]['profile']>();
+    for (const seat of value?.members ?? [])
+      map.set(seat.accountId, seat.profile);
+    for (const membership of rows)
+      map.set(membership.accountId, membership.account);
+    return map;
+  }, [rows, value?.members]);
+
+  if (!value) {
+    return seats.failure ? (
+      <SurfaceStateCard
+        testID="team-seats-unavailable"
+        kind="unavailable"
+        title={teamReadFailureLabel(seats.failure)}
+        action={
+          seats.failure.retryable
+            ? { label: t('common.retry'), onPress: seats.reload }
+            : undefined
+        }
+      />
+    ) : (
+      <SeatsSummary seats={null} guests={0} context={context} />
+    );
+  }
+  const price = shownTeamSeatPrice(value);
+  const seatPrice = price
+    ? formatMinorAmount(price.amountMinor, price.currency, locale)
+    : null;
+  const seated = rows.filter((membership) => membership.role !== 'guest');
+  const guests = rows.filter(
+    (membership) =>
+      membership.role === 'guest' && membership.status === 'active',
+  );
+  const open = (subject: TeamSeatReviewSubject) =>
+    showTeamSeatReview({
+      context,
+      subject,
+      paidSeats: value.paidSeats,
+      price,
+      onDecided: seats.reload,
+    });
+  const teamFree = value.paidSeats === 0;
+  const person = (membership: TeamMembershipV1) =>
+    resolveAccountDisplayName({
+      profile: membership.account,
+      accountId: membership.accountId,
+      viewerAccountId: context.scope.accountId,
+    });
+  return (
+    <>
+      <SeatsSummary seats={value} guests={guests.length} context={context} />
+      {value.pendingRequests.length > 0 ? (
+        <ItemGroup
+          testID="team-seats-requests"
+          title={t('teams.billing.waitingTitle', {
+            count: value.pendingRequests.length,
+          })}
+          description={
+            seatPrice
+              ? t('teams.billing.waitingDescription', { price: seatPrice })
+              : undefined
+          }
+        >
+          {value.pendingRequests.map((request) => {
+            const subject = seatRequestSubject(
+              { requestId: request.id, accountId: request.accountId, requestedRole: request.requestedRole, askedAt: request.createdAt },
+              people.get(request.accountId) ?? null,
+              context.scope.accountId,
+            );
+            return (
+              <Item
+                key={request.id}
+                testID={`team-seats-request:${request.id}`}
+                leftElement={
+                  <Avatar
+                    id={request.accountId}
+                    size={PAGE_LIST_METRICS.rowIdentityMarkPx}
+                    imageUrl={
+                      subject.kind === 'request' ? subject.avatarUrl : null
+                    }
+                    monogram={subject.name}
+                  />
+                }
+                title={subject.name}
+                subtitle={
+                  request.status === 'pending_confirmation'
+                    ? t('teams.billing.requestAdding')
+                    : t('teams.billing.requestWaiting', {
+                        role: seatRequestRoleWords(request.requestedRole),
+                      })
+                }
+                mode="info"
+                showChevron={false}
+                accessoryLayout="adaptive"
+                rightElement={
+                  request.status === 'pending_approval' ? (
+                    <RoundButton
+                      testID={`team-seats-review:${request.id}`}
+                      size="small"
+                      display="secondary"
+                      title={t('homeGovernance.overviewPage.review')}
+                      disabled={!context.canMutate}
+                      onPress={() => open(subject)}
+                    />
+                  ) : undefined
+                }
+              />
+            );
+          })}
+        </ItemGroup>
+      ) : null}
+      {teamFree ? null : (
+        <ItemGroup testID="team-seats-auto-approve">
+          <Item
+            testID="team-seats-auto-approve-row"
+            title={t('teams.billing.autoApproveTitle')}
+            subtitle={
+              value.autoApproveSeats
+                ? t('teams.billing.autoApproveOn')
+                : t('teams.billing.autoApproveOff')
+            }
+            subtitleLines={0}
+            detail={
+              value.autoApproveSeats
+                ? t('teams.billing.on')
+                : t('teams.billing.off')
+            }
+            mode="info"
+            showChevron={false}
+          />
+        </ItemGroup>
+      )}
+      <ItemGroup
+        testID="team-seats-seated"
+        title={
+          teamFree
+            ? t('teams.billing.peopleTitle')
+            : t('teams.billing.seatedTitle', { count: value.paidSeats })
+        }
+        description={
+          teamFree ? undefined : t('teams.billing.seatedDescription')
+        }
+      >
+        {seated.map((membership) => {
+          const who = person(membership);
+          const suspended = membership.status === 'suspended';
+          return (
+            <Item
+              key={membership.id}
+              testID={`team-seats-person:${membership.accountId}`}
+              leftElement={
+                <Avatar
+                  id={membership.accountId}
+                  size={PAGE_LIST_METRICS.rowIdentityMarkPx}
+                  imageUrl={membership.account.avatarUrl}
+                  monogram={who.named ? who.name : null}
+                />
+              }
+              title={who.name}
+              subtitle={[
+                teamRoleLabel(membership.role),
+                who.viewer ? t('teams.members.you') : null,
+                suspended ? t('teams.status.suspended') : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              detail={
+                teamFree
+                  ? undefined
+                  : suspended
+                    ? t('teams.billing.noSeatSuspended')
+                    : t('teams.billing.seat')
+              }
+              dimmed={suspended}
+              mode="info"
+              showChevron={false}
+            />
+          );
+        })}
+        {roster.hasMore && roster.status !== 'loading' ? (
+          <Item
+            testID="team-seats-more"
+            title={t('teams.billing.showMore')}
+            onPress={() => void roster.loadMore()}
+            showChevron={false}
+          />
+        ) : null}
+      </ItemGroup>
+      {teamFree ? (
+        <TeamFreeAdds price={seatPrice} />
+      ) : (
+        <ItemGroup
+          testID="team-seats-guests"
+          title={t('teams.billing.guestsTitle', {
+            count: guests.length,
+            cap: value.paidSeats * GUESTS_PER_SEAT,
+          })}
+          description={t('teams.billing.guestsDescription', {
+            perSeat: GUESTS_PER_SEAT,
+          })}
+        >
+          {guests.length === 0 ? (
+            <Item
+              testID="team-seats-guests-empty"
+              title={t('teams.billing.guestsEmpty')}
+              mode="info"
+              showChevron={false}
+            />
+          ) : (
+            guests.map((membership) => {
+              const who = person(membership);
+              const subject: TeamSeatReviewSubject = {
+                kind: 'guest',
+                membershipId: membership.id,
+                name: who.name,
+                accountId: membership.accountId,
+                avatarUrl: membership.account.avatarUrl,
+                joinedAt: membership.joinedAt,
+              };
+              return (
+                <Item
+                  key={membership.id}
+                  testID={`team-seats-guest:${membership.accountId}`}
+                  leftElement={
+                    <Avatar
+                      id={membership.accountId}
+                      size={PAGE_LIST_METRICS.rowIdentityMarkPx}
+                      imageUrl={membership.account.avatarUrl}
+                      monogram={who.named ? who.name : null}
+                    />
+                  }
+                  title={who.name}
+                  subtitle={t('teams.billing.guestSince', {
+                    date: formatCalendarDate(membership.joinedAt, getPreferredLanguage()),
+                  })}
+                  mode="info"
+                  showChevron={false}
+                  accessoryLayout="adaptive"
+                  rightElement={
+                    membership.capabilities.setRole ? (
+                      <RoundButton
+                        testID={`team-seats-give:${membership.accountId}`}
+                        size="small"
+                        display="secondary"
+                        title={seatPrice ? t('teams.billing.giveSeat', { price: seatPrice }) : t('teams.billing.giveSeatShort')}
+                        disabled={!context.canMutate}
+                        onPress={() => open(subject)}
+                      />
+                    ) : undefined
+                  }
+                />
+              );
+            })
+          )}
+        </ItemGroup>
+      )}
+    </>
+  );
+}
+
+/**
+ * The page's glance (lab `ts2SeatSummary`): how many seats, what they cost, and one block per seat; under it the
+ * guests a seat admits and the requests waiting. Team Free counts people against its free places instead.
+ */
+function SeatsSummary(
+  props: Readonly<{
+    seats: TeamSeatsV1 | null;
+    guests: number;
+    context: TeamSectionContext;
+  }>,
+) {
+  const { seats } = props;
+  const locale = getPreferredLanguage();
+  const teamFree = seats !== null && seats.paidSeats === 0;
+  const blocks =
+    seats === null ? 0 : teamFree ? seats.freeSeats : seats.paidSeats;
+  const filled =
+    seats === null
+      ? 0
+      : teamFree
+        ? Math.min(seats.members.length, seats.freeSeats)
+        : seats.paidSeats;
+  const price = shownTeamSeatPrice(seats);
+  const headline =
+    seats === null
+      ? ''
+      : teamFree
+        ? t('teams.billing.freeHeadline')
+        : t('teams.billing.seatsHeadline', { count: seats.paidSeats });
+  const detail =
+    seats === null
+      ? ''
+      : teamFree
+        ? t('teams.billing.freeHeadlineDetail', {
+            count: Math.min(seats.members.length, seats.freeSeats),
+            max: seats.freeSeats,
+          })
+        : t('teams.billing.seatsHeadlineDetail');
+  const sub =
+    seats === null
+      ? ''
+      : teamFree
+        ? t('teams.billing.freeSub', { max: seats.freeSeats })
+        : price
+          ? `${t('teams.billing.pricePerSeat', { price: formatMinorAmount(price.amountMinor, price.currency, locale) })} · ${t(
+              'teams.billing.nextBill',
+              {
+                amount: formatMinorAmount(
+                  price.amountMinor * seats.paidSeats,
+                  price.currency,
+                  locale,
+                ),
+              },
+            )}`
+          : '';
+  return (
+    <ItemGroup testID="team-seats-summary">
+      <View
+        style={styles.summary}
+        accessible
+        accessibilityLabel={`${headline} ${detail}. ${sub}`}
+      >
+        <Text
+          variant="title"
+          emphasis="semibold"
+          style={styles.tabular}
+          testID="team-seats-headline"
+        >
+          {headline}
+          {detail ? (
+            <Text variant="body" style={styles.secondary}>{` · ${detail}`}</Text>
+          ) : null}
+        </Text>
+        {sub ? (
+          <Text variant="body" style={styles.secondary} testID="team-seats-sub">
+            {sub}
+          </Text>
+        ) : null}
+        <View style={styles.blocks} testID="team-seats-blocks">
+          {Array.from({ length: blocks }, (_, index) => (
+            <View
+              key={index}
+              style={[styles.block, index < filled ? styles.blockOn : null]}
+            />
+          ))}
+        </View>
+        {seats && !teamFree ? (
+          <View style={styles.facts}>
+            <View style={styles.fact}>
+              <Icon name="person" size={14} color={styles.secondary.color} />
+              <Text
+                variant="meta"
+                style={styles.secondary}
+                testID="team-seats-guests-line"
+              >
+                {t('teams.billing.guestsLine', {
+                  count: props.guests,
+                  cap: seats.paidSeats * GUESTS_PER_SEAT,
+                })}
+              </Text>
+            </View>
+            {seats.pendingRequests.length > 0 ? (
+              <View style={styles.fact}>
+                <Icon name="hand" size={14} color={styles.secondary.color} />
+                <Text
+                  variant="meta"
+                  style={styles.secondary}
+                  testID="team-seats-requests-line"
+                >
+                  {t('teams.billing.requestsLine', {
+                    count: seats.pendingRequests.length,
+                  })}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </ItemGroup>
+  );
+}
+
+/** Team Free (lab `ts2Seats-F`): what moving to Team adds. Buying it is the Team checkout's step. */
+function TeamFreeAdds(props: Readonly<{ price: string | null }>) {
+  return (
+    <ItemGroup
+      testID="team-seats-with-team"
+      title={t('teams.billing.withTeamTitle')}
+      description={
+        props.price
+          ? t('teams.billing.withTeamDescription', { price: props.price })
+          : undefined
+      }
+    >
+      <Item
+        icon={<Icon name="users" />}
+        title={t('teams.billing.withTeamPeople')}
+        subtitle={t('teams.billing.withTeamPeopleSub', {
+          perSeat: GUESTS_PER_SEAT,
+        })}
+        subtitleLines={0}
+        mode="info"
+        showChevron={false}
+      />
+      <Item
+        icon={<Icon name="lightning" />}
+        title={t('teams.billing.withTeamPooled')}
+        subtitle={t('teams.billing.withTeamPooledSub')}
+        subtitleLines={0}
+        mode="info"
+        showChevron={false}
+      />
+      <Item
+        icon={<Icon name="star" />}
+        title={t('teams.billing.withTeamPro')}
+        subtitle={t('teams.billing.withTeamProSub')}
+        subtitleLines={0}
+        mode="info"
+        showChevron={false}
+      />
+    </ItemGroup>
+  );
+}
+
+export const TeamSeatsScreen = React.memo(function TeamSeatsScreen(
+  props: Readonly<{ serverId: string; teamId: string }>,
+) {
+  return (
+    <TeamSection
+      serverId={props.serverId}
+      teamId={props.teamId}
+      title={t('teams.billing.title')}
+      description={t('teams.billing.description')}
+    >
+      {(context) => <TeamSeatsBody context={context} />}
+    </TeamSection>
+  );
+});
+
+const styles = StyleSheet.create((theme) => ({
+  summary: {
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s16,
+    gap: theme.space.s8,
+  },
+  tabular: {
+    color: theme.colors.text.primary,
+    fontVariant: ['tabular-nums'],
+  },
+  secondary: {
+    color: theme.colors.text.secondary,
+  },
+  blocks: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.space.s4,
+    paddingTop: theme.space.s4,
+  },
+  block: {
+    flexGrow: 1,
+    flexBasis: 24,
+    height: 8,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.border.default,
+  },
+  blockOn: {
+    backgroundColor: theme.colors.text.primary,
+  },
+  facts: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: theme.space.s16,
+    rowGap: theme.space.s4,
+    paddingTop: theme.space.s4,
+  },
+  fact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+  },
+}));

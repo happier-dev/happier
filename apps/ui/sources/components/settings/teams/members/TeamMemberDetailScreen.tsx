@@ -57,6 +57,7 @@ import {
 } from '../teamLabels';
 import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
+import { TeamMemberSeatSection } from '../plan/TeamMemberSeatSection';
 import type { TeamMemberSectionRenderer } from './teamMemberSectionContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
@@ -330,6 +331,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     /** The Home's own refusal, kept until the next attempt clears it. */
     const [mutationFailure, setMutationFailure] = React.useState<HomeDomainFailure | null>(null);
     const notice = mutationFailure ? teamMemberRefusalLabel(mutationFailure) : null;
+    /** The role or reactivation the Home queued behind a paid seat; nothing moved yet. */
+    const [seatRequested, setSeatRequested] = React.useState(false);
     const mutationRecovery = mutationFailure
         ? teamMemberRefusalAction(mutationFailure, context.address, (href) => router.push(href))
         : undefined;
@@ -407,7 +410,11 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     const run = React.useCallback(async (
         actionId: TeamActionIdV1,
         operation: (continuation: TeamMemberChangeContinuation) => Promise<
-            Readonly<{ kind: 'succeeded'; value?: unknown } | { kind: 'failed'; failure: HomeDomainFailure }>
+            Readonly<
+                | { kind: 'succeeded'; value?: unknown }
+                | { kind: 'failed'; failure: HomeDomainFailure }
+                | { kind: 'seatPending'; requestId: string }
+            >
         >,
         onSucceeded?: () => void,
     ) => {
@@ -418,6 +425,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         if (transitionInFlightRef.current) return;
         transitionInFlightRef.current = true;
         setMutationFailure(null);
+        setSeatRequested(false);
         setBusy(true);
         try {
             const outcome = await operation({
@@ -426,6 +434,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 ),
             });
             if (outcome.kind === 'failed') setMutationFailure(outcome.failure);
+            else if (outcome.kind === 'seatPending') setSeatRequested(true);
             else if (onSucceeded) {
                 context.refresh();
                 onSucceeded();
@@ -669,6 +678,16 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         showChevron={false}
                     />
                 )}
+                {seatRequested ? (
+                    <Item
+                        testID="team-member-seat-pending"
+                        title={t('teams.billing.requestedTitle')}
+                        subtitle={t('teams.billing.requestedChange')}
+                        subtitleLines={0}
+                        mode="info"
+                        showChevron={false}
+                    />
+                ) : null}
                 {/* Where an externally owned membership is owned (lab `tsMembers-D`). The source id
                     is navigation, not authority: the directory destination re-checks its own
                     capability, so the row is offered only to a viewer who can reach it. */}
@@ -691,6 +710,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     onTransfer={(next) => transferManagement(membership, next)}
                 />
             </ItemGroup>
+
+            <TeamMemberSeatSection context={context} membership={membership} busy={busy} />
 
             <MemberGroupsSection context={context} groups={groups} />
 

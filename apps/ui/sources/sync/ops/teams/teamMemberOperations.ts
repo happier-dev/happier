@@ -1,6 +1,7 @@
 import {
     TeamMemberRemoveResultV1Schema,
     TeamGroupsPageV1Schema,
+    TeamMemberMutationResultV1Schema,
     TeamMembershipV1Schema,
     type SessionHistoryAccessV1,
     type TeamAdmissibleRoleV1,
@@ -8,6 +9,7 @@ import {
     type TeamActionIdV1,
     type TeamGroupsPageV1,
     type TeamMemberManagementTargetV1,
+    type TeamMemberMutationResultV1,
     type TeamMembershipV1,
     type TeamRoleV1,
 } from '@happier-dev/protocol/teams';
@@ -40,6 +42,25 @@ export { listTeamMembers } from './teamMemberReadOperations';
 export type TeamMemberOutcome<TValue> =
     | Readonly<{ kind: 'succeeded'; value: TValue }>
     | Readonly<{ kind: 'failed'; failure: HomeDomainFailure }>;
+
+/**
+ * A change that needs a paid seat on a hosted Team is held as a seat request
+ * until an owner approves it, so nothing about the membership moved yet.
+ * `requestId` names that queued request on the Seats page.
+ */
+export type TeamMemberMutationOutcome =
+    | TeamMemberOutcome<TeamMembershipV1>
+    | Readonly<{ kind: 'seatPending'; requestId: string }>;
+
+function seatPending(requestId: string): TeamMemberMutationOutcome {
+    return Object.freeze({ kind: 'seatPending' as const, requestId });
+}
+
+function isSeatPending(
+    value: TeamMemberMutationResultV1,
+): value is Extract<TeamMemberMutationResultV1, { outcome: 'seat_pending' }> {
+    return 'outcome' in value;
+}
 
 function succeeded<TValue>(value: TValue): TeamMemberOutcome<TValue> {
     return Object.freeze({ kind: 'succeeded' as const, value });
@@ -116,9 +137,11 @@ export async function addTeamMember(params: Readonly<{
      * would abandon the admission decision the manager actually made.
      */
     onApprovalSucceeded?: (membership: TeamMembershipV1) => void | Promise<void>;
+    /** Receives the queued seat request when the approved admission needs a paid seat. */
+    onApprovalSeatPending?: (requestId: string) => void;
     /** Carries the deferred refusal from the approval or Home. */
     onApprovalFailed?: (code: string, refusal?: ActionExecuteFailure) => void;
-}>): Promise<TeamMemberOutcome<TeamMembershipV1>> {
+}>): Promise<TeamMemberMutationOutcome> {
     // One settlement for the immediate answer and the approved one: an
     // admission moves the roster and the viewer's own Team capabilities either
     // way. Withdraw its capabilities now, then revalidate without holding the
@@ -127,7 +150,7 @@ export async function addTeamMember(params: Readonly<{
         fireAndForget(invalidateTeam(params.scope, params.address), { tag: 'teamMemberOperations.revalidate' });
         return membership;
     };
-    const onApprovalSucceeded = params.onApprovalSucceeded;
+    const { onApprovalSucceeded, onApprovalSeatPending } = params;
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: 'teams.members.add',
@@ -138,16 +161,19 @@ export async function addTeamMember(params: Readonly<{
             role: params.role,
             historyAccess: params.historyAccess,
         },
-        parse: (value) => TeamMembershipV1Schema.parse(value),
-        ...(onApprovalSucceeded
+        parse: (value) => TeamMemberMutationResultV1Schema.parse(value),
+        ...(onApprovalSucceeded || onApprovalSeatPending
             ? {
-                onApprovalSucceeded: async (membership: TeamMembershipV1) =>
-                    await onApprovalSucceeded(publish(membership)),
+                onApprovalSucceeded: async (result: TeamMemberMutationResultV1) => {
+                    if (isSeatPending(result)) onApprovalSeatPending?.(result.requestId);
+                    else await onApprovalSucceeded?.(publish(result));
+                },
             }
             : {}),
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
     });
     if (outcome.kind === 'failed') return failed(outcome.failure);
+    if (isSeatPending(outcome.value)) return seatPending(outcome.value.requestId);
     return succeeded(publish(outcome.value));
 }
 
@@ -155,24 +181,41 @@ export type TeamMemberChangeContinuation = Readonly<{
     onApprovalFailed?: (code: string, refusal?: ActionExecuteFailure) => void;
 }>;
 
-async function membershipTransition(params: Readonly<{
+type MembershipChange = Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     actionId: TeamActionIdV1;
     input: unknown;
-}> & TeamMemberChangeContinuation): Promise<TeamMemberOutcome<TeamMembershipV1>> {
+}> & TeamMemberChangeContinuation;
+
+async function runMembershipChange<TValue>(
+    params: MembershipChange,
+    parse: (value: unknown) => TValue,
+): Promise<TeamMemberOutcome<TValue>> {
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: params.actionId,
         input: params.input,
-        parse: (value) => TeamMembershipV1Schema.parse(value),
+        parse,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
     });
     if (outcome.kind === 'failed') return failed(outcome.failure);
-    // A role or status change can move the viewer's own Team capabilities, so
-    // the Team is re-read. A refusal moved nothing and spends no request.
+    // A role or status change can move the viewer's own Team capabilities, and
+    // a queued seat changes what the Team counts, so the Team is re-read. A
+    // refusal moved nothing and spends no request.
     fireAndForget(invalidateTeam(params.scope, params.address), { tag: 'teamMemberOperations.revalidate' });
     return succeeded(outcome.value);
+}
+
+function membershipTransition(params: MembershipChange): Promise<TeamMemberOutcome<TeamMembershipV1>> {
+    return runMembershipChange(params, (value) => TeamMembershipV1Schema.parse(value));
+}
+
+/** A role or status change that can need a paid seat, which the Home may queue for approval. */
+async function seatableMembershipTransition(params: MembershipChange): Promise<TeamMemberMutationOutcome> {
+    const outcome = await runMembershipChange(params, (value) => TeamMemberMutationResultV1Schema.parse(value));
+    if (outcome.kind === 'failed') return outcome;
+    return isSeatPending(outcome.value) ? seatPending(outcome.value.requestId) : succeeded(outcome.value);
 }
 
 export function setTeamMemberRole(params: Readonly<{
@@ -180,8 +223,8 @@ export function setTeamMemberRole(params: Readonly<{
     address: TeamAddress;
     membershipId: string;
     role: TeamRoleV1;
-}> & TeamMemberChangeContinuation): Promise<TeamMemberOutcome<TeamMembershipV1>> {
-    return membershipTransition({
+}> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
+    return seatableMembershipTransition({
         scope: params.scope,
         address: params.address,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),
@@ -240,8 +283,8 @@ export function reactivateTeamMember(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     membershipId: string;
-}> & TeamMemberChangeContinuation): Promise<TeamMemberOutcome<TeamMembershipV1>> {
-    return membershipTransition({
+}> & TeamMemberChangeContinuation): Promise<TeamMemberMutationOutcome> {
+    return seatableMembershipTransition({
         scope: params.scope,
         address: params.address,
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),

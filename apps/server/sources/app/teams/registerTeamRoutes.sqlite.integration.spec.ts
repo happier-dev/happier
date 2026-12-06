@@ -79,11 +79,13 @@ describe("Team routes (SQLite integration)", () => {
         expect(unauthenticated.statusCode).toBe(401);
     });
 
-    it("returns only an authorized Team's current usage and member attribution", async () => {
+    it("returns the Team's current usage and member attribution to its admins only", async () => {
         const owner = await account();
+        const member = await account();
         const stranger = await account();
-        const team = await db.team.create({ data: { name: `Usage ${crypto.randomUUID()}`, paidSeats: 1,
-            memberships: { create: { accountId: owner.id, role: 'owner' } } }, select: { id: true } });
+        const team = await db.team.create({ data: { name: `Usage ${crypto.randomUUID()}`, paidSeats: 2,
+            memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } },
+        select: { id: true } });
         const cloudApp = createAuthenticatedTestApp();
         const priorPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = 'cloud';
@@ -94,11 +96,14 @@ describe("Team routes (SQLite integration)", () => {
             const reserved = await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 2, limit: 3 }));
             expect(reserved.ok).toBe(true);
             await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 2, settledDelta: 1 }));
-            const url = `/v1/teams/${team.id}/usage`;
-            const denied = await cloudApp.inject({ method: 'GET', url, headers: { 'x-test-user-id': stranger.id } });
-            expect(denied.statusCode).toBe(404);
-            const response = await cloudApp.inject({ method: 'GET', url, headers: { 'x-test-user-id': owner.id } });
-            expect(response.statusCode).toBe(200);
+            const read = (actor: string) => cloudApp.inject({ method: 'POST', url: '/v1/teams/usage',
+                headers: { 'x-test-user-id': actor }, payload: { v: 1, teamId: team.id } });
+            expect((await read(stranger.id)).statusCode).toBe(404);
+            const refused = await read(member.id);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toMatchObject({ error: 'team_forbidden' });
+            const response = await read(owner.id);
+            expect(response.statusCode, response.body).toBe(200);
             const body = TeamUsageResponseV1Schema.parse(response.json());
             expect(body.quota.period).toMatch(/^\d{4}-\d{2}$/);
             expect(body.members).toEqual([{ accountId: owner.id, meters: [{

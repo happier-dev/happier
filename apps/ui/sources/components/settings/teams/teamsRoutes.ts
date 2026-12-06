@@ -154,6 +154,14 @@ export function teamSettingsPath(address: TeamAddress): `/settings/teams/${strin
     return `${teamDetailPath(address)}/settings`;
 }
 
+export function teamSeatsPath(address: TeamAddress): `/settings/teams/${string}/${string}/seats` {
+    return `${teamDetailPath(address)}/seats`;
+}
+
+export function teamUsagePath(address: TeamAddress): `/settings/teams/${string}/${string}/usage` {
+    return `${teamDetailPath(address)}/usage`;
+}
+
 /**
  * Set up for a Team (plan D, L2): the member's setup page, on the exact Home that holds the Team. `preview` opens the
  * same page for someone choosing what new members get: the same reads, with nothing to run.

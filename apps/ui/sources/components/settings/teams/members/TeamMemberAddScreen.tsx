@@ -71,6 +71,9 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     );
     const [submitting, setSubmitting] = React.useState(false);
     const [failure, setFailure] = React.useState<HomeDomainFailure | null>(null);
+    // The person the Home queued behind a paid seat: nothing joined yet, and
+    // the same form must not be submitted again for them.
+    const [seatRequestedFor, setSeatRequestedFor] = React.useState<string | null>(null);
     const error = failure ? teamMemberRefusalLabel(failure) : null;
     const blocksAdmission = Boolean(error && failure && (
         !failure.retryable || failure.code === 'team_authentication_unavailable'
@@ -155,6 +158,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         // The admission decision this exact submission carries, captured before
         // the await so a later form edit cannot retarget an approved answer.
         const includeHistory = historyChoiceAvailable && historyAccess === 'all_existing';
+        const candidateName = resolveAccountDisplayName({ profile: selected.profile, accountId: selected.accountId }).name;
         let outcome: Awaited<ReturnType<typeof addTeamMember>>;
         try {
             outcome = await addTeamMember({
@@ -164,6 +168,10 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 role,
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
+                onApprovalSeatPending: () => {
+                    context.refresh();
+                    setSeatRequestedFor(candidateName);
+                },
                 onApprovalFailed: (code, refused) => setFailure(
                     homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add'),
                 ),
@@ -183,6 +191,11 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         setSubmitting(false);
         if (outcome.kind === 'succeeded') {
             settleAdmission(outcome.value, includeHistory);
+            return;
+        }
+        if (outcome.kind === 'seatPending') {
+            context.refresh();
+            setSeatRequestedFor(candidateName);
             return;
         }
         setFailure(outcome.failure);
@@ -318,6 +331,19 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             </ItemGroup>
 
             <ItemGroup surface="none">
+                {seatRequestedFor ? (
+                    <SectionButtonRow
+                        footnote={t('teams.billing.requestedFor', { name: seatRequestedFor })}
+                        footnoteTestID="team-member-add-seat-pending"
+                    >
+                        <RoundButton
+                            testID="team-member-add-done"
+                            size="small"
+                            title={t('common.done')}
+                            onPress={() => router.back()}
+                        />
+                    </SectionButtonRow>
+                ) : (
                 <SectionButtonRow footnote={error} footnoteTone="danger" footnoteTestID="team-member-add-error">
                     <RoundButton
                         testID="team-member-add-submit"
@@ -336,6 +362,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                         />
                     ) : null}
                 </SectionButtonRow>
+                )}
             </ItemGroup>
         </>
     );

@@ -9,6 +9,7 @@ import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '../actions/operations/actionI
 export const TEAM_SETUP_RUN_ACTION_ID_V1 = 'teams.setup.run';
 export const TEAM_SEATS_GET_ACTION_ID_V1 = 'teams.seats.get';
 export const TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 = 'teams.seatRequests.decide';
+export const TEAM_USAGE_GET_ACTION_ID_V1 = 'teams.usage.get';
 export const TEAM_SETUP_RUN_CHILD_ACTION_IDS_V1 = {
   machine: MACHINE_SETUP_APPLY_ACTION_ID_V1,
   repository: 'projects.open',
@@ -47,6 +48,7 @@ export const TEAM_HOME_ACTION_IDS_V1 = [
   'teams.get',
   TEAM_SEATS_GET_ACTION_ID_V1,
   TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1,
+  TEAM_USAGE_GET_ACTION_ID_V1,
   TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
   TEAM_CREATE_ACTION_ID_V1,
   'teams.update',

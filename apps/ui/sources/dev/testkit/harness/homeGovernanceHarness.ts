@@ -265,6 +265,8 @@ export type AddHomeOptions = Readonly<{
     machinePoolsEnabled?: boolean;
     /** Seeds the canonical Bot template admission decision for that Home. */
     botsEnabled?: boolean;
+    /** Seeds the canonical `plans` decision (a Home that sells plans: Team seats and use) for that Home. */
+    plansEnabled?: boolean;
     /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
     localServicesEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
@@ -511,6 +513,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.credentialResourcesExternalApiAvailability !== undefined
                 || options.machinePoolsEnabled !== undefined
                 || options.botsEnabled !== undefined
+                || options.plansEnabled !== undefined
                 || options.localServicesEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
                     && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
@@ -524,6 +527,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.botsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'bots', options.botsEnabled)) {
                     throw new Error('The bots feature bit could not be written by its own writer');
+                }
+                if (options.plansEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'plans', options.plansEnabled)) {
+                    throw new Error('The plans feature bit could not be written by its own writer');
                 }
                 if (options.teamsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'teams', options.teamsEnabled)) {

@@ -2,9 +2,8 @@ import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
-import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
-import { z } from 'zod/mini';
 
 import type { Fastify } from "@/app/api/types";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
@@ -95,22 +94,27 @@ export function registerTeamRoutes(
     // projection cannot overwrite that distinct transport contract.
     registerTeamCredentialResourceRoutes(app, env);
 
-    teamsApp.get('/v1/teams/:teamId/usage', {
-        preHandler: app.authenticate,
-        schema: { params: z.object({ teamId: z.string() }),
+    // Each member's share of the pooled plan is something only the Team's
+    // admins see; members are told that much, never shown each other's use.
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_GET_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: TeamRefInputV1Schema,
             response: { 200: TeamUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
         const requestEnv = await readRequestHomeEnv(request);
         if (readServerEnabledBit(resolveServerFeaturesForGating(requestEnv), 'plans') !== true) {
             return sendTeamError(reply, 'team_not_found');
         }
+        const { teamId } = request.body;
         const result = await inReadSnapshot(async tx => {
             const access = await readTeamSummaryForActorInTx(tx, {
-                teamId: request.params.teamId, actorAccountId: request.userId,
+                teamId, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request, requestEnv),
             });
             if (!access.ok) return access;
-            const usage = await readTeamQuotaSnapshotInTx(tx, { teamId: request.params.teamId, env: requestEnv });
+            if (!access.team.capabilities.manageMembers) return { ok: false as const, error: 'team_forbidden' as const };
+            const usage = await readTeamQuotaSnapshotInTx(tx, { teamId, env: requestEnv });
             return usage ? { ok: true as const, usage } : { ok: false as const, error: 'team_not_found' as const };
         });
         if (!result.ok) return sendTeamError(reply, result.error);

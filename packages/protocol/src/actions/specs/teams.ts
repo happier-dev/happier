@@ -1,5 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import { PrivateLabelStoredV1Schema } from '../../crypto/privateLabelSchemaV1.js';
@@ -71,6 +72,7 @@ import {
   TeamMemberRoleSetInputV1Schema,
   TeamMembersListInputV1Schema,
   TeamMembersPageV1Schema,
+  TeamMemberMutationResultV1Schema,
   TeamMembershipV1Schema,
 } from '../../teams/membership.js';
 import {
@@ -426,6 +428,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
+  ActionSpec<typeof TEAM_USAGE_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageResponseV1Schema>,
   ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,
   ActionSpec<'teams.create', typeof TeamCreateInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.update', typeof TeamUpdateInputV1Schema, typeof TeamSummaryV1Schema>,
@@ -436,10 +439,10 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.restore', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<'teams.members.list', typeof TeamMembersListInputV1Schema, typeof TeamMembersPageV1Schema>,
   ActionSpec<'teams.members.get', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
-  ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMembershipV1Schema>,
-  ActionSpec<'teams.members.role.set', typeof TeamMemberRoleSetInputV1Schema, typeof TeamMembershipV1Schema>,
+  ActionSpec<'teams.members.add', typeof TeamMemberAddInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
+  ActionSpec<'teams.members.role.set', typeof TeamMemberRoleSetInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.suspend', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
-  ActionSpec<'teams.members.reactivate', typeof TeamMemberRefInputV1Schema, typeof TeamMembershipV1Schema>,
+  ActionSpec<'teams.members.reactivate', typeof TeamMemberRefInputV1Schema, typeof TeamMemberMutationResultV1Schema>,
   ActionSpec<'teams.members.remove', typeof TeamMemberRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
   ActionSpec<'teams.members.leave', typeof TeamRefInputV1Schema, typeof TeamMemberRemoveResultV1Schema>,
   ActionSpec<'teams.members.management.set', typeof TeamMemberManagementSetInputV1Schema, typeof TeamMembershipV1Schema>,
@@ -806,6 +809,19 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
+    id: TEAM_USAGE_GET_ACTION_ID_V1, approval: { result: 'required' },
+    mcp: true,
+    title: 'Get Team usage',
+    description: 'Read the Team plan use this month, pooled and by member, as a Team admin.',
+    safety: 'safe',
+    sideEffectClass: 'read',
+    cliPath: ['teams', 'usage', 'get'],
+    path: '/v1/teams/usage',
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: TeamUsageResponseV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
     id: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, approval: { result: 'required' },
     mcp: true,
     title: 'Summarize Team shared resources',
@@ -1010,7 +1026,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'members', 'add'],
     path: '/v1/teams/members/add',
     inputSchema: TeamMemberAddInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [
       TEAM_ID_FIELD,
       ACCOUNT_ID_FIELD,
@@ -1028,7 +1044,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'members', 'role', 'set'],
     path: '/v1/teams/members/role/set',
     inputSchema: TeamMemberRoleSetInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
@@ -1058,7 +1074,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'members', 'reactivate'],
     path: '/v1/teams/members/reactivate',
     inputSchema: TeamMemberRefInputV1Schema,
-    outputSchema: TeamMembershipV1Schema,
+    outputSchema: TeamMemberMutationResultV1Schema,
     inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({

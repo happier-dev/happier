@@ -26,7 +26,7 @@ import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { directorySourcePresentationState } from './identity/directoryAdministrationPresentation';
@@ -37,7 +37,10 @@ import { TeamSharedKindBody, TeamSharedKindShareAction, useTeamSharedPresetScrol
 import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind } from './shared/teamSharedKindPresentation';
 import type { TeamSectionContext } from './teamSectionContext';
 import { isTeamViewerSuspended, teamRoleLabel, teamViewerStandingLabel } from './teamLabels';
-import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
+import type { TeamMembershipV1, TeamSeatsV1, TeamSummaryV1 } from '@happier-dev/protocol/teams';
+import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { Text } from '@/components/ui/text/Text';
 import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { TeamOwnerRequiredNotice } from './members/TeamOwnerRequiredNotice';
@@ -49,8 +52,10 @@ import {
   teamGroupsPath,
   teamInvitationsPath,
   teamMembersPath,
+  teamSeatsPath,
   teamSetupPath,
   teamSettingsPath,
+  teamUsagePath,
 } from './teamsRoutes';
 import { resolveTeamOverviewDestinationIds } from './teamOverviewDestinations';
 import { resolveTeamSetupSteps, type TeamSetupStep } from './teamOverviewSetup';
@@ -64,6 +69,11 @@ import {
   type TeamOverviewAttentionItem,
 } from './teamOverviewSummary';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
+import { seatRequestRoleWords, seatRequestSubject, showTeamSeatReview } from './plan/TeamSeatReviewSheet';
+import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
+import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
 /** The size of an entity mark at the head of its page. */
 /** The Members row shows this many faces before its chevron (lab `tsOverview-A`). */
@@ -235,16 +245,70 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   props: Readonly<{
     context: TeamSectionContext;
     items: readonly TeamOverviewAttentionItem[];
+    /** The billing owner's seats read: names, price and the seats paid for, for a seat request's review. */
+    seats: TeamSeatsV1 | null;
+    roster: readonly TeamMembershipV1[];
+    onSeatDecided: () => void;
   }>,
 ) {
   const router = useRouter();
   const { theme } = useUnistyles();
   const { address } = props.context;
   if (props.items.length === 0) return null;
+  const seats = props.seats;
+  const price = shownTeamSeatPrice(seats);
+  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
+  const profileOf = (accountId: string) =>
+    props.roster.find((membership) => membership.accountId === accountId)?.account
+    ?? seats?.members.find((member) => member.accountId === accountId)?.profile
+    ?? null;
   return (
-    <ItemGroup title={t('homeGovernance.overviewPage.attention')}>
+    <ItemGroup
+      title={t('homeGovernance.overviewPage.attention')}
+      description={props.items.some((item) => item.kind === 'seat_request') ? t('teams.billing.attentionDescription') : undefined}
+    >
       {props.items.map((item) =>
-        item.kind === 'directory_failed' ? (
+        item.kind === 'seat_request' ? (() => {
+          const subject = seatRequestSubject(item, profileOf(item.accountId), props.context.scope.accountId);
+          return (
+            <Item
+              key={`seat:${item.requestId}`}
+              testID={`team-overview-attention-seat:${item.requestId}`}
+              leftElement={
+                <Avatar
+                  id={item.accountId}
+                  size={PAGE_LIST_METRICS.rowIdentityMarkPx}
+                  imageUrl={subject.avatarUrl}
+                  monogram={subject.name}
+                />
+              }
+              title={t('teams.billing.attentionTitle', { name: subject.name })}
+              subtitle={t('teams.billing.attentionBody', { role: seatRequestRoleWords(item.requestedRole), price: seatPrice })}
+              subtitleLines={0}
+              mode="info"
+              showChevron={false}
+              accessoryLayout="adaptive"
+              rightElement={
+                seats ? (
+                  <RoundButton
+                    testID={`team-overview-attention-seat-review:${item.requestId}`}
+                    size="small"
+                    display="secondary"
+                    title={t('homeGovernance.overviewPage.review')}
+                    disabled={!props.context.canMutate}
+                    onPress={() => showTeamSeatReview({
+                      context: props.context,
+                      subject,
+                      paidSeats: seats.paidSeats,
+                      price,
+                      onDecided: props.onSeatDecided,
+                    })}
+                  />
+                ) : undefined
+              }
+            />
+          );
+        })() : item.kind === 'directory_failed' ? (
           <Item
             key={`directory:${item.sourceId}`}
             testID={`team-overview-attention-directory:${item.sourceId}`}
@@ -320,9 +384,15 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
 ) {
   const router = useRouter();
   const { context } = props;
+  const { theme } = useUnistyles();
   const { team, address } = context;
   const capabilities = team.capabilities;
-  const destinations = resolveTeamOverviewDestinationIds(capabilities);
+  const plansEnabled = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId: address.serverId });
+  const destinations = resolveTeamOverviewDestinationIds(capabilities, { plans: plansEnabled });
+  const locale = getPreferredLanguage();
+  // Seats are read by the billing owner and the plan's use by Team admins: the Home answers no one else.
+  const seats = useTeamPlanRead(context, readTeamSeats, destinations.includes('seats'));
+  const usage = useTeamPlanRead(context, readTeamUsage, destinations.includes('usage'));
   const setupSteps = resolveTeamSetupSteps(team);
   // A viewer who manages nobody is told who does, by name (lab `tsOverview-M`).
   const manages = capabilities.manageMembers || capabilities.manageInvitations;
@@ -365,10 +435,11 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
       resolveTeamOverviewAttention({
         sources,
         invitations: capabilities.manageInvitations ? invitations.rows : [],
+        seatRequests: seats.value?.pendingRequests,
         // Expiry is the Home's fact on these rows; nothing here ticks a clock.
         now: 0,
       }),
-    [capabilities.manageInvitations, invitations.rows, sources],
+    [capabilities.manageInvitations, invitations.rows, seats.value?.pendingRequests, sources],
   );
   const undeliveredInvitations = attention.filter(
     (item) => item.kind === 'invitation_undelivered',
@@ -379,6 +450,8 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   // last-known kinds, or the empty card's box when never seen, so the summary's answer moves nothing below it.
   const sharing = setupSteps === null;
   const sharedSummary = useTeamSharedResourcesSummary({ scope: context.scope, address, enabled: sharing });
+
+  const usageSummary = usage.value ? teamUsageOverviewSummary(usage.value.quota, locale) : null;
 
   // A just-created Team's page is its setup: only the destinations the steps lead to stay.
   const shown = (id: (typeof destinations)[number]) =>
@@ -398,7 +471,13 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
         onChooseOwner={() => router.push(teamMembersPath(address))}
       />
 
-      <TeamAttentionSection context={context} items={attention} />
+      <TeamAttentionSection
+        context={context}
+        items={attention}
+        seats={seats.value}
+        roster={roster.rows}
+        onSeatDecided={seats.reload}
+      />
 
       {setupSteps ? (
         <TeamSetupSection context={context} steps={setupSteps} />
@@ -456,6 +535,31 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
             onPress={() => router.push(teamMembersPath(address))}
           />
         ) : null}
+        {shown('seats') ? (
+          <Item
+            testID="team-overview-plan-seats"
+            icon={<Icon name="person" />}
+            title={t('teams.billing.title')}
+            subtitle={seats.value ? teamSeatsOverviewSummary(seats.value, locale) : undefined}
+            onPress={() => router.push(teamSeatsPath(address))}
+          />
+        ) : null}
+        {shown('usage') ? (
+          <Item
+            testID="team-overview-usage"
+            icon={<Icon name="speedometer" />}
+            title={t('teams.usage.title')}
+            subtitle={usageSummary ? (
+              usageSummary.warn ? (
+                <>
+                  <Text variant="meta" style={{ color: theme.colors.state.warning.foreground }}>{usageSummary.warn}</Text>
+                  {` · ${usageSummary.resets}`}
+                </>
+              ) : usageSummary.resets
+            ) : undefined}
+            onPress={() => router.push(teamUsagePath(address))}
+          />
+        ) : null}
         {shown('groups') ? (
           <Item
             testID="team-overview-groups"
@@ -496,6 +600,14 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
           />
         ) : null}
       </ItemGroup>
+
+      {plansEnabled && !capabilities.manageMembers ? (
+        <ItemGroup surface="none">
+          <Text variant="meta" style={{ color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16 }} testID="team-overview-usage-notice">
+            {t('teams.usage.memberNotice')}
+          </Text>
+        </ItemGroup>
+      ) : null}
 
       {/* What closes the page (a member's Leave Team) stands under the sections, drawn with them. */}
       {props.trailing}
