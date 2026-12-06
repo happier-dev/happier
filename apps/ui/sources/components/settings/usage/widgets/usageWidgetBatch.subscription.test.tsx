@@ -28,6 +28,11 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { USAGE_COACH_DETECTOR_IDS } from '@happier-dev/protocol/usage/coach/coachDetectorIds';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof React>();
+  return { ...actual, useSyncExternalStore: vi.fn(actual.useSyncExternalStore) };
+});
+
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => {
   standardCleanup();
@@ -36,6 +41,7 @@ afterEach(async () => {
   await home?.dispose();
   home = undefined;
   vi.restoreAllMocks();
+  vi.mocked(React.useSyncExternalStore).mockClear();
 });
 
 it('keeps real How bodies quiet while unrelated current quota answers and Coach preferences arrive', async () => {
@@ -272,7 +278,15 @@ it('updates filter inventory without rendering an unchanged visible widget', asy
   let inventory: ReturnType<typeof useUsageWidgetBatchInventorySlice>;
   let costChoices: UsageWidgetCostBasis['options'] = [];
   let costChoiceRenders = 0;
-  function CostChoices() { costChoiceRenders++; costChoices = useUsageWidgetBatchCostBasis().options; return null; }
+  const costChoiceSubscriptions: number[] = [];
+  const subscribe = vi.mocked(React.useSyncExternalStore);
+  function CostChoices() {
+    costChoiceRenders++;
+    const before = subscribe.mock.calls.length;
+    costChoices = useUsageWidgetBatchCostBasis().options;
+    costChoiceSubscriptions.push(subscribe.mock.calls.length - before);
+    return null;
+  }
   function Widget(props: Readonly<{ agent: string }>) {
     renders.set(props.agent, (renders.get(props.agent) ?? 0) + 1);
     models.set(props.agent, useUsageWidgetModel({ ...scope, agents: [props.agent], metric: 'tokens', breakdown: [] }, 'usage_daily').model);
@@ -317,6 +331,7 @@ it('updates filter inventory without rendering an unchanged visible widget', asy
     await act(async () => { await models.get('claude')!.refresh(); });
     await expect.poll(() => costChoices.includes('estimated')).toBe(true);
     expect(costChoiceRenders - beforeCostModeChange, 'a newly available cost mode reaches its choice consumer').toBeGreaterThan(0);
+    expect([...new Set(costChoiceSubscriptions)], 'cost choices and their availability share one Resource subscription').toEqual([1]);
   } finally { inventoryRead.resolve(Response.json(accounting)); heldRead.resolve(Response.json(accounting)); await screen.unmount(); }
 });
 

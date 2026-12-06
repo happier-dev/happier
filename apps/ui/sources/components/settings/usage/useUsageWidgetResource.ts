@@ -164,17 +164,31 @@ export function useUsageWidgetQuerySliceSelection<T>(resource: UsageWidgetResour
     return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsSlice, identitySlice, select, equal, hasSettledRead).selection;
 }
 
-function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
+/** Select readable costs and settled accounting together, keeping each query's period continuity. */
+export function useUsageWidgetQuerySliceWithAnswer<T>(
+    resource: UsageWidgetResource | null, rows: readonly UsageWidgetQueryRow[],
+    select: (slice: UsageQueryResultSlice | null, answered: boolean) => T, equal: (left: T, right: T) => boolean,
+    acceptsSlice: (slice: UsageQueryResultSlice) => boolean, acceptsAnswer: (slice: UsageQueryResultSlice) => boolean,
+): T {
+    const readSlice = useUsageWidgetQuerySnapshot(resource, 'cost-basis', rows, acceptsSlice, identitySlice);
+    const readAnswer = useUsageWidgetQuerySnapshot(resource, 'cost-basis-answer', rows, acceptsAnswer, identitySlice);
+    const read = React.useCallback(() => {
+        const slice = readSlice();
+        const answer = readAnswer();
+        return select(slice.slice ?? slice.retained?.slice ?? null, (answer.slice ?? answer.retained?.slice) !== undefined);
+    }, [readSlice, readAnswer, select]);
+    return useUsageWidgetSelectedSnapshot(resource?.entry ?? null, read, equal);
+}
+
+function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
     rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
-    projectSlice: UsageWidgetSliceProjection, select: (snapshot: UsageWidgetBodySnapshot) => T,
-    equal: (left: T, right: T) => boolean,
-    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean): Readonly<{ model: UsageWidgetBodyModel; selection: T }> {
+    projectSlice: UsageWidgetSliceProjection, hasSettledRead?: (slice: UsageQueryResultSlice) => boolean,
+): () => UsageWidgetBodySnapshot {
     const entry = resource?.entry ?? null;
     const lifetime = resource?.lifetime ?? null;
     const prior = React.useRef<UsageWidgetPrior | null>(null);
     const queryIdentity = React.useRef<Readonly<{ key: string; lifetime: ServerAccountScopeLifetime;
         value: UsageWidgetQueryIdentity }> | null>(null);
-    const subscribe = useUsageWidgetResourceSubscription(entry);
     const getSnapshot = React.useMemo(() => {
         let previous: UsageWidgetBodySnapshot | undefined;
         return (): UsageWidgetBodySnapshot => {
@@ -239,24 +253,43 @@ function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource
             return previous;
         };
     }, [entry, lifetime, rows, acceptsSlice, projectSlice, instanceId, hasSettledRead]);
-    const getSelectedSnapshot = React.useMemo(() => {
-        let previous: { value: T } | undefined;
-        return () => {
-            const value = select(getSnapshot());
-            if (previous && equal(previous.value, value)) return previous.value;
-            previous = { value };
-            return value;
-        };
-    }, [getSnapshot, select, equal]);
-    const selection = React.useSyncExternalStore(subscribe, getSelectedSnapshot, getSelectedSnapshot);
-    const snapshot = getSnapshot();
-    const { current, authorityLost, slice, identity, retained, periodContinuity } = snapshot;
+    const { current, authorityLost, slice, identity, periodContinuity } = getSnapshot();
     // This is a mounted presentation continuity ref, not a second query cache or source of facts.
     React.useEffect(() => {
         if (!current || authorityLost) { prior.current = null; return; }
         if (slice && identity && lifetime) prior.current = { instanceId, identity, slice, lifetime };
         else if (!periodContinuity.sameMeaning) prior.current = null;
     }, [current, authorityLost, slice, identity, lifetime, instanceId, periodContinuity.sameMeaning]);
+    return getSnapshot;
+}
+
+function useUsageWidgetSelectedSnapshot<T>(entry: UsageQueryResourceEntry | null, read: () => T,
+    equal: (left: T, right: T) => boolean): T {
+    const subscribe = useUsageWidgetResourceSubscription(entry);
+    const getSnapshot = React.useMemo(() => {
+        let previous: { value: T } | undefined;
+        return () => {
+            const value = read();
+            if (previous && equal(previous.value, value)) return previous.value;
+            previous = { value };
+            return value;
+        };
+    }, [read, equal]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
+    rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
+    projectSlice: UsageWidgetSliceProjection, select: (snapshot: UsageWidgetBodySnapshot) => T,
+    equal: (left: T, right: T) => boolean,
+    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean): Readonly<{ model: UsageWidgetBodyModel; selection: T }> {
+    const entry = resource?.entry ?? null;
+    const lifetime = resource?.lifetime ?? null;
+    const getSnapshot = useUsageWidgetQuerySnapshot(resource, instanceId, rows, acceptsSlice, projectSlice, hasSettledRead);
+    const read = React.useCallback(() => select(getSnapshot()), [getSnapshot, select]);
+    const selection = useUsageWidgetSelectedSnapshot(entry, read, equal);
+    const snapshot = getSnapshot();
+    const { current, slice, identity, retained, periodContinuity } = snapshot;
     const shownSlice = slice ?? retained?.slice ?? null;
     const sourceError = slice?.sources.find(source => source.errorCode);
     const error = React.useMemo(() => snapshot.error ?? (sourceError

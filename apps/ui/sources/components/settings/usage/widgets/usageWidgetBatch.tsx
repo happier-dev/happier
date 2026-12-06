@@ -43,6 +43,7 @@ import {
 import {
   useUsageWidgetQueryModel,
   useUsageWidgetQuerySliceSelection,
+  useUsageWidgetQuerySliceWithAnswer,
   useUsageWidgetResource,
   useUsageWidgetResourceSubscription,
   retryUsageWidgetResource,
@@ -677,7 +678,8 @@ const sameCostBasis = (left: CostBasisReading, right: CostBasisReading) =>
  */
 const hasAccountingAnswer = (slice: UsageQueryResultSlice) => hasAccounting(slice)
     || readUsageSourceStates(slice, ['accounting']).some(source => source.status !== 'pending' && source.status !== 'not_loaded');
-const isAnswered = (slice: UsageQueryResultSlice | null) => slice !== null;
+const sameCostBasisWithPending = (left: UsageWidgetCostBasis, right: UsageWidgetCostBasis) =>
+    left.pending === right.pending && sameCostBasis(left, right);
 
 export type UsageWidgetCostBasis = Readonly<{
     options: readonly UsageQuery['costBasis'][];
@@ -710,11 +712,13 @@ function useUsageWidgetCostBasis(resource: UsageWidgetResource | null): UsageWid
             return widget ? [widget] : [];
         });
     }, [plan]);
-    const basis = useUsageWidgetQuerySliceSelection(resource, 'cost-basis', rows, selectCostBasis, sameCostBasis, hasAccounting);
-    const answered = useUsageWidgetQuerySliceSelection(resource, 'cost-basis-answer', rows, isAnswered, Object.is, hasAccountingAnswer);
     // While the cohort is still collecting (no batch yet), the accounting rows are not known either.
-    const pending = basis.options.length === 0 && !answered && (rows.length > 0 || plan?.input === null);
-    return React.useMemo(() => ({ ...basis, pending }), [basis, pending]);
+    const awaitingAccounting = rows.length > 0 || plan?.input === null;
+    const select = React.useCallback((slice: UsageQueryResultSlice | null, answered: boolean) => {
+        const basis = selectCostBasis(slice);
+        return { ...basis, pending: basis.options.length === 0 && !answered && awaitingAccounting };
+    }, [awaitingAccounting]);
+    return useUsageWidgetQuerySliceWithAnswer(resource, rows, select, sameCostBasisWithPending, hasAccounting, hasAccountingAnswer);
 }
 
 /**
