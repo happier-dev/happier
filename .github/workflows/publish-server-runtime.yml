@@ -48,7 +48,7 @@ on:
   workflow_call:
     outputs:
       version:
-        value: ${{ jobs.release_actor_guard.outputs.version }}
+        value: ${{ jobs.prepare.outputs.version }}
     inputs:
       trust_roots_result:
         required: false
