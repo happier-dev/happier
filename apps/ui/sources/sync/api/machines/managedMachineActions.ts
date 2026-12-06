@@ -1,5 +1,5 @@
 import {
-    ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema, type ManagedGetBatchInputV1,
+    ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema, type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1,
     isCurrentManagedSandboxOnControllerV1, ManagedErrorV1Schema, ManagedListOutputV1Schema, ManagedMachineActionInputSchemasV1,
     ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1,
     managedMachineActionEndpointPathV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1,
@@ -18,8 +18,17 @@ export class ManagedMachineActionError extends Error {
     }
 }
 
+export interface ManagedMachineActionClient {
+    getExactBatch(input: ManagedGetBatchInputV1, signal?: AbortSignal): Promise<Map<string, ManagedGetBatchOutputV1['items'][number]>>;
+    execute<T extends ManagedMachineHttpActionId>(
+        actionId: T,
+        input: ManagedMachineActionInputV1<T>,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<ManagedMachineActionOutputV1<T>>;
+}
+
 /** Public row reads, cancellation and setup skip. Native effects retain their signed target owner. */
-export function createManagedMachineActionClient(params: Readonly<{ request: ServerFetch }>) {
+export function createManagedMachineActionClient(params: Readonly<{ request: ServerFetch }>): Readonly<ManagedMachineActionClient> {
     const send = async (actionId: ManagedMachineHttpActionId, body: unknown, signal?: AbortSignal): Promise<{ response: Response; payload: unknown }> => {
         const response = await params.request(managedMachineActionEndpointPathV1(actionId), {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -85,8 +94,7 @@ function requireSuccess(response: Response, payload: unknown): void {
         : [404, 405, 501].includes(response.status) ? 'unsupported_action' : 'managed_request_failed');
 }
 
-type ManagedMachineActionClient = ReturnType<typeof createManagedMachineActionClient>;
-export type ManagedMachineGetBatchMember = (client: ManagedMachineActionClient) => Promise<ManagedMachineActionOutputV1<'machines.managed.get'>>;
+export type ManagedMachineGetBatchMember = (client: Readonly<ManagedMachineActionClient>) => Promise<ManagedMachineActionOutputV1<'machines.managed.get'>>;
 
 /** One refresh owns this batch. Each exact Action joins only after admission at its usual executor. */
 export function createManagedMachineGetBatch(homeId: string, ids: readonly string[], signal: AbortSignal) {
