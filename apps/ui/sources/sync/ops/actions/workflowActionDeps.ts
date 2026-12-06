@@ -449,11 +449,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }
                 return await runStorage.execute(operation, options);
             },
-            observeChanges: (runId, onChange, onError) => {
+            observeChanges: (runId, onChange, onError, options) => {
                 account.assertCurrent();
                 const unsubscribe = subscribeVisibleWorkflowRunListInvalidation({
                     lifetime: account.accountLifetime, runId,
-                    isVisibleWindowLoaded: () => true, invalidate: onChange,
+                    isVisibleWindowLoaded: () => true,
+                    invalidate: ({ summaryTargets, attentionUnchanged }) => {
+                        if (options?.suppressProgressOnly && summaryTargets?.length === 0 && attentionUnchanged) return;
+                        onChange();
+                    },
                 });
                 const retirement = account.accountLifetime.onRetire(() => onError(new Error('action_account_scope_changed')));
                 return { dispose: () => { retirement.dispose(); unsubscribe(); } };

@@ -118,6 +118,7 @@ export function createCliWorkflowRunStorage(
       }).execute(
         operation as Parameters<ReturnType<typeof createWorkflowRunStorageClient>['execute']>[0],
         { ...(options?.signal ? { signal: options.signal } : {}),
+          ...(operation.operation === 'wait' && options?.onTransportIssued ? { onTransportIssued: options.onTransportIssued } : {}),
           ...(authorizationMachineId ? { publisherMachineId: machineId } : {}) },
       );
     },

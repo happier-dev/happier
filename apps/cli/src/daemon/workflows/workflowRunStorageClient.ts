@@ -102,7 +102,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
         },
       });
     },
-    execute: async (operation: WorkflowRunStorageOperation, options: Readonly<{ signal?: AbortSignal; publisherMachineId?: string }> = {}): Promise<unknown> => {
+    execute: async (operation: WorkflowRunStorageOperation, options: Readonly<{ signal?: AbortSignal; publisherMachineId?: string; onTransportIssued?: () => void }> = {}): Promise<unknown> => {
       const baseUrl = readBaseUrl();
       const startedAtMs = Date.now();
       try {
@@ -122,18 +122,21 @@ export function createWorkflowRunStorageClient(params: Readonly<{
               : { Authorization: `Bearer ${params.token}` },
           ]);
           if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-          const request = () => axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
-            headers: {
-              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-              ...authorizationHeaders,
-              'Content-Type': 'application/json',
-              ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
-            },
-            // The containing Action, worker or recovery lifetime owns cancellation;
-            // storage does not impose a shorter competing deadline.
-            timeout: 0,
-            ...(options.signal ? { signal: options.signal } : {}),
-          });
+          const request = () => {
+            options.onTransportIssued?.();
+            return axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
+              headers: {
+                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                ...authorizationHeaders,
+                'Content-Type': 'application/json',
+                ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
+              },
+              // The containing Action, worker or recovery lifetime owns cancellation;
+              // storage does not impose a shorter competing deadline.
+              timeout: 0,
+              ...(options.signal ? { signal: options.signal } : {}),
+            });
+          };
           return await request().catch(async (error: unknown) => {
             const ambiguous = typeof error !== 'object' || error === null
               || (!(error as { response?: unknown }).response && (error as { code?: unknown }).code !== 'ERR_CANCELED');

@@ -117,7 +117,8 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
                     ...(options?.signal ? { signal: options.signal } : {}),
                 }, { includeAuth: false,
                     recoveryRead: read || UNSHARED_OBSERVATIONS.has(operationName) ? 'unbounded' : false,
-                    ...(operation.operation === 'delete' && options?.onTransportIssued ? { onIssued: options.onTransportIssued } : {}),
+                    ...((operationName === 'delete' || operationName === 'wait') && options?.onTransportIssued
+                        ? { onIssued: options.onTransportIssued } : {}),
                 });
                 const result = await readWorkflowStorageJsonOrThrow(response);
                 params.assertCurrent();

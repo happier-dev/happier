@@ -11,17 +11,19 @@ const wire = vi.hoisted(() => {
   };
   const socket = {
     connected: false,
+    deferConnect: false,
     io: { timeout() {}, on() {}, off() {} },
     on(event: string, listener: (...args: unknown[]) => void) {
       const group = listeners.get(event) ?? new Set(); group.add(listener); listeners.set(event, group);
     },
     off(event: string, listener: (...args: unknown[]) => void) { listeners.get(event)?.delete(listener); },
-    connect() { socket.connected = true; emit('connect'); },
+    connect() { if (!socket.deferConnect) finishConnect(); },
     disconnect() { socket.connected = false; emit('disconnect', 'client disconnect'); },
     removeAllListeners() { listeners.clear(); },
     offAny() {},
   };
-  return { socket, emit, post: vi.fn(), io: vi.fn(() => socket) };
+  const finishConnect = () => { socket.connected = true; emit('connect'); };
+  return { socket, emit, finishConnect, post: vi.fn(), io: vi.fn(() => socket) };
 });
 vi.mock('socket.io-client', () => ({ io: wire.io }));
 vi.mock('axios', async importOriginal => {
@@ -94,8 +96,8 @@ describe('Entity-scoped Account observation cost', () => {
 });
 
 describe('Account-fed Workflow wait through the existing CLI transport', () => {
-  afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
-  it.each(['update', 'reconnect'] as const)('observes %s with no periodic reads or Machine relay', async (source) => {
+  afterEach(() => { wire.socket.deferConnect = false; vi.useRealTimers(); vi.clearAllMocks(); });
+  it.each(['terminal push', 'reconnect', 'failed initial connection', 'no feed'] as const)('reads only the baseline and any required outcome via %s', async (source) => {
     vi.useFakeTimers();
     const runId = '11111111-1111-4111-8111-111111111111';
     const run = WorkflowRunSummaryV1Schema.parse({
@@ -106,17 +108,28 @@ describe('Account-fed Workflow wait through the existing CLI transport', () => {
       availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     });
-    let paused = false;
+    wire.io.mockClear();
+    let completed = source === 'no feed' || source === 'failed initial connection';
     const operations: string[] = [];
     wire.post.mockImplementation(async (_url: string, body: Readonly<{ operation: string }>) => {
       operations.push(body.operation);
-      return { status: 200, data: { observation: paused ? 'paused' : 'waiting', ...(paused ? { matchedCondition: 'paused' } : {}),
-        run: { ...run, state: paused ? 'paused' : 'running', attentionRequired: false } } };
+      return { status: 200, data: { observation: completed ? 'terminal' : 'waiting', ...(completed ? { matchedCondition: 'terminal' } : {}),
+        run: { ...run, state: completed ? 'succeeded' : 'running' } } };
     });
-    const storage = createWorkflowRunStorageClient({ token: 'account-token', serverHttpBaseUrl: 'https://exact-home.test' });
+    let authorize = () => {};
+    // The push can attach while the existing request is still preparing its
+    // credentials. A later push, after dispatch, can still require catch-up.
+    const headersReady = new Promise<void>(resolve => { authorize = resolve; });
+    const storage = createWorkflowRunStorageClient({
+      token: 'account-token', serverHttpBaseUrl: 'https://exact-home.test',
+      resolveAuthorizationHeaders: async () => {
+        await headersReady;
+        return { Authorization: 'Bearer account-token' };
+      },
+    });
     const owner = createWorkflowAccountRunActionOwner({
       storage: {
-        ...storage,
+        ...(source === 'no feed' ? {} : { observeChanges: storage.observeChanges }),
         // The same opaque storage adapter used by createCliActionDeps.
         execute: (operation, options) => storage.execute(operation as WorkflowRunStorageOperation, options),
       },
@@ -124,22 +137,52 @@ describe('Account-fed Workflow wait through the existing CLI transport', () => {
       resolveEncryption: async () => { throw new Error('structural_wait_does_not_need_keys'); },
       resolveAccountId: async () => 'account-a', normalizeAbsolutePath: () => null, randomBytes: (length) => new Uint8Array(length),
     });
-    const pending = owner.execute({ actionId: 'workflow.run.wait', input: { runId }, context: {} });
-    await vi.advanceTimersByTimeAsync(0);
-    const initialReads = operations.length;
-    expect(initialReads).toBeGreaterThan(0);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(operations).toHaveLength(initialReads);
-    paused = true;
-    if (source === 'update') wire.emit('update', { id: 'wake', seq: 1, createdAt: 1, body: { t: 'account-change' } });
-    else wire.emit('connect'); // The decision was missed offline; reconnect fetches current facts.
-    await expect(pending).resolves.toMatchObject({ observation: 'paused', run: { machineId: 'offline-machine' } });
-    expect(operations.every((operation) => operation === 'wait')).toBe(true);
+    const caller = new AbortController();
+    wire.socket.deferConnect = true;
+    const pending = owner.execute({ actionId: 'workflow.run.wait', input: { runId, conditions: ['terminal'] }, context: { signal: caller.signal } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (source === 'failed initial connection') {
+        wire.emit('connect_error', new Error('test transport unavailable'));
+      } else if (source !== 'no feed') {
+        wire.finishConnect();
+      }
+      authorize();
+      if (source === 'terminal push' || source === 'reconnect') {
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(10_000);
+        const entityId = `workflow-run:${runId}`;
+        const push = (cursor: number, terminal: boolean) => wire.emit('update', {
+          id: `wake-${cursor}`, seq: cursor, createdAt: cursor,
+          body: { t: 'account-change', changeKinds: ['account'], entityIds: [entityId], rows: {
+            v: 1, after: cursor - 1, page: { full: false, nextCursor: cursor, changes: [
+              { kind: 'account', entityId, cursor, changedAt: cursor, hint: { workflowRun: {
+                summary: terminal ? { sourceArtifactId: null, automationId: null } : null,
+                attentionChanged: terminal, previousCursor: cursor > 1 ? cursor - 1 : null,
+              } } },
+            ] },
+          } },
+        });
+        for (let cursor = 1; cursor < 4; cursor += 1) {
+          push(cursor, false);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        completed = true;
+        if (source === 'terminal push') push(4, true);
+        else wire.emit('connect'); // Terminal was missed offline.
+      }
+      await expect(pending).resolves.toMatchObject({ observation: 'terminal', run: { state: 'succeeded', machineId: 'offline-machine' } });
+      expect(operations).toEqual(source === 'terminal push' || source === 'reconnect' ? ['wait', 'wait'] : ['wait']);
+    } finally { authorize(); caller.abort(); }
     expect(wire.socket.connected).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(wire.io).toHaveBeenCalledWith('https://exact-home.test', expect.objectContaining({
-      auth: expect.objectContaining({ clientType: 'user-scoped', token: 'account-token' }),
-    }));
+    expect(wire.io).toHaveBeenCalledTimes(source === 'no feed' ? 0 : 1);
+    expect(wire.post.mock.calls.every(([url]) => url === 'https://exact-home.test/v3/automations/runs/workflow-storage')).toBe(true);
+    if (source !== 'no feed') {
+      expect(wire.io).toHaveBeenCalledWith('https://exact-home.test', expect.objectContaining({
+        auth: expect.objectContaining({ clientType: 'user-scoped', token: 'account-token' }),
+      }));
+    }
   });
 
   it('streams terminal catch-up over the Account socket until this observer is cancelled', async () => {

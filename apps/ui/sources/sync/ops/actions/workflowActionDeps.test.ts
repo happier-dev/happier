@@ -637,6 +637,48 @@ function useSessionTriggers(sessionId: string) {
 }
 
 describe('UI Workflow Action front door', () => {
+    it('parks a terminal wait through classified progress wakes and reads the outcome on Account push', async () => {
+        const h = await createHarness();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const request = runtimeFetch.getMockImplementation()!;
+        const controller = new AbortController();
+        const entityId = `workflow-run:${runId}`;
+        let terminal = false;
+        let reads = 0;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+                && JSON.parse(String(init?.body)).operation === 'wait') {
+                reads += 1;
+                return json({
+                    observation: terminal ? 'terminal' : 'waiting',
+                    ...(terminal ? { matchedCondition: 'terminal' } : {}),
+                    run: createWorkflowRunSummaryFixture({ id: runId, state: terminal ? 'succeeded' : 'running' }),
+                });
+            }
+            return request(url, init);
+        });
+        const outcome = h.execute('workflow.run.wait', { runId, conditions: ['terminal'] },
+            { ...h.context, signal: controller.signal });
+        try {
+            await vi.waitFor(() => expect(reads).toBe(1));
+            for (let cursor = 1; cursor < 4; cursor += 1) {
+                publishHomeAccountChange(h.account.serverId, [entityId], {
+                    changeKinds: ['account'],
+                    workflowRunChanges: new Map([[entityId, { summary: null, attentionChanged: false, previousCursor: cursor - 1 }]]),
+                });
+                await flushHookEffects();
+            }
+            terminal = true;
+            publishHomeAccountChange(h.account.serverId, [entityId], { changeKinds: ['account'] });
+            await expect(outcome).resolves.toMatchObject({ ok: true, result: { observation: 'terminal' } });
+            expect(reads).toBe(2);
+        } finally {
+            controller.abort();
+            await outcome;
+            h.account.dispose();
+        }
+    });
+
     it('links a current contributed Action when an unrelated Action body cannot be read', async () => {
         const h = await createHarness('plain', { identity: true });
         try {

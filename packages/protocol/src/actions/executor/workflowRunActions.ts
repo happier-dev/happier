@@ -277,7 +277,7 @@ type Storage = Readonly<{
   ) => Readonly<{ dispose(): void | Promise<void> }>;
   execute: (operation: import('../../workflows/workflowRunStorageV1.js').WorkflowRunStorageOperation, options?: Readonly<{
     signal?: AbortSignal;
-    /** Host-only witness emitted by the delete transport, never storage input. */
+    /** Host-only witness emitted at delete or wait dispatch, never storage input. */
     onTransportIssued?: () => void;
     /** Exact daemon machine that is authorized to publish this operation. */
     publisherMachineId?: string;
@@ -3696,13 +3696,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? undefined
           : await assertWaitDoesNotOccupyTargetConversation(waitArgs, initialAccepted, initialSnapshot);
         const afterRevision = preWaitCheck?.afterRevision;
+        let issuedAtRevision = observedRevision;
         try {
           stored = await deps.storage.execute({
             operation: 'wait', runId: args.input.runId,
             ...(args.input.conditions === undefined ? {} : { conditions: args.input.conditions }),
             ...(deadline !== undefined && Date.now() >= deadline ? { timeoutSeconds: 0 } : {}),
             ...(afterRevision === undefined ? {} : { afterRevision }),
-          }, args.context.signal ? { signal: args.context.signal } : {});
+          }, {
+            ...(args.context.signal ? { signal: args.context.signal } : {}),
+            ...(observation ? { onTransportIssued: () => { issuedAtRevision = revision; } } : {}),
+          });
         } catch (error) {
           if (args.context.signal?.aborted) throw args.context.signal.reason;
           translateStorageError(error);
@@ -3772,8 +3776,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           break;
         }
         if (!observation) throw workflowError('target_unavailable');
-        // Register after the read, but compare the feed revision captured before it:
-        // a wake during an in-flight read cannot be lost between read and sleep.
+        // A wake before the exact request was sent is covered by that read.
+        // A wake after dispatch still needs catch-up, including on reconnect.
         await new Promise<void>((resolve) => {
           let cancelDeadline = () => {};
           const finish = () => {
@@ -3785,7 +3789,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           wake = finish;
           args.context.signal?.addEventListener('abort', finish, { once: true });
           cancelDeadline = armDeadline(finish);
-          if (revision !== observedRevision || failure !== undefined || args.context.signal?.aborted) finish();
+          if (revision !== issuedAtRevision || failure !== undefined || args.context.signal?.aborted) finish();
         });
       } } finally { await observation?.dispose(); }
       const raw = record(stored);
