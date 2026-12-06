@@ -163,6 +163,15 @@ export {
 } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
+type ReconciledSessionAgentStateSnapshot = Readonly<{
+    agentState: Session['agentState'];
+    requestCoverage: ReturnType<typeof readSessionRequestCoverage>;
+    mainHistoryStartLoaded: boolean;
+    reducerLatestUsage: SessionMessages['reducerState']['latestUsage'];
+    sessionLatestUsage: Session['latestUsage'];
+}>;
+const lastReconciledAgentStateByMessages = new WeakMap<SessionMessages, ReconciledSessionAgentStateSnapshot>();
+
 /**
  * Does a Home-addressed Session deletion also retire the shared per-id carrier?
  *
@@ -1597,26 +1606,41 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 // stays aligned even when agentStateVersion is unchanged across reload.
                 const existingSessionMessages = updatedSessionMessages[session.id];
                 if (existingSessionMessages && newSession.agentState) {
+                    const mainHistoryStartLoaded = state.sessionMessagesHistoryStartLoaded?.[session.id] === true;
+                    const requestCoverage = readSessionRequestCoverage(newSession);
+                    const lastReconciled = lastReconciledAgentStateByMessages.get(existingSessionMessages);
+                    if (
+                        lastReconciled
+                        && lastReconciled.agentState === newSession.agentState
+                        && lastReconciled.mainHistoryStartLoaded === mainHistoryStartLoaded
+                        && lastReconciled.reducerLatestUsage === existingSessionMessages.reducerState?.latestUsage
+                        && lastReconciled.sessionLatestUsage === mergedSessions[session.id]?.latestUsage
+                        && areSessionValuesDeepEqual(lastReconciled.requestCoverage, requestCoverage)
+                    ) {
+                        return;
+                    }
                     const updated = applyAgentStateUpdateToSessionMessages({
                         existing: existingSessionMessages,
                         agentState: newSession.agentState,
-                        requestCoverage: readSessionRequestCoverage(newSession),
-                        mainHistoryStartLoaded: state.sessionMessagesHistoryStartLoaded?.[session.id] === true,
+                        requestCoverage,
+                        mainHistoryStartLoaded,
                     });
                     if (updated.messageChanges.length > 0) messageChanges.set(session.id, updated.messageChanges);
                     didToolMessagesChange ||= hasSessionMessageToolChanges(updated.messageChanges);
                     updatedSessionUserMessageHistory = applySessionUserMessageHistory(
                         updatedSessionUserMessageHistory, session.id, updated.sessionMessages, updated.messageChanges,
                     );
+                    let nextSessionMessagesEntry = existingSessionMessages;
                     if (updated.sessionMessages !== existingSessionMessages) {
                         reconciledSessionMessageCount += 1;
                         if (updatedSessionMessages === state.sessionMessages) {
                             updatedSessionMessages = { ...state.sessionMessages };
                         }
-                        updatedSessionMessages[session.id] = {
+                        nextSessionMessagesEntry = {
                             ...updated.sessionMessages,
                             isLoaded: existingSessionMessages.isLoaded,
                         };
+                        updatedSessionMessages[session.id] = nextSessionMessagesEntry;
                     }
                     // Guard usage/todos writes with value equality so snapshot
                     // reconciles do not churn the Session identity (and every
@@ -1634,6 +1658,13 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         };
                         hydratedSessionIds.add(session.id);
                     }
+                    lastReconciledAgentStateByMessages.set(nextSessionMessagesEntry, {
+                        agentState: newSession.agentState,
+                        requestCoverage,
+                        mainHistoryStartLoaded,
+                        reducerLatestUsage: nextSessionMessagesEntry.reducerState?.latestUsage,
+                        sessionLatestUsage: mergedSessions[session.id]?.latestUsage,
+                    });
                 }
             });
 

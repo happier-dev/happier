@@ -3,6 +3,7 @@ import type { ReducerState } from '../reducer.js';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage.js';
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults.js';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes.js';
+import { readTranscriptIndex } from '../helpers/transcriptIndex.js';
 
 export function toToolResultUpdate(c: Readonly<{
     tool_use_id: string;
@@ -33,18 +34,20 @@ export function resolveSidechainPermissionMirror(state: ReducerState, toolUseId:
 export function resolveSidechainToolMessage(state: ReducerState, toolUseId: string, explicitSidechainId?: string): Readonly<{ messageId: string; sidechainId: string }> | null {
     const candidate = state.sidechainToolIdToMessageId.get(toolUseId);
     if (!candidate && !explicitSidechainId) return null;
-    let owner: string | null = null;
-    let ownerSidechainId: string | null = null;
-    for (const [sidechainId, sidechain] of state.sidechains) {
-        if (explicitSidechainId && sidechainId !== explicitSidechainId) continue;
-        for (const message of sidechain) {
-            if (message.tool?.id !== toolUseId) continue;
-            if (owner && owner !== message.id) return null;
-            owner = message.id;
-            ownerSidechainId = sidechainId;
+    const owners = readTranscriptIndex(state).sidechainToolsByToolId.get(toolUseId);
+    if (!owners || owners.size === 0) return null;
+    if (explicitSidechainId) {
+        let owner: string | null = null;
+        for (const [messageId, sidechainId] of owners) {
+            if (sidechainId !== explicitSidechainId) continue;
+            if (owner && owner !== messageId) return null;
+            owner = messageId;
         }
+        return owner ? { messageId: owner, sidechainId: explicitSidechainId } : null;
     }
-    return owner && ownerSidechainId ? { messageId: owner, sidechainId: ownerSidechainId } : null;
+    if (owners.size !== 1) return null;
+    const entry = owners.entries().next().value;
+    return entry ? { messageId: entry[0], sidechainId: entry[1] } : null;
 }
 
 /** Root rows take precedence over an unscoped sidechain call with the same ID. */

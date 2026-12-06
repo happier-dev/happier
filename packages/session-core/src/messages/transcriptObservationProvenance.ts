@@ -35,18 +35,24 @@ export function applyTranscriptObservationMetadata(
     }
     if (source?.deliveryResolution !== undefined) target.deliveryResolution = source.deliveryResolution;
     if (source) {
-        const projection = FollowDeliveryProjectionV1Schema.safeParse(source.followDeliveryProjection);
-        if (projection.success) target.followDeliveryProjection = projection.data;
-        else delete target.followDeliveryProjection;
-    }
-    if (source) {
+        if (source.followDeliveryProjection !== undefined) {
+            const projection = FollowDeliveryProjectionV1Schema.safeParse(source.followDeliveryProjection);
+            if (projection.success) target.followDeliveryProjection = projection.data;
+            else if ('followDeliveryProjection' in target) delete target.followDeliveryProjection;
+        } else if ('followDeliveryProjection' in target) {
+            delete target.followDeliveryProjection;
+        }
         // Unlike descriptive observation metadata, this reference authorizes a
         // later action resolution. A known source that omits or corrupts it
         // revokes any previously retained reference.
-        const messageActionReference = MessageActionReferenceV1Schema.safeParse(source.messageActionReference);
-        if (messageActionReference.success) {
-            target.messageActionReference = messageActionReference.data;
-        } else {
+        if (source.messageActionReference !== undefined) {
+            const messageActionReference = MessageActionReferenceV1Schema.safeParse(source.messageActionReference);
+            if (messageActionReference.success) {
+                target.messageActionReference = messageActionReference.data;
+            } else if ('messageActionReference' in target) {
+                delete target.messageActionReference;
+            }
+        } else if ('messageActionReference' in target) {
             delete target.messageActionReference;
         }
     }

@@ -89,7 +89,7 @@ export function areStoredSessionsEqual(
         && areSessionValueEqual(previous.responsibleAccount ?? null, next.responsibleAccount ?? null)
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
-        && JSON.stringify(previous.pendingActivationAuthorization ?? null) === JSON.stringify(next.pendingActivationAuthorization ?? null)
+        && areSessionValueEqual(previous.pendingActivationAuthorization ?? null, next.pendingActivationAuthorization ?? null)
         && areSessionValueEqual(previous.pendingActivationFailureDetails ?? null, next.pendingActivationFailureDetails ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
         && (previous.lastViewedSessionSeq ?? null) === (next.lastViewedSessionSeq ?? null)

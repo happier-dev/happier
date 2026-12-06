@@ -33,22 +33,27 @@ function sameOwnPropertyDescriptor(left: PropertyDescriptor | undefined, right: 
     return left.get === right.get && left.set === right.set;
 }
 
+function hasSidecarKeys(value: object, enumerableKeyCount: number): boolean {
+    return Object.getOwnPropertyNames(value).length !== enumerableKeyCount
+        || Object.getOwnPropertySymbols(value).length !== 0;
+}
+
 /**
  * Structural JSON reconciliation can rebuild a plain record. Preserve its
  * non-JSON identity basis and treat a changed basis as a real row change so
  * an exact recipient projection never remains attached to an older snapshot.
  */
-function retainIncomingSidecars(previous: object, next: object, members: object): boolean {
+function retainIncomingSidecars(previous: object, next: object, members: object | null): boolean {
     const nextSidecars = Reflect.ownKeys(next).filter(key => isSidecarKey(next, key));
-    const nextSidecarSet = new Set(nextSidecars);
+    const nextSidecarSet = nextSidecars.length > 0 ? new Set(nextSidecars) : null;
     let samePrevious = true;
     for (const key of nextSidecars) {
         const descriptor = Object.getOwnPropertyDescriptor(next, key)!;
-        Object.defineProperty(members, key, descriptor);
+        if (members) Object.defineProperty(members, key, descriptor);
         if (!sameOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(previous, key), descriptor)) samePrevious = false;
     }
     for (const key of Reflect.ownKeys(previous)) {
-        if (isSidecarKey(previous, key) && !nextSidecarSet.has(key)) {
+        if (isSidecarKey(previous, key) && (!nextSidecarSet || !nextSidecarSet.has(key))) {
             samePrevious = false;
         }
     }
@@ -63,35 +68,95 @@ function retainIncomingSidecars(previous: object, next: object, members: object)
 export function retainDeep<T>(previous: T | undefined, next: T, options?: Readonly<{ freeze: true }>): T {
     if (previous === next) return next;
     if (Array.isArray(previous) && Array.isArray(next)) {
+        const previousLength = previous.length;
+        const nextLength = next.length;
+        if (previousLength === 0 && nextLength === 0) return previous as T;
+        if (previousLength === nextLength) {
+            let identical = true;
+            for (let i = 0; i < nextLength; i += 1) {
+                if (!Object.is(previous[i], next[i])) {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return previous as T;
+        }
         // Items a caller already reconciled by key stay as they are; only an unmatched item is
         // compared with the previous item at its own position, and only if that one is not reused.
-        const previousItems = new Set<unknown>(previous);
-        const nextItems = new Set<unknown>(next);
-        let samePrevious = previous.length === next.length;
+        // Primitive items never reconcile deeply, so only build identity Sets when object entries exist.
+        let hasObjectEntry = false;
+        if (previousLength > 0 && nextLength > 0) {
+            for (let i = 0; i < nextLength; i += 1) {
+                const item = next[i];
+                if (item !== null && typeof item === 'object') { hasObjectEntry = true; break; }
+            }
+        }
+        const previousItems = hasObjectEntry ? new Set<unknown>(previous) : null;
+        const nextItems = hasObjectEntry ? new Set<unknown>(next) : null;
+        let samePrevious = previousLength === nextLength;
         let sameNext = true;
-        const items = next.map((item: unknown, index) => {
-            const counterpart = previous[index];
-            const retained = previousItems.has(item) || nextItems.has(counterpart) ? item : retainDeep(counterpart, item, options);
+        let items: unknown[] | null = null;
+        for (let index = 0; index < nextLength; index += 1) {
+            const item: unknown = next[index];
+            const counterpart: unknown = previous[index];
+            const retained = (previousItems !== null && (previousItems.has(item) || nextItems!.has(counterpart)))
+                ? item
+                : retainDeep(counterpart, item, options);
             if (retained !== counterpart) samePrevious = false;
-            if (retained !== item) sameNext = false;
-            return retained;
-        });
-        return (samePrevious ? previous : sameNext ? next : options ? Object.freeze(items) : items) as T;
+            if (retained !== item) {
+                sameNext = false;
+                if (items === null) {
+                    items = next.slice();
+                }
+                items[index] = retained;
+            } else if (items !== null) {
+                items[index] = retained;
+            }
+        }
+        if (samePrevious) return previous as T;
+        if (sameNext) return next;
+        const result = items ?? next.slice();
+        return (options ? Object.freeze(result) : result) as T;
     }
     if (!isPlainRecord(previous) || !isPlainRecord(next)) return next;
     const keys = Object.keys(next);
-    const definedPrevious = Object.keys(previous).filter(key => previous[key] !== undefined).length;
-    let samePrevious = keys.filter(key => next[key] !== undefined).length === definedPrevious;
-    let sameNext = true;
-    const members: Record<string, unknown> = { ...next };
-    for (const key of keys) {
-        const retained = retainDeep(previous[key], next[key], options);
-        members[key] = retained;
-        if (retained !== previous[key]) samePrevious = false;
-        if (retained !== next[key]) sameNext = false;
+    let previousKeyCount = 0;
+    let definedPrevious = 0;
+    for (const key in previous) {
+        if (!Object.hasOwn(previous, key)) continue;
+        previousKeyCount += 1;
+        if (previous[key] !== undefined) definedPrevious += 1;
     }
-    if (!retainIncomingSidecars(previous, next, members)) samePrevious = false;
-    return (samePrevious ? previous : sameNext ? next : options ? Object.freeze(members) : members) as T;
+    let definedNext = 0;
+    for (let i = 0; i < keys.length; i += 1) {
+        if (next[keys[i]!] !== undefined) definedNext += 1;
+    }
+    let samePrevious = definedNext === definedPrevious;
+    let sameNext = true;
+    let members: Record<string, unknown> | null = null;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const prevValue = previous[key];
+        const nextValue = next[key];
+        const retained = retainDeep(prevValue, nextValue, options);
+        if (retained !== prevValue) samePrevious = false;
+        if (retained !== nextValue) {
+            sameNext = false;
+            if (members === null) {
+                members = { ...next };
+            }
+            members[key] = retained;
+        } else if (members !== null) {
+            members[key] = retained;
+        }
+    }
+    if (hasSidecarKeys(previous, previousKeyCount) || hasSidecarKeys(next, keys.length)) {
+        if (!retainIncomingSidecars(previous, next, members)) samePrevious = false;
+    }
+    if (samePrevious) return previous as T;
+    if (sameNext) return next;
+    const result = members!;
+    return (options ? Object.freeze(result) : result) as T;
 }
 
 /** Equal complete JSON projections, regardless of object member order. */

@@ -1,11 +1,13 @@
 import type {ReducerMessage, ReducerState} from '../reducer.js';
 import {normalizeTranscriptSeq} from '../../messages/transcriptOrdering.js';
 
-type IndexedRow = {message: ReducerMessage; realID: string | null; localId: string | null; ordinal: number};
+type IndexedRow = {message: ReducerMessage; realID: string | null; localId: string | null; toolId: string | null; ordinal: number};
 export type TranscriptMetadataIndex = {
     byId: Map<string, Set<ReducerMessage>>;
     byLocalId: Map<string, Set<ReducerMessage>>;
     sidechainByMessageId: Map<string, string>;
+    /** Sidechain tool-call owners keyed by `tool.id -> (messageId -> sidechainId)` for O(1) lookup. */
+    sidechainToolsByToolId: Map<string, Map<string, string>>;
     rows: Map<string, IndexedRow>;
     lastMainMessageId: string | null;
     completedRequestHistoryStartAt: number | null;
@@ -25,21 +27,58 @@ function add(map: Map<string, Set<ReducerMessage>>, key: string | null, message:
     rows.add(message);
 }
 
+function removeSidechainTool(index: TranscriptMetadataIndex, toolId: string | null, messageId: string): void {
+    if (!toolId) return;
+    const owners = index.sidechainToolsByToolId.get(toolId);
+    if (!owners) return;
+    owners.delete(messageId);
+    if (owners.size === 0) index.sidechainToolsByToolId.delete(toolId);
+}
+
+function addSidechainTool(index: TranscriptMetadataIndex, toolId: string | null, messageId: string, sidechainId: string): void {
+    if (!toolId) return;
+    let owners = index.sidechainToolsByToolId.get(toolId);
+    if (!owners) {
+        owners = new Map();
+        index.sidechainToolsByToolId.set(toolId, owners);
+    }
+    owners.set(messageId, sidechainId);
+}
+
+/** Register a sidechain child immediately on insertion so same-batch tool results resolve in O(1). */
+export function indexSidechainRow(index: TranscriptMetadataIndex, message: ReducerMessage, sidechainId: string): void {
+    index.sidechainByMessageId.set(message.id, sidechainId);
+    const toolId = typeof message.tool?.id === 'string' && message.tool.id.length > 0 ? message.tool.id : null;
+    if (toolId) {
+        addSidechainTool(index, toolId, message.id, sidechainId);
+    }
+}
+
 /** Rows are append/upsert-only. Ordering coordinates may be filled or advanced,
  * never removed; retain the same seq/time/insertion-order tie break as Map traversal. */
 export function indexTranscriptRow(index: TranscriptMetadataIndex, message: ReducerMessage): void {
     const previous = index.rows.get(message.id);
-    if (previous?.message !== message || previous.realID !== message.realID || previous.localId !== message.localId) {
+    const nextToolId = typeof message.tool?.id === 'string' && message.tool.id.length > 0 ? message.tool.id : null;
+    const sidechainId = index.sidechainByMessageId.get(message.id);
+    if (sidechainId) {
+        if (previous && previous.toolId !== nextToolId) {
+            removeSidechainTool(index, previous.toolId, message.id);
+        }
+        if (nextToolId) {
+            addSidechainTool(index, nextToolId, message.id, sidechainId);
+        }
+    }
+    if (previous?.message !== message || previous.realID !== message.realID || previous.localId !== message.localId || previous.toolId !== nextToolId) {
         if (previous) {
             remove(index.byId, previous.realID, previous.message);
             remove(index.byLocalId, previous.localId, previous.message);
         }
         add(index.byId, message.realID, message);
         add(index.byLocalId, message.localId, message);
-        index.rows.set(message.id, {message, realID: message.realID, localId: message.localId,
+        index.rows.set(message.id, {message, realID: message.realID, localId: message.localId, toolId: nextToolId,
             ordinal: previous?.ordinal ?? index.rows.size});
     }
-    if (index.sidechainByMessageId.has(message.id)) return;
+    if (sidechainId !== undefined) return;
     const seq = normalizeTranscriptSeq(message.seq);
     if ((seq !== null || message.realID !== null) && Number.isFinite(message.createdAt)) {
         index.completedRequestHistoryStartAt = Math.min(index.completedRequestHistoryStartAt ?? message.createdAt, message.createdAt);
@@ -57,9 +96,9 @@ export function indexTranscriptRow(index: TranscriptMetadataIndex, message: Redu
 export function readTranscriptIndex(state: ReducerState): TranscriptMetadataIndex {
     if (state.transcriptMetadataIndex) return state.transcriptMetadataIndex;
     const index: TranscriptMetadataIndex = {byId: new Map(), byLocalId: new Map(), sidechainByMessageId: new Map(),
-        rows: new Map(), lastMainMessageId: null, completedRequestHistoryStartAt: null};
+        sidechainToolsByToolId: new Map(), rows: new Map(), lastMainMessageId: null, completedRequestHistoryStartAt: null};
     for (const [sidechainId, chain] of state.sidechains) {
-        for (const row of chain) index.sidechainByMessageId.set(row.id, sidechainId);
+        for (const row of chain) indexSidechainRow(index, row, sidechainId);
     }
     for (const row of state.messages.values()) indexTranscriptRow(index, row);
     for (const chain of state.sidechains.values()) {

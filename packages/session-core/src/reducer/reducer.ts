@@ -146,7 +146,7 @@ import {
     type TranscriptMessageMetadataUpdate,
 } from "../messages/transcriptObservationProvenance.js";
 import { applyTranscriptAccountActorMetadata, type TranscriptAccountActorMetadata } from "../messages/transcriptAccountActor.js";
-import {indexTranscriptRow, readTranscriptIndex, type TranscriptMetadataIndex} from './helpers/transcriptIndex.js';
+import {indexSidechainRow, indexTranscriptRow, readTranscriptIndex, type TranscriptMetadataIndex} from './helpers/transcriptIndex.js';
 import {ReducerMessageIdMap} from './helpers/messageIdMap.js';
 import { readAuthoritativeTranscriptTarget, applyAuthoritativeTranscriptUpdate, areTranscriptSemanticValuesEqual,
     readTranscriptObservationMetadata, areTranscriptObservationMetadataEqual, type AuthoritativeTranscriptTarget } from './authoritativeTranscriptUpdates.js';
@@ -350,28 +350,79 @@ export type ReducerResult = {
     reducerStateChanged?: boolean;
 };
 
-function reconcileTranscriptMetadata(
-    state: ReducerState,
-    sources: readonly TranscriptMessageMetadataUpdate[],
+function hasMetadataUpdateFields(source: TranscriptMessageMetadataUpdate): boolean {
+    return source.toolOutputAvailability !== undefined
+        || source.sourceCreatedAt !== undefined
+        || source.sourceUpdatedAt !== undefined
+        || source.transcriptObservationProvenance !== undefined
+        || source.deliveryResolution !== undefined
+        || source.followDeliveryProjection !== undefined
+        || source.messageActionReference !== undefined
+        || source.accountActor !== undefined;
+}
+
+function applySingleTranscriptMetadataSource(
+    target: ReducerMessage,
+    source: TranscriptMessageMetadataUpdate,
     changed: Set<string>,
 ): void {
-    if (sources.length === 0) return;
-    const index = readTranscriptIndex(state);
-    const byId = new Map(sources.map((source) => [source.id, source]));
-    const byLocalId = new Map(sources.filter((source) => source.localId !== null).map((source) => [source.localId!, source]));
-    const targets = new Set<ReducerMessage>();
-    for (const source of sources) {
-        for (const target of index.byId.get(source.id) ?? []) targets.add(target);
-        if (source.localId) for (const target of index.byLocalId.get(source.localId) ?? []) targets.add(target);
+    if (!hasMetadataUpdateFields(source)
+        && target.followDeliveryProjection === undefined
+        && target.messageActionReference === undefined) {
+        return;
     }
+    const before = readTranscriptObservationMetadata(target);
+    applyTranscriptObservationMetadata(target, source);
+    const actorChanged = applyTranscriptAccountActorMetadata(target, source);
+    if (actorChanged || !areTranscriptObservationMetadataEqual(before, target)) changed.add(target.id);
+}
+
+function reconcileTranscriptMetadata(
+    state: ReducerState,
+    primarySources: readonly TranscriptMessageMetadataUpdate[],
+    secondarySources: readonly TranscriptMessageMetadataUpdate[],
+    changed: Set<string>,
+): void {
+    const totalLength = primarySources.length + secondarySources.length;
+    if (totalLength === 0) return;
+    const index = readTranscriptIndex(state);
+    if (totalLength === 1) {
+        const source = primarySources.length === 1 ? primarySources[0]! : secondarySources[0]!;
+        const idTargets = index.byId.get(source.id);
+        const localTargets = source.localId ? index.byLocalId.get(source.localId) : undefined;
+        if (idTargets) {
+            for (const target of idTargets) applySingleTranscriptMetadataSource(target, source, changed);
+        }
+        if (localTargets) {
+            for (const target of localTargets) {
+                if (idTargets?.has(target)) continue;
+                applySingleTranscriptMetadataSource(target, source, changed);
+            }
+        }
+        return;
+    }
+    const byId = new Map<string, TranscriptMessageMetadataUpdate>();
+    const byLocalId = new Map<string, TranscriptMessageMetadataUpdate>();
+    const targets = new Set<ReducerMessage>();
+    const collect = (sources: readonly TranscriptMessageMetadataUpdate[]) => {
+        for (const source of sources) {
+            byId.set(source.id, source);
+            if (source.localId !== null) byLocalId.set(source.localId, source);
+            const idTargets = index.byId.get(source.id);
+            if (idTargets) for (const target of idTargets) targets.add(target);
+            if (source.localId) {
+                const localTargets = index.byLocalId.get(source.localId);
+                if (localTargets) for (const target of localTargets) targets.add(target);
+            }
+        }
+    };
+    collect(primarySources);
+    collect(secondarySources);
     for (const target of targets) {
         const source = (target.realID ? byId.get(target.realID) : undefined)
             ?? (target.localId ? byLocalId.get(target.localId) : undefined);
         if (!source) continue;
-        const before = readTranscriptObservationMetadata(target);
-        applyTranscriptObservationMetadata(target, source);
-        const actorChanged = applyTranscriptAccountActorMetadata(target, source);
-        if (actorChanged || !areTranscriptObservationMetadataEqual(before, target)) changed.add(target.id);
+        applySingleTranscriptMetadataSource(target, source, changed);
     }
 }
 
@@ -396,7 +447,7 @@ function collectMetadataUpdatedMessages(state: ReducerState, changed: Set<string
     for (const id of changed) {
         if (sidechainByMessageId.has(id)) continue;
         const row = state.messages.get(id);
-        const message = row ? convertReducerMessageToMessage(row, state) : null;
+        const message = row ? convertReducerMessageToMessage(row, state, undefined, changed) : null;
         if (message) messages.push(message);
     }
     return { messages, reducerStateChanged: publishSidechainChanges(state, sidechainChanged) };
@@ -416,7 +467,7 @@ export function reducer(
 ): ReducerResult {
     if (messages.length === 0 && !agentState && metadataUpdates.length > 0) {
         const changed = new Set<string>();
-        reconcileTranscriptMetadata(state, metadataUpdates, changed);
+        reconcileTranscriptMetadata(state, metadataUpdates, [], changed);
         return collectMetadataUpdatedMessages(state, changed);
     }
 	    const DEBUG_SIDECHAINS = isDebugFlagEnabled({
@@ -642,7 +693,7 @@ export function reducer(
         changed,
         allocateId,
         onChildInserted: (message, sidechainId) => {
-            transcriptIndex.sidechainByMessageId.set(message.id, sidechainId);
+            indexSidechainRow(transcriptIndex, message, sidechainId);
         },
     });
 
@@ -664,7 +715,7 @@ export function reducer(
             changed.add(target.messageId);
         }
     }
-    reconcileTranscriptMetadata(state, [...orderedIncomingMessages, ...metadataUpdates], changed);
+    reconcileTranscriptMetadata(state, orderedIncomingMessages, metadataUpdates, changed);
 
     //
     // Collect changed messages (only root-level messages)
@@ -691,7 +742,7 @@ export function reducer(
         let existing = state.messages.get(id);
         if (!existing) continue;
 
-        let message = convertReducerMessageToMessage(existing, state);
+        let message = convertReducerMessageToMessage(existing, state, undefined, changed);
         if (message) {
             newMessages.push(message);
         }

@@ -114,13 +114,21 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     nativeChoiceAvailability?: ReducerStoredPermission['nativeChoiceAvailability'];
     nativeChoice?: ReducerStoredPermission['nativeChoice'];
 }>): ReducerStoredPermission {
-    const actor = SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1);
-    const answeredBy = SessionQuestionHandlerV1Schema.safeParse(completed.answeredBy);
-    const mcpTool = ResolvedMcpToolIdentityV1Schema.safeParse(completed.mcpTool);
-    const reviewerClaim = SessionPermissionApprovalReviewerClaimV1Schema.safeParse(completed.permissionDecisionClaimV1);
-    const decisionActor = reviewerClaim.success && completed.status === 'approved'
+    const actor = completed.permissionDecisionActorV1 !== undefined
+        ? SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1)
+        : null;
+    const answeredBy = completed.answeredBy !== undefined
+        ? SessionQuestionHandlerV1Schema.safeParse(completed.answeredBy)
+        : null;
+    const mcpTool = completed.mcpTool !== undefined
+        ? ResolvedMcpToolIdentityV1Schema.safeParse(completed.mcpTool)
+        : null;
+    const reviewerClaim = completed.permissionDecisionClaimV1 !== undefined
+        ? SessionPermissionApprovalReviewerClaimV1Schema.safeParse(completed.permissionDecisionClaimV1)
+        : null;
+    const decisionActor = reviewerClaim?.success && completed.status === 'approved'
         ? { kind: 'approvalReviewer' as const }
-        : actor.success && actor.data.kind !== 'approvalReviewer' ? actor.data : undefined;
+        : actor?.success && actor.data.kind !== 'approvalReviewer' ? actor.data : undefined;
     return {
         tool: completed.tool,
         arguments: completed.arguments,
@@ -137,9 +145,9 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         ...(completed.nativeChoices ? { nativeChoices: completed.nativeChoices } : {}),
         ...(completed.nativeChoiceAvailability ? { nativeChoiceAvailability: completed.nativeChoiceAvailability } : {}),
         ...(completed.nativeChoice ? { nativeChoice: completed.nativeChoice } : {}),
-        ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
+        ...(mcpTool?.success ? { mcpTool: mcpTool.data } : {}),
         ...(decisionActor ? { decisionActor } : {}),
-        ...(answeredBy.success ? { answeredBy: answeredBy.data } : {}),
+        ...(answeredBy?.success ? { answeredBy: answeredBy.data } : {}),
     };
 }
 
