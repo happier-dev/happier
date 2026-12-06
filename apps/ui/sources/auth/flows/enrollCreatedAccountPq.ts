@@ -19,7 +19,8 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpoint>[0],
-    'endpointUrl' | 'runtimeOrigin' | 'homeCarrier'> & Readonly<{
+    'endpointUrl' | 'homeCarrier'> & Readonly<{
+        runtimeOrigin?: string | null;
         canonicalServerUrl: string;
         serverId: string;
         serverIdentityId: string;
