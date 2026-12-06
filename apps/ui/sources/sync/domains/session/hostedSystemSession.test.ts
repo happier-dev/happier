@@ -10,7 +10,9 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -103,6 +105,36 @@ function createEncryptionFixture() {
 }
 
 describe('createHostedSystemSessionEnsurer', () => {
+    it('sends a purpose-bound SELF envelope before the Home allocates a Session ID', async () => {
+        const credentials = createLegacyCredentials();
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const routes: string[] = [];
+        const result = await createSessionCreateOrLoad({
+            credentials, accountMode: 'e2ee', encryption,
+            selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
+            tag: 'self-birth', metadata: { name: 'Rooted Session' }, randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+            request: async (path, init) => {
+                routes.push(path);
+                expect(new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1)).toBe(
+                    JSON.stringify({ machineId: 'target-machine', installationId: 'target-installation' }));
+                const body = JSON.parse(String(init.body));
+                expect(body).not.toHaveProperty('sessionId');
+                const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+                expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+                const dataKey = await encryption.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: 'session' });
+                expect(dataKey).toBeInstanceOf(Uint8Array);
+                const codec = await encryption.openEncryption(dataKey);
+                const metadata = { name: 'Rooted Session' };
+                expect(await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]))
+                    .toEqual([projectSessionSharedMetadataV1({ metadata, agentState: null })]);
+                return sessionResponse({ id: 'allocated-by-home', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+            },
+        });
+        expect(result).toMatchObject({ disposition: 'created', session: { id: 'allocated-by-home' } });
+        expect(routes).toEqual(['/v1/sessions']);
+    });
+
     it.each(['plain', 'e2ee'] as const)('publishes only timing from opened private birth metadata (%s)', async accountMode => {
         let posted: Record<string, unknown> | undefined;
         const credentials = accountMode === 'plain' ? { token: 'requester-token' } : createDataKeyCredentials();
@@ -115,6 +147,7 @@ describe('createHostedSystemSessionEnsurer', () => {
             randomBytes: length => new Uint8Array(length).fill(4), assertCurrent: () => {},
             // Home is the boundary; envelope and timing preparation remain real.
             request: async (_path, init) => {
+                expect(new Headers(init.headers).has(SESSION_LAUNCH_HEADER_V1)).toBe(false);
                 const body = JSON.parse(String(init.body));
                 posted = body;
                 return sessionResponse({ id: 'timing-birth', metadata: body.sharedMetadata.ciphertext,

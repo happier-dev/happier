@@ -36,6 +36,10 @@ import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/r
 import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { buildRequesterSessionCreationContext } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -118,6 +122,11 @@ export async function createUiPreparedSessionBirthV1(
     const installationId = machine?.installationId;
     const installationPublicKey = readMachineInstallationPublicKey(machine?.installationPublicKey);
     if (!machine || !installationId || !installationPublicKey) return { type: 'error', code: 'target_unavailable', retryable: true };
+    const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
+        && machine.access.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.managedMachineRef && !machine.deploymentApp;
+    const writesSessionSelf = pqcWriterActivationEnabled && accountMode === 'e2ee'
+        && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget
+        && !hasSessionInitialAccessAudienceV1(input);
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
@@ -165,6 +174,7 @@ export async function createUiPreparedSessionBirthV1(
         commit: async () => {
             const created = await createSessionCreateOrLoad({ credentials: account.credentials, accountMode, encryption,
                 tag: correspondence.sessionCreationTag, metadata, randomBytes,
+                ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId } } : {}),
                 organizationPlacement: correspondence.recipe.organization, initialAccess: input.initialAccess,
                 primaryTeamId: input.primaryTeamId, teamCredentialBindings,
                 manager: input.manager,
@@ -225,6 +235,12 @@ export async function createUiPreparedSessionBirthV1(
         },
         submitInitialInput: async birth => {
             account.assertCurrent();
+            const storedEnvelope = birth.value.dataEncryptionKey
+                ? decodeEncryptedDataKeyEnvelopeV1Base64(birth.value.dataEncryptionKey) : null;
+            const usesOwnRoot = storedEnvelope?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+            if (usesOwnRoot && !ownContentRootTarget) {
+                return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
+            }
             const onboarding = buildSessionHostOnboardingInputV1(continuation.hostOnboarding!);
             const record = StrictJsonValueSchema.parse({ role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
                 meta: { ...onboarding.meta, source: 'ui', [SESSION_MESSAGE_PROVENANCE_META_KEY]: onboarding.inputAdmission.provenance,
@@ -235,7 +251,10 @@ export async function createUiPreparedSessionBirthV1(
             let sessionEncryption = null;
             if (accountMode === 'e2ee') {
                 if (!encryption) throw new Error('Account encryption unavailable');
-                const dataKey = birth.value.dataEncryptionKey ? await encryption.decryptEncryptionKey(birth.value.dataEncryptionKey) : null;
+                const dataKey = birth.value.dataEncryptionKey ? await encryption.decryptEncryptionKey(birth.value.dataEncryptionKey, {
+                    dataKeyPurpose: 'session', workClass: 'interactive', accountId: account.accountId,
+                    serverId: account.serverId, signal: args.signal, shouldContinue: account.accountLifetime.isCurrent,
+                }) : null;
                 if (birth.value.dataEncryptionKey && !dataKey) throw new Error('Session encryption unavailable');
                 await encryption.initializeSessions(new Map([[birth.sessionId, dataKey]]), {
                     serverId: account.serverId, accountId: account.accountId, signal: args.signal,
@@ -251,14 +270,17 @@ export async function createUiPreparedSessionBirthV1(
                 tag: sessionEncryption.deriveInputEqualityTagV1(serializeSessionInputRequestEqualityIntentV1({
                     requestEnvelope: { v: 1, kind: 'sessionInputRequest', localId, content: { t: 'plain', v: record } }, requestedAction,
                 })) } : undefined;
+            const requesterBootstrap = usesOwnRoot
+                ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
+                : sealSessionRequesterBootstrapRpcRequestV1({ request: {
+                    kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
+                    requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
+                        sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
+                }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
             const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
                 request: { v: 1, sessionId: birth.sessionId,
                     targetMachineId: input.executionTarget.machineId, localId, content: content.content, usageTimingV1,
-                    requesterBootstrap: sealSessionRequesterBootstrapRpcRequestV1({ request: {
-                        kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
-                            sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
-                    }, installationId, installationPublicKey, randomBytes }).requesterBootstrap,
+                    requesterBootstrap,
                     requestedAction, ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}) } });
             account.assertCurrent();
             try {

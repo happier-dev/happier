@@ -28,9 +28,12 @@ export function requireAccountEncryptionCredentials(
   return credential;
 }
 
-export async function resolveSessionEncryptionContext(credential: StoredCredentials): Promise<EncryptionContext> {
+export async function resolveSessionEncryptionContext(
+  credential: StoredCredentials,
+  selfPurpose?: 'session',
+): Promise<EncryptionContext> {
   const keyedCredential = requireAccountEncryptionCredentials(credential);
-  const resourceKey = await createResourceDataKey({ credentials: keyedCredential, mode: 'e2ee' });
+  const resourceKey = await createResourceDataKey({ credentials: keyedCredential, mode: 'e2ee', selfPurpose });
   if (resourceKey.mode !== 'e2ee') throw new AccountEncryptionMaterialUnavailableError();
 
   return {

@@ -9,6 +9,7 @@ import { decodeHex } from '@/encryption/hex';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageTimingV1';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -24,13 +25,14 @@ import type {
 
 type HostedSystemSessionEncryption = Readonly<{
     openEncryption(dataEncryptionKey: Uint8Array | null): Promise<Encryptor>;
-    encryptEncryptionKey(key: Uint8Array): Promise<Uint8Array | null>;
+    encryptEncryptionKey(key: Uint8Array, selfPurpose?: 'session'): Promise<Uint8Array | null>;
 }>;
 
 export type SessionCreateOrLoadInput = Readonly<{
     credentials: AuthCredentials;
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
+    selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
     tag: string;
     metadata: Readonly<Record<string, unknown>>;
     organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'];
@@ -209,7 +211,7 @@ async function buildCreateBody(
     const resourceKey = await createResourceDataKey({
         mode: 'e2ee',
         encryptDataEncryptionKey: (dataKey) =>
-            encryption.encryptEncryptionKey(dataKey),
+            input.selfBirthTarget ? encryption.encryptEncryptionKey(dataKey, 'session') : encryption.encryptEncryptionKey(dataKey),
     });
     if (!resourceKey || resourceKey.mode !== 'e2ee') {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');
@@ -249,6 +251,7 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
     input.assertCurrent();
     const headers = new Headers({ 'Content-Type': 'application/json' });
     headers.set('Authorization', `Bearer ${input.credentials.token}`);
+    if (input.selfBirthTarget) headers.set(SESSION_LAUNCH_HEADER_V1, JSON.stringify(input.selfBirthTarget));
     const response = await input.request('/v1/sessions', {
         method: 'POST', headers, body: JSON.stringify(body),
     });
@@ -258,6 +261,12 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
     if (scopeDenial) throw new HappyError(scopeDenial.error, false, {
         status: response.status, kind: 'auth', code: scopeDenial.errorCode,
     });
+    if (response.status === 409 && responsePayload && typeof responsePayload === 'object'
+        && Reflect.get(responsePayload, 'error') === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+        throw new HappyError('Selected Machine needs the current content key', true, {
+            status: 409, kind: 'config', code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE,
+        });
+    }
     if (!response.ok) throw new Error(`Session create/load failed (${response.status})`);
     const parsed = V2SessionByIdResponseSchema.safeParse(responsePayload);
     if (!parsed.success || parsed.data.session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1

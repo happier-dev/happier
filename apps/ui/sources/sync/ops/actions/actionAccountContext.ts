@@ -510,8 +510,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
             async (modeRequest, modeSignal, transport) => {
-                const readMode = async () => (await fetchAccountEncryptionMode(credentials,
-                    { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity' })).mode;
+                const readMode = () => fetchAccountEncryptionMode(credentials,
+                    { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity' });
                 try { return await readMode(); }
                 catch (error) {
                     if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
@@ -531,7 +531,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         type CapturedAccountMode = Awaited<ReturnType<typeof loadAccountMode>>;
         let accountMode: CapturedAccountMode | null = null;
         const accountModeReads = createScopedResolutionSingleFlight<CapturedAccountMode>();
-        const resolveAccountMode = (operationSignal?: AbortSignal) => {
+        const resolveAccountModeWitness = (operationSignal?: AbortSignal) => {
             assertCurrent();
             throwIfAborted(operationSignal);
             if (accountMode !== null) return Promise.resolve(accountMode);
@@ -540,11 +540,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 onResolved: (mode, live) => { if (live) accountMode = mode; },
             });
         };
+        const resolveAccountMode = async (operationSignal?: AbortSignal) => (await resolveAccountModeWitness(operationSignal)).mode;
         const loadAccountEncryption = async (operationSignal?: AbortSignal) => {
-            const accountMode = await resolveAccountMode(operationSignal);
+            const { mode: accountMode, pqEnrollmentAvailable } = await resolveAccountModeWitness(operationSignal);
             const encryption = accountMode === 'plain' ? null : await createEncryptionFromAuthCredentials(credentials);
             assertCurrent();
-            return { accountMode, encryption };
+            return { accountMode, encryption, ...(pqEnrollmentAvailable ? { pqEnrollmentAvailable } : {}) };
         };
         type CapturedAccountEncryption = Awaited<ReturnType<typeof loadAccountEncryption>>;
         let accountEncryption: CapturedAccountEncryption | null = null;

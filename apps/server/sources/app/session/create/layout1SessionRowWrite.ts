@@ -7,6 +7,10 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -22,7 +26,7 @@ import type { AutomationTriggerCreateRequest } from '@happier-dev/protocol/autom
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { publishSessionCreationInTx } from "./publishSessionCreationInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
-import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
+import { lockMachinePublicationInTx, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { readSessionCreationApiTokenIdInTx } from "./apiTokenSessionCreationAuthorization";
 import { beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
@@ -49,6 +53,7 @@ import type {
     Layout1SessionCreateRejection,
     PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
+import { readOwnSessionContentRootTargetInTx } from './readOwnSessionContentRootTargetInTx';
 
 export type CreatedSessionRow = Awaited<ReturnType<Tx["session"]["create"]>>;
 
@@ -106,6 +111,13 @@ export class SessionOwnerEnvelopeError extends Error {
     constructor() {
         super("invalid-owner-envelope");
         this.name = "SessionOwnerEnvelopeError";
+    }
+}
+
+export class SessionContentRootUpgradePendingError extends Error {
+    constructor() {
+        super('session-content-root-upgrade-pending');
+        this.name = 'SessionContentRootUpgradePendingError';
     }
 }
 
@@ -231,6 +243,22 @@ export async function insertLayout1SessionRowInTx(
             machineId: prepared.launch.machineId, requiredRole: 'use' });
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
     }
+    const writesSelfEnvelope = prepared.dataEncryptionKey !== null
+        && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+    if (writesSelfEnvelope) {
+        const launch = prepared.launch;
+        if (!pqcWriterActivationEnabled || !birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
+            || params.ownerAccountMode !== 'e2ee'
+            || effectiveEncryptionMode !== 'e2ee') throw new SessionOwnerEnvelopeError();
+        // Initial audience materialization still uses the predecessor recipient format.
+        if (hasSessionInitialAccessAudienceV1(prepared)) throw new SessionInitialAccessError('recipient_key_unavailable');
+        await lockMachinePublicationInTx(tx, birthMachineId);
+        const target = await readOwnSessionContentRootTargetInTx(tx, {
+            accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
+        });
+        if (target === 'upgrade-pending') throw new SessionContentRootUpgradePendingError();
+        if (target !== 'ready') throw new SessionOwnerEnvelopeError();
+    }
     const plainManagedDirectory = effectiveEncryptionMode === 'plain' && prepared.ownerMetadata.t === 'plain'
         && readSessionDirectoryKind(prepared.ownerMetadata.v.workspace) === 'managed';
     const projectKey = plainManagedDirectory ? null : prepared.initialProjectKey;
@@ -295,6 +323,7 @@ export async function insertLayout1SessionRowInTx(
             sessionId: session.id,
             recipientAccountId: session.accountId,
             encryptedDataKey: prepared.dataEncryptionKey,
+            ...(writesSelfEnvelope ? { suite: 'self' as const } : {}),
             markRecipientChanged: false,
         });
         if (!owner.ok) throw new SessionOwnerEnvelopeError();

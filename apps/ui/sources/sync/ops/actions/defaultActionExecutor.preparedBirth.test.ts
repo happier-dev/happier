@@ -14,7 +14,10 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1,
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -125,9 +128,14 @@ it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'team' },
+    { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
     const encryptedGuest = mode === 'e2ee' && outcome === 'accepted';
+    const teamAudience = outcome === 'team' || outcome === 'own_root_team';
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team';
+    const protectedBirth = ownRoot && !teamAudience && pqcWriterActivationEnabled;
+    let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode });
     answerBirthMachineRead(serverId);
@@ -135,7 +143,7 @@ it.each([
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') } : storedCredentials;
     if (mode === 'e2ee') await homes.switchAccount(serverId, 'recipient', credentials);
-    if (encryptedGuest) {
+    if (encryptedGuest || ownRoot) {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         const machineKey = new Uint8Array(32).fill(15);
         const codec = await encryption.openEncryption(machineKey);
@@ -145,7 +153,7 @@ it.each([
         const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(machineKey), 'base64');
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
             const response = createMachineReadBatchResponseFixture(raw, id => {
-                const row = createPlainMachineRowFixture({ id, accountId: 'recipient' });
+                const row = createPlainMachineRowFixture({ id, accountId: targetAccount });
                 return { ...row, metadata: encodeBase64(metadata!, 'base64'), dataEncryptionKey,
                     access: { ...row.access, resourceMode: 'e2ee' },
                     installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64') };
@@ -154,7 +162,8 @@ it.each([
         } });
     }
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            ...(ownRoot ? { pqEnrollmentAvailable: true } : {}) },
     });
     let sessionDataEncryptionKey: string | null = null;
     const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
@@ -166,7 +175,7 @@ it.each([
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'codex-pool' },
         } },
         organizationPlacement: { folderId: 'bot-section', tagIds: ['bot-tag'] },
-        ...(outcome === 'team' ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) });
+        ...(teamAudience ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) });
     const events: string[] = [];
     let machineBound = false;
     const onboardingTimings: unknown[] = [];
@@ -219,7 +228,16 @@ it.each([
         sessionDataEncryptionKey = typeof Reflect.get(raw, 'dataEncryptionKey') === 'string' ? Reflect.get(raw, 'dataEncryptionKey') : null;
         if (!http.init) throw new Error('Expected the Session birth request');
         const response = boundary.createSessionFromPost('browser-bot', http.init);
-        return { status: response.status, body: await response.json(), headers: Object.fromEntries(response.headers) };
+        if (ownRoot && targetAccount === 'recipient') {
+            const postedTag = sessionDataEncryptionKey === null
+                ? null : decodeEncryptedDataKeyEnvelopeV1Base64(sessionDataEncryptionKey)?.[0];
+            expect(postedTag === ENCRYPTED_DATA_KEY_SELF_TAG).toBe(protectedBirth);
+            expect(new Headers(http.init.headers).get(SESSION_LAUNCH_HEADER_V1)).toBe(protectedBirth
+                ? JSON.stringify({ machineId: 'asleep-machine', installationId: 'test-installation' }) : null);
+        }
+        const body = await response.json();
+        sessionDataEncryptionKey = body.session.dataEncryptionKey;
+        return { status: response.status, body, headers: Object.fromEntries(response.headers) };
     } });
     homes.answer(serverId, 'GET /v1/access-keys/browser-bot/asleep-machine', { select: (_raw, http) => {
         expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
@@ -236,7 +254,7 @@ it.each([
         events.push('onboarding');
         expect(machineBound).toBe(true);
         expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
-        if (outcome === 'team') expect(audiencePrepared).toBe(true);
+        if (teamAudience) expect(audiencePrepared).toBe(true);
         const request = raw && typeof raw === 'object' ? Reflect.get(raw, 'request') : null;
         const sealedBootstrap = request && typeof request === 'object' ? Reflect.get(request, 'requesterBootstrap') : null;
         postedBootstraps.push({ sealedBootstrap, disposition: expectedDisposition });
@@ -250,7 +268,7 @@ it.each([
             expect(body.request.content.t).toBe('encrypted');
             expect(body.request.requestEqualityEvidenceV1).toMatchObject({ kind: 'e2eeTag' });
             const encryption = await createEncryptionFromAuthCredentials(credentials);
-            const key = sessionDataEncryptionKey ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey) : null;
+            const key = sessionDataEncryptionKey ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' }) : null;
             expect(key).not.toBeNull();
             const codec = await encryption.openEncryption(key);
             if (body.request.content.t !== 'encrypted') throw new Error('Expected sealed onboarding');
@@ -308,6 +326,18 @@ it.each([
         expect(rejoined, JSON.stringify(rejoined)).toMatchObject({ type: 'success', disposition: 'rejoined',
             sessionId: 'browser-bot', initialInput: { status: 'alreadyAccepted' } });
         expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding', 'birth', 'content', 'onboarding']);
+    }
+    if (protectedBirth) {
+        expect(postedBootstraps).toEqual([{
+            sealedBootstrap: { v: 1, kind: 'own_content_root_v1', installationId: 'test-installation' }, disposition: 'created',
+        }]);
+        targetAccount = 'different-custodian';
+        expectedDisposition = 'rejoined';
+        const rejoined = await run();
+        expect(rejoined).toMatchObject({ type: 'success', disposition: 'rejoined',
+            initialInput: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false } });
+        expect(postedBootstraps).toHaveLength(1);
+        return;
     }
     for (const { sealedBootstrap, disposition } of postedBootstraps) {
         expect(sealedBootstrap !== undefined && sealedBootstrap !== null,

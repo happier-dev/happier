@@ -897,6 +897,21 @@ export function hasStoredSessionCredentialProvenance(
     && !credentials.requesterSessionCredentialScope?.requesterSession;
 }
 
+/** A running own Machine can use a root durably added to its exact installed credential. */
+export async function readCurrentMachineContentRootCredential(
+  serverId: string,
+  captured: StoredCredentials,
+): Promise<StoredCredentials> {
+  const encryption = captured.encryption;
+  if (encryption?.type !== 'dataKey' || encryption.contentRoot || !hasStoredSessionCredentialProvenance(captured)) return captured;
+  const current = await readStoredCredentialCustodyForServerId(serverId);
+  if (current?.encryption?.type !== 'dataKey') return captured;
+  const { contentRoot, ...predecessor } = current.encryption;
+  return contentRoot && sameStoredCredentials(captured, { ...current, encryption: predecessor })
+    ? { ...captured, encryption: { ...encryption, contentRoot } }
+    : captured;
+}
+
 /** Persists the root against the credential that received it and preserves the installation's v1 key. */
 export async function commitMachineContentRootToCredentials(
   serverIdRaw: string,

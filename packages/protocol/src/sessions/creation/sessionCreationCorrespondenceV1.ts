@@ -49,9 +49,11 @@ export type SessionManagedCreationV1 = z.infer<typeof SessionManagedCreationV1Sc
 
 // Optional sideband so a new creator can still use an older Home's strict create body.
 export const SESSION_LAUNCH_HEADER_V1 = 'x-happier-session-launch-v1';
+export const SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE = 'session-content-root-upgrade-pending';
 
 export const SessionLaunchHeaderV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.optional(z.string().check(z.minLength(1), z.maxLength(191))),
+    installationId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(191))),
     profileDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/))),
 }));
 export type SessionLaunchHeaderV1 = z.infer<typeof SessionLaunchHeaderV1Schema>;

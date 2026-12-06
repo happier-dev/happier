@@ -32,3 +32,11 @@ export const SessionInitialAccessMaterializedV1Schema = lazyZodSchema(() => z.st
   grants: z.array(SessionGrantMutationV1Schema),
 }).check(z.superRefine(enforceUniqueSubjects)));
 export type SessionInitialAccessMaterializedV1 = z.infer<typeof SessionInitialAccessMaterializedV1Schema>;
+
+/** Any explicit grants or Team context need the initial audience delivery path. */
+export function hasSessionInitialAccessAudienceV1(input: Readonly<{
+  initialAccess?: SessionInitialAccessDraftV1;
+  primaryTeamId?: string | null;
+}>): boolean {
+  return input.primaryTeamId != null || (input.initialAccess?.grants.length ?? 0) > 0;
+}

@@ -261,6 +261,7 @@ import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spaw
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { admitDeploymentHomeInputV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
@@ -3867,7 +3868,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!admittedInput) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
       if (continuation) {
         if (!accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
-        const result = await createUiPreparedSessionBirthV1(accountContext, args, continuation);
+        const result = await createUiPreparedSessionBirthV1(accountContext, args, continuation).catch((error: unknown) => {
+          if (!(error instanceof HappyError) || error.code !== SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) throw error;
+          return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true, effectAttempted: false,
+            failureCause: projectActionFailureCauseV1(error, 'session.create', { allowUnknownErrorCode: true }) };
+        });
         if (result.type === 'error') await refreshMachineAgentsAfterLaunchRefusal({
           accountLifetime: accountContext.accountLifetime, machineId: admittedInput.executionTarget.machineId,
           target: admittedInput.agentTarget, failureCode: 'launchError' in result ? result.launchError?.code ?? result.code : result.code,

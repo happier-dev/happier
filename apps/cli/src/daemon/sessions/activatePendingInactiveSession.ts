@@ -1,4 +1,8 @@
-import type { StoredCredentials } from '@/persistence';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
@@ -64,6 +68,7 @@ export type PendingSessionResumePort = (options: SpawnSessionOptions,
 
 type PendingInactiveSessionActivationParams = Readonly<{
   credentials: StoredCredentials;
+  ownServerId?: string;
   machineId: string;
   sessionId: string;
   requestId: string;
@@ -96,12 +101,24 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     && actual.homeId === params.expectedTarget.homeId && actual.accountId === params.expectedTarget.accountId
     && actual.sessionId === params.expectedTarget.sessionId && actual.machineId === params.expectedTarget.machineId
     && actual.installationId === params.expectedTarget.installationId;
+  let ownSelfTarget: SessionInputMachineTargetV1 | undefined;
+  const bindOwnSelfTarget = (dataEncryptionKey: string | null | undefined, target: SessionInputMachineTargetV1 | undefined) => {
+    if (params.requester || !dataEncryptionKey) return true;
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
+    if (!envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) return true;
+    if (!target?.installationId || target.sessionId !== params.sessionId || target.machineId !== params.machineId) return false;
+    ownSelfTarget = target;
+    return true;
+  };
   const isCurrent = async () => {
     try {
-      if (params.expectedTarget) {
+      const target = params.expectedTarget ?? ownSelfTarget;
+      if (target) {
         const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-        if (origin?.serverIdentityId !== params.expectedTarget.homeId || origin.machineId !== params.expectedTarget.machineId) return false;
+        if (origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return false;
       }
+      if (ownSelfTarget && (readAccountIdFromToken(params.credentials.token) !== ownSelfTarget.accountId
+        || readInstallationIdentityIfExistsSync()?.installationId !== ownSelfTarget.installationId)) return false;
       return params.requester ? await params.requester.isCurrent() : true;
     }
     catch { return false; }
@@ -126,6 +143,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     || authorization.requestId !== params.requestId
     || authorization.status !== 'waiting'
     || !matchesTarget(authorization.admittedTarget)
+    || !bindOwnSelfTarget(rawSession.dataEncryptionKey, authorization.admittedTarget)
+    || ownSelfTarget && !await isCurrent()
   ) {
     return { status: 'not-needed', reason: 'authorization-stale' };
   }
@@ -213,6 +232,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     || finalAuthorization.status !== 'waiting'
     || !matchesMachine(finalAuthorization)
     || !matchesTarget(finalAuthorization.admittedTarget)
+    || !bindOwnSelfTarget(finalRawSession.dataEncryptionKey, finalAuthorization.admittedTarget)
     || !await isCurrent()
     || params.requester && readSessionAccessProjectionRoleV1(finalRawSession) !== 'owner'
   ) {
@@ -225,8 +245,14 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     return { status: 'not-needed', reason: 'pending-resolved' };
   }
 
+  const credentials = ownSelfTarget && params.ownServerId
+    ? await readCurrentMachineContentRootCredential(params.ownServerId, params.credentials)
+    : params.credentials;
+  if (ownSelfTarget && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) {
+    return { status: 'not-needed', reason: 'snapshot-stale' };
+  }
   const metadata = tryDecryptSessionOwnerMetadataView({
-    credentials: params.credentials,
+    credentials,
     rawSession: finalRawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
   });

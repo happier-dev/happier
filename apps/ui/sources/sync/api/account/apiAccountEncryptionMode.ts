@@ -29,7 +29,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMode';
 
 type AccountEncryptionMode = AccountEncryptionModeResponse['mode'];
-type AccountEncryptionModeResult = Readonly<{ mode: AccountEncryptionMode; updatedAt: number }>;
+type AccountEncryptionModeResult = Readonly<{ mode: AccountEncryptionMode; updatedAt: number; pqEnrollmentAvailable?: true }>;
 
 export type AccountEncryptionReadUsage = 'identity' | 'fresh-authority';
 
@@ -623,7 +623,8 @@ export async function fetchAccountEncryptionMode(
     if (binding || capturedIdentity) {
         const read = async () => {
             const identity = binding ? await binding.read(opts.signal) : await readPendingAccountEncryptionCurrentness(credentials, opts);
-            return { mode: identity.mode, updatedAt: identity.updatedAt };
+            return { mode: identity.mode, updatedAt: identity.updatedAt,
+                ...(identity.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true as const } : {}) };
         };
         try {
             return !opts.request && !opts.signal && opts.retry !== 'none'

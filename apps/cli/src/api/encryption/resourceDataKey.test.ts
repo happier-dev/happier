@@ -4,11 +4,26 @@ import { createResourceDataKey, openResourceDataKey } from './resourceDataKey';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
+import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 describe('resource data key envelopes', () => {
   const credentials = {
     token: 'owner', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
   };
+
+  it('creates a pre-ID SELF Session key and opens it through the ordinary Session reader', async () => {
+    const born = await createResourceDataKey({ credentials, mode: 'e2ee', selfPurpose: 'session' });
+    expect(born.mode).toBe('e2ee');
+    if (born.mode !== 'e2ee') throw new Error('Expected encrypted Session');
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(born.dataEncryptionKey);
+    expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    expect(openSessionDataEncryptionKey({ credential: credentials, encryptedDataEncryptionKeyBase64: born.dataEncryptionKey }))
+      .toEqual(born.dataKey);
+    await expect(openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'machine', dataEncryptionKey: born.dataEncryptionKey }))
+      .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+  });
 
   it('opens each independent resource key only for its actual recipient', async () => {
     const first = await createResourceDataKey({ credentials, mode: 'e2ee',

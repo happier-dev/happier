@@ -74,6 +74,13 @@ export type SessionPendingEnqueueByMachineRequestV1 = z.infer<
   typeof SessionPendingEnqueueByMachineRequestV1Schema
 >;
 
+/** Private startup custody for the exact installation in the admitted receipt. */
+export const SessionPendingStartupCustodyV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  SessionRequesterInstallationSealedBootstrapV1Schema,
+  z.strictObject({ v: z.literal(1), kind: z.literal('own_content_root_v1'),
+    installationId: z.string().check(z.trim(), z.minLength(1)) }),
+]));
+
 /** One owner-authored startup input admitted by the Session Pending owner. */
 export const SessionPendingTemplateOnboardingInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: SessionPendingEnqueueByMachineFieldsV1.v,
@@ -85,7 +92,7 @@ export const SessionPendingTemplateOnboardingInputV1Schema = lazyZodSchema(() =>
   requestedAction: SessionPendingEnqueueByMachineFieldsV1.requestedAction,
   requestEqualityEvidenceV1: SessionPendingEnqueueByMachineFieldsV1.requestEqualityEvidenceV1,
   /** Private birth custody; excluded from ordinary Pending and Session projections. */
-  requesterBootstrap: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
+  requesterBootstrap: z.optional(SessionPendingStartupCustodyV1Schema),
 }).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
 export type SessionPendingTemplateOnboardingInputV1 = z.infer<typeof SessionPendingTemplateOnboardingInputV1Schema>;
 
@@ -94,7 +101,7 @@ export const SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1 = 'session-pending-req
 export const SessionPendingRequesterBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   target: SessionInputMachineTargetV1Schema,
   requestId: PendingLocalIdSchema,
-  requesterBootstrap: SessionRequesterInstallationSealedBootstrapV1Schema,
+  requesterBootstrap: SessionPendingStartupCustodyV1Schema,
 }));
 export type SessionPendingRequesterBootstrapV1 = z.infer<typeof SessionPendingRequesterBootstrapV1Schema>;
 export const SessionPendingRequesterBootstrapRequestV1Schema = lazyZodSchema(() => z.union([

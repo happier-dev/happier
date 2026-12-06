@@ -26,7 +26,7 @@ import { encodeBase64 } from '@/api/encryption';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import type { SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -63,6 +63,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   body: Readonly<Record<string, unknown>>;
   localBirthMachineId?: string;
   launchMachineId?: string;
+  launchInstallationId?: string;
   launchProfileId?: string;
   requestLaunchWitness?: boolean;
   initialProjectKey?: string | null;
@@ -79,7 +80,9 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const body = creationAuthorizationProof ? { ...params.body, creationAuthorizationProof } : params.body;
   const managedBirthHeader = readManagedSessionBirthHeader(params.localBirthMachineId, params.token, body);
   const launch: SessionLaunchHeaderV1 = {
-    ...(params.launchMachineId ? { machineId: params.launchMachineId } : {}),
+    ...(params.launchMachineId ? { machineId: params.launchMachineId,
+      ...(params.launchInstallationId ? { installationId: params.launchInstallationId } : {}),
+    } : {}),
     ...(params.launchProfileId ? { profileDigest: projectAutomationSessionLifecycleLaunchProfileId(params.launchProfileId) } : {}),
   };
   const bindings = params.body.teamCredentialBindings;
@@ -88,6 +91,9 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     if (hasTeamCredentialBindings) {
       const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
       if (rejection) throw rejection;
+    }
+    if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+      throw createHttpStatusError(status, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
       throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);

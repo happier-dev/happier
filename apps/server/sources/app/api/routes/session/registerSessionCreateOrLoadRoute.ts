@@ -170,6 +170,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                     return reply.code(403).send({ error: "session-origin-forbidden" });
                 case 'session-managed-target-busy':
                     return reply.code(409).send({ error: 'session-managed-target-busy' });
+                case 'session-content-root-upgrade-pending':
+                    return reply.code(409).send({ error: 'session-content-root-upgrade-pending' });
                 case "session-initial-trigger-invalid":
                     return reply.code(rejection.code === "invalid_input" ? 400 : 409).send({
                         error: "initial_trigger_admission_failed", code: rejection.code,

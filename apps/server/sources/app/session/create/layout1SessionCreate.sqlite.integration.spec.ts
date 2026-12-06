@@ -16,8 +16,31 @@ import {
     AutomationTriggerIdSchema,
 } from "@happier-dev/protocol";
 
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { machineContentRootUpgradeInTx } from "@/app/machines/machineContentRootUpgrade";
+import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { enqueuePendingTemplateOnboarding } from "@/app/session/pending/pendingMessageService";
+import { accessPendingRequesterBootstrap } from "@/app/session/pending/pendingRequesterBootstrap";
+import {
+    createAccountPqEnrollmentSigningInput,
+    createAccountPqPossessionSigningInput,
+} from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import {
+    computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1,
+} from "@happier-dev/protocol/auth/accountRecoveryRotation";
+import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import {
+    computeMachineContentRootRequestIdV1,
+    createMachineContentRootDirectAcknowledgementInputV1,
+    signMachineContentRootRequestV1,
+} from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -122,6 +145,199 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         });
     }
 
+    it("stores a pre-ID SELF Session envelope only for a current own Machine and preserves it when rejoined", async () => {
+        const recoverySecret = new Uint8Array(32).fill(17);
+        const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const legacyContentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const owner = await db.account.create({ data: {
+            publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+            encryptionMode: "e2ee",
+            contentPublicKey: Buffer.from(legacyContentPublicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: incumbent.secretKey, contentPublicKey: legacyContentPublicKey,
+            })),
+        } });
+        const homeId = await getOrCreateServerIdentityId();
+        const enrollmentInput = await inTx(tx => admitAccountPqEnrollmentInTx(tx, owner.id, { operation: "prepare_pq_enrollment" }));
+        if (enrollmentInput.status !== "ready") throw new Error("Expected Account enrollment preparation");
+        const root = deriveAccountContentRootV2(recoverySecret);
+        const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+        const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const binding = { v: 1 as const, homeId, accountId: owner.id, ed25519Pk: enrollmentInput.ed25519Pk,
+            predecessorInstallations: enrollmentInput.predecessorInstallations,
+            mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: encode(accountRecipient.publicKey) };
+        const enrolled = await inTx(async tx => admitAccountPqEnrollmentInTx(tx, owner.id, {
+            operation: "enroll_pq", mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+            incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
+            possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed)),
+        }));
+        expect(enrolled.status).toBe("enrolled");
+        const installation = tweetnacl.sign.keyPair();
+        const installationRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: "account" } });
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, metadata: "{}", installationId, signInId: signIn.id,
+            installationPublicKey: Buffer.from(installation.publicKey),
+            installationXWingPublicKey: Buffer.from(installationRecipient.publicKey),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const dataKey = new Uint8Array(32).fill(42);
+        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey: key, contentRoot: root, randomBytes: tweetnacl.randomBytes,
+        });
+        const request = { accountId: owner.id, accountEncryptionMode: "e2ee" as const, tag: "pre-id-self", launch: { machineId: machine.id, installationId } };
+        const birth = (key: Uint8Array) => createOrRejoinLayout1SessionByTag(prepared({
+            ...request, dataEncryptionKey: encodeBase64(seal(key)),
+        }), TEST_AUTHENTICATION);
+        if (!pqcWriterActivationEnabled) {
+            await expect(birth(dataKey)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "invalid-params" } });
+            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+            return;
+        }
+        await expect(birth(dataKey)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+
+        const upgradeRequest = {
+            v: 1 as const, homeId, accountId: owner.id, machineId: machine.id, installationId,
+            installationEd25519Pk: encode(installation.publicKey), signInId: signIn.id, xwingPk: encode(installationRecipient.publicKey),
+        };
+        const acknowledgement = {
+            v: 1 as const, requestId: computeMachineContentRootRequestIdV1(upgradeRequest),
+            accountXWingPk: binding.xWingDraft11Pk, source: "local-recovery" as const,
+        };
+        const acknowledgementInput = createMachineContentRootDirectAcknowledgementInputV1(acknowledgement);
+        const acknowledged = await inTx(async tx => machineContentRootUpgradeInTx(tx, {
+            userId: owner.id, authTokenKind: "account", authAuthority: "present_user", authTokenEpoch: owner.tokenEpoch,
+            authSignInId: signIn.id, method: "POST", headers: {},
+        }, machine.id, {
+            op: "acknowledge",
+            request: { op: "request", request: upgradeRequest,
+                installationSignature: signMachineContentRootRequestV1(upgradeRequest, installation.secretKey) },
+            ack: acknowledgement,
+            installationSignature: encode(tweetnacl.sign.detached(acknowledgementInput, installation.secretKey)),
+            accountSignature: encode(await signAccountMlDsa65(acknowledgementInput, signingSeed)),
+        }));
+        expect(acknowledged).toEqual({ status: 200, phase: "ready" });
+        // The selected Machine itself is ready, but that cannot authorize a
+        // request reviewed against another installation on the same row.
+        await expect(createOrRejoinLayout1SessionByTag(prepared({
+            ...request, tag: "wrong-reviewed-installation", launch: { ...request.launch, installationId: randomUUID() },
+            dataEncryptionKey: encodeBase64(seal(dataKey)),
+        }), TEST_AUTHENTICATION)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
+        const otherRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Buffer.from(otherRecipient.publicKey) } });
+        await expect(createOrRejoinLayout1SessionByTag(prepared({
+            ...request, tag: "stale-installation-recipient", dataEncryptionKey: encodeBase64(seal(dataKey)),
+        }), TEST_AUTHENTICATION)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
+        await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Buffer.from(installationRecipient.publicKey) } });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+        const team = await db.team.create({ data: { name: "Protected birth Team fixture" } });
+        await db.teamMembership.create({ data: { accountId: owner.id, teamId: team.id, role: "owner" } });
+        const initialTeamAccess = { grants: [{
+            subject: { kind: "team" as const, teamId: team.id }, accessLevel: "view" as const, canApprovePermissions: false,
+        }] };
+        await expect(createOrRejoinLayout1SessionByTag(prepared({
+            ...request, tag: "protected-team", initialAccess: initialTeamAccess,
+            dataEncryptionKey: encodeBase64(seal(dataKey)),
+        }), TEST_AUTHENTICATION)).resolves.toMatchObject({
+            kind: "rejected", rejection: { reason: "session-initial-access-invalid", code: "recipient_key_unavailable" },
+        });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+        const born = await birth(dataKey);
+        expect(born.kind).toBe("created");
+        if (born.kind !== "created") throw new Error("Expected a fresh Session");
+        const sessionId = born.session.id;
+        await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+            accountId: owner.id, sessionId, machineId: machine.id, data: randomUUID(),
+        }))).resolves.toMatchObject({ ok: true });
+        const localId = `plugin-input-v1:${encode(tweetnacl.randomBytes(32))}`;
+        const predecessorBootstrap = { kind: 'installation_sealed_v1' as const, ciphertext: 'YWJj', installationId };
+        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION,
+            request: { v: 1, sessionId, localId, targetMachineId: machine.id, content: { t: 'encrypted', c: 'fixture' },
+                requestedAction: { v: 1, kind: 'send_now' }, requesterBootstrap: predecessorBootstrap },
+        })).resolves.toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+        const bootstrap = { v: 1 as const, kind: 'own_content_root_v1' as const, installationId };
+        await expect(enqueuePendingTemplateOnboarding({ accountId: owner.id, authentication: TEST_AUTHENTICATION,
+            request: { v: 1, sessionId, localId, targetMachineId: machine.id, content: { t: 'encrypted', c: 'fixture' },
+                requestedAction: { v: 1, kind: 'send_now' }, requesterBootstrap: bootstrap },
+        })).resolves.toEqual({ status: 'accepted', localId });
+        const list = (installedId: string) => accessPendingRequesterBootstrap({
+            custodianAccountId: owner.id, machineId: machine.id, installationId: installedId,
+            request: { v: 1, operation: 'list', sessionId },
+        });
+        await expect(list(installationId)).resolves.toEqual({ v: 1, ok: true, bootstraps: [{
+            target: { homeId, accountId: owner.id, sessionId, machineId: machine.id, installationId },
+            requestId: localId, requesterBootstrap: bootstrap,
+        }] });
+        const replacementInstallationId = randomUUID();
+        await db.machine.update({ where: { id: machine.id }, data: { installationId: replacementInstallationId } });
+        await expect(list(installationId)).resolves.toEqual({ v: 1, ok: false });
+        await expect(list(replacementInstallationId)).resolves.toEqual({ v: 1, ok: true, bootstraps: [] });
+        await expect(createOrRejoinLayout1SessionByTag(prepared({
+            ...request, tag: "stale-installation", dataEncryptionKey: encodeBase64(seal(dataKey)),
+        }), TEST_AUTHENTICATION)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+        await expect(birth(new Uint8Array(32).fill(99))).resolves.toMatchObject({ kind: "rejoined", session: { id: born.session.id } });
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+            sessionId_recipientAccountId: { sessionId: born.session.id, recipientAccountId: owner.id },
+        } });
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope: stored.encryptedDataKey, contentRoot: root, purpose: "session" }))
+            .toEqual(dataKey);
+
+        if (enrolled.status !== "enrolled") throw new Error("Expected the outgoing Account binding");
+        const rotatedSecret = new Uint8Array(32).fill(29);
+        const rotatedRoot = deriveAccountContentRootV2(rotatedSecret);
+        const rotatedSigningSeed = deriveAccountSigningSeedV2(rotatedSecret);
+        const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(rotatedSigningSeed);
+        const rotatedRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(rotatedRoot));
+        const history = sealAccountRecoveryHistoryV1({
+            scope: { homeId, accountId: owner.id, locator: incumbent.publicKey }, recoverySecret: rotatedSecret,
+            legacyContentKey: tweetnacl.randomBytes(32), legacySecretboxKey: recoverySecret,
+            predecessorContentRoots: [root], randomBytes: tweetnacl.randomBytes,
+        });
+        const rotatedBinding = {
+            v: 2 as const, homeId, accountId: owner.id, ed25519Pk: binding.ed25519Pk,
+            mlDsa65Pk: encode(rotatedSigningKey), xWingDraft11Pk: encode(rotatedRecipient.publicKey),
+            previousBindingDigest: computeAccountPqBindingDigestV1(enrolled.enrollment),
+            historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+            expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+        };
+        await db.account.update({ where: { id: owner.id }, data: {
+            pqSigningPublicKey: Buffer.from(rotatedSigningKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
+            pqRecoveryHistoryCapsule: Buffer.from(history), pqRecoveryRotationProofV1: {
+                binding: rotatedBinding, possessionSignature: encode(await signAccountMlDsa65(
+                    createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedSigningSeed,
+                )),
+            },
+        } });
+        await db.machine.update({ where: { id: machine.id }, data: { installationId } });
+        const rotatedBirth = () => createOrRejoinLayout1SessionByTag(prepared({
+            ...request, tag: "rotated-account", dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                suite: "self", purpose: "session", dataKey, contentRoot: rotatedRoot, randomBytes: tweetnacl.randomBytes,
+            })),
+        }), TEST_AUTHENTICATION);
+        await expect(rotatedBirth()).resolves.toMatchObject({ kind: "rejected",
+            rejection: { reason: "session-content-root-upgrade-pending" } });
+        // A successful rotation clears the outgoing readiness before the replacement ACK.
+        await db.machine.update({ where: { id: machine.id }, data: { contentRootUpgradeV1: getActivePrismaRuntime().DbNull } });
+        const rotatedAck = { ...acknowledgement, accountXWingPk: rotatedBinding.xWingDraft11Pk };
+        const rotatedAckInput = createMachineContentRootDirectAcknowledgementInputV1(rotatedAck);
+        await expect(inTx(async tx => machineContentRootUpgradeInTx(tx, {
+            userId: owner.id, authTokenKind: "account", authAuthority: "present_user", authTokenEpoch: owner.tokenEpoch,
+            authSignInId: signIn.id, method: "POST", headers: {},
+        }, machine.id, {
+            op: "acknowledge", request: { op: "request", request: upgradeRequest,
+                installationSignature: signMachineContentRootRequestV1(upgradeRequest, installation.secretKey) },
+            ack: rotatedAck, installationSignature: encode(tweetnacl.sign.detached(rotatedAckInput, installation.secretKey)),
+            accountSignature: encode(await signAccountMlDsa65(rotatedAckInput, rotatedSigningSeed)),
+        }))).resolves.toEqual({ status: 200, phase: "ready" });
+        await expect(rotatedBirth()).resolves.toMatchObject({ kind: "created" });
+    });
+
     function prepared(params: Readonly<{
         accountId: string;
         tag: string;
@@ -130,6 +346,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         accountEncryptionMode?: "plain" | "e2ee";
         dataEncryptionKey?: string | null;
         teamCredentialBindings?: import("@happier-dev/protocol/teams").SessionTeamCredentialBindingIntentListV1;
+        launch?: { machineId: string; installationId?: string };
         initialAccess?: SessionInitialAccessMaterializedV1;
         initialTriggers?: SessionInitialTriggerAdmissionV1[];
         originKind?: "none" | "session" | "execution_run" | "run_step" | "discussion";
@@ -153,6 +370,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                 : ENCRYPTED_OWNER_METADATA,
             agentState: params.agentState ?? null,
             dataEncryptionKey: params.dataEncryptionKey ?? null,
+            ...(params.launch ? { launch: params.launch } : {}),
             requestedEncryptionMode: undefined,
             requestedStorageState: undefined,
             organizationPlacement: undefined,

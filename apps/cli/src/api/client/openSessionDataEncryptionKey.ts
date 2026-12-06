@@ -1,9 +1,10 @@
 import type { StoredCredentials } from '@/persistence';
 
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { decodeBase64, decrypt, encodeBase64 } from '../encryption';
+import { decodeBase64, decrypt } from '../encryption';
+import { openOwnResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
 
 export function openSessionDataEncryptionKey(params: {
   credential: StoredCredentials;
@@ -19,14 +20,10 @@ export function openSessionDataEncryptionKey(params: {
   const credentialKey = encryption.type === 'legacy' ? encryption.secret : encryption.machineKey;
   if (credentialKey.length !== 32) return null;
   try {
-    const encrypted = decodeBase64(encryptedBase64);
-    // The shared decoder is deliberately permissive; published envelopes are not.
-    if (encodeBase64(encrypted) !== encryptedBase64) return null;
-    return openEncryptedDataKeyEnvelopeV1({
-      envelope: encrypted,
-      recipientSecretKeyOrSeed: resolveAccountContentSecretKey(encryption),
-    });
-  } catch {
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(encryptedBase64);
+    return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credential, envelope, purpose: 'session' }) : null;
+  } catch (error) {
+    if (error instanceof PairingContentRelinkRequiredError) throw error;
     return null;
   }
 }

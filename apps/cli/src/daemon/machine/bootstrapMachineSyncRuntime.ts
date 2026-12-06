@@ -1,4 +1,5 @@
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
+import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
@@ -2165,31 +2166,49 @@ export async function bootstrapMachineSyncRuntime(
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
       };
       const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
-        if (hint.target) {
+        const target = hint.target;
+        let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
+        if (target) {
           const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-          if (!params.requesterServerId || origin?.serverIdentityId !== hint.target.homeId
-            || origin.machineId !== hint.target.machineId) return;
+          if (!params.requesterServerId || origin?.serverIdentityId !== target.homeId || origin.machineId !== target.machineId) return;
           const descriptor = (await readPendingRequesterBootstraps(hint.sessionId))
             .find(candidate => candidate.requestId === hint.requestId);
-          await activateRequesterSession({ sessionId: hint.target.sessionId, attribution: {
-            serverId: params.requesterServerId, accountId: hint.target.accountId,
-            machineId: hint.target.machineId, installationId: hint.target.installationId,
-          } }, hint, retryAfterEndpointPublication, descriptor ? { descriptor,
-            consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId,
-              requestId: descriptor.requestId }) } : undefined);
-          return;
+          if (descriptor?.requesterBootstrap.kind === 'own_content_root_v1') {
+            if (descriptor.target.homeId !== target.homeId || descriptor.target.accountId !== target.accountId
+              || descriptor.target.sessionId !== target.sessionId || descriptor.target.machineId !== target.machineId
+              || descriptor.target.installationId !== target.installationId || target.accountId !== followAccountId
+              || target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return;
+            ownBootstrap = descriptor;
+          } else {
+            await activateRequesterSession({ sessionId: target.sessionId, attribution: {
+              serverId: params.requesterServerId, accountId: target.accountId,
+              machineId: target.machineId, installationId: target.installationId,
+            } }, hint, retryAfterEndpointPublication, descriptor ? { descriptor,
+              consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId,
+                requestId: descriptor.requestId }) } : undefined);
+            return;
+          }
         }
         const result = await activatePendingInactiveSession({
           credentials,
+          ownServerId: followHome.serverId,
           machineId: params.machineId,
           sessionId: hint.sessionId,
           requestId: hint.requestId,
           pendingVersion: hint.pendingVersion,
+          ...(target ? { expectedTarget: target } : {}),
+          resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
           waitForStartupAgentIsolation,
           retryAfterEndpointPublication,
           spawnSessionForInternalResume: params.spawnSessionForInternalResume,
           onActivationRejected: params.onActivationRejected,
         });
+        if (ownBootstrap && (result.status === 'activated' || result.status === 'not-needed' && result.reason === 'pending-resolved')) {
+          await connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: hint.sessionId, requestId: ownBootstrap.requestId })
+            .catch(error => logger.warn('[DAEMON RUN] Own Pending startup acknowledgement unconfirmed', {
+              sessionId: hint.sessionId, error: serializeAxiosErrorForLog(error),
+            }));
+        }
         if (hint.source === 'changes') assertPendingActivationReceiptApplied(result);
         if (result.status === 'rejected') {
           logger.warn('[DAEMON RUN] Exact inactive Pending activation was rejected; Pending custody retained', {
@@ -2218,6 +2237,7 @@ export async function bootstrapMachineSyncRuntime(
             (discovery?.bindings ?? []).map(binding => [binding.sessionId, binding]));
           const pendingBootstraps = new Map<string, RequesterPendingSessionBootstrapRecovery>();
           for (const descriptor of descriptors) {
+            if (descriptor.requesterBootstrap.kind === 'own_content_root_v1') continue;
             const target = descriptor.target;
             if (!params.requesterServerId) continue;
             if (!bindings.has(target.sessionId)) bindings.set(target.sessionId, { sessionId: target.sessionId, attribution: {

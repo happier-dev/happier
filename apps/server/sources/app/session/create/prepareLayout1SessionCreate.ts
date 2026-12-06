@@ -15,6 +15,8 @@ import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/prot
 import type { SessionTeamCredentialBindingRejection } from "@/app/teams/credentials/sessionBinding";
 import type { ManagedSessionBirthProofV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionManagedCreationRequestSchema } from './sessionCreateRequest';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 import {
     resolveRequestedSessionModeRejectionCode,
@@ -53,6 +55,7 @@ export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "account-disabled" }>
     | Readonly<{ reason: "encryption-mode-not-allowed"; code: EncryptionPolicyRejectionCode }>
     | Readonly<{ reason: "privacy-upgrade-required" }>
+    | Readonly<{ reason: "session-content-root-upgrade-pending" }>
     | Readonly<{ reason: "invalid-organization-placement" }>
     | Readonly<{ reason: "session-initial-trigger-invalid"; code: "invalid_input" | "target_unavailable" | "feature_disabled" }>
     | Readonly<{
@@ -274,6 +277,14 @@ export function prepareLayout1SessionCreate(
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
 
+    const dataEncryptionKey = request.dataEncryptionKey
+        ? new Uint8Array(Buffer.from(request.dataEncryptionKey, "base64"))
+        : null;
+    if (request.dataEncryptionKey && dataEncryptionKey?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG
+        && !decodeEncryptedDataKeyEnvelopeV1Base64(request.dataEncryptionKey)) {
+        return { ok: false, rejection: { reason: "invalid-params" } };
+    }
+
     return {
         ok: true,
         prepared: {
@@ -289,9 +300,7 @@ export function prepareLayout1SessionCreate(
             initialProjectKey: request.initialProjectKey,
             displayProjectionV1: request.displayProjectionV1,
             agentState: request.agentState ?? null,
-            dataEncryptionKey: request.dataEncryptionKey
-                ? new Uint8Array(Buffer.from(request.dataEncryptionKey, "base64"))
-                : null,
+            dataEncryptionKey,
             effectiveEncryptionMode,
             requestedEncryptionMode: request.requestedEncryptionMode,
             requestedStorageState: request.requestedStorageState,

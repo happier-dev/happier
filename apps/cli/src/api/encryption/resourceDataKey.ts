@@ -24,6 +24,7 @@ export class ResourceDataKeyUnavailableError extends Error {
 }
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'>;
+type ResourceSelfPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
 function requireEncryption(credentials: ContentEncryption): Pick<Credentials, 'encryption'> {
   if (!credentials.encryption) throw new ResourceDataKeyUnavailableError();
   return { encryption: credentials.encryption };
@@ -33,26 +34,43 @@ async function recipientSecret(credentials: Pick<Credentials, 'encryption'>): Pr
   return resolveAccountContentSecretKey(credentials.encryption);
 }
 
+function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
+  if (encryption.type === 'dataKey') {
+    if (!encryption.contentRoot) throw new PairingContentRelinkRequiredError();
+    return use(encryption.contentRoot);
+  }
+  const root = deriveAccountContentRootV2(encryption.secret);
+  try {
+    return use(root);
+  } finally {
+    root.fill(0);
+  }
+}
+
 /** A new resource owns a fresh DEK; plain resources require no Account key. */
 export async function createResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   expectedContentPublicKeyFingerprint?: string;
+  selfPurpose?: ResourceSelfPurpose;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   const credentials = requireEncryption(params.credentials);
+  const { selfPurpose, expectedContentPublicKeyFingerprint } = params;
   const publicKey = credentials.encryption.type === 'dataKey'
     ? credentials.encryption.publicKey
     : tweetnacl.box.keyPair.fromSecretKey(await recipientSecret(credentials)).publicKey;
-  if (params.expectedContentPublicKeyFingerprint !== undefined
-    && computeContentPublicKeyFingerprint(publicKey) !== params.expectedContentPublicKeyFingerprint) {
+  if (expectedContentPublicKeyFingerprint !== undefined
+    && computeContentPublicKeyFingerprint(publicKey) !== expectedContentPublicKeyFingerprint) {
     throw new ResourceDataKeyUnavailableError();
   }
   const dataKey = getRandomBytes(32);
-  return { mode: 'e2ee', dataKey,
-    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes,
-    }), 'base64') };
+  const envelope = selfPurpose
+    ? withResourceContentRoot(credentials.encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+    }))
+    : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
+  return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
 }
 
 const nodeBoxDigest: XWingBoxDigest = {
@@ -60,16 +78,15 @@ const nodeBoxDigest: XWingBoxDigest = {
   hmacSha512: (key, message) => createHmac('sha512', key).update(message).digest(),
 };
 
-/** An authenticated slot supplies its purpose and custody. Omitted purpose is a predecessor-only read. */
-export async function openResourceDataKeyEnvelope(params: Readonly<{
+/** Local key custody can open historical BOX and current SELF without loading the OTHER provider. */
+export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   credentials: ContentEncryption;
-  dataEncryptionKey: string;
-  purpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
-}>): Promise<Uint8Array | null> {
+  envelope: Uint8Array;
+  purpose?: ResourceSelfPurpose;
+}>): Uint8Array | null {
   const { encryption } = params.credentials;
   if (!encryption) return null;
-  const envelope = params.purpose ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : decodeBase64(params.dataEncryptionKey);
-  if (!envelope) return null;
+  const { envelope, purpose } = params;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     const recipientSecretKeyOrSeed = resolveAccountContentSecretKey(encryption);
@@ -79,31 +96,38 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
       recipientSecretKeyOrSeed.fill(0);
     }
   }
+  if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG || !purpose) return null;
+  return withResourceContentRoot(encryption, contentRoot => openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose }));
+}
+
+/** An authenticated slot supplies its purpose and custody. Omitted purpose is a predecessor-only read. */
+export async function openResourceDataKeyEnvelope(params: Readonly<{
+  credentials: ContentEncryption;
+  dataEncryptionKey: string;
+  purpose?: ResourceSelfPurpose;
+}>): Promise<Uint8Array | null> {
+  const { encryption } = params.credentials;
+  if (!encryption) return null;
+  const envelope = params.purpose ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : decodeBase64(params.dataEncryptionKey);
+  if (!envelope) return null;
+  const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
+  if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
+    return openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose });
+  }
   const { purpose } = params;
-  if (tag === null || !purpose) return null;
-  const derivedRoot = encryption.type === 'legacy' ? deriveAccountContentRootV2(encryption.secret) : null;
-  const contentRoot = derivedRoot ?? (encryption.type === 'dataKey' ? encryption.contentRoot : undefined);
-  if (!contentRoot) throw new PairingContentRelinkRequiredError();
+  if (!purpose) return null;
+  const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
   try {
-    if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) return openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose });
-    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-      const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-      const seed = deriveAccountXWingSeedV1(contentRoot);
-      try {
-        const kem = await loadXWingDraft11();
-        const recipient = await createXWingDraft11Recipient(seed);
-        try {
-          return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose, kem, digest: nodeBoxDigest });
-        } finally {
-          recipient.secretKey.fill(0);
-        }
-      } finally {
-        seed.fill(0);
-      }
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const kem = await loadXWingDraft11();
+    const recipient = await createXWingDraft11Recipient(seed);
+    try {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose, kem, digest: nodeBoxDigest });
+    } finally {
+      recipient.secretKey.fill(0);
     }
-    return null;
   } finally {
-    derivedRoot?.fill(0);
+    seed.fill(0);
   }
 }
 

@@ -7549,6 +7549,28 @@ graph TB
 - Timestamps remain plain numbers (epoch ms) and are not encrypted by the server.
 - Non-encrypted identifiers (ids, tags, versions) are always plain strings/numbers.
 
+## Own-Machine Session key birth (unreleased 0.3)
+
+The protected layout-1 birth path generates a fresh Session DEK before Home
+allocates a Session id. The constructor places the Session-purpose SELF envelope
+in the existing `dataEncryptionKey` field. The existing Session launch header
+carries the exact Machine and installation ids. Home checks the current Account
+X-Wing binding and the selected own Machine's durable content-root upgrade in the
+birth transaction, including the installation X-Wing key when registered. A
+stale or unready installation returns
+`session-content-root-upgrade-pending` before a new Session is written. Rejoining
+reads the existing owner envelope and preserves its key. Birth with initial
+grants or a primary Team follows the existing predecessor recipient delivery.
+Home refuses a protected envelope combined with those initial-audience inputs
+before it inserts a Session.
+
+For browser-prepared onboarding, the existing private Pending admission has an
+`own_content_root_v1` descriptor carrying only the installation id. The admitted
+own Machine opens the Session DEK with its local content root. The descriptor
+contains no key material and is available only through the existing installed
+Pending admission. Home rejects the predecessor startup bootstrap for an existing
+SELF owner tuple. These writers remain inactive until the shared PQC activation.
+
 ## Session storage modes
 
 Sessions can store transcript content in encrypted-at-rest or plaintext-at-rest mode. This is a storage mode, not a transport-security or authentication mode.

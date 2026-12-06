@@ -1,4 +1,6 @@
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from './client/requestOrigin';
@@ -24,6 +26,8 @@ import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOri
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1, ProviderBrokerModelCatalogAuthorizationV1, ProviderBrokerModelCatalogAuthorizationResponseV1, ProviderBrokerRequestAdmissionV1, ProviderBrokerRequestAdmissionResponseV1 } from '@happier-dev/protocol';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -95,7 +99,7 @@ import { decodeBase64, encodeBase64, encrypt, decrypt, getRandomBytes } from './
 import { PushNotificationClient } from './pushNotifications';
 import { configuration } from '@/configuration';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
-import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, readCurrentMachineContentRootCredential, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import {
   readSessionMetadataLayoutVersion,
   tryReadApiSessionMetadataForLayout,
@@ -639,6 +643,7 @@ export class ApiClient {
     };
 
     const serverBaseUrl = resolveServerHttpBaseUrl();
+    const birthServerId = configuration.activeServerId;
     const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
       token: this.credential.token,
       serverBaseUrl,
@@ -660,8 +665,20 @@ export class ApiClient {
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
     const creationMetadata = addSessionInitialAccessTeamShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee' && pqcWriterActivationEnabled
+      && accountEncryptionCurrentness.pqEnrollmentAvailable === true
+      && !hasSessionInitialAccessAudienceV1(initialAccessCreateFields)
+      && this.localMachineId != null && localBirthMachineId === this.localMachineId
+      && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization && !managedCreation;
+    const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
+    if (writesSessionSelf && !launchInstallationId) {
+      throw createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+    }
+    const resourceCredentials = writesSessionSelf
+      ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
+      : this.credential;
     const encryptionContext = desiredSessionEncryptionMode === 'e2ee'
-      ? await resolveSessionEncryptionContext(this.credential)
+      ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined)
       : null;
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
       fields: initialAccessCreateFields,
@@ -750,6 +767,7 @@ export class ApiClient {
           token: this.credential.token,
           ...(!recipe?.managedCreation && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
             ? { localBirthMachineId } : {}),
+          ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
           ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
             ? { launchProfileId: creationMetadata.profileId } : {}),
           body: {
@@ -910,7 +928,7 @@ export class ApiClient {
           };
         }
 
-        const keyedCredential = requireAccountEncryptionCredentials(this.credential);
+        const keyedCredential = requireAccountEncryptionCredentials(resourceCredentials);
         const responseEncryptionContext = resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
         if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
         const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
@@ -976,6 +994,9 @@ export class ApiClient {
         if (outcomeUnknown) unresolvedCreationError ??= error;
         if (opts.signal?.aborted) {
           throw unresolvedCreationError ?? opts.signal.reason ?? error;
+        }
+        if (error instanceof HttpStatusError && 'code' in error && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+          throw unresolvedCreationError ?? error;
         }
         const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
         if (error instanceof SessionCreationCorrespondenceConflictError

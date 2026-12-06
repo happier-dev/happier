@@ -1,4 +1,7 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
+import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
@@ -1137,6 +1140,16 @@ async function enqueuePendingMessageWithAdmission(
             if (requesterBootstrap && requesterBootstrap.installationId !== transactionAdmittedTarget?.installationId) {
                 return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_target_unavailable',
                     failureCause: projectActionFailureCauseV1(undefined, 'session.input.requester_installation_mismatch') } as const;
+            }
+            if (requesterBootstrap) {
+                const usesOwnRoot = requesterBootstrap.kind === 'own_content_root_v1';
+                const hasProtectedOwner = session.encryptionMode === 'e2ee' && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+                    sessionId, ownerAccountId: session.accountId,
+                });
+                if (usesOwnRoot !== hasProtectedOwner || (usesOwnRoot && (!pqcWriterActivationEnabled
+                    || !transactionAdmittedTarget || await readOwnSessionContentRootTargetInTx(tx, transactionAdmittedTarget) !== 'ready'))) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_target_unavailable' } as const;
+                }
             }
 
             let suppressedFollow: Pick<Parameters<typeof retainSuppressedSessionFollowInputInTx>[1], 'delivery' | 'progresses' | 'relations'> | undefined;

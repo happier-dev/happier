@@ -7,6 +7,7 @@ import {
     insertLayout1SessionRowInTx,
     isSessionCreationPlacementError,
     isSessionOwnerEnvelopeError,
+    SessionContentRootUpgradePendingError,
     isSessionTeamCredentialBindingError,
     SessionInitialAccessError,
     SessionInitialTriggerAdmissionError,
@@ -38,6 +39,7 @@ export function classifyLayout1SessionCreateThrow(
     if (error instanceof SessionCreationManagerError) return { reason: "session-manager-invalid", result: error.result };
     if (isSessionCreationPlacementError(error)) return { reason: "invalid-organization-placement" };
     if (isSessionOwnerEnvelopeError(error)) return { reason: "invalid-params" };
+    if (error instanceof SessionContentRootUpgradePendingError) return { reason: 'session-content-root-upgrade-pending' };
     if (error instanceof SessionInitialAccessError) {
         return { reason: "session-initial-access-invalid", code: error.code };
     }

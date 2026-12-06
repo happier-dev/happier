@@ -1,7 +1,16 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import nacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId,
+  writeStoredCredentialsForServerId } from '@/persistence';
 import { ApiClient } from './api';
 import {
   encodeBase64,
@@ -10,7 +19,9 @@ import {
   libsodiumPublicKeyFromSecretKey,
 } from './encryption';
 
-const { mockPost, mockGet } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn() }));
+const { mockPost, mockGet, testHome } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn(),
+  testHome: { directory: '', serverId: 'native-home' },
+}));
 
 vi.mock('axios', () => ({
   default: {
@@ -22,10 +33,18 @@ vi.mock('axios', () => ({
   isAxiosError: () => false,
 }));
 
+vi.mock('@/daemon/identity/store', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/identity/store')>(),
+  readInstallationIdentityIfExistsSync: () => ({ version: 1, createdAt: 1, installationId: 'exact-installation' }),
+}));
+
 vi.mock('@/configuration', () => ({
   configuration: {
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
+    get happyHomeDir() { return testHome.directory; },
+    get serversDir() { return testHome.directory; },
+    get activeServerId() { return testHome.serverId; },
   },
 }));
 
@@ -120,6 +139,70 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(Array.from(session.encryptionKey)).toEqual(Array.from(sessionDataKey));
     expect(session.metadata).toEqual(metadata);
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
+  });
+
+  it.each(['recovery', 'paired'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+    const secret = new Uint8Array(32).fill(17);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const publicKey = kind === 'recovery' ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
+      : libsodiumPublicKeyFromSecretKey(secret);
+    const token = 'token-test';
+    testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-self-birth-'));
+    try {
+      let api: ApiClient;
+      if (kind === 'paired') {
+        await writeStoredCredentialsForServerId(testHome.serverId, { token, encryption: { type: 'dataKey', publicKey, machineKey: secret } });
+        const predecessor = await readStoredCredentialsForServerId(testHome.serverId);
+        if (!predecessor) throw new Error('Expected installed predecessor credentials');
+        api = await ApiClient.create(predecessor);
+        expect(await commitMachineContentRootToCredentials(testHome.serverId, predecessor, contentRoot)).toBe(true);
+      } else {
+        api = await ApiClient.create({ token, encryption: { type: 'legacy', secret } });
+      }
+      api.setLocalMachineId('installed-machine');
+      mockGet.mockResolvedValue({ status: 200, data: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
+      } });
+      const metadata = {
+        path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
+      };
+      mockPost.mockImplementationOnce(async (_path: string, body: { dataEncryptionKey: string }, config: { headers: Record<string, string> }) => {
+        expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(pqcWriterActivationEnabled
+          ? JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }) : undefined);
+        const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+        if (!envelope) throw new Error('Expected canonical Session key envelope');
+        expect(envelope[0]).toBe(pqcWriterActivationEnabled ? 1 : 0);
+        const dataKey = pqcWriterActivationEnabled
+          ? openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' })
+          : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: kind === 'recovery' ? deriveAccountMachineKeyFromRecoverySecret(secret) : secret });
+        if (!dataKey) throw new Error('Expected a Session DEK for the selected writer');
+        return { data: { created: true, machineAccessBindingCommittedFor: 'installed-machine', session: {
+          id: 'allocated-by-home', seq: 1, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
+          metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey,
+          createdAt: Date.now(), updatedAt: Date.now(),
+        } } };
+      });
+      await expect(api.getOrCreateSession({ tag: 'self-without-id', metadata, state: null }))
+        .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
+    } finally {
+      await rm(testHome.directory, { recursive: true, force: true });
+      testHome.directory = '';
+    }
+  });
+
+  it.each([false, true])('preserves birth outcome when the exact Machine is pending (earlier response loss: %s)', async (lostResponse) => {
+    const api = await ApiClient.create({ token: 'token-test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(17) } });
+    const metadata = {
+      path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
+      happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
+    };
+    if (lostResponse) mockPost.mockRejectedValueOnce(Object.assign(new Error('Response lost'), { code: 'ECONNRESET' }));
+    mockPost.mockResolvedValueOnce({ status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } });
+
+    await expect(api.getOrCreateSession({ tag: 'pending-installation', metadata, state: null }))
+      .rejects.toMatchObject({ code: lostResponse ? 'outcome_unknown' : SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE });
   });
 
   it.each(['AAECAw==', '', 123])('throws when a present server envelope is unusable (%j), even when Account fallback could decrypt the metadata', async (invalidEnvelope) => {

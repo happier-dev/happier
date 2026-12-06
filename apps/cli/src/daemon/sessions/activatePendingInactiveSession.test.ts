@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,11 @@ import {
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { encodeBase64, encrypt, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
+  writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
@@ -31,6 +37,10 @@ vi.mock('@/api/session/pendingQueueV2Transport', () => ({
 }));
 vi.mock('@/api/session/pendingActivationTransport', () => ({
   reportPendingSessionActivationFailure: vi.fn(async () => ({ didFail: true })),
+}));
+vi.mock('@/daemon/identity/store', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/identity/store')>(),
+  readInstallationIdentityIfExistsSync: vi.fn(),
 }));
 vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   fetchAccountEncryptionCurrentness: vi.fn(async () => ({ mode: 'plain' })),
@@ -81,6 +91,87 @@ function createSession(active: boolean) {
 }
 
 describe('activatePendingInactiveSession', () => {
+  it.each(['recovery', 'paired'] as const)('uses the current installed native %s credential only for the admitted own Session SELF target', async (kind) => {
+    const accountId = 'owner';
+    const token = `test.${Buffer.from(JSON.stringify({ sub: accountId,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const ownServerId = `q19-native-${randomUUID()}`;
+    let startupCredentials: StoredCredentials = { ...credentials, token };
+    let nativeCredentials = startupCredentials;
+    try {
+      if (kind === 'paired') {
+        const machineKey = new Uint8Array(32).fill(17);
+        await writeStoredCredentialsForServerId(ownServerId, { token, encryption: { type: 'dataKey',
+          machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } });
+        const predecessor = await readStoredCredentialsForServerId(ownServerId);
+        if (!predecessor) throw new Error('Expected installed predecessor credentials');
+        startupCredentials = predecessor;
+        expect(await commitMachineContentRootToCredentials(ownServerId, predecessor, new Uint8Array(32).fill(13))).toBe(true);
+        const upgraded = await readStoredCredentialsForServerId(ownServerId);
+        if (!upgraded) throw new Error('Expected durable Q10 credentials');
+        nativeCredentials = upgraded;
+      }
+      if (!nativeCredentials.encryption) throw new Error('Expected installed encryption material');
+      const key = await createResourceDataKey({ credentials: nativeCredentials, mode: 'e2ee', selfPurpose: 'session' });
+      if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
+      const session = createSession(false);
+      const target = { homeId: 'home', accountId, sessionId: session.id, machineId: session.machineId, installationId: 'original' };
+      const installation = { version: 1 as const, installationId: 'replacement', createdAt: 1, publicKey: 'fixture', privateKey: 'fixture' };
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue(installation);
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'e2ee' });
+      vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+      vi.mocked(fetchSessionByIdCompat).mockResolvedValue({
+        ...session,
+        encryptionMode: 'e2ee',
+        metadataLayoutVersion: 1,
+        metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', { v: 1, agentPresentation: { agentId: 'codex' } })),
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          material: nativeCredentials.encryption.type === 'dataKey'
+            ? { type: 'dataKey', machineKey: nativeCredentials.encryption.machineKey }
+            : nativeCredentials.encryption,
+          ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1,
+            workspace: { machineId: session.machineId, path: '/repo', flavor: 'codex' },
+            nativeSession: { codexSessionId: 'vendor-1', runtimeDescriptorV1: { v: 1, agentId: 'codex',
+              agent: { backendMode: 'appServer', providerSessionId: 'vendor-1' } } },
+          }),
+          randomBytes: length => new Uint8Array(length).fill(9),
+        }),
+        dataEncryptionKey: key.dataEncryptionKey,
+        pendingActivationAuthorization: { ...session.pendingActivationAuthorization, admittedTarget: target },
+      });
+      const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: session.id }));
+      const input = {
+        credentials: startupCredentials,
+        ownServerId,
+        machineId: session.machineId,
+        sessionId: session.id,
+        requestId: session.pendingActivationAuthorization.requestId,
+        pendingVersion: session.pendingVersion,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId: target.machineId }),
+        spawnSessionForInternalResume,
+      };
+      // Account reconnect discovers the Session without trusting a target on the hint.
+      await expect(activatePendingInactiveSession(input)).resolves.toEqual({ status: 'not-needed', reason: 'authorization-stale' });
+      expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+      expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue({ ...installation, installationId: target.installationId });
+      if (kind === 'paired') {
+        const retired = { ...startupCredentials, token: token.replace('.signature', '.retired') };
+        await expect(activatePendingInactiveSession({ ...input, credentials: retired, expectedTarget: target }))
+          .resolves.toEqual({ status: 'not-needed', reason: 'snapshot-stale' });
+        expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+      }
+      await expect(activatePendingInactiveSession({ ...input, expectedTarget: target })).resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
+        { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
+    } finally {
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'plain' });
+      vi.mocked(readInstallationIdentityIfExistsSync).mockReset();
+      if (kind === 'paired') await removeStoredCredentialsForServerId(ownServerId);
+    }
+  });
+
   it('keeps admitted managed wake input pending until the guest settles startup isolation', async () => {
     const session = createSession(false);
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...session, pendingActivationAuthorization: {

@@ -989,6 +989,7 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
       || target.installationId !== installation.installationId
       || target.homeId !== await boundary.getObservedServerIdentityId?.()
       || expected && !isDeepStrictEqual(expected, attribution)) return null;
+    if (descriptor.requesterBootstrap.kind !== 'installation_sealed_v1') return null;
     const opened = openSessionRequesterBootstrapRpcRequestV1({ request: descriptor.requesterBootstrap,
       machineId: boundary.machineId, installationId: installation.installationId,
       installationPrivateKey: typeof installation.privateKey === 'string'

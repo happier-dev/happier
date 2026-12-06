@@ -72,6 +72,7 @@ import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/m
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
@@ -2306,12 +2307,17 @@ export function useCreateNewSession(params: Readonly<{
                     current.setIsCreating(false);
                     return;
                 }
-                if (spawnFailure && isSessionSpawnGuestReconnectFailure(spawnFailure)) {
+                const contentRootPending = spawnFailure?.failureCause?.errorCode === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+                    || spawnFailure?.launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE;
+                if (spawnFailure && (contentRootPending || isSessionSpawnGuestReconnectFailure(spawnFailure))) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning', error: new Error('spawn_failed'), retryable: true,
                     });
                     submittedLaunch.attempt(launchAttempt);
-                    const message = resolveSessionSpawnNewResultFailureMessage(spawnFailure,
+                    const message = contentRootPending ? t('machineRequester.keyPending', {
+                        machine: current.selectedMachine?.metadata?.displayName || current.selectedMachine?.metadata?.host
+                            || t('machine.thisMachineInSentence'),
+                    }) : resolveSessionSpawnNewResultFailureMessage(spawnFailure,
                         (!actionResult.ok ? actionResult.requestId : undefined)
                         ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                         ?? launchAttempt.attemptId);
@@ -2323,6 +2329,12 @@ export function useCreateNewSession(params: Readonly<{
                                     && areServerAccountScopesEqual(current.draftScope, latestParamsRef.current.draftScope)) {
                                     void handleCreateSession(opts);
                                 }
+                            } }] : []),
+                            ...(contentRootPending ? [{ text: t('sessionInfo.viewMachine'), onPress: () => {
+                                if (!isLaunchScopeStillActive()) return;
+                                current.router.push(machinePageHref({ door: 'rail', target: {
+                                    serverId: spawnInput.executionTarget.serverId, machineId: spawnInput.executionTarget.machineId,
+                                } }) as never);
                             } }] : []),
                             { text: t('common.cancel'), style: 'cancel' },
                         ]);

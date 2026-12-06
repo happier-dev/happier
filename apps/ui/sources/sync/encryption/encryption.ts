@@ -1123,12 +1123,18 @@ export class Encryption {
         );
     }
 
-    async encryptEncryptionKey(key: Uint8Array): Promise<Uint8Array> {
+    async encryptEncryptionKey(key: Uint8Array, selfPurpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>): Promise<Uint8Array> {
         return syncPerformanceTelemetry.measure(
             'sync.encryption.account.encryptDataKey',
             { items: 1 },
             () => {
-                // Use public key for encryption (encrypt TO ourselves)
+                if (selfPurpose) {
+                    const envelope = this.deriveFromContentRoot(contentRoot => sealEncryptedDataKeyEnvelopeV1({
+                        suite: 'self', purpose: selfPurpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
+                    }));
+                    if (!envelope) throw new PairingContentRelinkRequiredError();
+                    return envelope;
+                }
                 return sealEncryptedDataKeyEnvelopeV1({
                     dataKey: key,
                     recipientPublicKey: this.contentKeyPair.publicKey,
