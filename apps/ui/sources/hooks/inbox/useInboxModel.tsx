@@ -3,9 +3,7 @@ import { createAccountNoticeInvestigation } from './accountNoticeInvestigation';
 import { AccountNoticeInvestigationBoundary, useAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
 export { createAccountNoticeInvestigation } from './accountNoticeInvestigation';
 
-import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
 
@@ -218,9 +216,9 @@ function useCreateInboxModel(
     eventProjections: ReadonlyMap<string, AutomationEventProjection>,
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
-    const { source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
+    const { source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
         executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
-        attentionStandings, sessionsById, sessionPresentation, workGroups } = projection;
+        attentionStandings, sessionsById } = projection;
     const friends = useInboxFriendRequests();
     const { openApprovals, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
@@ -599,7 +597,9 @@ export function InboxModelProvider({ children, ...options }: InboxModelProviderP
     return (
         <AccountNoticeInvestigationBoundary>
         <InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary waitForInitialResourceCoverage={options.onActionReadSnapshot !== undefined}>
+            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary
+                waitForInitialResourceCoverage={options.onActionReadSnapshot !== undefined}
+                readPendingRequests={options.hydratePendingRequests !== false}>
                 <InboxModelReady {...options}>{children}</InboxModelReady>
             </InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary>
@@ -648,9 +648,6 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
                 ? machineIds.map(machineId => <InboxAutomationEventProjection key={machineId} machineId={machineId}
                     lifetime={lifetime} publish={publishEventProjection} />) : null}
-            {props.hydratePendingRequests !== false && model.sessionPresentation.pendingRequestHydrationTargets.map(address => (
-                <InboxPendingRequestHydration key={sessionAddressKey(address)} address={address} />
-            ))}
             {props.children}
         </InboxModelContext.Provider>
     );
@@ -688,14 +685,6 @@ function InboxAutomationEventProjection({ machineId, lifetime, publish }: Readon
         if (inputs) publish(machineId, { lifetime, inputs });
         return () => publish(machineId, null);
     }, [machineId, lifetime, inputs, publish]);
-    return null;
-}
-
-/** Summary rows use the dock's existing exact-Home hydration and retry lifecycle. */
-function InboxPendingRequestHydration({ address }: Readonly<{ address: SessionAddress }>): null {
-    useHydrateSession(address.sessionId, 'inbox-pending-request', {
-        serverId: address.serverId, forceRefresh: true, hydrateMessages: true,
-    });
     return null;
 }
 

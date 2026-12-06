@@ -3,8 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { ExecutionRunPublicStateSchema, ExecutionRunListResponseSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ListAccountSessionFollowsResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -155,6 +156,10 @@ function page(runs: ReturnType<typeof createWorkflowRunSummaryFixture>[]): Workf
 let model: InboxModel | null = null;
 let executionRunCount: number | null = null;
 let managedMachines: ManagedMachineV1[] = [];
+const pendingCensusSessions = new Map<string, ReturnType<typeof createSessionFixture>>();
+const pendingCensusBatches: string[][] = [];
+const pendingCensusQueueReads: string[] = [];
+const pendingCensusListReads: string[] = [];
 let managedMachineReads = 0;
 let exactManagedMachineReads: unknown[] = [];
 let managedSignInOccurrences: ManagedMachineSignInOccurrenceV1[] = [];
@@ -1221,6 +1226,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     afterAll(() => disposeActionLoader?.());
     beforeEach(async () => {
         managedMachines = [];
+        pendingCensusSessions.clear();
+        pendingCensusBatches.length = 0;
+        pendingCensusQueueReads.length = 0;
+        pendingCensusListReads.length = 0;
         managedMachineReads = 0;
         exactManagedMachineReads = [];
         managedSignInOccurrences = [];
@@ -1254,6 +1263,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 sessions: { ...base.features.sessions, enabled: true, following: { enabled: true } },
                 social: { ...base.features.social, friends: { enabled: false } } },
         });
+        const readSessions = createSessionReadBatchFetchBoundary;
         connection = await restoreServerAccountForTest({ serverUrl: 'http://inbox-home.test', serverIdentityId: 'srv_inbox_home', accountId: 'account-a',
             credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
             configureSocket: socket => {
@@ -1271,7 +1281,21 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
                         ExecutionRunListResponseSchema.parse(await executionRunBoundary.list(payload.method)), request.callId) };
                 });
-            }, request: createSessionReadBatchFetchBoundary(async (url, init) => {
+            }, request: ((request: ReturnType<typeof createSessionReadBatchFetchBoundary>) => async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (pendingCensusSessions.size > 0) {
+                if (path === '/v2/sessions' && (init?.method ?? 'GET') === 'GET') pendingCensusListReads.push(path);
+                if (path === '/v2/sessions/read-batch') {
+                    const batch = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    const ids = batch.sessionIds.filter(id => pendingCensusSessions.has(id));
+                    if (ids.length > 0) pendingCensusBatches.push(ids);
+                }
+                if (path.endsWith('/pending') && pendingCensusSessions.has(path.split('/').at(-2)!)) {
+                    pendingCensusQueueReads.push(path);
+                }
+            }
+            return request(url, init);
+        })(readSessions(async (url, init) => {
             const path = new URL(String(url)).pathname;
             const relayed = await executionRunRelay?.handle(new URL(String(url)), init);
             if (relayed) return relayed;
@@ -1301,6 +1325,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v2/account/session-follows') return Response.json(
                 ListAccountSessionFollowsResponseV1Schema.parse(await executionRunBoundary.follows()));
             if (path === '/v2/account/session-follow-rules') return Response.json(await executionRunBoundary.rules());
+            const pendingCensusSession = pendingCensusSessions.get(path.split('/').at(-1)!);
+            if (pendingCensusSession && path.startsWith('/v2/sessions/')) {
+                const { session } = createPlainSessionByIdResponseFixture(pendingCensusSession);
+                return Response.json({ session: { ...session, viewer: pendingCensusSession.viewer } });
+            }
             if (path === '/v2/sessions/run-session') return Response.json({
                 session: createPlainSessionCurrentProjectionRecordFixture({ id: 'run-session', active: true }),
             });
@@ -1353,7 +1382,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const artifactResponse = artifactStore.handle(`${artifactUrl.pathname}${artifactUrl.search}`, init);
             if (artifactResponse) return artifactResponse;
             return null;
-        }) });
+        })) });
         publishAppliedActiveServerSnapshot(appliedSnapshot());
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
         storage.setState({
@@ -1419,6 +1448,75 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(model!.markAllReadUnavailableReason).toBeNull();
         // Availability recovery does not replay either previously refused intent.
         expect(executed.filter(entry => entry.actionId === 'session.read_state.set')).toHaveLength(0);
+    });
+
+    it('reads all newly visible Inbox permission details in one Session batch and withdraws on hide', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = captureActiveServerAccountScopeLifetime()!.scope.serverId;
+        const now = Date.now();
+        const sessions = Array.from({ length: 11 }, (_, i) => createSessionFixture({
+            id: `pending-census-${i}`, serverId, encryptionMode: 'plain', active: true,
+            ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: now,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+            agentState: { controlledByUser: false,
+                requests: { [`permission-${i}`]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now } } },
+        }));
+        for (const session of sessions) pendingCensusSessions.set(session.id, session);
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id,
+                buildSessionListRenderableFromSession({ ...session, agentState: null })])) },
+        });
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <InboxModelProvider><Probe /></InboxModelProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderScreen(view(false));
+        try {
+            const ids = sessions.map(({ id }) => id).sort();
+            const readPermissions = () => model?.sessionPresentation.sessionsNeedingAttention
+                .filter(row => row.candidate.sessionId.startsWith('pending-census-') && row.pendingPermissions.length === 1);
+            const readWorkGroupPermissions = () => model?.workGroups.flatMap(group => group.items
+                .flatMap(item => item.kind === 'session' && item.entry.candidate.sessionId.startsWith('pending-census-')
+                    ? item.entry.pendingPermissions.map(request => request.id) : []));
+            await vi.waitFor(() => expect(model?.sessionPresentation.pendingRequestHydrationTargets).toHaveLength(11));
+            expect.soft(pendingCensusBatches).toEqual([]);
+            const listReadsBeforePresentation = pendingCensusListReads.length;
+            await screen.update(view(true));
+            await vi.waitFor(() => expect([...new Set(pendingCensusBatches.flat())].sort()).toEqual(ids));
+            await vi.waitFor(() => expect(readPermissions()).toHaveLength(11));
+            expect(readWorkGroupPermissions()).toHaveLength(11);
+            expect.soft(pendingCensusBatches).toEqual([expect.arrayContaining(ids)]);
+            expect.soft(pendingCensusQueueReads).toEqual([]);
+            expect.soft(pendingCensusListReads).toHaveLength(listReadsBeforePresentation);
+            await screen.update(view(false));
+            expect(readPermissions()).toHaveLength(0);
+            expect(pendingCensusBatches).toHaveLength(1);
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(readPermissions()).toHaveLength(11));
+            expect(pendingCensusBatches).toEqual([expect.arrayContaining(ids), expect.arrayContaining(ids)]);
+            const previous = sessions[0]!;
+            const changed = { ...previous, agentStateVersion: previous.agentStateVersion + 1,
+                pendingRequestObservedAt: now + 1,
+                agentState: { controlledByUser: false,
+                    requests: { replacement: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now + 1 } } } };
+            pendingCensusSessions.set(changed.id, changed);
+            await act(async () => {
+                storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                    ...storage.getState().sessionListRowsByServerId[serverId],
+                    [changed.id]: buildSessionListRenderableFromSession({ ...changed, agentState: null }),
+                } } });
+            });
+            await vi.waitFor(() => expect(readPermissions()?.find(row => row.candidate.sessionId === changed.id)
+                ?.pendingPermissions[0]?.id).toBe('replacement'));
+            expect(readPermissions()).toHaveLength(11);
+            expect(readWorkGroupPermissions()?.at(-1)).toBe('replacement');
+            expect(pendingCensusBatches.slice(2)).toEqual([[changed.id]]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('exposes notice investigation eligibility through the mounted Account lifetime', async () => {
@@ -2421,13 +2519,15 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const viewer = createSessionViewerFixture({ relevance: { relevant: true, reasons: ['followed_by_me'] },
             attention: { needsAttention: true, presentation: 'full', primary: 'user_action_required', reasons: ['user_action_required'] } });
-        const session = createSessionFixture({ id: 'selected-session', serverId, viewer });
+        const session = createSessionFixture({ id: 'selected-session', serverId, viewer, active: true,
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: Date.now() });
         const focus: InboxItemFocus = { kind: 'session', id: session.id, serverId };
         const input: Parameters<typeof useInboxItemResolved>[1] = { sessionCandidates: [buildSessionActivityAttention({ session })], accountNotices: [], isDataReady: true };
         const hook = await renderHook((value: typeof input) => useInboxItemResolved(focus, value), { initialProps: input });
         expect(hook.getCurrent()).toBe(false);
         expect(await hook.rerender({ ...input, sessionCandidates: [] })).toBe(false);
-        const answered = { ...session, viewer: createSessionViewerFixture({ relevance: viewer.relevance }) };
+        const answered = { ...session, pendingUserActionRequestCount: 0,
+            viewer: createSessionViewerFixture({ relevance: viewer.relevance }) };
         expect(await hook.rerender({ ...input, sessionCandidates: [buildSessionActivityAttention({ session: answered })] })).toBe(true);
         const locked = createSessionFixture({ ...answered, encryptionMode: 'e2ee', encryptedContentAvailability: 'encrypted_content_unavailable' });
         expect(await hook.rerender({ ...input, sessionCandidates: [buildSessionActivityAttention({ session: locked })] })).toBe(false);

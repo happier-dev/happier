@@ -10,6 +10,7 @@ import { readActivitySourceAttentionMessages } from '@/activity/source/buildActi
 import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -24,6 +25,7 @@ import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organi
 import { createEffectiveSessionAppearanceColorsSelector } from '@/sync/store/selectors/sessionAppearance';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { useInboxPluginSessionRows } from './useInboxPluginSessionRows';
+import { useInboxPendingRequests } from './useInboxPendingRequests';
 import { InboxPluginDeclarationDemand } from './InboxPluginDeclarationDemand';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactRowDemand, useInboxArtifactSource } from './useInboxArtifactSource';
@@ -51,7 +53,7 @@ function isStalledWorker(session: Session, nowMs: number): boolean {
 
 const EMPTY_SESSIONS: readonly Session[] = Object.freeze([]);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
-function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean) {
+function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
     const { overview } = useActivityOverview();
     const detailAddresses = React.useMemo(() => overview.candidates.flatMap(candidate => {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
@@ -124,7 +126,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean) {
     const appearanceTargets = useMachineDisplayById(selectAppearanceTargets);
     const selectAppearanceColors = React.useMemo(() => createEffectiveSessionAppearanceColorsSelector(appearanceTargets), [appearanceTargets]);
     const appearanceColorsBySessionKey = storage(selectAppearanceColors);
-    const sessionPresentation = React.useMemo(
+    const baseSessionPresentation = React.useMemo(
         () => buildInboxSessionPresentation({
             appearanceColorsBySessionKey,
             overview,
@@ -132,6 +134,8 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean) {
         }),
         [overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
     );
+    const presented = useLayoutPresentationActive();
+    const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented);
 
     const sessionsById = source.sessionsById;
     const resolveInboxSession = React.useCallback((sessionId: string, serverId?: string | null) => {
@@ -239,6 +243,7 @@ export function InboxWorkProjectionBoundary(props: Readonly<{
     children: React.ReactNode;
     enabled?: boolean;
     waitForInitialResourceCoverage?: boolean;
+    readPendingRequests?: boolean;
 }>) {
     const enabled = props.enabled ?? true;
     useActivityFollowCandidatesDemand(enabled);
@@ -246,19 +251,20 @@ export function InboxWorkProjectionBoundary(props: Readonly<{
     const [store] = React.useState(() => createStore<InboxWorkProjection | null>(() => null));
     return <ProjectionContext.Provider value={existing ?? store}>
         {enabled && !existing ? <><InboxPluginDeclarationDemand /><InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><ProjectionPublisher store={store}
+            <InboxExecutionRunSourceBoundary><ProjectionPublisher store={store} readPendingRequests={props.readPendingRequests === true}
                 waitForInitialResourceCoverage={props.waitForInitialResourceCoverage === true} /></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary></> : null}
         {props.children}
     </ProjectionContext.Provider>;
 }
 
-function ProjectionPublisher({ store, waitForInitialResourceCoverage }: Readonly<{
+function ProjectionPublisher({ store, waitForInitialResourceCoverage, readPendingRequests }: Readonly<{
     store: ProjectionStore;
     waitForInitialResourceCoverage: boolean;
+    readPendingRequests: boolean;
 }>) {
     // Grouping reads header list facts; each mounted approval row reads its own body (ApprovalInboxCard).
-    const projection = useCreateInboxWorkProjection(waitForInitialResourceCoverage);
+    const projection = useCreateInboxWorkProjection(waitForInitialResourceCoverage, readPendingRequests);
     React.useLayoutEffect(() => { store.setState(projection, true); }, [store, projection]);
     React.useLayoutEffect(() => () => { store.setState(null, true); }, [store]);
     return null;

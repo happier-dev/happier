@@ -10,7 +10,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotsForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 
@@ -24,6 +24,7 @@ export async function readPendingNavigationDetailsForAuthority(
     session: Session,
     options: Readonly<{ signal?: AbortSignal; isCurrent(): boolean }>,
 ): Promise<PendingNavigationDetailsResult> {
+    if (options.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     const isCurrent = options.isCurrent;
     const unavailableReason = () => options.signal?.aborted ? 'cancelled' : 'scope_changed';
     const request: ServerAccountRequestAuthority['request'] = (path, init, requestOptions) => authority.request(
@@ -101,40 +102,62 @@ export async function readPendingNavigationDetails(
     if (!target || (expectedScope && !areServerProfileIdentifiersEquivalent(expectedScope.serverId, target.serverId))) {
         return { kind: 'unavailable', reason: 'invalid_scope' };
     }
+    const results = await readPendingNavigationDetailsBySessionId(target.serverId, [target.sessionId], expectedScope, options);
+    return results.get(target.sessionId) ?? { kind: 'unavailable', reason: 'details_unavailable' };
+}
+
+/** Batch sibling request-detail reads under one Home/Account lease. */
+export async function readPendingNavigationDetailsBySessionId(
+    serverId: string,
+    sessionIds: readonly string[],
+    expectedScope?: ServerAccountScope,
+    options: Readonly<{ signal?: AbortSignal }> = {},
+): Promise<ReadonlyMap<string, PendingNavigationDetailsResult>> {
+    const unavailable = (reason: string) => new Map(sessionIds.map(id => [id, { kind: 'unavailable' as const, reason }]));
+    if (options.signal?.aborted) return unavailable('cancelled');
+    if (expectedScope && !areServerProfileIdentifiersEquivalent(expectedScope.serverId, serverId)) return unavailable('invalid_scope');
     const lifetime = captureActiveServerAccountScopeCurrentness();
     let credentialCurrent = true;
-    const unsubscribe = subscribeHomeCredentialChange(({ serverId }) => {
-        if (areServerProfileIdentifiersEquivalent(serverId, target.serverId)) credentialCurrent = false;
+    const unsubscribe = subscribeHomeCredentialChange(({ serverId: changedServerId }) => {
+        if (areServerProfileIdentifiersEquivalent(changedServerId, serverId)) credentialCurrent = false;
     });
     const isCurrent = () => credentialCurrent && lifetime.isCurrent() && !options.signal?.aborted;
     const unavailableReason = () => options.signal?.aborted ? 'cancelled' : 'scope_changed';
     try {
         const details = await runWithServerRequestAuthorityForServerAccountScope({
-            ...(expectedScope ? { scope: expectedScope } : { serverId: target.serverId }),
+            ...(expectedScope ? { scope: expectedScope } : { serverId }),
             // Capturing an explicit authority always selects scoped credentials. An
             // unexpected active context must not silently borrow another Home.
             activeRequest: async () => { throw new Error('Pending navigation requires scoped authority'); },
-        }, async (authority): Promise<PendingNavigationDetailsResult> => {
-            if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
+        }, async (authority): Promise<ReadonlyMap<string, PendingNavigationDetailsResult>> => {
+            if (!isCurrent()) return unavailable(unavailableReason());
             const request: ServerAccountRequestAuthority['request'] = (path, init, requestOptions) => authority.request(
                 path, { ...init, ...(options.signal ? { signal: options.signal } : {}) }, requestOptions,
             );
-            const snapshot = await readSessionSnapshotForAuthority({
-                authority: { ...authority, request }, sessionId: target.sessionId, isCurrent,
+            const scopedAuthority = { ...authority, request };
+            const snapshots = await readSessionSnapshotsForAuthority({
+                authority: scopedAuthority, sessionIds, isCurrent, signal: options.signal,
                 includeMetadataTupleMutationSnapshot: false,
             });
-            if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
-            const session = snapshot.session;
-            return readPendingNavigationDetailsForAuthority({ ...authority, request }, session, {
-                signal: options.signal, isCurrent,
-            });
+            if (!isCurrent()) return unavailable(unavailableReason());
+            const details = await Promise.all([...snapshots].map(async ([id, result]): Promise<readonly [string, PendingNavigationDetailsResult]> => {
+                try {
+                    if (!result.ok) throw result.error;
+                    return [id, await readPendingNavigationDetailsForAuthority(scopedAuthority, result.snapshot.session, {
+                        signal: options.signal, isCurrent,
+                    })];
+                } catch (error) {
+                    return [id, { kind: 'unavailable', reason: error instanceof SessionSnapshotReadError ? error.errorCode : 'details_unavailable' }];
+                }
+            }));
+            return new Map(details);
         });
         // Releasing a leased carrier is asynchronous too; Account retirement
         // during release must not turn a stale read into a navigable result.
-        return isCurrent() ? details : { kind: 'unavailable', reason: unavailableReason() };
+        return isCurrent() ? details : unavailable(unavailableReason());
     } catch (error) {
-        return { kind: 'unavailable', reason: !isCurrent() ? unavailableReason()
-            : error instanceof SessionSnapshotReadError ? error.errorCode : 'details_unavailable' };
+        return unavailable(!isCurrent() ? unavailableReason()
+            : error instanceof SessionSnapshotReadError ? error.errorCode : 'details_unavailable');
     } finally {
         unsubscribe();
     }

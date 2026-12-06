@@ -13,6 +13,7 @@ import type { SessionBulkActionTarget } from '@/components/sessions/actions/sess
 import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import type { PendingNavigationDetailsResult } from '@/sync/ops/sessionPendingNavigationDetails';
 import {
     listPendingPermissionRequests,
     listPendingUserActionRequests,
@@ -39,6 +40,26 @@ export type InboxSessionPresentation = Readonly<{
 }>;
 
 export type InboxSessionCandidateClassification = SessionInboxAttentionClassificationV1;
+
+function buildInboxSessionRequestDetails(
+    entry: Pick<InboxSessionAttentionEntry, 'candidate' | 'appearanceColor'>,
+    requests: NonNullable<InboxSessionAttentionEntry['requestDetails']>,
+    interaction: Parameters<typeof isTranscriptPendingRequestAnswerable>[0],
+): InboxSessionAttentionEntry {
+    return { ...entry, requestDetails: requests,
+        pendingPermissions: requests.permissions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)),
+        pendingUserActions: requests.userActions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)) };
+}
+
+export function applyInboxPendingRequestRead(entry: InboxSessionAttentionEntry,
+    details: Extract<PendingNavigationDetailsResult, { kind: 'available' }>,
+): InboxSessionAttentionEntry {
+    const reasons = entry.candidate.personalAttention.reasons;
+    return buildInboxSessionRequestDetails(entry, {
+        permissions: reasons.includes('permission_required') ? details.requests.filter(request => request.kind === 'permission').sort(comparePendingRequestsByAge) : [],
+        userActions: reasons.includes('user_action_required') ? details.requests.filter(request => request.kind === 'user_action').sort(comparePendingRequestsByAge) : [],
+    }, details.session);
+}
 
 /**
  * Normalize the existing Activity owner facts for C1 without loading request details.
@@ -113,13 +134,8 @@ export function buildInboxSessionPresentation(params: Readonly<{
                 ? (candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource, messages)
                     : 'agentState' in candidate.session ? listPendingUserActionRequests(candidate.session, messages) : []).sort(comparePendingRequestsByAge)
                 : [];
-            const entry: InboxSessionAttentionEntry = {
-                appearanceColor,
-                candidate,
-                requestDetails: { permissions, userActions },
-                pendingPermissions: permissions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)),
-                pendingUserActions: userActions.filter(request => isTranscriptPendingRequestAnswerable(interaction, request)),
-            };
+            const entry = buildInboxSessionRequestDetails({ appearanceColor, candidate },
+                { permissions, userActions }, interaction);
             sessionsNeedingAttention.push(entry);
             // A retained row cannot decide request entitlement before its full Session state is acquired.
             const hasRequestState = candidate.presentationSource
