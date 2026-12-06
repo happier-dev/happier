@@ -27,6 +27,39 @@ function lifetime() {
 }
 
 describe('Inbox managed sign-in data', () => {
+    it('shares one occurrence read across the rail and repeated Inbox arrivals', async () => {
+        const { binding, retire } = lifetime();
+        let occurrences: readonly ManagedMachineSignInOccurrenceV1[] = [occurrence];
+        const read = vi.fn(async () => ({ ok: true as const, value: { occurrences } }));
+        const rail = vi.fn();
+        const stopRail = observeInboxMachineSignInItems({ binding, publish: rail, read });
+        let stopInbox = () => {};
+        try {
+            for (const origin of ['Session', 'Projects', 'Home']) {
+                const rows = vi.fn();
+                stopInbox = observeInboxMachineSignInItems({ binding, publish: rows, read });
+                await vi.waitFor(() => expect(rows, origin).toHaveBeenLastCalledWith([
+                    expect.objectContaining({ type: 'confirm_machine_sign_in' }),
+                ]));
+                expect(read, origin).toHaveBeenCalledTimes(1);
+                stopInbox();
+            }
+            stopRail();
+            occurrences = [];
+            publishHomeAccountChangeWake(scope.serverId, { t: 'account-change', changeKinds: ['account'],
+                entityIds: [MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 + 'id'] }, 'socket');
+            expect(read).toHaveBeenCalledTimes(1);
+            const rows = vi.fn();
+            stopInbox = observeInboxMachineSignInItems({ binding, publish: rows, read });
+            await vi.waitFor(() => expect(rows).toHaveBeenLastCalledWith([]));
+            expect(read).toHaveBeenCalledTimes(2);
+        } finally {
+            stopInbox();
+            stopRail();
+            retire();
+        }
+    });
+
     it('opens the exact pending occurrence and removes it on its Home wake', async () => {
         const { binding, retire } = lifetime();
         let occurrences: readonly ManagedMachineSignInOccurrenceV1[] = [occurrence];

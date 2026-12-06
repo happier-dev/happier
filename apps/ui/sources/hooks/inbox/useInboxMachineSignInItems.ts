@@ -4,7 +4,9 @@ import {
 } from '@/components/inbox/inboxItems';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import {
+    readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime,
+} from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -33,23 +35,62 @@ const readOccurrences: ReadOccurrences = (scope, signal) => requestHomeDomain({
     schema: ManagedMachineSignInOccurrencesV1Schema, effect: 'read', signal,
 });
 
+type PublishItems = (items: readonly InboxMachineSignInItem[]) => void;
+
+type OccurrenceObservation = {
+    items: readonly InboxMachineSignInItem[] | null;
+    listeners: Set<PublishItems>;
+    stop: () => void;
+};
+
+const observations = new WeakMap<ServerAccountScopeLifetime, OccurrenceObservation>();
+
 export function observeInboxMachineSignInItems(params: Readonly<{
     binding: ServerAccountScopeLifetime;
-    publish: (items: readonly InboxMachineSignInItem[]) => void;
+    publish: PublishItems;
     read?: ReadOccurrences;
 }>): () => void {
-    if (!params.binding.isCurrent()) return () => {};
-    const { scope } = params.binding;
+    const owner = readServerAccountScopeOwnerLifetime(params.binding);
+    if (!params.binding.isCurrent() || !owner.isCurrent()) return () => {};
+    const listener: PublishItems = items => {
+        if (params.binding.isCurrent() || items === emptyItems) params.publish(items);
+    };
+    let observation = observations.get(owner);
+    if (observation) {
+        observation.listeners.add(listener);
+        if (observation.items !== null) listener(observation.items);
+    } else {
+        observation = { items: null, listeners: new Set([listener]), stop: () => {} };
+        observations.set(owner, observation);
+        observation.stop = startOccurrenceObservation(owner, observation, params.read ?? readOccurrences);
+    }
+    const observed = observation;
+    const stop = () => {
+        observed.listeners.delete(listener);
+        if (observed.listeners.size === 0) observed.stop();
+    };
+    if (params.binding === owner) return stop;
+    const retirement = params.binding.onRetire(stop);
+    return () => {
+        retirement.dispose();
+        stop();
+    };
+}
+
+function startOccurrenceObservation(
+    owner: ServerAccountScopeLifetime,
+    observation: OccurrenceObservation,
+    read: ReadOccurrences,
+): () => void {
+    const { scope } = owner;
     const controller = new AbortController();
-    let items = emptyItems;
     let reading = false;
     let invalidated = false;
     let current = false;
-    const read = params.read ?? readOccurrences;
     const publish = (next: readonly InboxMachineSignInItem[]) => {
-        if (items === next) return;
-        items = next;
-        params.publish(items);
+        if (observation.items === next) return;
+        observation.items = next;
+        for (const listener of observation.listeners) listener(next);
     };
     const invalidate = () => {
         invalidated = true;
@@ -61,12 +102,14 @@ export function observeInboxMachineSignInItems(params: Readonly<{
                 while (invalidated && !controller.signal.aborted) {
                     invalidated = false;
                     const response = await read(scope, controller.signal);
-                    if (controller.signal.aborted || !params.binding.isCurrent()) return;
+                    if (controller.signal.aborted || !owner.isCurrent()) return;
                     if (invalidated) continue;
                     current = response.ok || response.failure.httpStatus === 404;
-                    if (response.ok) publish(buildInboxMachineSignInItems(scope, response.value.occurrences, items));
+                    if (response.ok) publish(buildInboxMachineSignInItems(scope, response.value.occurrences, observation.items ?? emptyItems));
                     else if (response.failure.httpStatus === 404) publish(emptyItems);
                 }
+            } catch (error) {
+                if (!controller.signal.aborted) throw error;
             } finally {
                 reading = false;
             }
@@ -84,15 +127,17 @@ export function observeInboxMachineSignInItems(params: Readonly<{
     const stop = () => {
         controller.abort();
         unsubscribe();
+        if (observations.get(owner) === observation) observations.delete(owner);
     };
-    const retirement = params.binding.onRetire(() => {
+    const retirement = owner.onRetire(() => {
         stop();
-        publish(emptyItems);
+        if (observation.items !== null) publish(emptyItems);
+        observation.listeners.clear();
     });
     invalidate();
     return () => {
-        stop();
         retirement.dispose();
+        stop();
     };
 }
 
