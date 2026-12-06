@@ -16,7 +16,7 @@ import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRow
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import type { ComposerReferenceSearchHost } from '@/components/autocomplete/composerSuggestionKinds';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { t } from '@/text';
 import { resolveComposerEntityDrop } from './composerEntityDrop';
 import { describeComposerEntityDropReason } from './composerEntityDropReason';

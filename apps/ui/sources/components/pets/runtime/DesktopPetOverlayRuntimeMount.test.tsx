@@ -261,10 +261,7 @@ describe('DesktopPetOverlayRuntimeMount', () => {
         await renderScreen(<DesktopPetOverlayRuntimeMount />);
 
         expect(listenDesktopPetOverlayShowMainWindowRequestedMock).toHaveBeenCalledTimes(1);
-        expect(createDefaultActionExecutorMock).toHaveBeenCalledWith(expect.objectContaining({
-            resolveServerIdForSessionId: expect.any(Function),
-            openSession: expect.any(Function),
-        }));
+        expect(createDefaultActionExecutorMock).not.toHaveBeenCalled();
         expect(requestHandler).not.toBeNull();
 
         await act(async () => {
@@ -272,7 +269,13 @@ describe('DesktopPetOverlayRuntimeMount', () => {
                 targetServerId: 'server-pets',
                 targetSessionId: 'session-from-tray',
             });
+            await Promise.resolve();
         });
+
+        expect(createDefaultActionExecutorMock).toHaveBeenCalledWith(expect.objectContaining({
+            resolveServerIdForSessionId: expect.any(Function),
+            openSession: expect.any(Function),
+        }));
 
         expect(executePetOverlayMainWindowActionMock).toHaveBeenCalledWith(
             'session.open',

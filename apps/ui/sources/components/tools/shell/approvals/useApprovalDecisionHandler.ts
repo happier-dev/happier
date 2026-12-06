@@ -16,11 +16,11 @@ import { TeamInvitationCreateResultV1Schema, TeamInvitationReissueResultV1Schema
 import { MachinePairingCreateOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import {
-    createDefaultActionExecutor,
     resolveApprovalReplayRoute,
     type ApprovalReplayRoute,
-} from '@/sync/ops/actions/defaultActionExecutor';
+} from '@/sync/ops/actions/approvalReplayRoute';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';

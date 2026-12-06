@@ -24,7 +24,7 @@ import { readSessionPresentationControl, type SessionPresentationRecord } from '
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { useActiveServerAccountScopeLifetime, useSessionPendingMessages } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';

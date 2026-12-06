@@ -16,7 +16,8 @@ import type {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { randomUUID } from '@/platform/randomUUID';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { executeBeforeDefaultActionCapture, isActionAccountScopeChangedError, withDefaultActionExecuteContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
+import { executeBeforeDefaultActionCapture, withDefaultActionExecuteContext } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/defaultActionExecutor';
+import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readActionOperationTaskQuestion } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';

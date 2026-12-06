@@ -50,8 +50,12 @@ import { workflowSessionOptionRow } from '@/components/workflows/presentation/wo
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { WorkflowRunInputs } from '@/components/workflows/run/WorkflowRunComposer';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
+
+const LazyWorkflowRunInputs = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/run/WorkflowRunComposer')).WorkflowRunInputs,
+}));
 
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerInterval, formatTriggerSummary, weekdayName } from './formatTriggerSummary';
@@ -1039,18 +1043,22 @@ function ThenRows(props: Readonly<{
                             props.onChange({ kind: 'runWorkflow', ref, inputs: {} });
                         }}
                     />
-                    <WorkflowRunInputs fields={props.workflowFields} values={then.inputs} rawTextValues={props.rawInputText}
-                        optionsConsumer={then.ref === null ? undefined : { kind: 'workflow', workflow: then.ref }}
-                        onChangeText={props.onChangeInputText} onChangeValue={props.onChangeInputValue}
-                        pending={props.pending} machineId={props.machineId} serverId={props.serverId}
-                        prefix={`${props.testID}-input`} />
+                    <React.Suspense fallback={null}>
+                        <LazyWorkflowRunInputs fields={props.workflowFields} values={then.inputs} rawTextValues={props.rawInputText}
+                            optionsConsumer={then.ref === null ? undefined : { kind: 'workflow', workflow: then.ref }}
+                            onChangeText={props.onChangeInputText} onChangeValue={props.onChangeInputValue}
+                            pending={props.pending} machineId={props.machineId} serverId={props.serverId}
+                            prefix={`${props.testID}-input`} />
+                    </React.Suspense>
                 </>
             );
         case 'kept':
-            return then.target.kind !== 'inline' ? null : <WorkflowRunInputs fields={props.workflowFields}
-                values={then.inputs} rawTextValues={props.rawInputText} onChangeText={props.onChangeInputText}
-                onChangeValue={props.onChangeInputValue} pending={props.pending} machineId={props.machineId}
-                serverId={props.serverId} prefix={`${props.testID}-input`} />;
+            return then.target.kind !== 'inline' ? null : <React.Suspense fallback={null}>
+                <LazyWorkflowRunInputs fields={props.workflowFields}
+                    values={then.inputs} rawTextValues={props.rawInputText} onChangeText={props.onChangeInputText}
+                    onChangeValue={props.onChangeInputValue} pending={props.pending} machineId={props.machineId}
+                    serverId={props.serverId} prefix={`${props.testID}-input`} />
+            </React.Suspense>;
     }
 }
 

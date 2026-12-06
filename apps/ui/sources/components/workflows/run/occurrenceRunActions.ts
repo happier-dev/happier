@@ -1,7 +1,7 @@
 import type { AutomationOccurrenceActionId, AutomationOccurrenceInput } from '@happier-dev/protocol/actions';
 import type { WorkflowRunCancelRequestV1 } from '@happier-dev/protocol/workflows';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /** The displayed Home/Account lifetime remains authoritative while approval is pending. */

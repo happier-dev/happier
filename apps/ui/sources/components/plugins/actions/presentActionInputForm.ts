@@ -1,10 +1,24 @@
+import * as React from 'react';
 import { Modal } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import type { PopoverAnchor } from '@/components/ui/popover';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
-import { ActionInputFormModal, type ActionInputFormHeading, type ReadSubmittedActionOption, type ValidateActionInput } from './ActionInputFormModal';
+import type { ActionInputFormHeading, ActionInputFormModalProps, ReadSubmittedActionOption, ValidateActionInput } from './ActionInputFormModal';
 import type { ActionInputForm, ActionInputFormSubmissionResult } from './actionInputForm';
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
+
+const LazyActionInputFormModalInner = retryableLazy(async () => ({
+    default: (await import('./ActionInputFormModal')).ActionInputFormModal,
+}));
+
+function LazyActionInputFormModal(props: ActionInputFormModalProps): React.ReactElement {
+    return React.createElement(
+        React.Suspense,
+        { fallback: null },
+        React.createElement(LazyActionInputFormModalInner, props),
+    );
+}
 
 type AnyActionInputForm = ActionInputForm<
     ActionInputFormSubmissionResult,
@@ -49,7 +63,7 @@ export function presentActionInputForm(params: Readonly<{
     }
     params.signal?.addEventListener('abort', onAbort, { once: true });
     modalId = Modal.show({
-        component: ActionInputFormModal,
+        component: LazyActionInputFormModal,
         props: {
             form: params.form,
             validateInput: params.validateInput,

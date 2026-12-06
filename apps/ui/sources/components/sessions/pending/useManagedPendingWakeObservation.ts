@@ -5,7 +5,7 @@ import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/ses
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const ALWAYS_ACTIVE = Object.freeze({ get: () => true, subscribe: () => () => {} });

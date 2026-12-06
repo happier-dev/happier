@@ -13,7 +13,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { classifyWidgetDefinitionCommandResult } from '@/components/widgets/definitions/widgetDefinitionCommands';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { randomUUID } from '@/platform/randomUUID';

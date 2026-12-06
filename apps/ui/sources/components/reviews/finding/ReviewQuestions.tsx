@@ -3,7 +3,12 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 
-import { ReviewFollowUpComposer, type ReviewFollowUpRecipient } from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { ReviewFollowUpRecipient } from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
+
+const LazyReviewFollowUpComposer = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/reviews/findings/ReviewFollowUpComposer')).ReviewFollowUpComposer,
+}));
 import type { ReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -57,10 +62,12 @@ export function ReviewFollowUpDock(props: Readonly<{
 }>) {
     return <View style={styles.dock}>
         {props.followUp.available ? props.sessionId ? <>
-            <ReviewFollowUpComposer testID="review-findings-follow-up" sessionId={props.sessionId} serverId={props.serverId}
-                accountLifetime={props.accountLifetime} draftRunId={props.draftRunId}
-                placeholder={props.members.length > 1 ? t('runPage.review.askReviewersPlaceholder') : t('runPage.review.askReviewerPlaceholder')}
-                recipient={props.recipient} onSend={props.onSend} />
+            <React.Suspense fallback={null}>
+                <LazyReviewFollowUpComposer testID="review-findings-follow-up" sessionId={props.sessionId} serverId={props.serverId}
+                    accountLifetime={props.accountLifetime} draftRunId={props.draftRunId}
+                    placeholder={props.members.length > 1 ? t('runPage.review.askReviewersPlaceholder') : t('runPage.review.askReviewerPlaceholder')}
+                    recipient={props.recipient} onSend={props.onSend} />
+            </React.Suspense>
             <Text style={styles.caption}>
                 {props.members.length > 1 ? t('runPage.review.followUpsGoToAll', { count: props.members.length })
                     : t('runPage.review.followUpsGoTo', { reviewer: props.members[0]!.reviewerLabel })}

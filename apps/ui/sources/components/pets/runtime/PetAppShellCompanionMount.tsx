@@ -30,7 +30,7 @@ import {
     PET_COMPANION_ACTIVITY_TRAY_WIDTH,
 } from '@/components/pets/tray/petCompanionActivityTrayGeometry';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useReportSessionCockpitPetRect } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 

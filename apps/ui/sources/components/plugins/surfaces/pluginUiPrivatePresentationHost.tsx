@@ -1,16 +1,11 @@
 import { SelectionBarVerbStrip } from '@/components/ui/selection/SelectionBarVerbStrip';
 import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/useCollectionColumnPreferences';
-import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import type { HappierCodeEditorRequest } from '@happier-dev/plugin-ui/presentation';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { PluginModalCardFooterSlotContext } from './pluginModalCardFooterSlot';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import type { PluginSurfaceActionControls } from './pluginSurfaceActionControls';
-import { PluginAutomationSubjectPicker } from './PluginAutomationSubjectPicker';
-import { renderReviewRunnerPicker } from '@/components/sessions/runs/launcher/ReviewRunnerPickerPresentation';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { PluginConnectedAccountPurposeTargetChooser } from './PluginConnectedAccountPurposeTargetChooser';
-import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
@@ -34,7 +29,6 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
-import { WorktreeServiceStart } from '@/components/sessions/localServices/WorktreeServiceStart';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
@@ -187,6 +181,26 @@ const LazyDeploymentInsights = retryableLazy(async () => ({
 // The finding host mounts PluginSurfaceHost, which supplies this presentation host.
 const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
+}));
+
+// Heavy workflow/trigger, picker, and service-start presenters stay off cold-boot entry until rendered.
+const LazySubjectTriggersSection = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/triggers/SubjectTriggersSection')).SubjectTriggersSection,
+}));
+const LazyPluginAutomationSubjectPicker = retryableLazy(async () => ({
+    default: (await import('./PluginAutomationSubjectPicker')).PluginAutomationSubjectPicker,
+}));
+const LazyPluginConnectedAccountPurposeTargetChooser = retryableLazy(async () => ({
+    default: (await import('./PluginConnectedAccountPurposeTargetChooser')).PluginConnectedAccountPurposeTargetChooser,
+}));
+const LazyReviewRunnerPickerPresentation = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/runs/launcher/ReviewRunnerPickerPresentation')).ReviewRunnerPickerPresentation,
+}));
+const LazyWorktreeServiceStart = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/localServices/WorktreeServiceStart')).WorktreeServiceStart,
+}));
+const LazyCodeEditor = retryableLazy(async () => ({
+    default: (await import('@/components/ui/code/editor/CodeEditor')).CodeEditor,
 }));
 
 type PluginPageLentMenu = import('./pluginPageHeaderActions').PluginPageLentMenu;
@@ -512,7 +526,7 @@ function useWorkbenchActivityRefreshInterval(
 
 const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     useWorktreeTargetChanges: useWorktreeDatabaseTargetChanges,
-    renderWorktreeServiceStart: target => <WorktreeServiceStart target={target} />,
+    renderWorktreeServiceStart: target => <React.Suspense fallback={null}><LazyWorktreeServiceStart target={target} /></React.Suspense>,
     useActivityMachineOffline: function useActivityMachineOffline(serverId, machineId) {
         return useMachinePresenceSummary(serverId, machineId, undefined, sameActivityMachineReachability).reachability === 'unreachable';
     },
@@ -528,7 +542,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     usePeopleDirectory: usePluginUiPeopleDirectory,
     databaseWorkbench: DATABASE_WORKBENCH_HOST,
-    renderCodeEditor({ editorRef, ...props }: HappierCodeEditorRequest) { return <CodeEditor {...props} ref={editorRef} />; },
+    renderCodeEditor({ editorRef, ...props }: HappierCodeEditorRequest) {
+        return <React.Suspense fallback={null}><LazyCodeEditor {...props} ref={editorRef} /></React.Suspense>;
+    },
     useShareGrantRowPresentation,
     shareSheet: SHARE_SHEET_HOST,
     taskShareSheet: {
@@ -552,9 +568,11 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderExecutableParticipantPicker(input: ExecutableParticipantPickerProps) {
         return <ExecutableParticipantPickerPresentation {...input} />;
     },
-    renderReviewRunnerPicker,
+    renderReviewRunnerPicker(input: import('@happier-dev/plugin-ui/components').ReviewRunnerPickerProps) {
+        return <React.Suspense fallback={null}><LazyReviewRunnerPickerPresentation {...input} /></React.Suspense>;
+    },
     renderConnectedAccountPurposeTargetChooser(input: ConnectedAccountPurposeTargetChooserProps) {
-        return <PluginConnectedAccountPurposeTargetChooser {...input} />;
+        return <React.Suspense fallback={null}><LazyPluginConnectedAccountPurposeTargetChooser {...input} /></React.Suspense>;
     },
     renderSecretValueText({ unavailableLabel: _unavailable, ...input }: SecretValueTextProps) {
         return <SecretValueText {...input} />;
@@ -957,8 +975,10 @@ export function createPluginUiPrivatePresentationHost(
             } satisfies HostDatabaseWorkbench,
             renderAutomationsSection(input: import('@happier-dev/plugin-ui/components').AutomationsSectionProps) {
                 const target = automations.context?.externalActionTarget;
-                return <SubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
-                    accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />;
+                return <React.Suspense fallback={null}>
+                    <LazySubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
+                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+                </React.Suspense>;
             },
             renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
@@ -968,7 +988,9 @@ export function createPluginUiPrivatePresentationHost(
                 </React.Suspense>;
             },
             renderAutomationSubjectPicker(input: import('@happier-dev/plugin-ui/components').AutomationSubjectPickerProps) {
-                return <PluginAutomationSubjectPicker {...input} {...automations} />;
+                return <React.Suspense fallback={null}>
+                    <LazyPluginAutomationSubjectPicker {...input} {...automations} />
+                </React.Suspense>;
             },
             renderWorkerUpdateCard(input: import('@happier-dev/plugin-ui/components').WorkerUpdateCardProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;

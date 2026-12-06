@@ -5,7 +5,7 @@ import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@hap
 import type { ServerScopedMachinePoolSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveMachinePool } from '@/sync/ops/machinePools';
-import { isActionAccountScopeChangedError } from '@/sync/ops/actions/defaultActionExecutor';
+import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 
 type UnavailableReason = Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'];

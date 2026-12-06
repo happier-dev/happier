@@ -11,10 +11,14 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Icon } from '@/components/ui/icons/Icon';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { WorkflowExamplesPopover } from '../library/WorkflowExamplesPopover';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
-import { WorkflowSentenceBuilder } from '../sentence/WorkflowSentenceBuilder';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+const LazyWorkflowSentenceBuilder = retryableLazy(async () => ({
+    default: (await import('../sentence/WorkflowSentenceBuilder')).WorkflowSentenceBuilder,
+}));
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
 
@@ -163,8 +167,10 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
             </View> : null}
             {examplesOpen ? <WorkflowExamplesPopover anchorRef={addAnchorRef} onRequestClose={() => setExamplesOpen(false)} /> : null}
             {builder === null ? null : (
-                <WorkflowSentenceBuilder key={builder.key} anchorRef={addAnchorRef} accountLifetime={builder.lifetime}
-                    intent={{ name: t('workflows.newWorkflow') }} onRequestClose={() => setBuilder(null)} />
+                <React.Suspense fallback={null}>
+                    <LazyWorkflowSentenceBuilder key={builder.key} anchorRef={addAnchorRef} accountLifetime={builder.lifetime}
+                        intent={{ name: t('workflows.newWorkflow') }} onRequestClose={() => setBuilder(null)} />
+                </React.Suspense>
             )}
         </View>
     );

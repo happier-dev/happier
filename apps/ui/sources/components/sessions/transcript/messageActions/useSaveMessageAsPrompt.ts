@@ -8,7 +8,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { storage } from '@/sync/domains/state/storage';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 
 export type SaveMessageAsPromptSaved = Readonly<{ artifactId: string; title: string; favorite: boolean }>;
 

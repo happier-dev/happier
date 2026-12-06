@@ -8,10 +8,15 @@ import { t } from '@/text';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot } from '@/keyboard';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
-import { WorkflowRunComposer } from './WorkflowRunComposer';
+import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+const LazyWorkflowRunComposer = retryableLazy(async () => ({
+    default: (await import('./WorkflowRunComposer')).WorkflowRunComposer,
+}));
 
 /**
  * The focused-modal presenter for the workflow start composer.
@@ -22,7 +27,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
  * Closing (outside press or Escape) cancels only the unsubmitted command. The caller's draft, values and
  * pending Run id are untouched.
  */
-export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposer>;
+export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent>;
 
 function WorkflowRunComposerModal(
     props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
@@ -35,8 +40,10 @@ function WorkflowRunComposerModal(
     return <WorkflowAccountLifetimeProvider value={accountLifetime}><KeyboardShortcutContextBridge snapshot={keyboardContext}>
         {/* The identity lead and form share the card's edge at every width. */}
         <View style={styles.inset}>
-            <WorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true}
-                contentPaddingHorizontal={composerProps.contentPaddingHorizontal ?? COMPOSER_CONTENT_HORIZONTAL_INSET} />
+            <React.Suspense fallback={null}>
+                <LazyWorkflowRunComposer {...composerProps} autoFocusComposer={composerProps.autoFocusComposer ?? true}
+                    contentPaddingHorizontal={composerProps.contentPaddingHorizontal ?? COMPOSER_CONTENT_HORIZONTAL_INSET} />
+            </React.Suspense>
         </View>
     </KeyboardShortcutContextBridge></WorkflowAccountLifetimeProvider>;
 }

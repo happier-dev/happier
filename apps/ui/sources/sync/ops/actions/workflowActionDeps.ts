@@ -94,7 +94,7 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '.
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import type { AccountActionTransport } from './accountActionTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { executeDefaultActionInCapturedAccount } from './defaultActionExecutor';
+import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { prepareRequesterSessionForSpawn } from './requesterSessionSpawnPreparation';

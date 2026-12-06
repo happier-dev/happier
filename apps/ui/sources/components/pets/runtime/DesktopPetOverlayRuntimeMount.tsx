@@ -14,7 +14,7 @@ import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runt
 import { resolveDesktopPetOverlayPolicy } from '@/components/pets/desktop/policy/resolveDesktopPetOverlayPolicy';
 import { usePetCompanionActivityModel } from '@/components/pets/activity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';

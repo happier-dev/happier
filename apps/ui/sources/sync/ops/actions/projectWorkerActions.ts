@@ -3,7 +3,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkerActionOutputSchemasV1, type ProjectWorkerActionIdV1, type ProjectWorkerActionInputV1, type ProjectWorkerActionOutputV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { randomUUID } from '@/platform/randomUUID';
-import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/defaultActionExecutor';
+import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import {
     awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration,

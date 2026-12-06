@@ -10,9 +10,13 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
-import { ProjectSourceDetail } from './sources/ProjectSourceDetail';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { ProjectsListModel } from './useProjectsListModel';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+
+const LazyProjectSourceDetail = retryableLazy(async () => ({
+  default: (await import('./sources/ProjectSourceDetail')).ProjectSourceDetail,
+}));
 
 type SaveAsSourceHost = Pick<
   ProjectsListModel,
@@ -67,22 +71,24 @@ function ProjectSaveAsSourceModal(props: SaveAsSourceModalProps) {
     });
   }, [onClose, settle]);
   return (
-    <ProjectSourceDetail
-      state={state}
-      controller={controller}
-      accountId={props.accountId}
-      homeName={homeName}
-      teamName={props.teamName}
-      creating
-      onCreated={onCreated}
-      onDiscardCreate={() => {
-        discard();
-        onClose();
-      }}
-      onOpen={() => {}}
-      onOpenCheckout={() => {}}
-      onDeleted={onClose}
-    />
+    <React.Suspense fallback={null}>
+      <LazyProjectSourceDetail
+        state={state}
+        controller={controller}
+        accountId={props.accountId}
+        homeName={homeName}
+        teamName={props.teamName}
+        creating
+        onCreated={onCreated}
+        onDiscardCreate={() => {
+          discard();
+          onClose();
+        }}
+        onOpen={() => {}}
+        onOpenCheckout={() => {}}
+        onDeleted={onClose}
+      />
+    </React.Suspense>
   );
 }
 

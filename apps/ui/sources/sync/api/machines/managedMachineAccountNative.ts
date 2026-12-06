@@ -13,7 +13,7 @@ import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributio
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/defaultActionExecutor';
+import { executeDefaultActionInCapturedAccount } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { createUiManagedAccountCredential } from './managedMachineAccountCredential';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 

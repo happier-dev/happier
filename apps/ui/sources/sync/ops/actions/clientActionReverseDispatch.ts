@@ -8,7 +8,10 @@ import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invoc
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
-import { createDefaultActionExecutor, withDefaultActionExecuteContext } from './defaultActionExecutor';
+import {
+    createLazyDefaultActionExecutor as createDefaultActionExecutor,
+    withDefaultActionExecuteContext,
+} from './lazyDefaultActionExecutor';
 import type { InboundMachineRpcContext } from '@/sync/api/session/apiSocket';
 
 /** The server authenticates the App or exact Machine continuing its admitted Action. */

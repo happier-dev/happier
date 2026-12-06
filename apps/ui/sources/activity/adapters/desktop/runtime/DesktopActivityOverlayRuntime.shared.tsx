@@ -35,7 +35,7 @@ import {
     buildActivityOverviewFromCandidates,
 } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { isUnsafeNotificationServerUrl } from '@/activity/notifications/notificationRouting';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { storage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';

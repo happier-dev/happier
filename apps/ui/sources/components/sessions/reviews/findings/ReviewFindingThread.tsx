@@ -13,11 +13,13 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { ReviewFindingThreadEntry } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
-import {
-    ReviewFollowUpComposer,
-    type ReviewFollowUpRecipient,
-} from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
+import type { ReviewFollowUpRecipient } from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
+
+const LazyReviewFollowUpComposer = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/reviews/findings/ReviewFollowUpComposer')).ReviewFollowUpComposer,
+}));
 import { formatReviewFindingThreadQuote, formatReviewFindingThreadUpdate, reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useStructuredFindState, StructuredFindText } from '@/components/sessions/transcript/structured/structuredFindText';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
@@ -141,16 +143,18 @@ export function ReviewFindingThreadEntries(props: Readonly<{
                     <Text style={styles.waiting}>{props.askContext.waitingLabel}</Text>
                 </View>
             ) : null}
-            <ReviewFollowUpComposer
-                testID={`review-finding-ask-field:${props.rowId}`}
-                sessionId={props.askContext.sessionId}
-                serverId={props.askContext.serverId}
-                accountLifetime={props.askContext.accountLifetime}
-                draftRunId={props.askContext.draftRunId}
-                placeholder={t('runPage.review.askPlaceholder')}
-                recipient={props.askContext.recipient}
-                onSend={props.onAsk}
-            />
+            <React.Suspense fallback={null}>
+                <LazyReviewFollowUpComposer
+                    testID={`review-finding-ask-field:${props.rowId}`}
+                    sessionId={props.askContext.sessionId}
+                    serverId={props.askContext.serverId}
+                    accountLifetime={props.askContext.accountLifetime}
+                    draftRunId={props.askContext.draftRunId}
+                    placeholder={t('runPage.review.askPlaceholder')}
+                    recipient={props.askContext.recipient}
+                    onSend={props.onAsk}
+                />
+            </React.Suspense>
         </>
     );
 }
