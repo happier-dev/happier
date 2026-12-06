@@ -10,6 +10,7 @@ import switchMinimum from './switch.minimum.json' with { type: 'json' };
 import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { type: 'json' };
 import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
 import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
+import dbwConsoleRunMinimum from './dbw-console-run.minimum.json' with { type: 'json' };
 import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
 import deploymentsMinimum from './deployments.minimum.json' with { type: 'json' };
 import deploymentSettingsMinimum from './deploymentSettings.minimum.json' with { type: 'json' };
@@ -262,7 +263,7 @@ export const journeys = Object.freeze({
   'open-workflows': { justification: openWorkflowsMinimum, browser: { definition: true } },
   'open-command-palette': { justification: openCommandPaletteMinimum, browser: { definition: true } },
   'dbw-open-data': { browser: { definition: true, fixtureOverride: true } },
-  'dbw-console-run': { browser: { definition: true, fixtureOverride: true } },
+  'dbw-console-run': { justification: dbwConsoleRunMinimum, browser: { definition: true, fixtureOverride: true } },
   'dbw-insights-worker': { browser: { definition: true, fixtureOverride: true } },
   home: { browser: route('/') },
   turn: { browser: { operation: 'turn', option: 'session' } },
