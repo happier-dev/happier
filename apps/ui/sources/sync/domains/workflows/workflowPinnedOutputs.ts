@@ -31,9 +31,11 @@ export type WorkflowPinnedOutput = Readonly<{
 }>;
 
 const EMPTY_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
-const storage = new MMKV({
-  id: scopedStorageId('workflow-pinned-outputs', readStorageScopeFromEnv()),
-});
+const storageId = scopedStorageId('workflow-pinned-outputs', readStorageScopeFromEnv());
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+  return (storage ??= new MMKV({ id: storageId }));
+}
 const listeners = new Set<() => void>();
 /** Parsed pins per storage key, so unchanged reads keep their identity for subscribers. */
 const snapshots = new Map<string, readonly WorkflowPinnedOutput[]>();
@@ -74,7 +76,7 @@ export function readWorkflowPinnedOutputs(
   const key = storageKey(scope, workflowId);
   const cached = snapshots.get(key);
   if (cached !== undefined) return cached;
-  const pins = parsePins(storage.getString(key));
+  const pins = parsePins(getStorage().getString(key));
   snapshots.set(key, pins);
   return pins;
 }
@@ -85,8 +87,8 @@ function write(
   pins: readonly WorkflowPinnedOutput[],
 ): void {
   const key = storageKey(scope, workflowId);
-  if (pins.length === 0) storage.delete(key);
-  else storage.set(key, JSON.stringify(pins));
+  if (pins.length === 0) getStorage().delete(key);
+  else getStorage().set(key, JSON.stringify(pins));
   snapshots.set(key, pins.length === 0 ? EMPTY_PINS : pins);
   for (const listener of listeners) listener();
 }

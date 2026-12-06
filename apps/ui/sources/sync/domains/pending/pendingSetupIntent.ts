@@ -7,7 +7,11 @@ import { emitPendingSetupIntentChanged, fromRecord, fromSerializedRecord, toReco
 import { getActivePendingServerUrl, isPendingServerUrlActive, normalizePendingServerUrl, pendingServerScopedKey } from './pendingServerScopedKeys';
 
 const scope = readStorageScopeFromEnv();
-const storage = new MMKV({ id: scopedStorageId('pending-setup-intent', scope) });
+const storageId = scopedStorageId('pending-setup-intent', scope);
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+    return (storage ??= new MMKV({ id: storageId }));
+}
 const KEY_RECORD = 'record';
 const KEY_RECORD_PREFIX = 'record:v2';
 const KEY_SERVER_RECORD_PREFIX = 'record:server:v1';
@@ -23,19 +27,21 @@ function resolveActiveServerScopedKey(): string | null {
 }
 
 function readRecord(key: string): PendingSetupIntent | null {
-    const raw = storage.getString(key);
+    const store = getStorage();
+    const raw = store.getString(key);
     if (!raw) return null;
     const record = fromSerializedRecord(raw);
     if (!record) {
-        storage.delete(key);
+        store.delete(key);
         return null;
     }
     return record;
 }
 
 function dropMismatchedServerScopedIntent(activeServerScopedKey: string | null): void {
-    const storageKeys = typeof (storage as unknown as { getAllKeys?: unknown }).getAllKeys === 'function'
-        ? (storage as unknown as { getAllKeys: () => string[] }).getAllKeys()
+    const store = getStorage();
+    const storageKeys = typeof (store as unknown as { getAllKeys?: unknown }).getAllKeys === 'function'
+        ? (store as unknown as { getAllKeys: () => string[] }).getAllKeys()
         : [];
     const keys = new Set([...storageKeys, ...knownServerScopedKeys]);
     for (const key of keys) {
@@ -43,7 +49,7 @@ function dropMismatchedServerScopedIntent(activeServerScopedKey: string | null):
         if (activeServerScopedKey && key === activeServerScopedKey) continue;
         const record = readRecord(key);
         if (!record) continue;
-        storage.delete(key);
+        store.delete(key);
         knownServerScopedKeys.delete(key);
         console.debug('[pendingSetupIntent] dropped server-scoped setup intent after relay URL mismatch');
     }
@@ -55,30 +61,32 @@ function dropMismatchedServerScopedIntent(activeServerScopedKey: string | null):
  * for byte, into that account's scope. No change notification — the value itself is unchanged.
  */
 function adoptServerScopedIntent(serverScopedKey: string, accountScopedKey: string): void {
-    const raw = storage.getString(serverScopedKey);
-    if (raw) storage.set(accountScopedKey, raw);
-    storage.delete(serverScopedKey);
+    const store = getStorage();
+    const raw = store.getString(serverScopedKey);
+    if (raw) store.set(accountScopedKey, raw);
+    store.delete(serverScopedKey);
     knownServerScopedKeys.delete(serverScopedKey);
 }
 
 export function setPendingSetupIntent(value: PendingSetupIntent): void {
+    const store = getStorage();
     const activeScope = getActiveServerAccountScope();
     const serverUrl = resolveIntentServerUrl(value);
     if (!serverUrl || !isPendingServerUrlActive(serverUrl)) return;
     const record = toRecord({ ...value, relayUrl: normalizePendingServerUrl(value.relayUrl) ?? serverUrl });
     if (!record) return;
     if (activeScope) {
-        storage.set(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope), JSON.stringify(record));
+        store.set(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope), JSON.stringify(record));
         const serverScopedKey = resolveActiveServerScopedKey();
         if (serverScopedKey) {
-            storage.delete(serverScopedKey);
+            store.delete(serverScopedKey);
             knownServerScopedKeys.delete(serverScopedKey);
         }
         emitPendingSetupIntentChanged();
         return;
     }
     const serverScopedKey = pendingServerScopedKey(KEY_SERVER_RECORD_PREFIX, serverUrl);
-    storage.set(serverScopedKey, JSON.stringify(record));
+    store.set(serverScopedKey, JSON.stringify(record));
     knownServerScopedKeys.add(serverScopedKey);
     emitPendingSetupIntentChanged();
 }
@@ -104,16 +112,17 @@ export function getPendingSetupIntent(): PendingSetupIntent | null {
 }
 
 export function clearPendingSetupIntent(): void {
+    const store = getStorage();
     const activeScope = getActiveServerAccountScope();
     if (activeScope) {
-        storage.delete(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope));
+        store.delete(serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope));
     }
     const serverScopedKey = resolveActiveServerScopedKey();
     if (serverScopedKey) {
-        storage.delete(serverScopedKey);
+        store.delete(serverScopedKey);
         knownServerScopedKeys.delete(serverScopedKey);
     }
-    const legacy = storage.getString(KEY_RECORD);
+    const legacy = store.getString(KEY_RECORD);
     if (!legacy) {
         emitPendingSetupIntentChanged();
         return;
@@ -121,10 +130,10 @@ export function clearPendingSetupIntent(): void {
     try {
         const record = fromRecord(JSON.parse(legacy) as unknown);
         if (!record || !record.relayUrl || isPendingServerUrlActive(record.relayUrl)) {
-            storage.delete(KEY_RECORD);
+            store.delete(KEY_RECORD);
         }
     } catch {
-        storage.delete(KEY_RECORD);
+        store.delete(KEY_RECORD);
     }
     emitPendingSetupIntentChanged();
 }
@@ -133,6 +142,7 @@ export function migratePendingSetupIntentScopes(
     scope: ServerAccountScope,
     legacyScopes: readonly ServerAccountScope[],
 ): void {
+    const store = getStorage();
     const canonicalKey = serverAccountScopedStorageKey(KEY_RECORD_PREFIX, scope);
     let hasCanonicalRecord = readRecord(canonicalKey) !== null;
     for (const legacyScope of legacyScopes) {
@@ -142,11 +152,11 @@ export function migratePendingSetupIntentScopes(
         if (!hasCanonicalRecord && legacyRecord) {
             const record = toRecord(legacyRecord);
             if (record) {
-                storage.set(canonicalKey, JSON.stringify(record));
+                store.set(canonicalKey, JSON.stringify(record));
                 hasCanonicalRecord = true;
                 emitPendingSetupIntentChanged();
             }
         }
-        storage.delete(legacyKey);
+        store.delete(legacyKey);
     }
 }

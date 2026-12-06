@@ -3,22 +3,27 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 // Presentation only. The Session owner admits and settles every permission.
-const storage = new MMKV({ id: scopedStorageId('notification-permission-actions', readStorageScopeFromEnv()) });
+const storageId = scopedStorageId('notification-permission-actions', readStorageScopeFromEnv());
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+    return (storage ??= new MMKV({ id: storageId }));
+}
 
 export type NotificationPermissionRecoveryNotice = Readonly<{
     target: ServerAccountScope | null;
 }>;
 
 export function markNotificationPermissionRecoveryNeeded(target?: ServerAccountScope | null): void {
-    storage.set('recovery-needed', JSON.stringify({
+    getStorage().set('recovery-needed', JSON.stringify({
         target: target ? createServerAccountScope(target.serverId, target.accountId) : null,
     }));
 }
 
 export function consumeNotificationPermissionRecoveryNotice(): NotificationPermissionRecoveryNotice | null {
-    const record = storage.getString('recovery-needed');
+    const store = getStorage();
+    const record = store.getString('recovery-needed');
     if (!record || record === '0') return null;
-    storage.set('recovery-needed', '0');
+    store.set('recovery-needed', '0');
     // The earlier content-free flag has no target. Review may explicitly open
     // the aggregate Inbox, but must never infer a Home or replay a decision.
     if (record === '1') return { target: null };

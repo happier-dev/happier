@@ -56,9 +56,11 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
 
     const isWebRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
     const storageScope = isWebRuntime ? null : readStorageScopeFromEnv();
-    const storage = isWebRuntime
-        ? null
-        : (storageScope ? new MMKV({ id: scopedStorageId(params.cacheId, storageScope) }) : new MMKV());
+    let storage: MMKV | null = null;
+    function getStorage(): MMKV | null {
+        if (isWebRuntime) return null;
+        return (storage ??= (storageScope ? new MMKV({ id: scopedStorageId(params.cacheId, storageScope) }) : new MMKV()));
+    }
 
     let persistedState: PersistedState<T> | null = null;
     const inflight = new Map<string, { promise: Promise<unknown>; controller: AbortController; consumers: number }>();
@@ -72,7 +74,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             }
         }
         try {
-            return storage?.getString(params.persistKey) ?? null;
+            return getStorage()?.getString(params.persistKey) ?? null;
         } catch {
             return null;
         }
@@ -88,7 +90,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             return;
         }
         try {
-            storage?.set(params.persistKey, value);
+            getStorage()?.set(params.persistKey, value);
         } catch {
             // ignore
         }
@@ -104,7 +106,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
             return;
         }
         try {
-            storage?.delete(params.persistKey);
+            getStorage()?.delete(params.persistKey);
         } catch {
             // ignore
         }
@@ -186,7 +188,7 @@ export function createPersistentProbedResourceCache<T>(params: Readonly<{
         deletePersistedString();
     }
 
-    ensureHydrated();
+    // Hydrate lazily on first read/write so importing probe caches never opens MMKV on cold boot.
     // A probe key names a Machine, never an Account, and answers survive on this device.
     subscribeHomeCredentialChange((_event, { accountLeft }) => {
         if (!accountLeft) return;
