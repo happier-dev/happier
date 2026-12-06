@@ -56,15 +56,19 @@ export function attachManagedSessionConsumptionSocket(input: Readonly<{
         const projection = createSessionConsumptionProjection(input.serverId);
         let controller = new AbortController();
         let request = 0;
+        let projectionSendQueued = false;
         let admittedLive = new Set<string>();
         const send = () => {
+            projectionSendQueued = false;
             if (disposed || !input.transport.isConnected()) return;
             const declaration = projection.read();
             const requestId = ++request;
             const signal = controller.signal;
+            const isCurrent = () => !disposed && !signal.aborted && requestId === request
+                && input.transport.isConnected() && declaration === projection.read();
             fireAndForget((async () => {
                 const result = await replaceSessionConsumption({ socket: input.socket, declaration, signal });
-                if (disposed || signal.aborted || requestId !== request || !input.transport.isConnected()) return;
+                if (!isCurrent()) return;
                 const next = new Set(result.liveSessionIds);
                 const increased = [...next].filter(id => !admittedLive.has(id));
                 admittedLive = next;
@@ -72,7 +76,7 @@ export function attachManagedSessionConsumptionSocket(input: Readonly<{
                 if (!result.fullyAdmitted) {
                     fail(new Error('session_consumption_partial_admission'));
                 }
-            })(), { onError: error => { if (!signal.aborted && requestId === request) fail(error); } });
+            })(), { onError: error => { if (isCurrent()) fail(error); } });
         };
         const disconnected = () => {
             ++request;
@@ -80,7 +84,13 @@ export function attachManagedSessionConsumptionSocket(input: Readonly<{
             controller = new AbortController();
             admittedLive.clear();
         };
-        const offProjection = projection.subscribe(send);
+        const offProjection = projection.subscribe(() => {
+            if (projectionSendQueued) return;
+            projectionSendQueued = true;
+            // A route commit can release the origin and activate the target in
+            // one turn. Send the settled demand instead of the intermediate set.
+            queueMicrotask(() => { if (projectionSendQueued) send(); });
+        });
         const offConnected = input.transport.onConnected(send);
         const offDisconnected = input.transport.onDisconnected(disconnected);
         detach = () => { disconnected(); offProjection(); offConnected(); offDisconnected(); projection.dispose(); };
