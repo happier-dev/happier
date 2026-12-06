@@ -312,14 +312,20 @@ export async function readOriginalAccountActionMachine(account: LazyActionAccoun
     return (await readActionMachineAtHome(account, machineId, signal)).row;
 }
 
-function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
+export function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
     if (!account.serverIdentityId || !areServerAccountScopesEqual(storage.getState().profileScope, account.accountLifetime.scope)) return null;
     // Reuse Administration's live, settled full-row admission, never a display
     // or warm snapshot. A stopped Machine remains a valid explicit target.
     const target = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: account.serverIdentityId, machineId }, {
         intent: 'retry', accountScope: account.accountLifetime.scope,
     });
-    const row = projectActionMachine(target?.machine);
+    const machine = target?.machine;
+    const row = projectActionMachine(machine ? {
+        ...machine,
+        revokedAt: machine.revokedAt ?? null,
+        replacedByMachineId: machine.replacedByMachineId ?? null,
+        managedMachineRef: machine.managedMachineRef ?? null,
+    } : null);
     return row?.access?.custodian.accountId === account.accountId ? row : null;
 }
 

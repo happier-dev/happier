@@ -20,7 +20,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { readManagedMachineActionOutputV1 } from './managedMachineResponse';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication,
-    readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+    readCurrentOwnActionMachine, readOriginalAccountActionMachine, resolveOriginalAccountPluginInvocation, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
@@ -346,7 +346,21 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
                 installationPublicKey: decodeBase64(scopedControllerAccess.installationPublicKey, 'base64url'),
                 custodian: scopedControllerAccess.custodian };
         } else {
-            const row = await readOriginalAccountActionMachine(account, target.machineId, params.signal);
+            // Read-only provisioner discovery/check on an owned controller reuses the settled
+            // local Machine admission when it already proves matching installation custody;
+            // unsettled, mismatched, foreign, acquire, and confirmed actions still read fresh from Home.
+            const settledOwnRow = provisionerRead && !foreignManagedCustody && !confirmation
+                ? readCurrentOwnActionMachine(account, target.machineId) : null;
+            const reusableOwnRow = settledOwnRow
+                && settledOwnRow.kind === 'persistent'
+                && settledOwnRow.installationId === controller.installationId
+                && settledOwnRow.installationPublicKey !== null
+                && settledOwnRow.revokedAt === null
+                && settledOwnRow.replacedByMachineId === null
+                && settledOwnRow.access?.accessState === 'ready'
+                && settledOwnRow.access.resourceMode === accountMode
+                ? settledOwnRow : null;
+            const row = reusableOwnRow ?? await readOriginalAccountActionMachine(account, target.machineId, params.signal);
             const access = row?.access;
             const foreignController = access !== undefined && access.custodian.accountId !== account.accountId;
             if ((foreignController || confirmation || provisionerRead) && row && access) {

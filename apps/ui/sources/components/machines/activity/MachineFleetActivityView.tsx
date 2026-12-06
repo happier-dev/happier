@@ -146,9 +146,19 @@ export function MachineFleetActivityView() {
     presented,
     filter,
   );
+  // Deployment inventory only supplies decrypted Environment titles for receipt rows;
+  // an empty or operations-only feed does not duplicate the Activity read's /v1/deployments/environments GET.
+  const hasReceipts = React.useMemo(
+    () => state.items.some((item) => item.kind === 'receipt'),
+    [state.items],
+  );
   const demand = React.useMemo(
-    () => ({ mounted: true, visible: presented, focused: presented }),
-    [presented],
+    () => ({
+      mounted: true,
+      visible: presented && hasReceipts,
+      focused: presented && hasReceipts,
+    }),
+    [hasReceipts, presented],
   );
   const inventory = useDeploymentInventory(lifetime, demand);
   const inventoryItems = inventory.snapshot.value?.items;
