@@ -7230,6 +7230,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
     // Used by new-session screen and launch flows
 	        title: '啟動新工作階段',
+	        noMachinesMatch: '沒有符合的機器',
 	        noMachinesFound: '未找到機器。請先在您的電腦上啟動 Happier 工作階段。',
 	        allMachinesOffline: '所有機器似乎都已離線',
 	        machineOfflineInlineTitle: '機器離線',

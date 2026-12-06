@@ -73,7 +73,9 @@ import {
   SelectionListExplicitRowFocusContext,
   SelectionListLabelHighlightQueryContext,
   SelectionListOptionStateContext,
+  isSelectionListRowReached,
 } from './SelectionListOptionStateContext';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
@@ -96,7 +98,29 @@ const selectedMarkStyles = StyleSheet.create(() => ({
   markReserve: {
     width: ICON_SIZE.sm,
   },
+  // The slot keeps the check's width; a wider mark (a star's touch box) centres on it and overhangs its gaps.
+  rosterSlot: {
+    width: ICON_SIZE.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'visible',
+  },
 }));
+
+/**
+ * A roster row's check slot: its own mark once the person reaches the row, else the check (or nothing). A pointer's
+ * reach is passing, so the mark stands in for the chosen row's check while it lasts; a finger reaches only the row the
+ * list opens on, the chosen one, which keeps its check beside the mark.
+ */
+function SelectionListRosterSlot(props: Readonly<{ mark: React.ReactNode; check: React.ReactNode }>) {
+  const hoverPointer = useHoverCapablePrimaryPointer();
+  const reached = isSelectionListRowReached(React.useContext(SelectionListOptionStateContext),
+    React.useContext(SelectionListExplicitRowFocusContext), hoverPointer);
+  if (reached && props.check != null && !hoverPointer) {
+    return <View style={selectedMarkStyles.accessoryWithMark}>{props.mark}{props.check}</View>;
+  }
+  return <View style={selectedMarkStyles.rosterSlot}>{reached ? props.mark : props.check}</View>;
+}
 
 /**
  * Card geometry (`optionPresentation: 'card'`). Only the theme-INDEPENDENT
@@ -526,9 +550,17 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       )}
     </View>
   ) : null;
-  // In a roster every row keeps the check's slot, so a row's trailing columns stand where the chosen row's do.
+  // In a roster every row keeps the check's slot, so a row's trailing columns stand where the chosen row's do. A row's
+  // own mark (a favourite star) takes that slot once the row is reached, never width of its own.
   const roster = React.useContext(SelectionListRosterContext);
-  const rowRightAccessory =
+  const rosterMark = roster && rowMark === 'check' && rightAccessory !== undefined && !isCard
+    ? renderSelectionListAccessory(props.option.rosterMark) : undefined;
+  const rowRightAccessory = rosterMark != null ? (
+      <View style={selectedMarkStyles.accessoryWithMark}>
+        {rightAccessory}
+        <SelectionListRosterSlot mark={rosterMark} check={selectedMark} />
+      </View>
+    ) :
     selectedMark === null ? (
       roster && rowMark === 'check' && rightAccessory !== undefined ? (
         <View style={selectedMarkStyles.accessoryWithMark}>

@@ -325,15 +325,25 @@ function FlowStepLine(props: Readonly<{ card: ManagedProvisionerCard; testID: st
 
 /** Placeholder offers before the first catalog read answers: a wide page's tile grid, a phone's rows. */
 const SKELETON_OFFERS = Array.from({ length: 6 }, (_, index) => `offer-${index}`);
+/** The flow's local group before the read answers: one row of the kinds a Machine runs (lab o-1). */
+const SKELETON_LOCAL_OFFERS = SKELETON_OFFERS.slice(0, 3);
 
 /**
  * The catalog's first read, drawn in the catalog's own layout: offer cards' skeletons through the same
  * tile owner the offers use (a phone: the rows its offers become), so the answer replaces them in place.
  */
 export const MachineProvisionerSectionsSkeleton = React.memo(function MachineProvisionerSectionsSkeleton(
-  props: Readonly<{ compact: boolean; testID: string; /** The one-off flow's tile grid, on the flow's own edge. */ flow?: boolean }>,
+  props: Readonly<{
+    compact: boolean;
+    testID: string;
+    /** The one-off flow's tile grid, on the flow's own edge. */
+    flow?: boolean;
+    /** The flow's "Managed from" field when the loaded step will ask it: drawn for real, the read does not decide it. */
+    managedFrom?: React.ReactNode;
+  }>,
 ) {
   const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
   const reducedMotion = useReducedMotionPreference();
   const label = t('managedMachines.providers.loading');
   if (props.flow) {
@@ -341,32 +351,46 @@ export const MachineProvisionerSectionsSkeleton = React.memo(function MachinePro
       <HappierSkeletonBlock width={width} height={happierPageTextMetrics(role).lineHeight - 4}
         color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
     );
+    // The loaded step's structure (lab o-1): the field, the cloud group up to its fold, then the local group, so the
+    // sheet keeps its place when the catalog answers. Each tile's name bar sits inside the tile, after its glyph.
+    const group = (ids: readonly string[]) => (
+      <View style={styles.skeletonField}>
+        {block(160, 'sectionTitle')}
+        <SelectionTiles<string>
+          options={ids.map((id) => ({
+            id,
+            title: '\u00a0',
+            mark: (
+              <View style={styles.skeletonMark}>
+                <HappierSkeletonBlock width={FLOW_TILE_GLYPH_SIZE} height={FLOW_TILE_GLYPH_SIZE}
+                  color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
+                <View style={styles.skeletonName}>{block(96, 'rowTitle')}</View>
+              </View>
+            ),
+          }))}
+          value={null}
+          onChange={() => {}}
+          {...flowTileGrid(props.compact)}
+          renderOptionFooter={() => (
+            <View style={styles.skeletonFooter}>
+              {block('92%')}
+              {block('64%')}
+              {block('48%')}
+            </View>
+          )}
+        />
+      </View>
+    );
     return (
       <View testID={props.testID} accessibilityLabel={label} aria-busy style={styles.flow}>
-        <View aria-hidden importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.skeletonField}>
-          {block(160, 'sectionTitle')}
-          <SelectionTiles<string>
-            options={SKELETON_OFFERS.map((id) => ({
-              id,
-              title: '',
-              mark: (
-                <View style={styles.skeletonHead}>
-                  <HappierSkeletonBlock width={FLOW_TILE_GLYPH_SIZE} height={FLOW_TILE_GLYPH_SIZE}
-                    color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
-                  {block(96, 'rowTitle')}
-                </View>
-              ),
-            }))}
-            value={null}
-            onChange={() => {}}
-            {...flowTileGrid(props.compact)}
-            renderOptionFooter={() => (
-              <View style={styles.skeletonFooter}>
-                {block('92%')}
-                {block('64%')}
-              </View>
-            )}
-          />
+        {props.managedFrom ? (
+          <HappierField label={t('managedMachines.config.managedFrom')} theme={pluginTheme} testID="managed-picker.scope">
+            {props.managedFrom}
+          </HappierField>
+        ) : null}
+        <View aria-hidden importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.flow}>
+          {group(SKELETON_OFFERS)}
+          {group(SKELETON_LOCAL_OFFERS)}
         </View>
       </View>
     );
@@ -632,6 +656,19 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s8,
+  },
+  // The flow tile's mark slot is the glyph's size: the name bar stands after it, over the tile's own title line.
+  skeletonMark: {
+    width: FLOW_TILE_GLYPH_SIZE,
+    height: FLOW_TILE_GLYPH_SIZE,
+    overflow: 'visible',
+  },
+  skeletonName: {
+    position: 'absolute',
+    left: FLOW_TILE_GLYPH_SIZE + theme.space.s8,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
   },
   skeletonFooter: {
     alignSelf: 'stretch',

@@ -177,6 +177,8 @@ const IS_WEB = Platform.OS === 'web';
 const STABILIZED_HEIGHT_SHRINK_DELAY_MS = 180;
 /** Section id for the synthetic, filter-bypassing `buildInputRow` row. */
 const SELECTION_LIST_INPUT_ROW_SECTION_ID = 'selection-list:input-row';
+/** The "No machines match" line a search shows above the sections it keeps whole (`whileSearching: 'keep'`). */
+const SELECTION_LIST_NO_MATCH_SECTION_ID = 'selection-list:no-match';
 
 function stepContainsExpandedContent(
     step: SelectionListStep,
@@ -506,18 +508,30 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const sectionDisclosures = useSelectionListSectionDisclosures();
     const renderPlan = React.useMemo(
         () => {
-            const base = synthesizeSelectionListRenderPlan({
+            const stepQuery = currentStep.disableInputFilter === true ? '' : filterQuery;
+            const synthesized = synthesizeSelectionListRenderPlan({
                 sections: currentStep.sections,
                 inputValue,
                 // A value step can opt out of input filtering (`disableInputFilter`)
                 // so its fixed rows (e.g. the "Use suggested name" row) stay
                 // visible while the user types a custom value rather than being
                 // narrowed away as a search query.
-                filterQuery: currentStep.disableInputFilter === true ? '' : filterQuery,
+                filterQuery: stepQuery,
                 dynamicSectionStates,
                 searchAcrossSections: currentStep.searchAcrossSections,
                 sectionDisclosures,
             });
+            // A search that matched nothing still says so above the sections it keeps whole (an actions group), never
+            // a list of actions alone that reads as if they were the results.
+            const query = stepQuery.trim();
+            const keptIds = query ? new Set(currentStep.sections.flatMap(section =>
+                section.kind === 'static' && section.whileSearching === 'keep' ? [section.id] : [])) : null;
+            const base = keptIds && keptIds.size > 0 && synthesized.some(entry => keptIds.has(entry.id))
+                && synthesized.every(entry => keptIds.has(entry.id) || (entry.options.length === 0 && entry.dynamicState === undefined))
+                ? [{ id: SELECTION_LIST_NO_MATCH_SECTION_ID, options: [],
+                    resultHint: currentStep.emptyStateForQuery?.(query).label ?? currentStep.emptyStateLabel ?? t('selectionList.emptyMatch') },
+                ...synthesized] satisfies SectionRenderPlan[]
+                : synthesized;
             // Combobox-create: a step can synthesize an "act on current input"
             // row (e.g. "Create worktree '<typed>'"). Prepend it as a
             // filter-bypassing section so it always reflects the live input and
@@ -530,7 +544,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             };
             return [inputRowSection, ...base];
         },
-        [currentStep.sections, currentStep.disableInputFilter, currentStep.searchAcrossSections, buildInputRow, dynamicSectionStates, inputValue, filterQuery, sectionDisclosures],
+        [currentStep.sections, currentStep.disableInputFilter, currentStep.searchAcrossSections, currentStep.emptyStateForQuery, currentStep.emptyStateLabel, buildInputRow, dynamicSectionStates, inputValue, filterQuery, sectionDisclosures],
     );
     if (
         selection.kind === 'multiple'
@@ -1061,7 +1075,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         ];
     }, [commandScope, currentStep, handleActivate, props.currentUiContextPresentationOptionIds, props.listAccessibilityLabel, props.onRequestClose, props.rootStep.title, props.rootStep.inputPlaceholder, renderPlan, setInputValue, showSearchHeader, stack.canPop, stack.popStep]);
 
-    const stabilizeHeight = props.heightBehavior === 'stabilizedContentHeight';
+    // `heldContentHeight` holds the tallest frame for the whole step (a narrowing search or filter changes the content,
+    // not the frame); `stabilizedContentHeight` lets it shrink once the content settles.
+    const holdHeight = props.heightBehavior === 'heldContentHeight';
+    const stabilizeHeight = props.heightBehavior === 'stabilizedContentHeight' || holdHeight;
     const stabilizedHeightReleaseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastStabilizedHeightRef = React.useRef<number>(0);
     const [stabilizedMinHeight, setStabilizedMinHeight] = React.useState<number | undefined>(undefined);
@@ -1149,10 +1166,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             setStabilizedMinHeight(capped);
             return;
         }
-        if (capped < previous) {
+        if (capped < previous && !holdHeight) {
             scheduleStabilizedHeightRelease();
         }
     }, [
+        holdHeight,
         clearStabilizedHeightTimer,
         columns,
         detailPaneMinWidth,
@@ -1179,10 +1197,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             releaseStabilizedHeight();
             return;
         }
-        if (lastStabilizedHeightRef.current > 0) {
+        if (lastStabilizedHeightRef.current > 0 && !holdHeight) {
             scheduleStabilizedHeightRelease();
         }
     }, [
+        holdHeight,
         heightStabilityKey,
         inputValue,
         clearStabilizedHeightTimer,
@@ -1190,6 +1209,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         scheduleStabilizedHeightRelease,
         stabilizeHeight,
     ]);
+    // A held frame fits each new step's content.
+    const heldStepId = holdHeight ? currentStep.id : null;
+    React.useEffect(() => {
+        if (heldStepId === null) return;
+        return () => {
+            clearStabilizedHeightTimer();
+            releaseStabilizedHeight();
+        };
+    }, [heldStepId, clearStabilizedHeightTimer, releaseStabilizedHeight]);
     React.useEffect(() => () => {
         clearStabilizedHeightTimer();
     }, [clearStabilizedHeightTimer]);

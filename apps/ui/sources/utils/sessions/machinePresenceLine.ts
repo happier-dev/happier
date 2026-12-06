@@ -50,6 +50,8 @@ export type MachineRuntimePresence = MachinePresenceLine & Readonly<{
     lastSeenAt: number | null;
     /** The selected native lifecycle word, independent of daemon connectivity. */
     nativeWord?: string | null;
+    /** That word's lifecycle state (`stopped` reads "Asleep"), so a reader can tell a state word from a reason. */
+    nativeState?: string | null;
 }>;
 
 function presentMachinePresence(input: Readonly<{
@@ -74,6 +76,7 @@ function presentMachinePresence(input: Readonly<{
         status: resourceAbsent ? 'offline' : input.reachability === 'unknown' ? 'unknown' : online ? 'online' : 'offline',
         label: presentation.word,
         nativeWord: input.managed?.word ?? null,
+        nativeState: input.managed?.state ?? null,
         nextAction: !input.managed && input.reachability === 'unreachable' ? 'retry' : null,
         showStatus: Boolean(input.managed) || input.reachability === 'unreachable',
         lastSeenAt: showLastSeen && !input.managed ? input.lastSeenAt : null,

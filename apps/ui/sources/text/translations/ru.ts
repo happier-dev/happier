@@ -8424,6 +8424,7 @@ export const ru: TranslationStructure = {
 	    selectSessionTypeDescription:
 	      "Выберите простую сессию или сессию, привязанную к Git worktree.",
 	    searchPathsPlaceholder: "Поиск путей...",
+	    noMachinesMatch: 'Нет подходящих машин',
 	    noMachinesFound:
 	      "Машины не найдены. Сначала запустите сессию Happier на вашем компьютере.",
 	    allMachinesOffline: "Все машины не в сети",

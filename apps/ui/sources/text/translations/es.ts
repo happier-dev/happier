@@ -8682,6 +8682,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     selectSessionTypeDescription:
       "Elige una sesión simple o una vinculada a un worktree de Git.",
     searchPathsPlaceholder: "Buscar rutas...",
+    noMachinesMatch: 'Ninguna máquina coincide',
     noMachinesFound:
       "No se encontraron máquinas. Inicia una sesión de Happier en tu computadora primero.",
     allMachinesOffline: "Todas las máquinas están desconectadas",

@@ -914,6 +914,27 @@ describe('useMachineSelectionListModel', () => {
         }
     });
 
+    it('puts the composer picker\'s star in the roster check slot, never beside the columns (PICKER-A fix 3)', async () => {
+        // A star beside the columns moved the reached row's columns 36 px left of every other row's.
+        const { renderScreen } = await import('@/dev/testkit');
+        const { SelectionListOptionStateContext } = await import('@/components/ui/selectionList/SelectionListOptionStateContext');
+        const fixture = createFixture();
+        const rendered = await renderModel({ ...fixture, recent: [], favorites: [] }, makeHandlers());
+        const rows = rendered.getCurrent().rootStep.sections.flatMap((section) => section.kind === 'static' ? section.options : [])
+            .filter((option) => fixture.machines.some((machine) => machine.id === option.id));
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) expect(row.rosterMark).toBeTruthy();
+        const screen = await renderScreen(
+            <SelectionListOptionStateContext.Provider value={{ hovered: true, focused: true }}>
+                {rows[0]!.rightAccessory as React.ReactElement}
+            </SelectionListOptionStateContext.Provider>,
+        );
+        try {
+            expect(screen.tree.findAll((node) => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function'))
+                .toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the selected unavailable machine visible without allowing activation', async () => {
         const machine = { ...createMachine('retired'), revokedAt: Date.now() };
         const onSelectMachine = vi.fn();
@@ -1815,6 +1836,21 @@ describe('useMachineSelectionListModel', () => {
         rows.get('m-2')?.onSelect?.();
         expect(handlers.selectSpy).toHaveBeenCalledWith('m-2');
         await decided.unmount();
+    });
+
+    it('keeps only a short state word beside the name; a reason goes on the line under it (PICKER-A fix 1)', async () => {
+        // "Can't reach from this Home" beside the name starved it to "NLD…" at 1440 and hid it on a phone.
+        const fixture = createFixture([createMachine('m-1')]);
+        const handlers = makeHandlers();
+        const rendered = await renderHook(() => useMachineSelectionListModel({ ...buildParams(fixture, handlers),
+            recentMachines: [], favoriteMachines: [], showFavorites: false, showRecent: false }));
+        try {
+            await act(async () => { recordMachineRequestFailed({ ...fixtureScope, machineId: 'm-1' }); });
+            const row = firstStaticOption(rendered.getCurrent());
+            expect(row.titleAccessory).toBeUndefined();
+            expect(row.subtitleLeading).toBeTruthy();
+            expect(row.subtitle).toBe('settingsOverview.machineUnreachableFromHome');
+        } finally { await rendered.unmount(); }
     });
 
     it('reuses the derived model when only the caller handler identities change', async () => {

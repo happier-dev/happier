@@ -8384,6 +8384,7 @@ export const zhHans: TranslationStructure = {
     selectSessionTypeTitle: "选择会话类型",
     selectSessionTypeDescription: "选择简单会话或与 Git worktree 关联的会话。",
     searchPathsPlaceholder: "搜索路径...",
+    noMachinesMatch: '没有匹配的机器',
     noMachinesFound: "未找到机器。请先在您的计算机上启动 Happier 会话。",
     allMachinesOffline: "所有机器似乎都已离线",
     machineOfflineInlineTitle: "机器离线",

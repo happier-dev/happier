@@ -8503,6 +8503,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     selectSessionTypeDescription:
       "Choisis une session simple ou liée à un worktree Git.",
     searchPathsPlaceholder: "Rechercher des chemins…",
+    noMachinesMatch: 'Aucune machine ne correspond',
     noMachinesFound:
       "Aucune machine trouvée. Démarre d’abord une session Happier sur ton ordinateur.",
     allMachinesOffline: "Toutes les machines semblent hors ligne",

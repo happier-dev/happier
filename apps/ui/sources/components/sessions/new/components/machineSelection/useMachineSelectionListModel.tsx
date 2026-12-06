@@ -22,7 +22,7 @@ import {
     type MachineSelectionBucketId,
     type MachineSelectionFavoriteGroupPlacement,
 } from './buildMachineSelectionBuckets';
-import { MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory, MachineStateTag } from './MachineSelectionRowAccessory';
+import { MachineFavoriteStar, MachinePresenceDot, MachineRowMark, MachineSelectionRowAccessory, MachineStateTag } from './MachineSelectionRowAccessory';
 import { MachinePickerColumnCaptions } from './MachineSelectionRowColumns';
 import { describeMachinePresenceLine, describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
@@ -262,6 +262,8 @@ const MACHINE_PICKER_CAPTIONS = <MachinePickerColumnCaptions />;
 const MACHINE_PICKER_NO_CAPTIONS = <></>;
 const NO_OUTCOME_CLAUSE = (): string | null => null;
 const NO_KIND_FACTS: readonly MachinePickerKindFacts[] = Object.freeze([]);
+/** What a search that matched no machine says, above the actions it keeps. */
+const describeNoMachineMatch = (): Readonly<{ label: string }> => ({ label: t('newSession.noMachinesMatch') });
 
 /**
  * Each row's outcome clause from the isolation owner's synced policy. The preset names come from one read of the
@@ -301,19 +303,22 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
  * the row's own fact when it has one (a domain's reason, the Home's detail). In the composer picker
  * (machine-pick-1204 p-cols) a machine that is not online names
  * its state ("Asleep", "Offline") inline after its name, and the line under it keeps what follows ("Starts when you
- * send", "Last seen 2 h ago"). Online rows keep "Online · …" on the line, led by their dot.
+ * send", "Last seen 2 h ago"). Online rows keep "Online · …" on the line, led by their dot. Only those two short words
+ * stand beside the name: a state that is a reason ("Can't reach from this Home", "This machine no longer exists.",
+ * "Starting maya-mbp…") leads the line under it with the dot instead, so the name keeps its width.
  */
 function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined,
     managedMachine: ManagedMachineV1 | undefined, ownerNamedByGroup: boolean, outcome: string | null | undefined,
     stateBesideName: boolean): Readonly<{ state: string | null; line: string }> {
     const presence = describeMachineRuntimePresence(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
-    if (stateBesideName && !presence.online && presence.status !== 'unknown') {
+    const shortState = presence.nativeState === 'stopped' ? presence.nativeWord ?? null
+        : !presence.nativeWord && presence.lastSeenAt !== null ? t('machineDetailPage.offline') : null;
+    if (stateBesideName && !presence.online && presence.status !== 'unknown' && shortState) {
         const ownership = ownerNamedByGroup ? null : describeMachineSharedOwnership(machine);
         const seen = presence.nativeWord || presence.lastSeenAt === null ? null
             : t('allMachines.lastSeen', { when: formatLastSeen(presence.lastSeenAt, false) });
         const line = [ownership, detail, seen].filter(Boolean).join(' · ');
-        return { state: presence.nativeWord || (presence.lastSeenAt !== null ? t('machineDetailPage.offline') : presence.label),
-            line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '' };
+        return { state: shortState, line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '' };
     }
     // An online machine says what it is ("Online · Linux", lab m-pick); an offline one keeps its
     // last-seen time as its only fact, so the line stays short.
@@ -968,7 +973,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
             } } : {}),
             rightAccessory: !presetsFailureOption && presetOffers.length > 0 ? MACHINE_PICKER_CAPTIONS : MACHINE_PICKER_NO_CAPTIONS,
-            ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty') } : {}),
+            // The empty hint helps browsing only: a search leaves Presets out when it has none.
+            ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty'), whileSearching: 'hide' as const } : {}),
             options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
         } : !presetsFirstClass && managedMachines.length > 0
             ? {
@@ -1185,7 +1191,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             ...(temporaryComputerJoinsActions ? temporaryComputerRows : []),
         ] : [];
         const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
-            ? [actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows } : null, temporaryComputerSection]
+            // A search keeps the actions whole: what can be made when nothing matches (machine-pick-1204 p-filter).
+            ? [actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
             : [managedMachineSection, temporaryComputerSection, connectSection];
         if (params.groups.length === 0 && !hasPools) {
             return {
@@ -1197,6 +1204,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     id: 'machine-root',
                     inputPlaceholder,
                     emptyStateLabel: params.emptyStateLabel ?? t('newSession.noMachinesFound'),
+                    emptyStateForQuery: describeNoMachineMatch,
                     sections: [...(presetsFirstClass ? [managedMachineSection] : []), ...tailSections].filter(
                         (section) => section !== null,
                     ),
@@ -1282,6 +1290,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                                 columns={pickerColumns}
                             />
                         ),
+                        // In the composer picker's roster the star takes the check's slot, so the columns keep one edge.
+                        ...(pickerColumns && params.showFavorites && favoriteToggle ? { rosterMark: (
+                            <MachineFavoriteStar machine={machine} isFavorite={isFavorite} onToggleFavorite={favoriteToggle} />
+                        ) } : {}),
                         onSelect: () => {
                             if (!resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId)).selectable) return;
                             selectMachine(machine);
@@ -1353,6 +1365,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     id: 'machine-root',
                     inputPlaceholder,
                     emptyStateLabel: params.emptyStateLabel ?? t('newSession.noMachinesFound'),
+                    emptyStateForQuery: describeNoMachineMatch,
                     sections,
                 },
             };
@@ -1508,6 +1521,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 id: 'machine-root',
                 inputPlaceholder,
                 emptyStateLabel: params.emptyStateLabel ?? t('newSession.noMachinesFound'),
+                emptyStateForQuery: describeNoMachineMatch,
                 sections,
             },
         };
@@ -1609,7 +1623,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     icon: <Icon name="wifi-slash" size={18} color={theme.colors.text.secondary} />,
                     accessory: <Icon name={state.open || forceOpen ? 'caret-up' : 'caret-down'} size={14} color={theme.colors.text.tertiary} />,
                 };
-            }, model.lazyFoldedBySectionId) };
+            }, model.lazyFoldedBySectionId, MACHINE_PICKER_NO_CAPTIONS) };
     }, [model.rootStep, model.lazyFoldedBySectionId, offlineOnlyMachineIdsByServerId, offlineStateForSection, purpose, theme, language]);
     return {
         presentationOptionIds: model.presentationOptionIds,

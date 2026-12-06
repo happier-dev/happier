@@ -35,6 +35,12 @@ export function filterSelectionListSections(
             result.push(section);
             continue;
         }
+        // An actions group stays whole and an empty state that only helps browsing leaves (`whileSearching`).
+        if (section.whileSearching === 'hide') continue;
+        if (section.whileSearching === 'keep') {
+            result.push(section);
+            continue;
+        }
         const matchedOptions = section.filterOptions?.(normalized) ?? rankOptionsByQuery(
             section.options,
             normalized,
@@ -44,6 +50,8 @@ export function filterSelectionListSections(
         result.push({
             ...section,
             options: matchedOptions,
+            // A counted section says how many of its rows the search found, as a narrowing filter does.
+            ...(section.count === undefined ? {} : { count: section.countMatches?.(matchedOptions) ?? matchedOptions.length }),
         });
     }
     return result;

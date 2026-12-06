@@ -246,10 +246,11 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
             inputSuffix={showKindFilter ? <View style={styles.filterSlot}>{kindHeader.filterButton}</View> : undefined}
             inputAccessoryRow={showKindFilter && kindHeader.tokenRow ? <View style={styles.tokenRow}>{kindHeader.tokenRow}</View> : undefined}
             bodyFooter={props.bodyFooter}
+            // Narrowing by Kind or by search changes the rows, not the popover: it keeps its size and its anchored place.
             heightBehavior={
                 maxHeight === undefined
                     ? undefined
-                    : resolvePopoverSelectionListHeightBehavior()
+                    : resolvePopoverSelectionListHeightBehavior('heldContentHeight')
             }
         />
         </>

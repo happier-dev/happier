@@ -49,6 +49,8 @@ const COLUMN_METER_WIDTH = 36;
  * cell: every row of that list, live or sized, draws in it so the columns stay aligned, and the meter spans the cell.
  */
 const SIZE_COLUMN_WIDTH = 64;
+/** One size cell's width, for a phone row's one trailing fact that holds the same room (machine-pick-1204, 390). */
+export const MACHINE_SUMMARY_SIZE_CELL_WIDTH = SIZE_COLUMN_WIDTH;
 const SIZE_GLYPH = 16;
 
 /**

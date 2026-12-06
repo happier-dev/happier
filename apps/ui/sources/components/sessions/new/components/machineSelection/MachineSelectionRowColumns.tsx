@@ -1,7 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Typography } from '@/constants/Typography';
 
 import {
+  MACHINE_SUMMARY_SIZE_CELL_WIDTH,
   MachineSizeColumns,
   MachineSizeFact,
   MachineSummaryColumnCaptions,
@@ -103,7 +107,10 @@ function OnlineMachineSelectionColumns({ machineId, serverId, phone }: MachineSe
       viewportRef={measureRef}
     >
       {(measure) => (
-        <View ref={measureRef} collapsable={false} onLayout={measure}>
+        // A phone's one fact holds its slot while nothing is held: the live demand measures where the row stands (an
+        // empty box has no place, so it was never demanded and the fact never came), and the name keeps its width
+        // when the fact arrives.
+        <View ref={measureRef} collapsable={false} onLayout={measure} style={phone ? styles.phoneFact : undefined}>
           {phone ? (
             <MachineSummaryStrip
               availability={availability}
@@ -127,3 +134,12 @@ function OnlineMachineSelectionColumns({ machineId, serverId, phone }: MachineSe
     </MachineResourceLiveDemand>
   );
 }
+
+const styles = StyleSheet.create(() => ({
+  phoneFact: {
+    minWidth: MACHINE_SUMMARY_SIZE_CELL_WIDTH,
+    minHeight: Typography.variant('meta').lineHeight,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+}));

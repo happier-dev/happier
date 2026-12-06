@@ -12,7 +12,7 @@ import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDi
 
 import { resolveMachinePickerPresence } from '../resolveMachinePickerPresence';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
+import { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext, isSelectionListRowReached } from '@/components/ui/selectionList/SelectionListOptionStateContext';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -68,7 +68,7 @@ export function MachineStateTag(props: Readonly<{
     return (
         <View style={stylesheet.stateTag}>
             <MachinePresenceDot machine={props.machine} serverId={props.serverId} readinessTestID={props.readinessTestID} />
-            <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary }}>{props.word}</Text>
+            <Text variant="meta" numberOfLines={1} style={[stylesheet.stateWord, { color: theme.colors.text.tertiary }]}>{props.word}</Text>
         </View>
     );
 }
@@ -128,11 +128,19 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
     },
+    // The word gives way before the name does (a long name beside columns): the name is how a machine is chosen.
+    // The factor is large enough that the name's share of a squeeze stays under a layout unit, so it never ellipsizes
+    // while any of the word is left.
     stateTag: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s4,
-        flexShrink: 0,
+        flexShrink: 100000,
+        minWidth: 0,
+    },
+    stateWord: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     favoriteButton: {
         alignItems: 'center',
@@ -154,25 +162,14 @@ const MEMORY_ONLY = ['memory'] as const;
 export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRenderable = Machine>(
     props: MachineSelectionRowAccessoryProps<TMachine>,
 ): React.ReactElement | null {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
-    const selectedColor = theme.dark ? theme.colors.text.primary : theme.colors.button.primary.background;
-
-    const handleToggleFavorite = React.useCallback((event?: AccessoryPressEvent) => {
-        event?.stopPropagation?.();
-        (event?.nativeEvent as { stopImmediatePropagation?: () => void } | undefined)?.stopImmediatePropagation?.();
-        props.onToggleFavorite?.(props.machine);
-    }, [props]);
 
     // The star stays out of the way until the person reaches the row (machine-pick-1204 p-cols: a row at rest, a favorite
-    // or the chosen one, is its status, columns and check). A pointer reaches a row by moving onto it, a keyboard by
-    // moving its cursor there; the row the list merely opens on is not reached, as its cursor does not paint. A finger
-    // reaches a row through its focus: the list opens on the selected row.
-    const rowState = React.useContext(SelectionListOptionStateContext);
-    const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
-    const hoverPointer = useHoverCapablePrimaryPointer();
-    const reached = rowState === null || rowState.hovered || (rowState.focused && (explicitRowFocus || !hoverPointer));
-    const showFavoriteToggle = props.showFavoriteToggle && props.onToggleFavorite !== undefined && reached;
+    // or the chosen one, is its status, columns and check). In the composer picker's roster it is the row's
+    // `rosterMark`, in the check's slot; other lists draw it here.
+    const reached = isSelectionListRowReached(React.useContext(SelectionListOptionStateContext),
+        React.useContext(SelectionListExplicitRowFocusContext), useHoverCapablePrimaryPointer());
+    const showFavoriteToggle = !props.columns && props.showFavoriteToggle && props.onToggleFavorite !== undefined && reached;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const online = resolveMachinePickerPresence(props.machine, undefined, binding?.isCurrent() ? binding.scope : null).selectable;
 
@@ -191,23 +188,42 @@ export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRend
                 />
             ) : null}
             {showFavoriteToggle ? (
-                <HappierPressable
-                    hitReach={0}
-                    onPress={handleToggleFavorite}
-                    style={styles.favoriteButton}
-                    accessibilityRole="button"
-                    accessibilityLabel={props.isFavorite
-                        ? t('newSession.pathPicker.favoriteRemove')
-                        : t('newSession.pathPicker.favoriteAdd')}
-                >
-                    <Icon
-                        name="star"
-                        size={20}
-                        color={props.isFavorite ? selectedColor : theme.colors.text.secondary}
-                        weight={props.isFavorite ? 'fill' : 'regular'}
-                    />
-                </HappierPressable>
+                <MachineFavoriteStar machine={props.machine} isFavorite={props.isFavorite} onToggleFavorite={props.onToggleFavorite!} />
             ) : null}
         </View>
+    );
+}
+
+/** A machine row's favourite star: adds or removes the machine from Favorites without choosing the row. */
+export function MachineFavoriteStar<TMachine extends MachineDisplayRenderable = Machine>(props: Readonly<{
+    machine: TMachine;
+    isFavorite: boolean;
+    onToggleFavorite: (machine: TMachine) => void;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const selectedColor = theme.dark ? theme.colors.text.primary : theme.colors.button.primary.background;
+    const { machine, onToggleFavorite } = props;
+    const handleToggleFavorite = React.useCallback((event?: AccessoryPressEvent) => {
+        event?.stopPropagation?.();
+        (event?.nativeEvent as { stopImmediatePropagation?: () => void } | undefined)?.stopImmediatePropagation?.();
+        onToggleFavorite(machine);
+    }, [machine, onToggleFavorite]);
+    return (
+        <HappierPressable
+            hitReach={0}
+            onPress={handleToggleFavorite}
+            style={stylesheet.favoriteButton}
+            accessibilityRole="button"
+            accessibilityLabel={props.isFavorite
+                ? t('newSession.pathPicker.favoriteRemove')
+                : t('newSession.pathPicker.favoriteAdd')}
+        >
+            <Icon
+                name="star"
+                size={20}
+                color={props.isFavorite ? selectedColor : theme.colors.text.secondary}
+                weight={props.isFavorite ? 'fill' : 'regular'}
+            />
+        </HappierPressable>
     );
 }

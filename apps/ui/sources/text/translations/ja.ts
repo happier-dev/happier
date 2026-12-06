@@ -8994,6 +8994,7 @@ localTailscale: {
     selectSessionTypeDescription:
       "シンプルなセッション、またはGitのワークツリーに紐づくセッションを選択してください。",
     searchPathsPlaceholder: "パスを検索…",
+    noMachinesMatch: '一致するマシンはありません',
     noMachinesFound:
       "マシンが見つかりません。まずコンピューターでHappierセッションを起動してください。",
     allMachinesOffline: "すべてのマシンがオフラインです",

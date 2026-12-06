@@ -393,6 +393,9 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
         router.push(machinePageHref({ door: 'rail', target: { machineId: controller.machineId, serverId: props.serverId },
             tab: { id: 'security', page: 'isolation' } }) as never);
     } : undefined;
+    // Several Machines can run the local kinds: which one stays a choice, drawn as the flow's field, not a card;
+    // one Machine needs none, and the "On <machine>" group names it (lab o-1). The first read draws it too.
+    const flowManagedFrom = flow && scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined;
     const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
     const homeCaveat = homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
         action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null;
@@ -405,7 +408,8 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
         {(props.presetOnly || !scope.hasCandidates) && !shown && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"
             title={t('managedMachines.providers.unavailable')} diagnosticCode={catalog.error}
             diagnosticDetail={describeManagedProvisionerFailure(catalog.error)} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
-            : reading ? <MachineProvisionerSectionsSkeleton compact={compact} flow={flow !== undefined} testID="managed-picker.loading" />
+            : reading ? <MachineProvisionerSectionsSkeleton compact={compact} flow={flow !== undefined} managedFrom={flowManagedFrom}
+                testID="managed-picker.loading" />
             : props.presetOnly && !shown ? <SurfaceStateCard testID="managed-picker.empty" kind="empty" size="line" title={t('managedMachines.providers.empty')} />
             : !scope.hasCandidates && !shown && scope.machineList === 'unavailable' ? <SurfaceStateCard testID="managed-picker.machines-unavailable" kind="error"
             title={t('managedMachines.providers.unavailable')} action={{ label: t('common.retry'), onPress: retryMachineList }} />
@@ -418,9 +422,7 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
                 {!flow && (scopeState || homeUnreachable) ? <ItemGroup surface="none">{scopeState}{homeCaveat}</ItemGroup> : null}
                 {flow ? <MachineProvisionerFlowTiles cards={cards} controllerName={controllerName} selectedId={chosenId} onSelect={setChosenId}
                     compact={compact} onOpenIsolation={openIsolation} testID="managed-picker.provisioners"
-                    // Several Machines can run the local kinds: which one stays a choice, drawn as the flow's field, not a card;
-                    // one Machine needs none, and the "On <machine>" group names it (lab o-1).
-                    managedFrom={scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined}
+                    managedFrom={flowManagedFrom}
                     lead={scopeState || homeUnreachable ? <>{scopeState}{homeCaveat}</> : undefined} />
                 : <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
                     localCollapsed={waiting.length > 0 ? { names: waiting, waitingFor, onAddComputer: setUpThisComputer } : undefined}

@@ -22,7 +22,15 @@ export function foldOfflineWorkers(
   isOffline: (option: SelectionListOption) => boolean,
   copyForSection: (sectionId: string, forceOpen?: boolean) => OfflineFoldCopy,
   lazyFoldedBySectionId?: ReadonlyMap<string, LazyFoldedOfflineSection>,
+  /**
+   * What a header shows in place of its column names while its section is one closed fold ("3 machines offline"):
+   * names stand over rows that draw columns (machine-pick-1204 p-cols-scrolled). Absent, headers are left alone.
+   */
+  closedFoldHeaderAccessory?: SelectionListSectionDescriptor['rightAccessory'],
 ): SelectionListSectionDescriptor[] {
+  const overClosedFold = (section: SelectionListSectionDescriptor, shownRows: number, open: boolean) =>
+    closedFoldHeaderAccessory !== undefined && section.rightAccessory !== undefined && shownRows === 0 && !open
+      ? { rightAccessory: closedFoldHeaderAccessory } : {};
   return sections.map((section) => {
     if (section.kind !== 'static') return section;
     const lazy = lazyFoldedBySectionId?.get(section.id);
@@ -40,6 +48,8 @@ export function foldOfflineWorkers(
       };
       return {
         ...section,
+        ...overClosedFold(section, section.options.length, copy.open),
+        countMatches: (matched) => matched.filter((option) => option.id !== fold.id).length,
         filterOptions: (query: string) => {
           if (!query.trim()) {
             return [...section.options, fold, ...(copy.open ? getFolded() : [])];
@@ -77,8 +87,11 @@ export function foldOfflineWorkers(
       rightAccessory: copy.accessory,
       onSelect: copy.onToggle,
     };
+    const shown = section.options.length - folded.length;
     return {
       ...section,
+      ...overClosedFold(section, shown, copy.open),
+      countMatches: (matched) => matched.filter((option) => option.id !== fold.id).length,
       filterOptions: (query: string) => {
         const matches = section.filterOptions?.(query)
           ?? rankOptionsByQuery(section.options, query, section.disableSubtitleRanking);

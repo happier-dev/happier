@@ -45,4 +45,16 @@ describe('foldOfflineWorkers', () => {
     const input = [section([option('small', true), option('a', true), option('b', true)])];
     expect(optionsOf(foldOfflineWorkers(input, offline('a', 'b'), copy())).map((row) => row.id)).toEqual(['small', 'offline:workers']);
   });
+
+  it('counts the machines a search found, never the fold, and names columns only over rows that draw them', () => {
+    const counted = { ...section([option('free'), option('studio', true), option('server', true)]), count: 3, rightAccessory: 'CPU' };
+    const search = (sections: SelectionListSectionDescriptor[], query: string) => synthesizeSelectionListRenderPlan({ sections,
+      inputValue: query, filterQuery: query, dynamicSectionStates: new Map() });
+    const folded = foldOfflineWorkers([counted], offline('studio', 'server'), copy(), undefined, '');
+    expect(search(folded, 'studio')[0]!.count).toBe(1);
+    expect(search(folded, '')[0]!.rightAccessory).toBe('CPU');
+    const allFolded = { ...section([option('studio', true), option('server', true)]), count: 2, rightAccessory: 'CPU' };
+    expect(search(foldOfflineWorkers([allFolded], offline('studio', 'server'), copy(), undefined, ''), '')[0]!.rightAccessory).toBe('');
+    expect(search(foldOfflineWorkers([allFolded], offline('studio', 'server'), copy(true), undefined, ''), '')[0]!.rightAccessory).toBe('CPU');
+  });
 });

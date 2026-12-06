@@ -9310,6 +9310,7 @@ const enNewSession = {
   selectSessionTypeDescription:
     'Choose a simple session or one tied to a Git worktree.',
   searchPathsPlaceholder: 'Search paths...',
+  noMachinesMatch: 'No machines match',
   noMachinesFound:
     'No machines found. Start a Happier session on your computer first.',
   allMachinesOffline: 'All machines appear offline',

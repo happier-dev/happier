@@ -8525,6 +8525,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 	    selectSessionTypeDescription:
 	      "Wybierz sesję prostą albo sesję powiązaną z worktree Git.",
 	    searchPathsPlaceholder: "Szukaj ścieżek...",
+	    noMachinesMatch: 'Brak pasujących maszyn',
 	    noMachinesFound:
 	      "Nie znaleziono maszyn. Najpierw uruchom sesję Happier na swoim komputerze.",
 	    allMachinesOffline: "Wszystkie maszyny są poza siecią",

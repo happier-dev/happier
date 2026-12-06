@@ -125,6 +125,11 @@ type SelectionListOptionBase = Readonly<{
     /** Right-side accessory (status pill, relative time, key chip, etc.) */
     rightAccessory?: SelectionListAccessory;
     /**
+     * In a roster (`SelectionList` `roster`), the row's own quiet control drawn in the check's slot once the person
+     * reaches the row (a favourite star): it takes the slot instead of adding width, so trailing columns keep one edge.
+     */
+    rosterMark?: SelectionListLazyVisual;
+    /**
      * Keep an interactive accessory (Switch/menu/button) outside the row's
      * Pressable. This prevents nested-button markup on web while preserving
      * one accessible row activation target beside the independent control.
@@ -316,6 +321,14 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
      * Owns matching and ordering for a nonempty query; empty input keeps `options` as authored.
      */
     filterOptions?: (query: string) => ReadonlyArray<SelectionListOption<TInvocation, TContext>>;
+    /**
+     * While a search is typed: `keep` holds every row whatever the query (an actions group: what you can make when
+     * nothing matches; its rows are not results), `hide` drops the section (an empty state that only helps browsing).
+     * Absent, the rows are matched against the query.
+     */
+    whileSearching?: 'keep' | 'hide';
+    /** The `count` under a query, from the matched rows (default: one per row; a fold row standing for others is not one). */
+    countMatches?: (matched: ReadonlyArray<SelectionListOption<TInvocation, TContext>>) => number;
     /** Optional non-activatable status rendered after this static section. */
     resultHint?: string;
     /**
@@ -579,6 +592,11 @@ export type SelectionListHeightBehavior =
     | 'content'
     | 'fixedToMaxHeight'
     | 'stabilizedContentHeight'
+    /**
+     * Content-sized up to `maxHeight`, and never shorter while the step stays: a search or filter that narrows the rows
+     * changes the content, not the frame, so an anchored popover keeps its size and place. A new step fits its content.
+     */
+    | 'heldContentHeight'
     | 'measuredToMaxHeight';
 
 /**
