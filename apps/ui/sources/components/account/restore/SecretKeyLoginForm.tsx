@@ -9,6 +9,7 @@ import { useRouter } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useAuth } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -137,7 +138,11 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
-            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent });
+            let incumbentHomeId: string | undefined;
+            const authenticated = await authGetTokenAtEndpoint({
+                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
+                onRedeemedKeyProof: proof => { if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId; },
+            });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const { mode } = await fetchAccountEncryptionMode(authenticated, {
@@ -161,6 +166,16 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 },
             });
             if (!completed || !isCurrent()) return { kind: 'cancelled' };
+            if (mode === 'e2ee' && !input.locator && incumbentHomeId) {
+                scheduleCreatedAccountPqEnrollment({
+                    endpointUrl: target.endpointUrl,
+                    canonicalServerUrl: home,
+                    serverId: persistenceTarget.serverId ?? incumbentHomeId,
+                    serverIdentityId: incumbentHomeId,
+                    runtimeOrigin: target.runtimeOrigin,
+                    homeCarrier: target.homeCarrier,
+                }, credentials.token);
+            }
             // The key was just entered here, which is evidence the person holds it: its reminder is done. It
             // never holds the sign-in's own return.
             fireAndForget(recordRecoveryKeyEntered(persistenceTarget), { tag: 'SecretKeyLoginForm.recoveryKeyEntered' });

@@ -3236,10 +3236,16 @@ storage format.
 The 0.3 Account enrollment mutation admits the original signing locator, the
 ML-DSA-65 verifier, the X-Wing recipient and the exact signed Machine cohort
 under one Account fence. Fresh E2EE Home provisioning queues this mutation
-once local credentials are committed and the app has painted. If the Home's
-cohort changes while the client signs, the client can prepare and sign the
-current cohort using the same still-current credential. Plain Accounts keep
-that mutation unavailable. Ordinary Home startup adds no enrollment request.
+once local credentials are committed and the app has painted. Recovery-key
+sign-in for an existing E2EE Account also queues enrollment after local commit
+when the Home accepts the original Ed25519 recovery proof. On its first run,
+an upgraded CLI uses its existing authenticated Account currentness read to
+identify an unenrolled E2EE Account. It can enroll only with the original
+recovery credential held locally for that Home. If the Home's cohort changes
+while either client signs, it can prepare and sign the current cohort using
+the same still-current credential. Plain Accounts keep enrollment unavailable.
+Ordinary app startup adds no enrollment request. These writes are held during
+0.3 development until the composed activation gate passes.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,

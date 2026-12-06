@@ -116,3 +116,83 @@ export async function verifyAccountPqEnrollmentV1(
     decodeBase64(binding.mlDsa65Pk, 'base64url'),
   ) ? parsed.data : null;
 }
+
+/** Prove both keys for an exact Home and ordinary Account using locally held original recovery custody. */
+export async function enrollAccountFromRecoverySecretV1(input: Readonly<{
+  homeId: string;
+  accountId: string;
+  recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  credentialIsCurrent: () => Promise<boolean>;
+  mutate: (body: AccountPqEnrollmentMutationRequestV1) => Promise<AccountPqEnrollmentMutationResponseV1 | null>;
+}>): Promise<void> {
+  const { homeId, accountId, recoverySecret, mutate, credentialIsCurrent } = input;
+  if (!await credentialIsCurrent()) return;
+  const prepare = async () => {
+    const response = await mutate({ operation: 'prepare_pq_enrollment' });
+    if (!response) throw new Error('Account proof enrollment could not prepare');
+    return response;
+  };
+  const prepared = await prepare();
+  const { deriveEd25519KeyPair, signEd25519Message } = await import('./ed25519.js');
+  const incumbent = deriveEd25519KeyPair(recoverySecret);
+  let signingSeed: Uint8Array | undefined;
+  let contentRoot: Uint8Array | undefined;
+  let recipientSeed: Uint8Array | undefined;
+  try {
+    const expected = { homeId, accountId, ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url') };
+    const readAdmittedFacts = (response: AccountPqEnrollmentMutationResponseV1) => {
+      const facts = response.status === 'ready' ? response : response.enrollment.binding;
+      if (facts.homeId !== homeId || facts.accountId !== accountId || facts.ed25519Pk !== expected.ed25519Pk) {
+        throw new Error('Account proof enrollment returned different Home, Account or locator pins');
+      }
+      return facts;
+    };
+    const firstFacts = readAdmittedFacts(prepared);
+
+    const { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } = await import('./keyDerivation.js');
+    const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('./accountMlDsa65.js');
+    const { createXWingDraft11Recipient } = await import('./xWingDraft11.js');
+    contentRoot = deriveAccountContentRootV2(recoverySecret);
+    signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    recipientSeed = deriveAccountXWingSeedV1(contentRoot);
+    const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+    const recipient = await createXWingDraft11Recipient(recipientSeed);
+    const xWingDraft11Pk = encodeBase64(recipient.publicKey, 'base64url');
+    recipient.secretKey.fill(0);
+
+    const possessionSigningSeed = signingSeed;
+    const submit = async (predecessorInstallations: AccountPqEnrollmentFactsV1['predecessorInstallations']) => {
+      const binding = { v: 1 as const, ...expected, predecessorInstallations, mlDsa65Pk, xWingDraft11Pk };
+      const incumbentSignature = signEd25519Message(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey);
+      const possessionSignature = await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), possessionSigningSeed, input.randomBytes);
+      if (!await credentialIsCurrent()) return 'retired' as const;
+      return await mutate({
+        operation: 'enroll_pq', mlDsa65Pk, xWingDraft11Pk,
+        incumbentSignature: encodeBase64(incumbentSignature, 'base64url'),
+        possessionSignature: encodeBase64(possessionSignature, 'base64url'),
+      });
+    };
+    let result = prepared.status === 'enrolled' ? prepared : await submit(firstFacts.predecessorInstallations);
+    if (result === 'retired') return;
+    if (!result) {
+      if (!await credentialIsCurrent()) return;
+      const refreshed = await prepare();
+      const { predecessorInstallations } = readAdmittedFacts(refreshed);
+      const changed = predecessorInstallations.length !== firstFacts.predecessorInstallations.length
+        || predecessorInstallations.some((id, index) => id !== firstFacts.predecessorInstallations[index]);
+      if (refreshed.status === 'enrolled') result = refreshed;
+      else if (changed) result = await submit(predecessorInstallations);
+    }
+    if (result === 'retired') return;
+    const admitted = result?.status === 'enrolled' && await verifyAccountPqEnrollmentV1(result.enrollment, expected);
+    if (!admitted || admitted.binding.mlDsa65Pk !== mlDsa65Pk || admitted.binding.xWingDraft11Pk !== xWingDraft11Pk) {
+      throw new Error('Account proof enrollment did not admit the derived verification and recipient keys');
+    }
+  } finally {
+    incumbent.secretKey.fill(0);
+    signingSeed?.fill(0);
+    contentRoot?.fill(0);
+    recipientSeed?.fill(0);
+  }
+}

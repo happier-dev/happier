@@ -121,6 +121,7 @@ import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/act
 import { fetchAccountProfile } from './accountProfile';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessUnavailableError } from './client/connectedServiceCredentialApi';
 import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { configuration } from '@/configuration';
@@ -7309,7 +7310,28 @@ export class ApiMachineClient {
                 // This catch-up already reads every follow-relevant kind of this Account feed per wake;
                 // the shared observation consumes its pages instead of a second read per wake.
                 if (isV2ChangesSyncEnabled(process.env.HAPPY_ENABLE_V2_CHANGES)) observation.attachFeedOwner();
-                try { await observation.read(signal); }
+                try {
+                    const currentness = await observation.read(signal);
+                    if (pqcWriterActivationEnabled && currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+                        const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                        if (homeId) {
+                            const token = this.token;
+                            const serverId = this.machineRuntimeServerId;
+                            const serverBaseUrl = this.machineRuntimeServerHttpBaseUrl;
+                            const isCurrent = () => !signal?.aborted && !this.projectionSchedulingClosed
+                                && this.accountEncryptionCurrentness === observation && this.token === token
+                                && configuration.activeServerId === serverId && this.machineRuntimeServerHttpBaseUrl === serverBaseUrl
+                                && this.lifecycleDependencies.resolveCurrentServerIdentityId?.() === homeId;
+                            void import('@/auth/enrollAccountPqFromStoredCredentials').then(({ enrollAccountPqFromStoredCredentials }) =>
+                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent }),
+                            ).catch(error => {
+                                if (isCurrent()) logger.warn('[API MACHINE] Account proof enrollment did not complete', {
+                                    code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                                });
+                            });
+                        }
+                    }
+                }
                 catch (error) {
                     // A missing route on older Homes retains existing HTTP readers. Transient
                     // failures stay unknown at the observer and recover on its next read/reconnect.

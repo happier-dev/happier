@@ -15,6 +15,8 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import type { Fastify as HomeApp } from '../../../../../server/sources/app/api/types';
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
+
 const navigation = vi.hoisted(() => ({ dismissTo: vi.fn(), push: vi.fn(), params: {} as Record<string, string> }));
 installTokenStorageWebPlatformMocks();
 installRestoreRouteCommonModuleMocks({
@@ -51,7 +53,7 @@ let database: LightSqliteHarness;
 let app: HomeApp;
 let storage: ReturnType<typeof installLocalStorageMock>;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
-const requests: Array<{ origin: string; path: string; status: number }> = [];
+const requests: Array<{ origin: string; path: string; method: string; status: number }> = [];
 // Match vitest.integration.config.ts rather than cutting off Sync's real arrival.
 const integrationTimeout = 120_000;
 
@@ -101,17 +103,18 @@ it.each([
     // schemas, proof verification, SQLite, profile store, Auth and Sync remain wired.
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
+        const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH';
         if (url.origin !== homeUrl) {
-            requests.push({ origin: url.origin, path: url.pathname, status: 503 });
+            requests.push({ origin: url.origin, path: url.pathname, method, status: 503 });
             return Response.json({ error: 'unavailable' }, { status: 503 });
         }
         const headers = Object.fromEntries(new Headers(init?.headers));
-        const result = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
+        const result = await app.inject({ method,
             url: url.pathname + url.search, headers,
             ...(init?.body ? { payload: String(init.body) } : {}) });
         if (url.pathname === '/v1/features' && result.statusCode === 200) FeaturesResponseSchema.parse(result.json());
         if (url.pathname === '/v1/auth/challenge' && result.statusCode === 200) KeyChallengeV2IssueResponseSchema.parse(result.json());
-        requests.push({ origin: url.origin, path: url.pathname, status: result.statusCode });
+        requests.push({ origin: url.origin, path: url.pathname, method, status: result.statusCode });
         return new Response(result.body, { status: result.statusCode, headers: { 'Content-Type': 'application/json' } });
     });
     const home = await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: homeIdentity,
@@ -165,6 +168,16 @@ it.each([
     const retained = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
     expect(retained).not.toBeNull();
     expect(await serverAuth.verifyToken(retained!.token)).toMatchObject({ userId: originalAccount!.userId });
+    const enrollmentWrites = () => requests.filter(row => row.path === '/v1/account/encryption' && row.method === 'PATCH');
+    if (mode === 'e2ee') {
+        await vi.waitFor(() => expect(enrollmentWrites().map(request => request.status)).toEqual([200, 200]), { timeout: 5000 });
+        const currentness = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
+            headers: { authorization: `Bearer ${retained!.token}` } });
+        expect(currentness.json()).toMatchObject({ mode: 'e2ee', pqEnrollmentAvailable: true });
+    } else {
+        await vi.dynamicImportSettled();
+        expect(enrollmentWrites()).toEqual([]);
+    }
     if (prior !== 'signed-out') {
         // Re-entering a genuine key cannot let a Home's Plain report retire this
         // device's existing E2EE pin without the explicit Keep-key action.
@@ -204,7 +217,7 @@ it.each([
         const converted = await migrateAccountEncryptionMode(active, migration, { request, retry: 'none' });
         expect(converted.mode).toBe('e2ee');
         expect(requests.filter(row => row.path === '/v1/account/encryption/migrate')).toEqual([
-            { origin: homeUrl, path: '/v1/account/encryption/migrate', status: 200 },
+            { origin: homeUrl, path: '/v1/account/encryption/migrate', method: 'POST', status: 200 },
         ]);
         expect((await fetchAccountEncryptionCurrentness(active, { request })).mode).toBe('e2ee');
     }
@@ -213,7 +226,12 @@ it.each([
     expect(getCurrentAuth()?.credentials).toEqual(retained);
     expect(getActiveServerSnapshot().serverId).toBe(homeIdentity);
     expect(requests.filter(request => request.path === '/v1/auth/challenge' || request.path === '/v1/auth'))
-        .toEqual([{ origin: homeUrl, path: '/v1/auth/challenge', status: 200 }, { origin: homeUrl, path: '/v1/auth', status: 200 }]);
+        .toEqual([
+            { origin: homeUrl, path: '/v1/auth/challenge', method: 'POST', status: 200 },
+            { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
+            { origin: homeUrl, path: '/v1/auth/challenge', method: 'POST', status: 200 },
+            { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 200 },
+        ]);
     expect(await TokenStorage.getCredentialsForServerUrl(stackUrl)).toBeNull();
 
     // Exact-target ingress must still refuse another key for this Account.
@@ -231,7 +249,11 @@ it.each([
             JSON.stringify({ requests, pending: screen!.findByTestId('restore-manual-submit')?.props.loading })).not.toBeNull();
     }, { timeout: integrationTimeout });
     expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.authenticationFailed');
-    expect(requests.filter(request => request.path === '/v1/auth')).toEqual([{ origin: homeUrl, path: '/v1/auth', status: 401 }]);
+    expect(requests.filter(request => request.path === '/v1/auth')).toEqual([
+        { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
+        { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
+    ]);
+    expect(requests.filter(request => request.path === '/v1/account/encryption' && request.method === 'PATCH')).toEqual([]);
     expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeIdentity })).toBeNull();
     expect(getCurrentAuth()?.isAuthenticated).toBe(false);
     expect(navigation.dismissTo).not.toHaveBeenCalled();

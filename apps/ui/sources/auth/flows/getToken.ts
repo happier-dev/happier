@@ -106,7 +106,12 @@ function readAuthToken(payload: unknown): string {
     return token;
 }
 
-async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCredentials> {
+type RedeemedKeyProof = Readonly<{ homeId: string; suite: KeyChallengeProofSuite }>;
+
+async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
+    credentials: AuthCredentials;
+    proof?: RedeemedKeyProof;
+}>> {
     const authPaths = resolveKeyAuthPaths(params.credentialTarget);
     const serverFeaturesSnapshot = await params.probe();
     const mayUseReleasedV1Fallback =
@@ -264,19 +269,25 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCreden
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
     }, { includeAuth: false });
-    const suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite ?? 'ed25519';
+    let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite ?? 'ed25519';
     let response = await redeem(await prepareBody(suite));
     if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
         const failure: unknown = await response.clone().json().catch(() => null);
         if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') {
-            response = await redeem(await prepareBody('ed25519', false));
+            suite = 'ed25519';
+            response = await redeem(await prepareBody(suite, false));
         }
     }
     if (!response.ok) {
         await throwAuthenticationFailure(response, params.credentialTarget);
     }
     const payload: unknown = await response.json();
-    return { token: readAuthToken(payload) };
+    return {
+        credentials: { token: readAuthToken(payload) },
+        ...(supportsKeyChallengeV2 && readyServerFeaturesSnapshot
+            ? { proof: { homeId: params.resolveAudience(readyServerFeaturesSnapshot).serverIdentityId, suite } }
+            : {}),
+    };
 }
 
 export type AuthGetTokenAtEndpointParams = Readonly<{
@@ -308,6 +319,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     /** Reuse a challenge the Home already issued inside a verified native flow. */
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite?: KeyChallengeProofSuite | 'discover';
+    onRedeemedKeyProof?: (proof: RedeemedKeyProof) => void;
     secret: Uint8Array;
     locator?: Uint8Array;
     requireKeyChallengeV2: boolean;
@@ -352,7 +364,7 @@ export async function authGetTokenAtEndpoint(
     };
     const rotated = params.locator !== undefined;
     if (rotated && params.admission) throw new Error('Rotated recovery key requires an existing Account');
-    const credentials = await authGetTokenCore({
+    const { credentials, proof } = await authGetTokenCore({
         secret: params.secret,
         locator: params.locator,
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
@@ -386,5 +398,6 @@ export async function authGetTokenAtEndpoint(
         },
     });
     assertCurrent();
+    if (proof) params.onRedeemedKeyProof?.(proof);
     return credentials;
 }
