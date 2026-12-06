@@ -9,9 +9,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const diffWordsWithSpaceSpy = vi.hoisted(() => vi.fn());
-const registerPierreFindHighlightsSpy = vi.hoisted(() => vi.fn(() => vi.fn()));
+const registerPierreFindHighlightsSpy = vi.hoisted(() => vi.fn((..._args: unknown[]) => vi.fn()));
 const bindPierreIntelligenceDisposeSpy = vi.hoisted(() => vi.fn());
-const bindPierreIntelligenceSpy = vi.hoisted(() => vi.fn(() => ({
+const bindPierreIntelligenceSpy = vi.hoisted(() => vi.fn((..._args: unknown[]) => ({
     onClick: () => false,
     dispose: bindPierreIntelligenceDisposeSpy,
 })));
@@ -149,7 +149,7 @@ describe('PierreDiffViewer (web) performance & lifecycle', () => {
             onPointerToken: vi.fn(),
             onActivateToken: vi.fn(() => true),
         };
-        const findRanges = new Map<string, readonly { start: number; end: number; current?: boolean }[]>();
+        const findRanges = new Map<string, readonly Readonly<{ start: number; end: number; current: boolean }>[]>();
         const onPressLine = vi.fn();
 
         const screen = await renderScreen(

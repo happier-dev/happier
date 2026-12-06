@@ -206,7 +206,7 @@ describe('XtermTerminalView.web performance & WebGL lifecycle', () => {
 
     it('releases GPU WebGL contexts when retained terminals detach and restores on re-attach (12 dormant -> 0 active)', async () => {
         const { XtermTerminalView } = await import('./XtermTerminalView.web');
-        const resources: Array<ReturnType<XtermTerminalHandle['captureResource']>> = [];
+        const resources: Array<ReturnType<NonNullable<XtermTerminalHandle['captureResource']>>> = [];
 
         for (let i = 0; i < 12; i += 1) {
             const host = document.createElement('div');

@@ -63,10 +63,7 @@ function makeFiles(count: number): DiffFileEntry[] {
         filePath: `src/file-${index}.ts`,
         added: 2,
         removed: 1,
-        kind: null,
         unifiedDiff: `@@ -1,1 +1,2 @@\n-old ${index}\n+new ${index}\n+extra ${index}\n`,
-        oldText: null,
-        newText: null,
     }));
 }
 
