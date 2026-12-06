@@ -241,6 +241,7 @@ export function AccountStorageBody(
   // The items' selection store, handed up so the bar stands in the page's frame, not in its scroll content.
   const [selectionStore, setSelectionStore] = React.useState<ListMultiSelectionStore | null>(null);
   return (
+    <StorageItemCommandsProvider onChanged={props.onChanged}>
     <View style={stylesheet.frame}>
     <ItemList pageColumn="wide" style={stylesheet.list} testID="storage:view">
       <SettingsPageHeader
@@ -314,7 +315,6 @@ export function AccountStorageBody(
             moreFailure={props.moreFailure ?? null}
             namesFailure={props.namesFailure ?? null}
             onRetryNames={props.onRetryNames ?? null}
-            onChanged={props.onChanged}
             compact={phone}
             onSelectionStore={setSelectionStore}
           />
@@ -325,6 +325,7 @@ export function AccountStorageBody(
     </ItemList>
     {selectionStore ? <StorageItemSelection store={selectionStore} items={props.items} onChanged={props.onChanged} /> : null}
     </View>
+    </StorageItemCommandsProvider>
   );
 }
 
@@ -673,11 +674,27 @@ function kindFacts(kind: AccountStorageKind): string {
 
 const ItemCommandsContext = React.createContext<Readonly<{
   open: (item: AccountStorageItem) => void;
-  changed?: () => void;
   artifactOperations: ReturnType<typeof useArtifactOperations>;
   removeFile: ReturnType<typeof useRemoveDiscussionFile>;
   trim: ReturnType<typeof useTrimOldVersions>;
 }> | null>(null);
+
+/** The collection rows and the page-framed selection bar share one set of mounted operations. */
+function StorageItemCommandsProvider({ children, onChanged }: React.PropsWithChildren<{ onChanged?: () => void }>) {
+  const router = useRouter();
+  const scope = useActiveServerAccountScope();
+  const serverId = scope?.serverId ?? null;
+  const artifactOperations = useArtifactOperations(null, () => { onChanged?.(); });
+  const removeFile = useRemoveDiscussionFile(scope, onChanged);
+  const trim = useTrimOldVersions(null, onChanged);
+  const open = React.useCallback((item: AccountStorageItem) => {
+    const route = itemRoute(item, serverId);
+    if (route) router.push(route as never);
+  }, [router, serverId]);
+  const commands = React.useMemo(() => ({ open, artifactOperations, removeFile, trim }),
+    [artifactOperations, open, removeFile, trim]);
+  return <ItemCommandsContext.Provider value={commands}>{children}</ItemCommandsContext.Provider>;
+}
 
 /** Biggest items: the shared Collection table in its rounded sheet; rows on a phone; the treemap as a desktop option. */
 function AccountStorageItems(
@@ -695,30 +712,17 @@ function AccountStorageItems(
     moreFailure: ArtifactActionFailure | null;
     namesFailure: ArtifactActionFailure | null;
     onRetryNames: (() => void) | null;
-    onChanged?: () => void;
     compact: boolean;
     /** Receives the items' selection store; the page draws its bar in its own frame. */
     onSelectionStore: (store: ListMultiSelectionStore | null) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const router = useRouter();
   const marks = useStorageKindMarks();
-  const scope = useActiveServerAccountScope();
-  const serverId = scope?.serverId ?? null;
-  const artifactOperations = useArtifactOperations(null, () => { props.onChanged?.(); });
-  const removeFile = useRemoveDiscussionFile(scope, props.onChanged);
-  const trim = useTrimOldVersions(null, props.onChanged);
+  const { open } = React.useContext(ItemCommandsContext)!;
   // The owner's pages as they are: already narrowed to the chosen kind and in its order.
   const page = props.items;
   const largest = page.reduce((max, item) => Math.max(max, item.bytes ?? 0), 0);
-  const open = React.useCallback(
-    (item: AccountStorageItem) => {
-      const route = itemRoute(item, serverId);
-      if (route) router.push(route as never);
-    },
-    [router, serverId],
-  );
   const pageRef = React.useRef(page);
   pageRef.current = page;
   const model = useHappierCollection<AccountStorageItem>({
@@ -825,10 +829,6 @@ function AccountStorageItems(
     [fields, largest, marks, props.compact, theme.colors.text.secondary],
   );
   const kinds = props.kinds;
-  const commands = React.useMemo(
-    () => ({ open, changed: props.onChanged, artifactOperations, removeFile, trim }),
-    [artifactOperations, open, props.onChanged, removeFile, trim],
-  );
   return (
     <>
       <ItemGroup
@@ -917,14 +917,11 @@ function AccountStorageItems(
             <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={itemTitle} kindSegment={kindSegment} />
           </React.Suspense>
         ) : null}
-        <ItemCommandsContext.Provider value={commands}>
           <CoreCollectionScope>
             <Collection<AccountStorageItem>
               testID="storage:collection"
               model={model}
               selection={{ multiple: { store: model.selectionStore! } }}
-              // The touch Select/Done control ends its own row; while the selection bar shows, the bar's ✕ is the one way out.
-              header={(slots) => <StorageSelectionModeSlot control={slots.selection} barShows={(model.selection?.count ?? 0) > 0} />}
               anatomy={anatomy}
               useRowActions={useStorageItemRowActions}
               // The owner asked for delete from this view: each row's "…" shows at rest, at both widths.
@@ -949,7 +946,6 @@ function AccountStorageItems(
               }
             />
           </CoreCollectionScope>
-        </ItemCommandsContext.Provider>
         {props.onMore && props.moreFailure ? (
           <StorageReadRetryLine testID="storage:items:more-failed" failure={props.moreFailure} onRetry={props.onMore}
             busy={props.loadingMore} reason={t('artifacts.browser.storageView.items.moreFailed')} />
@@ -1040,23 +1036,6 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       else if (id === 'delete') return commands?.artifactOperations.removeArtifact(artifact);
     },
   };
-}
-
-/**
- * The touch way into selection ("Select", then "Done" while nothing is chosen). Once rows are chosen the selection bar
- * shows with its ✕, so the control steps back rather than offer a second exit; it keeps its slot, so nothing moves.
- */
-function StorageSelectionModeSlot(props: Readonly<{ control: React.ReactNode; barShows: boolean }>) {
-  if (props.control == null) return null;
-  return (
-    <View style={stylesheet.selectionModeRow}>
-      <View pointerEvents={props.barShows ? 'none' : 'auto'} aria-hidden={props.barShows || undefined}
-        importantForAccessibility={props.barShows ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={props.barShows}
-        style={props.barShows ? stylesheet.steppedBack : null}>
-        {props.control}
-      </View>
-    </View>
-  );
 }
 
 /** Selected cleanup delegates dispatch and per-row typed failures to the catalog's existing target path. */
@@ -1257,8 +1236,6 @@ function AccountStorageAsk() {
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-  selectionModeRow: { flexDirection: 'row', justifyContent: 'flex-end' },
-  steppedBack: { opacity: 0 },
   frame: { flex: 1, minHeight: 0 },
   list: {
     paddingTop: 0,

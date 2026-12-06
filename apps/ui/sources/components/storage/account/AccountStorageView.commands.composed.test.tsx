@@ -111,6 +111,7 @@ it("lets an agent drive the Storage view's own controls: List | Map and the kind
   await invoke(t('artifacts.browser.storageView.items.shapeLabel'), {
     value: 'map',
   });
+  await act(async () => { await vi.dynamicImportSettled(); });
   expect(screen.findByTestId('storage:map')).not.toBeNull();
   await invoke(t('artifacts.browser.storageView.items.filterLabel'), {
     value: 'artifacts',
