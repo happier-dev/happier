@@ -106,6 +106,49 @@ export type HomeGovernanceResult<T> =
     | Readonly<{ status: "ok"; result: T }>
     | Readonly<{ status: "rejected"; code: HomeGovernanceRejectionCode }>;
 
+/** Billing People uses Account's reconciled columns, never a second grant merge. */
+export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    filter: Readonly<{ planId?: string; source?: string }>;
+    cursor?: string | null;
+    limit?: number;
+}>): Promise<HomeGovernanceResult<Readonly<{
+    items: readonly Readonly<{ accountId: string; planId: string; source: string | null; planEndsAt: number | null }>[];
+    nextCursor: string | null;
+}>>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" };
+    }
+    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    if (limit < 1 || limit > 100) return { status: "rejected", code: "invalid_home_cursor" };
+    const queryKey = `home-billing-people:v1:${input.filter.planId ?? ""}:${input.filter.source ?? ""}`;
+    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
+    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
+        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
+    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" };
+    const rows = await tx.account.findMany({
+        where: {
+            ...(input.filter.planId ? { plan: input.filter.planId } : {}),
+            ...(input.filter.source ? { planSource: input.filter.source } : {}),
+            ...(afterId ? { id: { gt: afterId } } : {}),
+        },
+        orderBy: { id: "asc" },
+        take: limit + 1,
+        select: { id: true, plan: true, planSource: true, planEndsAt: true },
+    });
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { status: "ok", result: {
+        items: page.map((row) => ({
+            accountId: row.id, planId: row.plan, source: row.planSource,
+            planEndsAt: row.planEndsAt?.getTime() ?? null,
+        })),
+        nextCursor: rows.length > limit && last
+            ? encodeKeysetCursorV1({ queryKey, parts: [last.id] }) : null,
+    } };
+}
+
 /**
  * Flattens the stored authentication narrowing for the administration surface.
  *

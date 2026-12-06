@@ -40,6 +40,14 @@ export type HomeGovernanceActionInputById = {
         cursor?: null | string | undefined;
         limit?: number | undefined;
     };
+    readonly "home.billing.people.list": {
+        filter: {
+            planId?: string | undefined;
+            source?: string | undefined;
+        };
+        cursor?: null | string | undefined;
+        limit?: number | undefined;
+    };
     readonly "home.accounts.search": {
         query: string;
         scope: ActionDtoShape_f4eaa4ef29dbd0bc;
@@ -220,6 +228,15 @@ export type HomeGovernanceActionResultById = {
         items: ActionDtoShape_90a8157cee65d81f[];
         nextCursor: null | string;
         total?: number | undefined;
+    };
+    readonly "home.billing.people.list": {
+        items: {
+            accountId: string;
+            planId: null | string;
+            source: null | string;
+            planEndsAt: null | number;
+        }[];
+        nextCursor: null | string;
     };
     readonly "home.accounts.search": {
         accounts: {

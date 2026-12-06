@@ -48,6 +48,8 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_home_cursor',
   /** The target Account does not exist on this Home. */
   'home_account_not_found',
+  /** This Home does not offer hosted plans administration. */
+  'home_plans_unavailable',
   /** The target Account is not active and cannot receive this authority. */
   'home_account_inactive',
   /** Replacement would collide with an existing membership of the same Team. */
@@ -136,6 +138,7 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'home_claim_refused':
       return 403;
     case 'home_account_not_found':
+    case 'home_plans_unavailable':
       return 404;
     case 'home_account_inactive':
     case 'home_governance_setup_required':

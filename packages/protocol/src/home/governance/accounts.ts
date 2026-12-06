@@ -118,6 +118,28 @@ export const HomeAccountListResultV1Schema = lazyZodSchema(() => z.strictObject(
 
 export type HomeAccountListResultV1 = z.infer<typeof HomeAccountListResultV1Schema>;
 
+/** Owner-only Billing People projection over reconciled Account plan columns. */
+export const HomeBillingPeopleListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  filter: z.strictObject({
+    planId: z.optional(z.string().check(z.minLength(1))),
+    source: z.optional(z.string().check(z.minLength(1))),
+  }),
+  cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1)))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
+}));
+export type HomeBillingPeopleListInputV1 = z.infer<typeof HomeBillingPeopleListInputV1Schema>;
+
+export const HomeBillingPeopleListResultV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.strictObject({
+    accountId: z.string().check(z.minLength(1)),
+    planId: z.nullable(z.string().check(z.minLength(1))),
+    source: z.nullable(z.string()),
+    planEndsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
+  })),
+  nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1))),
+}));
+export type HomeBillingPeopleListResultV1 = z.infer<typeof HomeBillingPeopleListResultV1Schema>;
+
 /**
  * Search is authorized against one exact scope. Team scope is authorized by
  * current management authority on that exact active Team, so managing one Team

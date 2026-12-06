@@ -30,6 +30,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 import { registerHomeManagedIdentityProviderRoutes } from "./homeManagedIdentityProviderRoutes";
+import { registerHomeBillingRoutes } from "./homeBillingRoutes";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { isAuthEmailDeliveryReady } from "@/app/auth/email/resolveAuthEmailDelivery";
 
@@ -54,6 +55,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
     const GOVERNANCE_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") };
     const CLAIM_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "home.governance.claim") };
     registerHomeManagedIdentityProviderRoutes(app);
+    registerHomeBillingRoutes(app);
     // Keep the governance projection on the same resolved feature decision as
     // the Team route gate. Reading the raw env here would bypass build-policy
     // denies and dependency closure, allowing Home Administration to advertise

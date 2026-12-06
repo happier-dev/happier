@@ -17,6 +17,7 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.emptiness.get',
   'home.governance.claim',
   'home.accounts.list',
+  'home.billing.people.list',
   'home.accounts.search',
   'home.accounts.get',
   'home.accounts.role.set',
