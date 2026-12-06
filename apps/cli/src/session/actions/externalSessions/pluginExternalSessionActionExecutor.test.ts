@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import axios from 'axios';
 
 import {
   ExternalSessionOperationRecordV1Schema,
@@ -12,10 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
-  fetchAccountEncryptionCurrentness: vi.fn(),
   callMachineRpc: vi.fn(),
 }));
 
@@ -23,9 +24,6 @@ const mocks = vi.hoisted(() => ({
 // admission decisions run through their production owners.
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: mocks.fetchSessionById,
-}));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: mocks.fetchAccountEncryptionCurrentness,
 }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({
   callMachineRpc: mocks.callMachineRpc,
@@ -77,6 +75,7 @@ function sessionRecord(metadata: Record<string, unknown> = {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, {
     recursive: true,
     force: true,
@@ -86,7 +85,13 @@ afterEach(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchSessionById.mockResolvedValue(sessionRecord());
-  mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain' });
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    if (new URL(url).pathname !== '/v1/account/encryption/currentness'
+      || config?.headers?.Authorization !== `Bearer ${credentials.token}`) {
+      throw new Error('Unexpected Account currentness HTTP request');
+    }
+    return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+  });
 });
 
 function materializeInput(idempotencyKey: string) {
