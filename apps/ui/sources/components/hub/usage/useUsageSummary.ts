@@ -21,9 +21,15 @@ export { buildUsageSummary, buildUsageSummaryCache, type UsageSummary, type Usag
  * Reads keep the quota owner's exact Account/ref admission; explicit provider refresh stays separate.
  */
 export function useUsageSummary(options: Readonly<{ load: 'visible' | 'cache' }>): UsageSummary {
-    const { summaries, accountsWithoutUsage } = useConnectedServiceQuotaSummaries({
+    return useUsageSummaryFromQuota(useConnectedServiceQuotaSummaries({
         fetchPolicy: options.load === 'visible' ? 'poll' : 'cache_only',
-    });
+    }));
+}
+
+/** Project the same retained summary for a surface that already observes quota. */
+export function useUsageSummaryFromQuota(
+    { summaries, accountsWithoutUsage }: Pick<ReturnType<typeof useConnectedServiceQuotaSummaries>, 'summaries' | 'accountsWithoutUsage'>,
+): UsageSummary {
     const scope = useActiveServerAccountScope();
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;

@@ -8,7 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { groupUsageByProvider, type UsageAccountRow } from '@/components/hub/usage/usageByProvider';
-import { useUsageSummary, type UsageSummary } from '@/components/hub/usage/useUsageSummary';
+import type { UsageSummary } from '@/components/hub/usage/useUsageSummary';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
@@ -30,18 +30,11 @@ import { Text } from '@/components/ui/text/Text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { Typography } from '@/constants/Typography';
-import {
-    useConnectedServiceQuotaSummaries,
-    type ConnectedServiceAccountNeedingSignIn,
-} from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
-import {
-    useConnectedAccountIdentityPrivacy,
-    type ConnectedAccountIdentityPresenter,
-} from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
+import type { ConnectedServiceAccountNeedingSignIn } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import type { MeterTone } from '@/components/ui/lists/MeterBar';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceQuotaMeterV1, ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
-import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 import { t } from '@/text';
 import {
     presentConnectedAccountNames,
@@ -56,34 +49,14 @@ import type { ConnectedServiceQuotaReportedAmount } from '@/sync/domains/connect
 import type { SidebarFooterPopoverContentProps } from './SidebarFooterPopoverButton';
 import { summarizeUsagePopoverRefresh, type UsagePopoverRefresh } from './usagePopoverRefresh';
 
+import { useUsagePopoverData, type SidebarUsageAccountFacts, type UsagePopoverAccountFacts, type UsagePopoverPrivacy } from './useUsagePopoverData';
+
+export type { SidebarUsageAccountFacts, UsagePopoverAccountFacts, UsagePopoverPrivacy } from './useUsagePopoverData';
+export { useUsagePopoverData } from './useUsagePopoverData';
 export type { UsagePopoverRefresh } from './usagePopoverRefresh';
 
 /** Text starts where a menu row's text starts, so the heading, accounts and the footer row align. */
 const CONTENT_INSET_PX = MENU_ROW_METRICS.paddingHorizontalPx;
-
-/** An account's facts beside its meters: its subscription and its usage resets (this launch's read). */
-export type UsagePopoverAccountFacts = Readonly<{
-    subscription: ProviderAccountSubscriptionV1 | null;
-    recoveryCredits: ConnectedServiceQuotaRecoveryCreditsV1 | null;
-    quotaExhausted?: boolean;
-}>;
-
-/**
- * What the popover shows beside usage: who needs a new sign-in, the keys without limits, and each read
- * account's subscription and usage resets (by usage summary key).
- */
-export type SidebarUsageAccountFacts = Readonly<{
-    accountsNeedingSignIn: readonly ConnectedServiceAccountNeedingSignIn[];
-    keysWithoutLimits: number;
-    accounts?: Readonly<Record<string, UsagePopoverAccountFacts>>;
-}>;
-
-/** "Hide account emails and IDs" as the popover uses it: the setting, its eye, and the one presenter. */
-export type UsagePopoverPrivacy = Readonly<{
-    hidden: boolean;
-    setHidden: (hidden: boolean) => void;
-    present: ConnectedAccountIdentityPresenter;
-}>;
 
 /** One window of a group that is not a connected account (a session that signs in on its own). */
 export type UsagePopoverWindow = Readonly<{
@@ -149,44 +122,6 @@ export function SidebarUsagePopoverContent(props: SidebarFooterPopoverContentPro
             onSignInAgain={handlers.signInAgain}
         />
     );
-}
-
-/** The data every Usage popover reads (rail and session): usage, the facts beside it, the privacy setting. */
-export function useUsagePopoverData(): Readonly<{
-    usage: UsageSummary;
-    facts: SidebarUsageAccountFacts;
-    privacy: UsagePopoverPrivacy;
-    refresh: UsagePopoverRefresh;
-}> {
-    const usage = useUsageSummary({ load: 'visible' });
-    // The facts beside usage come from the same summaries owner the usage summary reads.
-    const quota = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
-    const accounts = React.useMemo(() => {
-        const byKey: Record<string, UsagePopoverAccountFacts> = {};
-        for (const summary of quota.summaries) {
-            byKey[summary.key] = {
-                subscription: summary.subscription ?? null,
-                recoveryCredits: summary.recoveryCredits,
-                quotaExhausted: summary.quotaExhausted,
-            };
-        }
-        return byKey;
-    }, [quota.summaries]);
-    const facts = React.useMemo((): SidebarUsageAccountFacts => ({
-        accountsNeedingSignIn: quota.accountsNeedingSignIn,
-        keysWithoutLimits: quota.keysWithoutLimits,
-        accounts,
-    }), [accounts, quota.accountsNeedingSignIn, quota.keysWithoutLimits]);
-    const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
-    const refresh = React.useMemo((): UsagePopoverRefresh => ({
-        keys: quota.refreshableKeys,
-        loadingByKey: quota.loadingByKey,
-        refreshingByKey: quota.refreshingByKey,
-        errorsByKey: quota.errorsByKey,
-        accountIdentities: quota.accountIdentities,
-        run: quota.refresh,
-    }), [quota.loadingByKey, quota.refreshableKeys, quota.refreshingByKey, quota.errorsByKey, quota.accountIdentities, quota.refresh]);
-    return { usage, facts, privacy, refresh };
 }
 
 /** Opening the Usage page or Credentials, and signing an account in again, close the popover first. */

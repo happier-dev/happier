@@ -100,6 +100,25 @@ describe('useConnectedServiceQuotaSummaries', () => {
         ]);
     });
 
+    it('projects popover usage and account facts from one real quota reader per render', async () => {
+        const quota = await import('./useConnectedServiceQuotaSummaries');
+        const read = vi.spyOn(quota, 'useConnectedServiceQuotaSummaries');
+        const { useUsagePopoverData } = await import('@/components/navigation/shell/sidebarFooter/useUsagePopoverData');
+        const readsByRender: number[] = [];
+        const popover = await renderHook(() => {
+            const before = read.mock.calls.length;
+            const data = useUsagePopoverData();
+            readsByRender.push(read.mock.calls.length - before);
+            return data;
+        }, { wrapper: Wrapper });
+        try {
+            expect(popover.getCurrent().usage.accounts).toEqual([]);
+            expect(popover.getCurrent().facts.accounts).toEqual({});
+            expect(readsByRender.length).toBeGreaterThan(0);
+            expect([...new Set(readsByRender)]).toEqual([1]);
+        } finally { await popover.unmount(); }
+    });
+
     it('summarizes a novel qualified V4 account without falling through a scalar V2 service id', async () => {
         const ref = {
             service: {
