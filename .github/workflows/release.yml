@@ -159,12 +159,34 @@ concurrency:
   group: release-unified-${{ inputs.environment }}
   cancel-in-progress: false
 jobs:
-  trusted_ref_guard:
-    name: Admit trusted release workflow ref
-    timeout-minutes: 10
+  release_preflight:
+    name: Admit release inputs, exact source and actor
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
+    outputs:
+      source_ref: ${{ steps.dispatch.outputs.source_ref }}
+      source_branch: ${{ steps.dispatch.outputs.source_branch }}
+      plugin_versions: ${{ steps.dispatch.outputs.plugin_versions }}
+      base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
+      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
+      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
+      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
+      compare_label: ${{ steps.dispatch.outputs.compare_label }}
+      plugin_sdk_ready: ${{ steps.dispatch.outputs.plugin_sdk_ready }}
+      plugin_sdk_api_classification: ${{ steps.dispatch.outputs.plugin_sdk_api_classification }}
+      plugin_sdk_migration_notes: ${{ steps.dispatch.outputs.plugin_sdk_migration_notes }}
+      sdk_auth_readiness: ${{ steps.dispatch.outputs.sdk_auth_readiness }}
+      sdk_auth_waiver: ${{ steps.dispatch.outputs.sdk_auth_waiver }}
+      sdk_api_classification: ${{ steps.dispatch.outputs.sdk_api_classification }}
+      sdk_migration_notes: ${{ steps.dispatch.outputs.sdk_migration_notes }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      validation_profile: ${{ steps.profile.outputs.profile }}
+      checks_profile: ${{ steps.profile.outputs.checks_profile }}
     steps:
       - name: Reject cross-repository or untrusted release control
         env:
@@ -212,86 +234,6 @@ jobs:
             [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
             test -z "$CANDIDATE_RUN_ID"
           fi
-  release_actor_guard:
-    name: Release actor guard
-    needs:
-      - trusted_ref_guard
-    permissions:
-      contents: read
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Authorize release actor
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-  resolve_validation_profile:
-    name: Resolve bounded release validation profile
-    needs:
-      - release_actor_guard
-    if: ${{ needs.release_actor_guard.result == 'success' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      profile: ${{ steps.resolve.outputs.profile }}
-      checks_profile: ${{ steps.resolve.outputs.checks_profile }}
-    steps:
-      - name: Checkout trusted release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Resolve public profile
-        id: resolve
-        env:
-          VALIDATION_PROFILE: ${{ inputs.validation_profile == 'auto' && (inputs.environment == 'preview-and-production' && 'stable' || 'integrated') || inputs.validation_profile }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
-  release_preflight:
-    name: Validate release request
-    needs:
-      - resolve_validation_profile
-    if: ${{ needs.resolve_validation_profile.result == 'success' }}
-    timeout-minutes: 15
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      source_ref: ${{ steps.dispatch.outputs.source_ref }}
-      source_branch: ${{ steps.dispatch.outputs.source_branch }}
-      plugin_versions: ${{ steps.dispatch.outputs.plugin_versions }}
-      base_ref: ${{ steps.dispatch.outputs.base_ref }}
-      base_sha: ${{ steps.dispatch.outputs.base_sha }}
-      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
-      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
-      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
-      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
-      compare_label: ${{ steps.dispatch.outputs.compare_label }}
-      plugin_sdk_ready: ${{ steps.dispatch.outputs.plugin_sdk_ready }}
-      plugin_sdk_api_classification: ${{ steps.dispatch.outputs.plugin_sdk_api_classification }}
-      plugin_sdk_migration_notes: ${{ steps.dispatch.outputs.plugin_sdk_migration_notes }}
-      sdk_auth_readiness: ${{ steps.dispatch.outputs.sdk_auth_readiness }}
-      sdk_auth_waiver: ${{ steps.dispatch.outputs.sdk_auth_waiver }}
-      sdk_api_classification: ${{ steps.dispatch.outputs.sdk_api_classification }}
-      sdk_migration_notes: ${{ steps.dispatch.outputs.sdk_migration_notes }}
-      source_sha: ${{ steps.source.outputs.source_sha }}
-    steps:
       - name: Checkout trusted release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -303,6 +245,19 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Authorize release actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Resolve public profile
+        id: profile
+        env:
+          VALIDATION_PROFILE: ${{ inputs.validation_profile == 'auto' && (inputs.environment == 'preview-and-production' && 'stable' || 'integrated') || inputs.validation_profile }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
       - name: Validate release dispatch
         id: dispatch
         env:
@@ -314,7 +269,7 @@ jobs:
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
-          VALIDATION_PROFILE: ${{ needs.resolve_validation_profile.outputs.profile }}
+          VALIDATION_PROFILE: ${{ steps.profile.outputs.profile }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           BUMP: none
           CONFIRM: ${{ inputs.environment == 'preview-and-production' && 'release dev to preview' || inputs.confirm }}
@@ -356,6 +311,7 @@ jobs:
             SOURCE_SHA="$(git rev-parse FETCH_HEAD)"
           fi
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
   snapshot_release_issues:
     name: Snapshot source issues before either channel advances
     runs-on: ubuntu-24.04
@@ -424,10 +380,10 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/release-source-validation.yml
     with:
-      validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       source_sha: ${{ needs.release_preflight.outputs.source_sha }}
       source_branch: ${{ needs.release_preflight.outputs.source_branch }}
-      base_refs: ${{ needs.resolve_validation_profile.outputs.profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
+      base_refs: ${{ needs.release_preflight.outputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
       dry_run: ${{ inputs.dry_run }}
       waive_ci: ${{ inputs.waive_ci }}
       deploy_targets: ${{ needs.release_preflight.outputs.deploy_targets }}
@@ -440,13 +396,13 @@ jobs:
       resume_runner_requested: ${{ inputs.resume_run_id != '' }}
     needs:
       - release_preflight
+
   release_single:
     name: Release single channel
     needs:
       - release_preflight
       - snapshot_release_issues
       - source_validation
-      - resolve_validation_profile
     permissions:
       attestations: write
       artifact-metadata: write
@@ -459,7 +415,7 @@ jobs:
     uses: ./.github/workflows/release-channel.yml
     secrets: inherit
     with:
-      validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
       planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
@@ -498,13 +454,14 @@ jobs:
       candidate_run_id: ${{ inputs.candidate_run_id }}
       candidate_version: ${{ inputs.candidate_version }}
       candidate_source_sha: ${{ inputs.candidate_source_sha }}
-    if: ${{ always() && inputs.environment != 'preview-and-production' && needs.source_validation.result == 'success' && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ always() && inputs.environment != 'preview-and-production' && needs.source_validation.result == 'success' && needs.release_preflight.result == 'success' }}
+
   release_preview:
     name: Release preview channel
     needs:
       - snapshot_release_issues
       - source_validation
-      - resolve_validation_profile
+      - release_preflight
     permissions:
       attestations: write
       artifact-metadata: write
@@ -517,13 +474,13 @@ jobs:
     uses: ./.github/workflows/release-channel.yml
     secrets: inherit
     with:
-      validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
       planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
       approve_public_sdk_release: ${{ inputs.approve_public_sdk_release }}
       public_sdk_release_approval: ${{ inputs.public_sdk_release_approval }}
-      plugin_versions: '{}'
+      plugin_versions: "{}"
       include_validation_suites: ${{ inputs.include_validation_suites }}
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
       override_reason: ${{ inputs.override_reason }}
@@ -556,14 +513,14 @@ jobs:
       candidate_run_id: ""
       candidate_version: ""
       candidate_source_sha: ""
-    if: ${{ always() && inputs.environment == 'preview-and-production' && needs.source_validation.result == 'success' && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ always() && inputs.environment == 'preview-and-production' && needs.source_validation.result == 'success' && needs.release_preflight.result == 'success' }}
+
   release_production:
     name: Release production channel
     needs:
       - release_preflight
       - snapshot_release_issues
       - source_validation
-      - resolve_validation_profile
     permissions:
       attestations: write
       artifact-metadata: write
@@ -576,7 +533,7 @@ jobs:
     uses: ./.github/workflows/release-channel.yml
     secrets: inherit
     with:
-      validation_profile: ${{ needs.resolve_validation_profile.outputs.profile }}
+      validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       hotfix_base_ref: ${{ needs.release_preflight.outputs.base_ref }}
       planning_base_sha: ${{ needs.release_preflight.outputs.base_sha }}
       waive_ci: ${{ inputs.waive_ci }}
@@ -615,7 +572,8 @@ jobs:
       candidate_run_id: ""
       candidate_version: ""
       candidate_source_sha: ""
-    if: ${{ always() && inputs.environment == 'preview-and-production' && needs.source_validation.result == 'success' && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ always() && inputs.environment == 'preview-and-production' && needs.source_validation.result == 'success' && needs.release_preflight.result == 'success' }}
+
   advance_release_issues:
     name: Advance issues to the highest completed channel
     if: ${{ always() && inputs.environment == 'preview-and-production' && inputs.dry_run != true && needs.snapshot_release_issues.outputs.eligible == 'true' && (needs.release_preview.outputs.release_complete == 'true' || needs.release_production.outputs.release_complete == 'true') }}

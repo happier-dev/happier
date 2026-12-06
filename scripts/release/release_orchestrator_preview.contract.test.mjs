@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -19,18 +21,15 @@ async function loadFile(rel) {
 test('release workflow only promotes and publishes the exact prepared candidate source', async () => {
   const raw = await loadWorkflow('release-channel.yml');
 
-  // If CI gate fails, checks is skipped; downstream must not treat that as OK to promote/deploy.
-  assert.doesNotMatch(
-    raw,
-    /needs\.plan\.result == 'success' \|\| needs\.plan\.result == 'skipped'/,
-    'release orchestrator must not treat skipped checks as eligible for promotion/deploy',
-  );
-
-  // Final release promotion consumes the exact already-materialized source; it never creates a later bump commit.
-  assert.match(
-    raw,
-    /promote_main:[\s\S]*?if:\s*always\(\)\s*&&[\s\S]*?inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.plan\.result == 'success'/,
-  );
+  const jobs = parse(raw).jobs;
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!String(job.if).includes("needs.plan.result == 'skipped'")) continue;
+    assert.ok(everyTruthyPathRequires(job.if, (atom) => atom === "needs.plan.result == 'success'"),
+      `${id} must not treat skipped admission as eligible for promotion/deploy`);
+  }
+  for (const required of ["needs.plan.result == 'success'", "inputs.dry_run != true", "inputs.environment == 'production'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.promote_main.if, (atom) => atom === required), `main promotion requires ${required}`);
+  }
   assert.doesNotMatch(raw, /^  bump_versions_dev:/m);
   assert.doesNotMatch(raw, /needs\.bump_versions_dev/);
   assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
@@ -40,10 +39,9 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   assert.match(raw, /source_ref:\s*\$\{\{ inputs\.environment == 'production' && 'main' \|\| 'preview' \}\}/);
   assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ inputs\.environment == 'production' && 'main' \|\| 'preview' \}\}/);
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
-  assert.match(
-    raw,
-    /sync_dev:[\s\S]*?if:\s*\$\{\{\s*inputs\.dry_run != true && inputs\.environment == 'production'/,
-  );
+  for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
+  }
   assert.match(
     raw,
     /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?node scripts\/pipeline\/run\.mjs release-compute-versioned-component-changes/,
@@ -86,7 +84,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
   ]);
   const jobs = parse(raw)?.jobs ?? {};
   const publisher = jobs.publish_hstack_binaries;
-  const candidateVerifier = jobs.verify_stack_candidate;
+  const candidateVerifier = jobs.verify_candidates;
   const candidateGate = jobs.verify_release_candidates;
   const promoter = jobs.promote_hstack_binaries;
   const npm = jobs.publish_npm;
@@ -95,27 +93,36 @@ test('release workflow fans a versioned Stack target through immutable publicati
 
   assert.equal(publisher?.uses, './.github/workflows/publish-hstack-binaries.yml');
   assert.match(String(publisher?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.match(String(publisher?.with?.source_ref ?? ''), /needs\.prepare_release_candidate\.outputs\.source_sha/);
-  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.prepare_release_candidate\.outputs\.source_sha/);
+  assert.match(String(publisher?.with?.source_ref ?? ''), /needs\.plan\.outputs\.source_sha/);
+  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.plan\.outputs\.source_sha/);
   assert.equal(publisher?.with?.publish_rolling, false);
 
   assert.equal(candidateVerifier?.uses, './.github/workflows/release-verify.yml');
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(candidateVerifier?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
+  assert.equal(candidateVerifier.with.verify_stack_release, "${{ needs.publish_hstack_binaries.result == 'success' }}");
   assert.match(String(candidateVerifier?.with?.candidate_stack_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-  assert.equal(candidateVerifier?.with?.verify_stack_release, true);
-  assert.ok(candidateGate?.needs?.includes('verify_stack_candidate'));
-  assert.match(String(candidateGate?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success' && needs\.verify_stack_candidate\.result == 'success'/);
+  assert.ok(candidateGate.needs.includes('verify_candidates'));
+  const needs = Object.fromEntries(candidateGate.needs.map((id) => [id, { result: 'skipped', outputs: {} }]));
+  needs.plan = { result: 'success', outputs: { publish_stack: 'true', publish_cli: 'false', publish_server: 'false',
+    publish_plugin_sdk: 'false', publish_sdk: 'false', publish_plugins: '[]' } };
+  needs.publish_hstack_binaries = { result: 'success', outputs: { version: '1.2.3' } };
+  needs.verify_candidates = { result: 'success', outputs: { stack_verified: 'true' } };
+  assert.equal(evaluate(candidateGate.if, { dry_run: false }, needs), true, 'verified Stack candidate is admitted independently');
+  needs.verify_candidates.outputs.stack_verified = 'false';
+  assert.equal(evaluate(candidateGate.if, { dry_run: false }, needs), false, 'unverified selected Stack cannot pass publication admission');
+  needs.verify_candidates.outputs.stack_verified = 'true';
 
   assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.ok(promoter?.needs?.includes('verify_stack_candidate'));
+  assert.ok(promoter.needs.includes('verify_candidates'));
   assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(promoter?.if ?? ''), /needs\.verify_stack_candidate\.result == 'success'/);
+  assert.ok(everyTruthyPathRequires(promoter.if, (atom) => atom === "needs.verify_candidates.outputs.stack_verified == 'true'"));
   assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
 
-  assert.ok(npm?.needs?.includes('verify_stack_candidate'));
+  assert.ok(npm.needs.includes('verify_candidates'));
   assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.match(String(npm?.if ?? ''), /needs\.plan\.outputs\.publish_stack != 'true' \|\| needs\.verify_stack_candidate\.result == 'success'/);
+  assert.equal(evaluate(npm.if, { dry_run: false }, needs), true, 'npm publication consumes the same verified Stack candidate');
+  needs.verify_candidates.outputs.stack_verified = 'false';
+  assert.equal(evaluate(npm.if, { dry_run: false }, needs), false, 'npm cannot bypass failed Stack verification');
   assert.match(String(npm?.with?.publish_stack ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
 
   assert.ok(finalVerifier?.needs?.includes('verify_release_candidates'));
@@ -123,8 +130,9 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.ok(finalVerifier?.needs?.includes('promote_hstack_binaries'));
   assert.match(String(finalVerifier?.if ?? ''), /needs\.verify_release_candidates\.result == 'success'/);
   assert.match(String(finalVerifier?.if ?? ''), /needs\.promote_hstack_binaries\.result == 'success'/);
-  assert.equal(finalVerifier?.with?.candidate_stack_version, undefined, 'final signoff must re-read rolling Stack refs rather than verify only its immutable candidate');
-  assert.equal(finalVerifier?.with?.verify_stack_release, "${{ needs.plan.outputs.publish_stack == 'true' }}");
+  const finalIdentity = finalVerifier.steps.find((step) => step.name === 'Verify release candidate identity');
+  assert.equal(finalIdentity.env.CANDIDATE_STACK_VERSION, '', 'final signoff must re-read rolling Stack refs rather than verify only its immutable candidate');
+  assert.equal(finalIdentity.env.VERIFY_STACK_RELEASE, "${{ needs.plan.outputs.publish_stack == 'true' }}");
   assert.equal(verifierInputs?.verify_stack_release?.type, 'boolean');
   assert.match(verifierRaw, /VERIFY_STACK_RELEASE:\s*\$\{\{ inputs\.verify_stack_release \}\}/);
   assert.match(verifierRaw, /--verify-stack-release "\$VERIFY_STACK_RELEASE"/);
@@ -133,7 +141,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
 test('release workflow plans preview-to-main promotions from preview instead of dev', async () => {
   const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
-  const ci = workflow.jobs.release_preflight;
+  const ci = workflow.jobs.plan;
   const validation = ci.steps.find((step) => step.id === 'dispatch');
   const plan = workflow.jobs.plan;
   const planningCheckout = plan.steps.find((step) => step.name === 'Checkout authorized release planning source');
@@ -142,8 +150,8 @@ test('release workflow plans preview-to-main promotions from preview instead of 
   assert.equal(validation.env.CONFIRM, '${{ inputs.confirm }}');
   assert.equal(validation.env.ENVIRONMENT, '${{ inputs.environment }}');
   assert.equal(ci.outputs.source_ref, '${{ steps.dispatch.outputs.source_ref }}');
-  assert.equal(planningCheckout.with.ref, '${{ inputs.authorized_promotion_source_sha || needs.release_preflight.outputs.source_ref }}');
-  assert.match(raw, /COMPARE_LABEL:\s*\$\{\{\s*needs\.release_preflight\.outputs\.compare_label\s*\}\}/);
+  assert.equal(planningCheckout.with.ref, '${{ inputs.authorized_promotion_source_sha || steps.dispatch.outputs.source_ref }}');
+  assert.match(raw, /COMPARE_LABEL:\s*\$\{\{\s*steps\.dispatch\.outputs\.compare_label\s*\}\}/);
   assert.match(raw, /commits to release \(\$COMPARE_LABEL\)/, 'release plan summary should describe the actual compared branch range');
   assert.match(
     raw,
@@ -223,24 +231,27 @@ test('release workflow delegates deploy plan computation to pipeline script', as
   );
 });
 
-test('release workflow computes deploy selection from the final candidate, with a dry-run planning-SHA fallback when preparation is skipped', async () => {
-  const raw = await loadWorkflow('release-channel.yml');
-  const workflow = parse(raw);
+test('release workflow computes deploy selection from its admitted exact source in live and dry-run planning', async () => {
+  const workflow = parse(await loadWorkflow('release-channel.yml'));
   const plan = workflow.jobs.plan;
-  const deployPlan = workflow.jobs.deploy_plan;
-  const checkout = deployPlan.steps.find((step) => step.name === 'Checkout release source as inert data');
-  const compute = deployPlan.steps.find((step) => step.id === 'plan');
+  const checkout = plan.steps.find((step) => step.name === 'Checkout authorized release planning source');
+  const compute = plan.steps.find((step) => step.id === 'deploy_plan');
   const planningSource = plan.steps.find((step) => step.id === 'planning_source');
-  const candidateOrPlanningSha = '${{ inputs.dry_run == true && needs.plan.outputs.source_sha || needs.prepare_release_candidate.outputs.source_sha }}';
-
-  assert.ok(deployPlan.needs.includes('release_notes_admission'));
-  assert.ok(deployPlan.needs.includes('prepare_release_candidate'));
-  assert.match(String(deployPlan.if), /inputs\.dry_run == true && needs\.prepare_release_candidate\.result == 'skipped'/);
-  assert.match(String(deployPlan.if), /inputs\.dry_run != true && needs\.prepare_release_candidate\.result == 'success'/);
+  const notes = plan.steps.find((step) => step.id === 'release_notes');
+  const admission = plan.steps.find((step) => step.name === 'Enforce stable and risk-selected publication admission');
+  assert.ok(plan.steps.indexOf(checkout) < plan.steps.indexOf(planningSource));
+  assert.ok(plan.steps.indexOf(planningSource) < plan.steps.indexOf(notes));
+  assert.ok(plan.steps.indexOf(notes) < plan.steps.indexOf(admission));
+  assert.ok(plan.steps.indexOf(admission) < plan.steps.indexOf(compute));
   assert.equal(plan.outputs.source_sha, '${{ steps.planning_source.outputs.source_sha }}');
   assert.match(planningSource.run, /git rev-parse HEAD/);
-  assert.equal(checkout.with.ref, candidateOrPlanningSha);
-  assert.equal(compute.env.SOURCE_REF, candidateOrPlanningSha);
+  assert.equal(checkout.with.ref, '${{ inputs.authorized_promotion_source_sha || steps.dispatch.outputs.source_ref }}');
+  const sourceSha = 'a'.repeat(40);
+  for (const dryRun of [false, true]) {
+    assert.equal(evaluate(compute.env.SOURCE_REF, { dry_run: dryRun }, {}, {}, {
+      planning_source: { outputs: { source_sha: sourceSha } },
+    }), sourceSha, 'deploy selection must consume the exact SHA whose notes and publication were admitted');
+  }
 });
 
 test('release workflows do not embed invalid JS escaping in node -p/-e snippets', async () => {
@@ -463,7 +474,7 @@ test('release workflow derives Expo updates from the exact-candidate approved no
   assert.doesNotMatch(raw, /inputs\.release_message/);
   assert.match(
     raw,
-    /prepare_release_candidate:[\s\S]*?release_notes_expo_message:\s*\$\{\{\s*steps\.release_notes\.outputs\.expo_message\s*\}\}/,
+    /plan:[\s\S]*?release_notes_expo_message:\s*\$\{\{\s*steps\.release_notes\.outputs\.expo_message\s*\}\}/,
   );
   assert.match(raw, /project-release-notes\.mjs/);
   assert.match(raw, /deploy_ui:[\s\S]*?uses:\s*\.\/\.github\/workflows\/promote-ui\.yml/);

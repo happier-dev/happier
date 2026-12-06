@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { resolveNormalReleaseProfile } from '../pipeline/release-validation/resolve-profile.mjs';
 import { admitRelease } from '../pipeline/release/admit-release.mjs';
 import { parse } from 'yaml';
+import { evaluate as evaluateCondition } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -48,7 +49,7 @@ test('channel publication consumes shared source evidence without duplicating so
   assert.equal(channel.concurrency.group, 'release-channel-${{ inputs.environment }}');
   for (const owner of [release, channel]) {
     for (const job of ['mysql_db_contract', 'platform_service_validation', 'trust_root_validation']) assert.equal(owner.jobs[job], undefined);
-    assert.doesNotMatch(JSON.stringify(owner.jobs.release_preflight), /verify-existing-ci\.mjs/u);
+    assert.doesNotMatch(JSON.stringify(owner.jobs.release_preflight ?? owner.jobs.plan), /verify-existing-ci\.mjs/u);
   }
   assert.equal(release.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
   assert.equal(release.jobs.source_validation.with.source_sha, '${{ needs.release_preflight.outputs.source_sha }}');
@@ -63,7 +64,7 @@ test('channel publication consumes shared source evidence without duplicating so
     }
   }
   assert.equal(release.on.workflow_dispatch.inputs.validation_profile.default, 'auto');
-  assert.match(release.jobs.resolve_validation_profile.steps.find(step => step.id === 'resolve').env.VALIDATION_PROFILE, /preview-and-production.*stable.*integrated/u);
+  assert.match(release.jobs.release_preflight.steps.find(step => step.id === 'profile').env.VALIDATION_PROFILE, /preview-and-production.*stable.*integrated/u);
   const advance = release.jobs.advance_release_issues;
   const reconcile = advance.steps.find(step => step.env?.TO_STAGE);
   assert.equal(reconcile.env.TO_STAGE, "${{ needs.release_production.outputs.release_complete == 'true' && 'stage:stable' || 'stage:preview' }}");
@@ -100,12 +101,16 @@ test('trusted channel control admits the top-level OIDC caller and rejects a lea
     CALLER_WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev',
     WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release-channel.yml@refs/heads/dev',
   };
-  const guard = channel.jobs.trusted_ref_guard.steps[0].run;
-  const run = overrides => spawnSync('bash', ['-c', guard], { env: { ...env, ...overrides }, encoding: 'utf8' });
-  assert.equal(run({}).status, 0);
-  assert.notEqual(run({ CALLER_WORKFLOW_REF: env.WORKFLOW_REF }).status, 0);
-  assert.notEqual(run({ CALLER_WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release-preview-and-production.yml@refs/heads/dev' }).status, 0);
-  assert.notEqual(run({ CALLER_REPOSITORY: 'fork/happier' }).status, 0);
+  const admitted = overrides => evaluateCondition(channel.jobs.plan.if, {}, {}, {
+    repository: overrides.CALLER_REPOSITORY ?? env.CALLER_REPOSITORY,
+    workflow_ref: overrides.CALLER_WORKFLOW_REF ?? env.CALLER_WORKFLOW_REF,
+    event_name: 'workflow_dispatch', ref: 'refs/heads/dev',
+  });
+  assert.equal(admitted({}), true);
+  for (const caller of ['release-channel.yml', 'release-preview-and-production.yml']) {
+    assert.equal(admitted({ CALLER_WORKFLOW_REF: `happier-dev/happier/.github/workflows/${caller}@refs/heads/dev` }), false);
+  }
+  assert.equal(admitted({ CALLER_REPOSITORY: 'fork/happier' }), false);
   assert.equal(root.permissions['id-token'], 'write');
   for (const name of ['release_single', 'release_preview', 'release_production']) assert.equal(root.jobs[name].permissions['id-token'], 'write');
   assert.equal(channel.jobs.publish_npm.permissions['id-token'], 'write');
@@ -118,12 +123,12 @@ test('trusted channel control admits the top-level OIDC caller and rejects a lea
 test('combined confirmation and automatic profile reach production admission through the existing owners', async () => {
   const root = await workflow('release.yml');
   const sourceSha = 'a'.repeat(40);
-  const step = root.jobs.trusted_ref_guard.steps.find(entry => entry.name === 'Bind combined release to one explicit approved dev candidate');
+  const step = root.jobs.release_preflight.steps.find(entry => entry.name === 'Bind combined release to one explicit approved dev candidate');
   const env = { ...process.env, ENVIRONMENT: 'preview-and-production', CONFIRM: 'release dev to preview and main', SOURCE_SHA: sourceSha, CANDIDATE_RUN_ID: '' };
   assert.equal(spawnSync('bash', ['-c', step.run], { env }).status, 0);
   assert.notEqual(spawnSync('bash', ['-c', step.run], { env: { ...env, CONFIRM: 'release dev to preview' } }).status, 0);
   assert.notEqual(spawnSync('bash', ['-c', step.run], { env: { ...env, SOURCE_SHA: '' } }).status, 0);
-  const expression = root.jobs.resolve_validation_profile.steps.find(entry => entry.id === 'resolve').env.VALIDATION_PROFILE;
+  const expression = root.jobs.release_preflight.steps.find(entry => entry.id === 'profile').env.VALIDATION_PROFILE;
   const evaluate = inputs => Function('inputs', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/gu, '')};`)(inputs);
   assert.deepEqual(resolveNormalReleaseProfile(evaluate({ environment: 'preview', validation_profile: 'auto' })), { profile: 'integrated', checksProfile: 'fast' });
   const profile = resolveNormalReleaseProfile(evaluate({ environment: env.ENVIRONMENT, validation_profile: 'auto' }));

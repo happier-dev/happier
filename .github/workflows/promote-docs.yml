@@ -89,9 +89,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -113,8 +114,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     outputs:
@@ -128,12 +131,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enforce trusted workflow control ref
         env:
           CALLER_REPOSITORY: ${{ github.repository }}
@@ -149,7 +150,6 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/promote-docs.yml@refs/heads/main") ;;
             *) echo "Untrusted promote-docs workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
-
       - name: Resolve source ref
         id: resolve
         env:
@@ -181,7 +181,6 @@ jobs:
           fi
 
           echo "source_ref=$src" >> "$GITHUB_OUTPUT"
-
       - name: Enforce trusted refs for manual dispatch
         run: |
           set -euo pipefail
@@ -195,7 +194,6 @@ jobs:
               exit 1
               ;;
           esac
-
       - name: Bind exact authorized source SHA
         id: candidate
         env:
@@ -253,8 +251,12 @@ jobs:
           if-no-files-found: error
 
   promote:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","resolve_source","validate_candidate","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - validate_candidate
+      - trusted_ref_guard
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     environment: release-shared
@@ -266,12 +268,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Create GitHub App token
         if: inputs.environment != 'next'
         id: app_token
@@ -282,7 +282,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
           permission-workflows: write
       - name: Resolve deploy branch SHA (before)
         if: inputs.environment != 'next'
@@ -296,7 +295,6 @@ jobs:
           ref="deploy/${DEPLOY_ENVIRONMENT}/docs"
           sha="$(gh api "repos/${GH_REPO}/git/ref/heads/${ref}" --jq .object.sha 2>/dev/null || true)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-
       - name: Promote source ref to deploy branch
         if: inputs.environment != 'next'
         env:
@@ -311,7 +309,6 @@ jobs:
             --component docs \
             --sha "$CANDIDATE_SHA" \
             --summary-file "$GITHUB_STEP_SUMMARY"
-
       - name: Resolve deploy branch SHA (after)
         if: inputs.environment != 'next'
         id: deploy_after
@@ -324,7 +321,6 @@ jobs:
           ref="deploy/${DEPLOY_ENVIRONMENT}/docs"
           sha="$(gh api "repos/${GH_REPO}/git/ref/heads/${ref}" --jq .object.sha 2>/dev/null || true)"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-
       - name: Deploy note
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -339,15 +335,6 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- deploy_branch_sha: \`${DEPLOY_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # Publishes the exact bytes the build job produced. Kept out of `promote`
-  # because that job owns release-shared (GitHub App) secrets and a job may only
-  # bind one environment; shared Cloudflare credentials live in cloudflare-deploy.
-  #
-  # This replaced a Cloudflare PAGES deploy hook, which rebuilt the app inside
-  # Cloudflare's build container on every push to deploy/<env>/docs — bypassing
-  # release_actor_guard and every content check this workflow runs. Do not
-  # reconnect Cloudflare's Git integration: two publishers for one Worker race,
-  # and CI is the one that ran the checks.
   deploy_cloudflare:
     if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.promote.result == 'success' }}
     needs: [resolve_source, promote]

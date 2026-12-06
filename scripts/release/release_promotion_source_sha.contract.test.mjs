@@ -251,11 +251,11 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   assert.match(rootRaw, /run-name:\s*\$\{\{ inputs\.hmaint_operation_id != '' && format\('RELEASE — Publish \(\{0\}, \{1\}\)', inputs\.hmaint_operation_id, inputs\.hmaint_attempt_id\) \|\| 'RELEASE — Publish \(manual\)' \}\}/);
   assert.match(
     raw,
-    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ inputs\.authorized_promotion_source_sha \|\| needs\.release_preflight\.outputs\.source_ref \}\}/,
+    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ inputs\.authorized_promotion_source_sha \|\| steps\.dispatch\.outputs\.source_ref \}\}/,
   );
   assert.match(raw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(raw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(raw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
+  assert.match(raw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
 });
 
 
@@ -263,9 +263,9 @@ test('channel promotion consumes the admitted source branch and syncs the named 
   const channel = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   for (const jobName of ['promote_main', 'promote_preview']) {
     const job = channel.jobs[jobName];
-    assert.ok(job.needs.includes('release_preflight'), `${jobName} must consume preflight's source decision`);
-    assert.equal(job.with.source, '${{ needs.release_preflight.outputs.source_ref }}');
-    assert.match(job.with.confirm, /needs\.release_preflight\.outputs\.source_ref/);
+    assert.ok(job.needs.includes('plan'), `${jobName} must consume the admitted plan's source decision`);
+    assert.equal(job.with.source, '${{ needs.plan.outputs.source_ref }}');
+    assert.match(job.with.confirm, /needs\.plan\.outputs\.source_ref/);
   }
   assert.equal(channel.jobs.sync_dev.with.target, 'v0.3');
   assert.equal(channel.jobs.sync_dev.with.confirm, 'promote v0.3 from main');
@@ -295,9 +295,9 @@ test('a selected release candidate stays pinned after its source branch advances
   assert.equal(plan().authorizedPromotionSourceSha, candidate);
 });
 
-test('the channel preflight admits a pinned candidate once and later jobs consume that decision', () => {
+test('the channel plan admits a pinned candidate once and later jobs consume that decision', () => {
   const channel = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  const bind = channel.jobs.release_preflight.steps.find((step) => step.id === 'source');
+  const bind = channel.jobs.plan.steps.find((step) => step.id === 'source');
   assert.match(bind.run, /resolve-authorized-release-source\.mjs/);
   assert.match(bind.run, /--allow-source-ancestor/);
   assert.match(bind.run, /--authorized-sha "\$AUTHORIZED_PROMOTION_SOURCE_SHA"/);

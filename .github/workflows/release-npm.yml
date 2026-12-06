@@ -176,9 +176,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -202,9 +203,11 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   build_windows_service_launcher:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     name: Build Windows service launcher for npm packages
-    needs: ["release_actor_guard","trusted_ref_guard"]
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
@@ -220,13 +223,11 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         if: inputs.publish_cli || inputs.publish_stack
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Resolve release inputs
         shell: bash
         if: inputs.publish_cli || inputs.publish_stack
@@ -258,7 +259,6 @@ jobs:
             --publish-sdk "$INPUT_PUBLISH_SDK" \
             --publish-channels-protocol "$INPUT_PUBLISH_CHANNELS_PROTOCOL" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout source ref
         if: inputs.publish_cli || inputs.publish_stack
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -266,12 +266,11 @@ jobs:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Record launcher source
         if: inputs.publish_cli || inputs.publish_stack
         id: source
         shell: pwsh
-        run: "Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('sha=' + (git rev-parse HEAD))"
+        run: Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('sha=' + (git rev-parse HEAD))
       - name: Setup Node
         if: inputs.publish_cli || inputs.publish_stack
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -295,8 +294,11 @@ jobs:
           retention-days: 2
 
   release:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.build_windows_service_launcher.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","build_windows_service_launcher","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.build_windows_service_launcher.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - build_windows_service_launcher
+      - trusted_ref_guard
     permissions:
       contents: read
     timeout-minutes: 120
@@ -324,12 +326,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Resolve release inputs
         id: release_inputs
         env:
@@ -359,14 +359,12 @@ jobs:
             --publish-sdk "$INPUT_PUBLISH_SDK" \
             --publish-channels-protocol "$INPUT_PUBLISH_CHANNELS_PROTOCOL" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout source ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Verify launcher source matches npm source
         if: inputs.publish_cli || inputs.publish_stack
         env:
@@ -375,44 +373,36 @@ jobs:
           set -euo pipefail
           test -n "$LAUNCHER_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
-
       - name: Download validated Windows service launcher
         if: inputs.publish_cli || inputs.publish_stack
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: windows-service-launcher-npm
           path: packages/cli-common/native/windows/bin/windows-x64
-
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
-
       - name: Setup pinned Go toolchain and module cache
         if: inputs.publish_cli
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: packages/plugins/cliproxyapi/managed-runtime/go.mod
           cache: true
           cache-dependency-path: packages/plugins/cliproxyapi/managed-runtime/go.sum
-
       - name: Install dependencies
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-
       - name: Run release contract tests
         if: ${{ inputs.source_contracts_result != 'success' }}
         run: |
           unset NODE_AUTH_TOKEN NPM_TOKEN
           pnpm run test:release:contracts
-
       - name: Verify installer assets are synced
         run: node scripts/pipeline/run.mjs release-sync-installers --check
-
       - name: Resolve server runner package
         id: server_runner
         run: |
@@ -423,7 +413,6 @@ jobs:
             exit 1
           fi
           echo "dir=${dir}" >> "$GITHUB_OUTPUT"
-
       - name: Checkout trusted npm release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -432,7 +421,6 @@ jobs:
           path: trusted-control
           fetch-depth: 1
           persist-credentials: false
-
       - name: Verify admitted publication source
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
@@ -452,7 +440,6 @@ jobs:
           node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
             --source-ref "refs/heads/$source_ref" \
             --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
-
       - name: Select publishable plugins
         id: select_plugins
         env:
@@ -465,7 +452,6 @@ jobs:
             --select-input "$INPUT_PUBLISH_PLUGINS" \
             --versions "$INPUT_PLUGIN_VERSIONS" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Resolve release metadata
         id: meta
         env:
@@ -504,15 +490,9 @@ jobs:
             --sdk-version "${INPUT_SDK_VERSION}" \
             --server-runner-dir "$SERVER_RUNNER_DIR" \
             --github-output "$GITHUB_OUTPUT"
-
-      # The npm CLI tarball bundles the CLIProxyAPI wrapper and the native SVC09
-      # process-custody helper in one platform archive. Stage both through the
-      # canonical component-artifact owners before packing; `packTarball` fails
-      # closed if any platform archive is missing or incomplete.
       - name: Stage managed CLI runtime archives (cli)
         if: inputs.publish_cli
         run: node apps/cli/scripts/stageManagedRuntimeArchives.mjs
-
       - name: npm pack (pipeline)
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol
         env:
@@ -553,7 +533,6 @@ jobs:
             --authorized-sha "${AUTHORIZED_SHA}" \
             --approve-public-sdk-release "${APPROVE_PUBLIC_SDK_RELEASE}" \
             --mode pack
-
       - name: Upload npm pack artifact (cli)
         if: inputs.publish_cli
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -561,7 +540,6 @@ jobs:
           name: npm-pack-cli-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.cli_version }}
           path: dist/release-assets/cli
           if-no-files-found: error
-
       - name: Upload npm pack artifact (stack)
         if: inputs.publish_stack
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -569,7 +547,6 @@ jobs:
           name: npm-pack-stack-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.stack_version }}
           path: dist/release-assets/stack
           if-no-files-found: error
-
       - name: Upload npm pack artifact (server runner)
         if: inputs.publish_server
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -577,7 +554,6 @@ jobs:
           name: npm-pack-server-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.server_version }}
           path: dist/release-assets/server
           if-no-files-found: error
-
       - name: Upload npm pack artifact (plugin SDK pair)
         if: inputs.publish_plugin_sdk
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -585,7 +561,6 @@ jobs:
           name: npm-pack-plugin-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.plugin_sdk_version }}
           path: dist/release-assets/plugin-sdk
           if-no-files-found: error
-
       - name: Upload npm pack artifact (SDK)
         if: inputs.publish_sdk
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -593,7 +568,6 @@ jobs:
           name: npm-pack-sdk-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.sdk_version }}
           path: dist/release-assets/sdk
           if-no-files-found: error
-
       - name: Upload npm pack artifact (Channels protocol)
         if: inputs.publish_channels_protocol
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -601,7 +575,6 @@ jobs:
           name: npm-pack-channels-protocol-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.channels_protocol_version }}
           path: dist/release-assets/channels-protocol
           if-no-files-found: error
-
       - name: Step summary
         if: always()
         env:
@@ -664,8 +637,11 @@ jobs:
 
   publish-cli:
     name: npm publish (cli)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_cli == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_cli == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     timeout-minutes: 45
     runs-on: ubuntu-22.04
     environment: release-shared
@@ -680,19 +656,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (cli)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-cli-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.cli_version }}
           path: dist/release-assets/cli
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: Re-admit Qualified V4 npm CLI payload publication
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
@@ -703,7 +676,6 @@ jobs:
             --source-ref refs/qualified-v4-payload-candidate \
             --source-sha "$SOURCE_SHA" \
             --summary-file "$GITHUB_STEP_SUMMARY"
-
       - name: npm publish (cli tarball) (pipeline)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -718,8 +690,11 @@ jobs:
 
   publish-stack:
     name: npm publish (stack)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_stack == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_stack == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     timeout-minutes: 45
     runs-on: ubuntu-22.04
     environment: release-shared
@@ -734,19 +709,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (stack)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-stack-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.stack_version }}
           path: dist/release-assets/stack
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: npm publish (stack tarball) (pipeline)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -761,8 +733,11 @@ jobs:
 
   publish-server-runner:
     name: npm publish (server runner)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_server == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_server == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     timeout-minutes: 45
     runs-on: ubuntu-22.04
     environment: release-shared
@@ -777,19 +752,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (server runner)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-server-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.server_version }}
           path: dist/release-assets/server
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: npm publish (server runner tarball) (pipeline)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -804,8 +776,11 @@ jobs:
 
   publish-plugin-sdk-pair:
     name: npm publish (plugin SDK pair)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_plugin_sdk == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_plugin_sdk == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     runs-on: ubuntu-22.04
     environment: release-shared
     permissions:
@@ -826,19 +801,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (plugin SDK pair)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-plugin-sdk-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.plugin_sdk_version }}
           path: dist/release-assets/plugin-sdk
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: npm publish (plugin SDK lockstep pair) (pipeline)
         id: publish
         env:
@@ -855,8 +827,12 @@ jobs:
 
   publish-plugins:
     name: npm publish (plugin — ${{ matrix.plugin }})
-    if: ${{ needs.trusted_ref_guard.result == 'success' && (always() && needs.release.result == 'success' && needs.release.outputs.publish_plugins != '[]' && (inputs.publish_plugin_sdk != true || needs.publish-plugin-sdk-pair.result == 'success')) }}
-    needs: ["release_actor_guard","release","publish-plugin-sdk-pair","trusted_ref_guard"]
+    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (always() && needs.release.result == 'success' && needs.release.outputs.publish_plugins != '[]' && (inputs.publish_plugin_sdk != true || needs.publish-plugin-sdk-pair.result == 'success')) }}
+    needs:
+      - release_actor_guard
+      - release
+      - publish-plugin-sdk-pair
+      - trusted_ref_guard
     runs-on: ubuntu-22.04
     environment: release-shared
     permissions:
@@ -873,7 +849,6 @@ jobs:
           ref: ${{ needs.release.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Checkout trusted npm release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -882,28 +857,23 @@ jobs:
           path: trusted-control
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: trusted-control/.node-version
           registry-url: https://registry.npmjs.org
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
-
       - name: Install dependencies
         env:
           npm_config_production: "false"
         uses: ./trusted-control/.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-
       - name: Build plugin packing prerequisites
         run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/protocol
-
       - name: Pack and admit plugin tarball
         id: pack
         env:
@@ -927,7 +897,6 @@ jobs:
             --out-dir "$RUNNER_TEMP/plugin-tarball" \
             --status-file "$RUNNER_TEMP/plugin-publish-status/$PLUGIN_ID.json" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: npm publish (plugin tarball)
         id: publish
         env:
@@ -941,7 +910,6 @@ jobs:
             --tarball-dir "$RUNNER_TEMP/plugin-tarball" \
             --authorized-sha "$AUTHORIZED_SHA" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Record plugin publication result
         if: always()
         env:
@@ -958,7 +926,6 @@ jobs:
             --result "$PUBLISH_RESULT" \
             --version "$PUBLISH_VERSION" \
             --integrity "$PUBLISH_INTEGRITY"
-
       - name: Upload plugin publication result
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1021,8 +988,11 @@ jobs:
 
   publish-sdk:
     name: npm publish (SDK)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_sdk == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_sdk == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     runs-on: ubuntu-22.04
     environment: release-shared
     permissions:
@@ -1040,19 +1010,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (SDK)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-sdk-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.sdk_version }}
           path: dist/release-assets/sdk
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: npm publish (SDK tarball) (pipeline)
         id: publish
         env:
@@ -1069,8 +1036,11 @@ jobs:
 
   publish-channels-protocol:
     name: npm publish (Channels protocol)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_channels_protocol == true && needs.release.result == 'success') }}
-    needs: ["release_actor_guard","release","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.publish_channels_protocol == true && needs.release.result == 'success') }}
+    needs:
+      - release_actor_guard
+      - release
+      - trusted_ref_guard
     runs-on: ubuntu-22.04
     environment: release-shared
     permissions:
@@ -1088,19 +1058,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Download npm pack artifact (Channels protocol)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: npm-pack-channels-protocol-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.channels_protocol_version }}
           path: dist/release-assets/channels-protocol
-
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-
       - name: npm publish (Channels protocol tarball) (pipeline)
         id: publish
         env:

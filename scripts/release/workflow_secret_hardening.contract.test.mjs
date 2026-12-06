@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -89,7 +90,7 @@ test('release workflow keeps provider checks outside the compact manual release 
   assert.equal(inputs?.providers_tier, undefined, 'compact manual release workflow should not expose provider tiers');
 
   const { parsed: channel } = await loadWorkflow('release-channel.yml');
-  const preflightJob = channel?.jobs?.release_preflight;
+  const preflightJob = channel?.jobs?.plan;
   assert.ok(preflightJob, 'release_preflight job should exist');
   assert.equal(preflightJob.secrets, undefined, 'release_preflight should not inherit secrets');
   assert.doesNotMatch(JSON.stringify(preflightJob), /run_providers|providers_preset|providers_tier/, 'release_preflight should never run providers directly');
@@ -122,7 +123,23 @@ test('manually dispatched secret-bearing workflows enforce trusted refs', async 
 
   for (const file of files) {
     const { parsed } = await loadWorkflow(file);
-    const admission = parsed.jobs?.trusted_ref_guard?.steps?.find(
+    if (file === 'release-channel.yml') {
+      assert.equal(parsed.on.workflow_dispatch, undefined, 'channel is callable only through the admitted release root');
+      assert.match(parsed.jobs.plan.if, /github\.workflow_ref == format/);
+      assert.match(parsed.jobs.plan.if, /workflows\/release\.yml/);
+      for (const [workflowRef, ref, admitted] of [
+        ['happier-dev/happier/.github/workflows/release.yml@refs/heads/dev', 'refs/heads/dev', true],
+        ['happier-dev/happier/.github/workflows/release.yml@refs/heads/feature/untrusted', 'refs/heads/feature/untrusted', false],
+        ['happier-dev/happier/.github/workflows/other.yml@refs/heads/dev', 'refs/heads/dev', false],
+        ['fork/happier/.github/workflows/release.yml@refs/heads/dev', 'refs/heads/dev', false],
+      ]) {
+        assert.equal(evaluate(parsed.jobs.plan.if, {}, {}, {
+          event_name: 'workflow_dispatch', repository: 'happier-dev/happier', workflow_ref: workflowRef, ref,
+        }), admitted, `channel must consume the admitted root context: ${workflowRef}`);
+      }
+      continue;
+    }
+    const admission = (parsed.jobs.trusted_ref_guard ?? parsed.jobs.release_preflight)?.steps?.find(
       (step) => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}',
     );
     assert.ok(admission?.run, `${file} must admit the called workflow ref`);
@@ -172,15 +189,22 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
 
   for (const file of files) {
     const { parsed } = await loadWorkflow(file);
-    const admission = parsed?.jobs?.trusted_ref_guard;
-    const actorGuard = parsed?.jobs?.release_actor_guard;
+    const admission = parsed.jobs.trusted_ref_guard ?? parsed.jobs.release_preflight;
+    const actorGuard = parsed.jobs.release_actor_guard ?? parsed.jobs.prepare ?? parsed.jobs.release_preflight;
+    const authorizationIndex = actorGuard?.steps?.findIndex((step) => step.uses === './.github/actions/release-actor-guard');
+    const admissionSteps = admission === actorGuard ? admission.steps.slice(0, authorizationIndex) : admission.steps;
     assert.ok(admission, `${file} should define a secret-free trusted_ref_guard`);
     assert.ok(actorGuard, `${file} should define release_actor_guard`);
     assert.equal(admission.environment, undefined, `${file} trusted_ref_guard must not request an environment`);
-    assert.doesNotMatch(JSON.stringify(admission), /secrets\./, `${file} trusted_ref_guard must not consume secrets`);
-    assert.match(JSON.stringify(admission), /job\.workflow_ref/, `${file} trusted_ref_guard must admit the exact workflow ref`);
+    assert.doesNotMatch(JSON.stringify(admissionSteps), /secrets\./, `${file} trusted_ref_guard must not consume secrets`);
+    assert.match(JSON.stringify(admissionSteps), /job\.workflow_ref/, `${file} trusted_ref_guard must admit the exact workflow ref`);
     const needs = Array.isArray(actorGuard.needs) ? actorGuard.needs : [actorGuard.needs];
-    assert.ok(needs.includes('trusted_ref_guard'), `${file} release_actor_guard must depend on trusted_ref_guard`);
+    if (admission === actorGuard) {
+      assert.ok(admissionSteps.some((step) => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}'), `${file} workflow ref must be admitted before actor credentials`);
+      assert.doesNotMatch(JSON.stringify(admissionSteps), /secrets\./, `${file} admission prefix must be secret-free`);
+    } else {
+      assert.ok(needs.includes('trusted_ref_guard'), `${file} actor guard must depend on trusted_ref_guard`);
+    }
 
     const checkout = actorGuard.steps?.find(
       (step) => String(step?.uses ?? '').startsWith('actions/checkout@'),
@@ -189,6 +213,7 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     assert.equal(checkout.with?.repository, '${{ job.workflow_repository }}', `${file} trusted repository`);
     assert.equal(checkout.with?.ref, '${{ job.workflow_sha }}', `${file} trusted ref`);
     assert.equal(checkout.with?.['persist-credentials'], false, `${file} checkout credentials`);
+    assert.ok(actorGuard.steps.indexOf(checkout) < authorizationIndex, `${file} trusted control checkout must precede actor credentials`);
   }
 });
 
@@ -209,7 +234,6 @@ test('secret-bearing workflows require release-admin actor guard before privileg
     'deploy workflow must not deploy on push (promote workflows trigger webhooks directly)'
   );
 
-  const guardJob = 'release_actor_guard';
   const expectedWiring = [
     ['release-npm.yml', 'release'],
     ['promote-ui.yml', 'promote'],
@@ -232,7 +256,8 @@ test('secret-bearing workflows require release-admin actor guard before privileg
 
   for (const [file, jobName] of expectedWiring) {
     const { parsed } = await loadWorkflow(file);
-    const guard = parsed?.jobs?.[guardJob];
+    const guardJob = parsed.jobs.release_actor_guard ? 'release_actor_guard' : parsed.jobs.prepare ? 'prepare' : 'release_preflight';
+    const guard = parsed.jobs[guardJob];
     assert.ok(guard, `${file} should define '${guardJob}'`);
     assert.equal(
       guard?.environment,
@@ -276,10 +301,13 @@ test('secret-bearing workflows require release-admin actor guard before privileg
 });
 
 
-test('hosted release and channel refuse changed approved workflow control before actor admission', async () => {
-  for (const file of ['release.yml', 'release-channel.yml']) {
+test('hosted release refuses changed approved workflow control once before actor admission', async () => {
+  for (const file of ['release.yml']) {
     const { parsed } = await loadWorkflow(file);
-    const step = parsed.jobs.trusted_ref_guard.steps.find((step) => step.env?.WORKFLOW_CONTROL_SHA);
+    const admission = parsed.jobs.release_preflight;
+    const step = admission.steps.find((step) => step.env?.WORKFLOW_CONTROL_SHA);
+    const actorIndex = admission.steps.findIndex((step) => step.uses === './.github/actions/release-actor-guard');
+    assert.ok(admission.steps.indexOf(step) < actorIndex, 'approved control SHA must be checked before credentials');
     assert.ok(step?.run, `${file} must bind the approved control SHA`);
     for (const [expected, loaded, status] of [
       ['a'.repeat(40), 'a'.repeat(40), 0],

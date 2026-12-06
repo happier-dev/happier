@@ -88,7 +88,7 @@ on:
     outputs:
       version:
         description: Exact immutable server version published by this invocation
-        value: ${{ jobs.finalize_publish.outputs.version || jobs.release_actor_guard.outputs.resume_version }}
+        value: ${{ jobs.finalize_publish.outputs.version || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -111,16 +111,11 @@ jobs:
     steps:
       - name: Reject cross-repository or untrusted workflow control
         env:
-          CHANNEL: ${{ inputs.channel }}
           CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in
-            stable|preview|dev|alpha) ;;
-            *) echo "Noncanonical server-runtime publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-server-runtime.yml@refs/heads/v0.3"|\
@@ -129,17 +124,32 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-server-runtime.yml@refs/heads/main") ;;
             *) echo "Untrusted server-runtime publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard]
+  prepare:
+    name: Prepare authorized publisher source and version
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 60
-    runs-on: ubuntu-24.04
     outputs:
+      version: ${{ steps.version.outputs.version }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      base_version: ${{ steps.candidate_base.outputs.base_version }}
+      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
       resume_version: ${{ steps.resume.outputs.version }}
     steps:
+      - name: Validate publisher inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable|preview|dev|alpha) ;;
+            *) echo "Noncanonical server-runtime publisher channel: $CHANNEL" >&2; exit 1 ;;
+          esac
       - name: Checkout trusted workflow bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -162,7 +172,7 @@ jobs:
         if: ${{ inputs.resume_version != '' }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          release-tooling: 'true'
+          release-tooling: "true"
       - name: Verify resumed immutable server candidate
         id: resume
         if: ${{ inputs.resume_version != '' }}
@@ -181,42 +191,22 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
+        if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  prepare:
-    name: Freeze source and release version
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
-    needs: [release_actor_guard]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      base_version: ${{ steps.candidate_base.outputs.base_version }}
-      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
-    steps:
-      - name: Enforce stable publishing gate
-        if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
-        run: |
-          echo "Stable server runtime publishing is disabled." >&2
-          exit 1
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+      - name: Enforce stable publishing gate
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
+        run: |
+          echo "Stable server runtime publishing is disabled." >&2
+          exit 1
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -228,6 +218,7 @@ jobs:
             --channel "$RELEASE_CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Checkout exact source as inert data
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -236,6 +227,7 @@ jobs:
           path: .candidate-source
           fetch-depth: 0
           persist-credentials: false
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze and verify source SHA
         id: source
         env:
@@ -245,7 +237,7 @@ jobs:
           source_sha="$(git -C .candidate-source rev-parse HEAD)"
           if [ -n "$CALLER_SHA" ]; then test "$source_sha" = "$CALLER_SHA"; fi
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Read candidate base version as data
         id: candidate_base
         run: |
@@ -259,7 +251,7 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
           '
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -269,7 +261,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/server-runtime-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -277,18 +269,20 @@ jobs:
           path: ${{ runner.temp }}/server-runtime-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Install dependencies
         env:
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-          cross-target-optionals: 'true'
+          cross-target-optionals: "true"
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Allocate immutable version
         id: version
         env:
@@ -305,6 +299,7 @@ jobs:
             --base-version "$CANDIDATE_BASE_VERSION" \
             --resolve-version-only \
             --github-output "$GITHUB_OUTPUT"
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
 
   build_native:
     name: Build and verify server (${{ matrix.platform_key }})
@@ -705,7 +700,8 @@ jobs:
   promote_existing:
     name: Recover rolling server projection
     if: ${{ inputs.retry_version != '' && inputs.resume_version == '' }}
-    needs: [release_actor_guard]
+    needs:
+      - prepare
     timeout-minutes: 45
     runs-on: ubuntu-24.04
     environment: release-shared

@@ -725,7 +725,7 @@ test('immutable candidate verification rejects a tag retargeted while its assets
   const actionSource = await readFile(join(repoRoot, '.github', 'actions', 'verify-immutable-release-candidate', 'action.yml'), 'utf8');
   const observations = [...actionSource.matchAll(/^\s*verify_candidate_tag_identity\s*$/gm)].map((match) => match.index ?? -1);
   assert.equal(observations.length, 2, 'the immutable tag is checked exactly twice');
-  const download = actionSource.indexOf('gh release download "$candidate_tag"');
+  const download = actionSource.indexOf('download-release-assets.mjs');
   assert.ok(download !== -1 && observations[0] < download && observations[1] > download, 'one check before and one after the download');
 
   let tagReads = 0;

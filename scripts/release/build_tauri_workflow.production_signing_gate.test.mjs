@@ -23,12 +23,12 @@ const evaluate = (value, inputs) => typeof value === 'string' && value.startsWit
 
 test('selective desktop recovery composes current workflow inputs with canonical channel status admission', async () => {
   const desktop = parse(await readFile(workflowPath, 'utf8'));
-  const reusable = parse(await loadFile('.github/workflows/resolve-release-resume.yml'));
+  const reusable = parse(await loadFile('.github/actions/resolve-release-resume/action.yml'));
   const channelWorkflow = parse(await loadFile('.github/workflows/release-channel.yml'));
   const releaseWorkflow = parse(await loadFile('.github/workflows/release.yml'));
   const nightly = parse(await loadFile('.github/workflows/nightly-dev.yml'));
   const resolveExpected = (caller, callerInputs) => {
-    const inputs = Object.fromEntries(Object.entries(reusable.on.workflow_call.inputs).map(([name, input]) => [name, input.default]));
+    const inputs = Object.fromEntries(Object.entries(reusable.inputs).map(([name, input]) => [name, input.default]));
     Object.assign(inputs, Object.fromEntries(Object.entries(caller.with)
       .map(([name, value]) => [name, evaluate(value, callerInputs)])));
     return { repository: 'happier-dev/happier', workflowPath: inputs.expected_workflow, channel: inputs.expected_channel,
@@ -77,7 +77,7 @@ test('selective desktop recovery composes current workflow inputs with canonical
     assert.deepEqual(resolved.desktop.finalizedArtifacts['windows-x86_64'], { id: 11, digest });
     if (workflow === 'release.yml') {
       assert.equal(resolved.uiCompleted.nativeIos, true, 'job evidence must use the actual selected status topology');
-      const fullExpected = resolveExpected(channelWorkflow.jobs.resolve_resume, { resume_run_id: String(runId), environment,
+      const fullExpected = resolveExpected(channelWorkflow.jobs.plan.steps.find((step) => step.id === 'resolve_resume'), { resume_run_id: String(runId), environment,
         authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId, combined_preview_production: !combined });
       const full = resolveReleaseResume({ originRun, artifacts, expected: fullExpected, downloadedDigest: digest, status, jobs: [job] });
       assert.deepEqual(full.desktop, resolved.desktop, 'full recovery consumes origin topology even when the new invocation changes channel grouping');

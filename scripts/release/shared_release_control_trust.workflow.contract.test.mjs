@@ -64,10 +64,13 @@ test('release shell steps receive GitHub inputs and outputs only through environ
 
 test('top-level release planning keeps dispatch data out of shell source and uses read-only permissions', () => {
   const release = workflow('release.yml');
-  assert.deepEqual(release.jobs?.release_actor_guard?.needs, ['trusted_ref_guard']);
-  assert.doesNotMatch(JSON.stringify(release.jobs?.trusted_ref_guard), /secrets\./);
-  assert.equal(release.jobs?.trusted_ref_guard?.environment, undefined, 'trusted admission must not request environment credentials');
-  assert.match(JSON.stringify(release.jobs?.trusted_ref_guard), /job\.workflow_ref/);
+  const admission = release.jobs.release_preflight;
+  const actorIndex = admission.steps.findIndex((candidate) => candidate.uses === './.github/actions/release-actor-guard');
+  const trustIndex = admission.steps.findIndex((candidate) => candidate.env?.WORKFLOW_REF);
+  assert.ok(trustIndex >= 0 && trustIndex < actorIndex, 'root workflow trust must be admitted before actor credentials');
+  assert.doesNotMatch(JSON.stringify(admission.steps.slice(0, actorIndex)), /secrets\./);
+  assert.equal(admission.environment, undefined, 'trusted admission must not request environment credentials');
+  assert.match(workflow('release-channel.yml').jobs.plan.if, /github\.workflow_ref/);
   const plan = workflow('release-channel.yml').jobs?.plan;
   assert.ok(plan, 'missing release plan job');
   assert.equal(plan.permissions?.contents, 'read');

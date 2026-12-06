@@ -73,7 +73,7 @@ function runReleaseInputValidation(env) {
 test('release actor guard loads its local action from trusted workflow control', async () => {
   for (const name of ['release.yml']) {
     const workflow = await loadReleaseWorkflow(name);
-    const job = workflow.jobs.release_actor_guard;
+    const job = workflow.jobs.release_preflight;
     const checkouts = checkoutSteps(job);
     const guardIndex = job.steps.findIndex((step) => step?.uses === './.github/actions/release-actor-guard');
 
@@ -87,7 +87,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
   const workflow = await loadReleaseWorkflow('release.yml');
   const channel = await loadReleaseWorkflow();
   const input = workflow.on.workflow_dispatch.inputs.workflow_control_sha;
-  const guard = workflow.jobs.trusted_ref_guard;
+  const guard = workflow.jobs.release_preflight;
   const step = guard.steps.find((candidate) => candidate?.name === 'Verify workflow-control SHA');
 
   assert.equal(input.required, false);
@@ -97,7 +97,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
   assert.equal(step?.env?.WORKFLOW_SHA, '${{ github.sha }}');
   assert.match(step?.run ?? '', /\^\[0-9a-f\]\{40\}\$/);
   assert.match(step?.run ?? '', /\[ "\$WORKFLOW_SHA" != "\$WORKFLOW_CONTROL_SHA" \]/);
-  assert.ok(workflow.jobs.release_actor_guard.needs.includes('trusted_ref_guard'));
+  assert.ok(guard.steps.indexOf(step) < guard.steps.findIndex(candidate => candidate.uses === './.github/actions/release-actor-guard'));
 
   const manual = spawnSync('bash', ['-c', step.run], {
     encoding: 'utf8',
@@ -138,7 +138,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
     'sync_dev',
   ]) {
     assert.equal(
-      dependsTransitivelyOn(channel, mutationJobName, 'trusted_ref_guard'),
+      dependsTransitivelyOn(channel, mutationJobName, 'plan'),
       true,
       `${mutationJobName} must remain downstream of workflow-control SHA admission`,
     );
@@ -147,7 +147,7 @@ test('release workflow admits the exact dispatcher-observed workflow-control SHA
 
 test('deploy planning keeps release source inert and executes trusted workflow control', async () => {
   const workflow = await loadReleaseWorkflow();
-  const job = workflow.jobs.deploy_plan;
+  const job = workflow.jobs.plan;
 
   assert.equal(job.environment, undefined, 'deploy planning must not request release-shared secrets');
   assert.equal(job.permissions?.contents, 'read');
@@ -164,7 +164,7 @@ test('deploy planning keeps release source inert and executes trusted workflow c
   assert.equal(checkouts[1]?.with?.path, 'release-source');
   assert.equal(checkouts[1]?.with?.['persist-credentials'], false);
 
-  const compute = job.steps.find((step) => step?.id === 'plan');
+  const compute = job.steps.find((step) => step?.id === 'deploy_plan');
   assert.equal(compute?.['working-directory'], 'release-source');
   assert.match(compute?.run ?? '', /node \.\.\/scripts\/pipeline\/release\/compute-deploy-plan\.mjs/);
   assert.doesNotMatch(compute?.run ?? '', /node scripts\//, 'candidate source must not supply executable planning code');
@@ -173,7 +173,7 @@ test('deploy planning keeps release source inert and executes trusted workflow c
 
 test('public exact-SHA release admission consumes already-materialized versions without a manual bump input', async () => {
   const workflow = await loadReleaseWorkflow();
-  const validation = workflow.jobs.release_preflight.steps.find((step) => step?.name === 'Validate release dispatch');
+  const validation = workflow.jobs.plan.steps.find((step) => step?.name === 'Validate release dispatch');
   assert.match(validation?.run ?? '', /validate-release-dispatch\.mjs/);
 
   assert.equal(runReleaseInputValidation({ BUMP: 'none', DRY_RUN: 'false' }).status, 0);

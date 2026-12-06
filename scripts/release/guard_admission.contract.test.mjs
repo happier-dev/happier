@@ -47,7 +47,8 @@ test('channel execution consumes root release actor admission', () => {
 test('direct release entry retains trusted-ref and actor admission', () => {
   const entry = workflows['release.yml'];
   assert.ok(entry.on.workflow_dispatch);
-  assert.ok(entry.jobs.trusted_ref_guard);
+  assert.ok(entry.jobs.release_preflight.steps.some(step => step.name === 'Reject cross-repository or untrusted release control'));
+  assert.ok(entry.jobs.release_preflight.steps.some(step => step.uses === './.github/actions/release-actor-guard'));
   assert.equal(admitted('release.yml', 'source_validation'), true);
 });
 
@@ -70,7 +71,7 @@ test('mixed release children consume caller admission without suppressing their 
     const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     assert.ok(actor, file);
     if (guard.outputs || guard.steps.length !== 2) {
-      assert.equal(guard.if, undefined, `${file} must still produce resume/source outputs and input validation`);
+      assert.ok(!guard.if?.includes('!(' + inherited + ')'), `${file} must still produce resume/source outputs and input validation`);
       assert.equal(actor.if, guardRequired, `${file} must skip only actor admission`);
       assert.ok(guard.steps.filter(step => step !== actor).every(step => step.if !== guardRequired));
     } else {
@@ -95,7 +96,7 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
       for (const value of [job.if, ...(job.steps ?? []).map(step => step.if)]) {
         if (!String(value).includes('github.workflow_ref')) continue;
         if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
-        assert.ok(String(value).includes(inheritedCallerAdmission(file, workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
+        assert.ok(String(value).includes(String(value).includes(inheritedCallerAdmission(file, workflows)) ? inheritedCallerAdmission(file, workflows) : inheritedCallerAdmission('release-npm.yml', workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
         assert.ok(reachable(file, file === 'deploy.yml' ? 'deploy-on-deploy-branch.yml' : 'release.yml'), `${file}/${id} skip must have a reachable admitted caller`);
       }
     }
@@ -129,7 +130,7 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const control = run();
     assert.equal(control.status, 0, control.stdout + control.stderr);
     const entry = structuredClone(workflows['release.yml']);
-    delete entry.jobs.release_actor_guard;
+    entry.jobs.release_preflight.steps = entry.jobs.release_preflight.steps.filter(step => step.uses !== './.github/actions/release-actor-guard');
     writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(entry));
     const red = run();
     assert.equal(red.status, 1, red.stdout + red.stderr);

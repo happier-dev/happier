@@ -202,7 +202,13 @@ The two calls share the exact source SHA, release notes, CI evidence, explicit
 approvals, and one unioned source-risk validation pass. The shared validator
 computes changes against both channel bases, then runs each applicable MySQL,
 platform-service, and trust-root gate once. Each channel independently admits
-that evidence against the same bound SHA. They do not share built artifacts:
+that evidence against the same bound SHA. The root `release_preflight` runner
+owns repository, workflow ref, workflow-control SHA, actor and exact-source
+admission. The channel's `plan` runner resolves resume evidence, plans the
+candidate, projects its release notes, admits the shared validation evidence
+and computes deploy intent. Reusable descendants inherit the admitted root's
+GitHub-owned caller identity; direct dispatches still perform their own ref and
+actor admission. They do not share built artifacts:
 preview and production
 embed different feature-policy environments, so each channel must build and
 verify its own bytes. Same-channel releases still serialize; the two channel
@@ -656,8 +662,12 @@ immutable release is audited without adding assets or changing visibility;
 missing or different assets fail. Rolling promotion follows successful immutable
 publication and verification.
 
-Immutable publication audits and rolling-promotion asset downloads share the
-read-retry owner in `scripts/pipeline/github/lib/release-asset-transfer.mjs`.
+Immutable candidate verification, publication audits, and rolling-promotion
+asset downloads share the read-retry owner in
+`scripts/pipeline/github/lib/release-asset-transfer.mjs`. Candidate verification
+uses three attempts by default for metadata and asset reads, replacing partial
+files before retry and retaining immutable release snapshot checks. HTTP 403
+and 404 fail immediately.
 Publication retains its existing `HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRIES`
 (three attempts), `HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRY_DELAY_MS` (2,000 ms),
 and `HAPPIER_PIPELINE_GH_RELEASE_TRANSFER_TIMEOUT_MS` (ten minutes per command).
@@ -671,6 +681,11 @@ rename boundary; bulk release downloads clobber incomplete local files.
 Retries log their original error and apply only to transient read failures,
 including `gh`'s `unexpected end of JSON input`, never to authorization failures
 or integrity checks. A read retry never repeats a publication mutation.
+
+A successful `npm publish` completes tarball publication without waiting for
+registry/CDN readback. Resume still checks the existing version’s integrity
+and repairs an existing version’s dist-tag when authorized; a failed publish
+still checks whether its exact tarball landed before reporting failure.
 
 For hosted failures, first rerun failed jobs when no workflow/control change is
 needed. When control code changed but candidate bytes did not, a new release

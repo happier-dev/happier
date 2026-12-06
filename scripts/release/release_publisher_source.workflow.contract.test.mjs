@@ -81,13 +81,13 @@ for (const [product, file, job, legacy] of [
   });
 }
 
-test('release publishers consume the preflight promotion source instead of re-deciding the branch', () => {
+test('release publishers consume the admitted plan source instead of re-deciding the branch', () => {
   const jobs = workflow('release-channel.yml').jobs;
   for (const name of ['publish_npm', 'publish_docker']) {
     const publisher = workflow(name === 'publish_npm' ? 'release-npm.yml' : 'publish-docker.yml');
     assert.equal(publisher.on.workflow_dispatch?.inputs?.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
     assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');
-    assert.ok(jobs[name].needs.includes('release_preflight'), `${name} needs its authority producer`);
-    assert.equal(jobs[name].with.promotion_source_ref, '${{ needs.release_preflight.outputs.source_ref }}');
+    assert.ok(jobs[name].needs.includes('plan'), `${name} needs its authority producer`);
+    assert.equal(jobs[name].with.promotion_source_ref, '${{ needs.plan.outputs.source_ref }}');
   }
 });

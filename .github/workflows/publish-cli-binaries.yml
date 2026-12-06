@@ -124,7 +124,7 @@ on:
     outputs:
       version:
         description: Exact immutable CLI version published by this invocation
-        value: ${{ jobs.publish.outputs.version || jobs.release_actor_guard.outputs.resume_version }}
+        value: ${{ jobs.publish.outputs.version || jobs.prepare.outputs.resume_version }}
 
 permissions:
   contents: read
@@ -148,6 +148,41 @@ jobs:
     steps:
       - name: Reject cross-repository or untrusted workflow control
         env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
+            *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
+          esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+
+  prepare:
+    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    name: Prepare authorized publisher source and version
+    needs:
+      - trusted_ref_guard
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      version: ${{ steps.version.outputs.version }}
+      base_version: ${{ steps.candidate_base.outputs.base_version }}
+      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
+      candidate_artifact_id: ${{ steps.candidate_provenance.outputs.artifact_id }}
+      resume_version: ${{ steps.resume.outputs.version }}
+    steps:
+      - name: Validate publisher inputs
+        env:
           CHANNEL: ${{ inputs.channel }}
           CANDIDATE_ONLY: ${{ inputs.candidate_only }}
           RETRY_VERSION: ${{ inputs.retry_version }}
@@ -157,9 +192,6 @@ jobs:
           CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
           EVENT_NAME: ${{ github.event_name }}
           TOP_LEVEL_WORKFLOW_REF: ${{ github.workflow_ref }}
-          CALLER_REPOSITORY: ${{ github.repository }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
           candidate_identity_count=0
@@ -221,27 +253,8 @@ jobs:
             stable|preview|dev|alpha) ;;
             *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
-          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
-          case "$WORKFLOW_REF" in
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
-            *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
-          esac
-
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard]
-    permissions:
-      contents: read
-    timeout-minutes: 45
-    runs-on: ubuntu-24.04
-    outputs:
-      resume_version: ${{ steps.resume.outputs.version }}
-    steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -256,7 +269,7 @@ jobs:
         if: ${{ inputs.resume_version != '' }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          release-tooling: 'true'
+          release-tooling: "true"
       - name: Verify resumed immutable CLI candidate
         id: resume
         if: ${{ inputs.resume_version != '' }}
@@ -275,48 +288,22 @@ jobs:
             --candidate-version "$RESUME_VERSION"
           echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
       - name: Authorize release actor
-        if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+        if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
         uses: ./.github/actions/release-actor-guard
         with:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  prepare:
-    if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
-    name: Freeze source and release version
-    needs: [release_actor_guard]
-    timeout-minutes: 45
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      version: ${{ steps.version.outputs.version }}
-      base_version: ${{ steps.candidate_base.outputs.base_version }}
-      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
-      candidate_artifact_id: ${{ steps.candidate_provenance.outputs.artifact_id }}
-    steps:
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce stable publishing gate
-        if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
         run: |
           echo "Stable CLI binary publishing is disabled. Re-run with allow_stable=true if intentional." >&2
           exit 1
-
-      - name: Checkout workflow repo
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: .node-version
-
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -328,10 +315,10 @@ jobs:
             --channel "$RELEASE_CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Verify exact candidate run provenance
         id: candidate_provenance
-        if: inputs.candidate_run_id != ''
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_run_id != '') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TARGET_REPOSITORY: ${{ github.repository }}
@@ -349,39 +336,36 @@ jobs:
             --expected-head-sha "$CANDIDATE_SOURCE_SHA" \
             --artifact-name "$CANDIDATE_ARTIFACT_NAME" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact source as inert data
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ inputs.candidate_source_sha != '' && inputs.candidate_source_sha || steps.channel_meta.outputs.source_ref }}
           path: .candidate-source
           fetch-depth: 0
           persist-credentials: false
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Freeze source SHA
         id: source
         shell: bash
         run: |
           set -euo pipefail
           echo "source_sha=$(git -C .candidate-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce candidate source equals workflow head
-        if: inputs.candidate_only == true
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.candidate_only == true) }}
         env:
           GITHUB_WORKFLOW_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           test "$(git -C .candidate-source rev-parse HEAD)" = "$GITHUB_WORKFLOW_HEAD_SHA"
-
       - name: Enforce caller-authorized source SHA
-        if: ${{ inputs.authorized_sha != '' }}
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.authorized_sha != '') }}
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
           set -euo pipefail
           test "$(git -C .candidate-source rev-parse HEAD)" = "$AUTHORIZED_SHA"
-
       - name: Read candidate base version as data
         id: candidate_base
         run: |
@@ -395,7 +379,7 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
           '
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -405,21 +389,20 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: cli-source-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: apps/stack/scripts/provision/.bun-version
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Install dependencies
         env:
           npm_config_production: "false"
@@ -428,7 +411,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Allocate one release version for the native matrix
         id: version
         env:
@@ -450,6 +433,7 @@ jobs:
               --resolve-version-only \
               --github-output "$GITHUB_OUTPUT"
           fi
+        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
 
   build_native:
     if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
@@ -1451,7 +1435,8 @@ jobs:
   promote_existing:
     name: Recover rolling CLI projection
     if: ${{ inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true }}
-    needs: [release_actor_guard]
+    needs:
+      - prepare
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     environment: release-shared
@@ -1459,14 +1444,14 @@ jobs:
       contents: write
     steps:
       - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - name: Install minisign
@@ -1479,7 +1464,7 @@ jobs:
           args: --frozen-lockfile
       - name: Create scoped release token
         id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
         with:
           app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}

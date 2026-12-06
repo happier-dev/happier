@@ -349,7 +349,7 @@ test('release-verify delegates immutable bytes to one exact-download tokenless-v
   ));
   const tokened = owner.runs.steps.filter((step) => step.env?.GH_TOKEN || step.env?.GITHUB_TOKEN);
   assert.equal(tokened.length, 1);
-  assert.match(tokened[0].run, /gh release download/);
+  assert.match(tokened[0].run, /download-release-assets\.mjs/);
   const tokenless = owner.runs.steps.find((step) => step.id === 'verify');
   assert.ok(tokenless);
   assert.equal(tokenless.env?.GH_TOKEN, undefined);

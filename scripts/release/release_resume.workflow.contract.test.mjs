@@ -54,7 +54,13 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   const resolveJob = parsed.jobs.resolve;
   assert.equal(resolveJob.permissions.actions, 'read');
   assert.equal(resolveJob.permissions.contents, 'read');
-  const source = resolveJob.steps.map((step) => step.run ?? '').join('\n');
+  const resolveStep = resolveJob.steps.find((step) => step.id === 'resolve');
+  assert.equal(resolveStep.uses, './.github/actions/resolve-release-resume');
+  for (const input of ['origin_run_id', 'expected_workflow', 'expected_channel', 'expected_source_sha', 'expected_operation_id', 'status_artifact_name']) {
+    assert.equal(resolveStep.with[input], `\${{ inputs.${input} }}`);
+  }
+  const resolver = action('resolve-release-resume');
+  const source = resolver.runs.steps.map((step) => step.run ?? '').join('\n');
   assert.match(source, /resolve-release-resume\.mjs[\s\S]*--mode inspect/);
   assert.match(source, /resolve-release-resume\.mjs[\s\S]*--mode download/);
   assert.match(source, /--artifact-id "\$STATUS_ARTIFACT_ID"/);
@@ -68,7 +74,7 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/jobs\?filter=latest&per_page=50" "\$RUNNER_TEMP\/resume-jobs.json"/);
   assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/artifacts\?per_page=100" "\$RUNNER_TEMP\/resume-artifacts.json"/);
   for (const mode of ['Inspect exact origin run and status artifact', 'Resolve verified reusable candidate versions']) {
-    const step = resolveJob.steps.find((entry) => entry.name === mode);
+    const step = resolver.runs.steps.find((entry) => entry.name === mode);
     assert.equal(step.env.STATUS_ARTIFACT_NAME, '${{ inputs.status_artifact_name }}');
     assert.match(step.run, /--status-artifact-name "\$STATUS_ARTIFACT_NAME"/);
   }
@@ -120,15 +126,22 @@ for (const [name, buildJobs] of [
     const parsed = workflow(name);
     assert.ok(parsed.on.workflow_dispatch.inputs.resume_version);
     assert.ok(parsed.on.workflow_call.inputs.resume_version);
-    const guard = parsed.jobs.release_actor_guard;
+    const guardName = name === 'publish-runner-binaries.yml' ? 'release_actor_guard' : 'prepare';
+    const guard = parsed.jobs[guardName];
     const guardSource = guard.steps.map((step) => step.run ?? '').join('\n');
     assert.match(guardSource, /verify-release-candidate-identity\.mjs/);
     assert.match(guardSource, /RESUME_VERSION/);
     for (const jobName of buildJobs) {
-      assert.match(parsed.jobs[jobName].if, /inputs\.resume_version == ''/);
+      if (jobName === guardName) {
+        const effects = guard.steps.filter((step) => ['source', 'version', 'channel_meta'].includes(step.id));
+        assert.ok(effects.length > 0, 'merged preparation retains guarded build-source effects');
+        for (const step of effects) assert.match(step.if, /inputs\.resume_version == ''/);
+      } else {
+        assert.match(parsed.jobs[jobName].if, /inputs\.resume_version == ''/);
+      }
     }
     assert.match(parsed.jobs.promote_existing.if, /inputs\.resume_version == ''/);
-    assert.match(parsed.on.workflow_call.outputs.version.value, /release_actor_guard\.outputs\.(?:resume_version|version)/);
+    assert.match(parsed.on.workflow_call.outputs.version.value, new RegExp(`${guardName}\\.outputs\\.(?:resume_version|version)`));
   });
 }
 
@@ -183,30 +196,31 @@ test('full release resume binds the prior run to the same operation and authoriz
   const root = workflow('release.yml');
   const parsed = workflow('release-channel.yml');
   assert.ok(root.on.workflow_dispatch.inputs.resume_run_id);
-  assert.equal(parsed.jobs.resolve_resume.uses, './.github/workflows/resolve-release-resume.yml');
+  const resume = parsed.jobs.plan.steps.find((step) => step.id === 'resolve_resume');
+  assert.equal(resume.uses, './.github/actions/resolve-release-resume');
   assert.equal(
-    parsed.jobs.resolve_resume.with.expected_workflow,
+    resume.with.expected_workflow,
     '.github/workflows/release.yml',
   );
-  assert.equal(parsed.jobs.resolve_resume.with.expected_source_sha, '${{ inputs.authorized_promotion_source_sha }}');
-  assert.equal(parsed.jobs.resolve_resume.with.expected_operation_id, '${{ inputs.hmaint_operation_id }}');
-  assert.ok(needs(parsed.jobs.plan).includes('resolve_resume'));
-  assert.match(parsed.jobs.plan.if, /needs\.resolve_resume\.result == 'success'/);
-  assert.match(parsed.jobs.plan.outputs.publish_cli_binaries_needed, /needs\.resolve_resume\.outputs\.cli_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_stack, /needs\.resolve_resume\.outputs\.stack_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_server_runtime_needed, /needs\.resolve_resume\.outputs\.server_requested/);
-  assert.match(parsed.jobs.plan.outputs.publish_runner_binaries_needed, /needs\.resolve_resume\.outputs\.runner_requested/);
+  assert.equal(resume.with.expected_source_sha, '${{ inputs.authorized_promotion_source_sha }}');
+  assert.equal(resume.with.expected_operation_id, '${{ inputs.hmaint_operation_id }}');
+  assert.ok(parsed.jobs.plan.steps.indexOf(resume) < parsed.jobs.plan.steps.findIndex((step) => step.id === 'bump_plan'));
+  assert.equal(resume['continue-on-error'], undefined, 'failed resume admission stops the merged plan');
+  assert.match(parsed.jobs.plan.outputs.publish_cli_binaries_needed, /steps\.resolve_resume\.outputs\.cli_requested/);
+  assert.match(parsed.jobs.plan.outputs.publish_stack, /steps\.resolve_resume\.outputs\.stack_requested/);
+  assert.match(parsed.jobs.plan.outputs.publish_server_runtime_needed, /steps\.resolve_resume\.outputs\.server_requested/);
+  assert.match(parsed.jobs.plan.outputs.publish_runner_binaries_needed, /steps\.resolve_resume\.outputs\.runner_requested/);
   assert.match(parsed.jobs.plan.outputs.publish_runner_binaries_needed, /steps\.plan\.outputs\.changed_runner/);
-  assert.match(parsed.jobs.plan.outputs.publish_ui_web_needed, /needs\.resolve_resume\.outputs\.ui_web_requested/);
+  assert.match(parsed.jobs.plan.outputs.publish_ui_web_needed, /steps\.resolve_resume\.outputs\.ui_web_requested/);
   // Production planning reruns on resume after main may already equal the candidate.
   const bumpPlanStep = parsed.jobs.plan.steps.find((step) => step.id === 'bump_plan');
   for (const product of ['cli', 'stack', 'server']) {
     const name = `RESUME_${product.toUpperCase()}_VERSION`;
-    assert.equal(bumpPlanStep.env[name], `\${{ needs.resolve_resume.outputs.${product}_version }}`);
+    assert.equal(bumpPlanStep.env[name], `\${{ steps.resolve_resume.outputs.${product}_version }}`);
     assert.match(bumpPlanStep.run, new RegExp(`--resume-${product}-version "\\$\\{${name}\\}"`));
   }
   assert.match(parsed.jobs.publish_ui_web.if, /needs\.plan\.outputs\.publish_ui_web_needed/);
-  assert.ok(needs(parsed.jobs.deploy_ui).includes('resolve_resume'));
+  assert.ok(needs(parsed.jobs.deploy_ui).includes('plan'));
   const uiPromotion = workflow('promote-ui.yml');
   for (const [input, output] of [
     ['resume_desktop_artifacts', 'desktop_artifacts'],
@@ -214,13 +228,13 @@ test('full release resume binds the prior run to the same operation and authoriz
     ['resume_desktop_run_number', 'desktop_run_number'],
     ['resume_source_sha', 'source_sha'],
   ]) {
-    assert.equal(parsed.jobs.deploy_ui.with[input], `\${{ needs.resolve_resume.outputs.${output} }}`);
+    assert.equal(parsed.jobs.deploy_ui.with[input], `\${{ needs.plan.outputs.resume_${output} }}`);
     assert.equal(uiPromotion.on.workflow_call.inputs[input]?.type, 'string');
     assert.equal(uiPromotion.jobs.desktop.with[input], `\${{ inputs.${input} }}`);
   }
   for (const output of ['ui_ota_complete', 'ui_native_ios_complete', 'ui_native_android_complete', 'ui_apk_complete']) {
-    assert.match(String(parsed.jobs.deploy_ui.with[output]), new RegExp(`needs\\.resolve_resume\\.outputs\\.${output} == 'true'`));
-    assert.match(String(parsed.jobs.deploy_ui.with[output]), /needs\.resolve_resume\.outputs\.deploy_ui_expo_action == needs\.deploy_plan\.outputs\.deploy_ui_expo_action/);
+    assert.match(String(parsed.jobs.deploy_ui.with[output]), new RegExp(`needs\\.plan\\.outputs\\.resume_${output} == 'true'`));
+    assert.match(String(parsed.jobs.deploy_ui.with[output]), /needs\.plan\.outputs\.resume_deploy_ui_expo_action == needs\.plan\.outputs\.deploy_ui_expo_action/);
   }
   for (const [jobName, output] of [
     ['publish_cli_binaries', 'cli_version'],
@@ -229,9 +243,9 @@ test('full release resume binds the prior run to the same operation and authoriz
     ['publish_runner_binaries', 'runner_version'],
     ['publish_ui_web', 'ui_web_version'],
   ]) {
-    assert.ok(needs(parsed.jobs[jobName]).includes('resolve_resume'));
+    assert.ok(needs(parsed.jobs[jobName]).includes('plan'));
     const candidateFallback = jobName === 'publish_ui_web' ? ' || needs.plan.outputs.reuse_ui_web_version' : '';
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output}${candidateFallback} }}`);
+    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.plan.outputs.resume_${output}${candidateFallback} }}`);
   }
   assert.equal(parsed.jobs.publish_npm.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
   assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
@@ -268,7 +282,7 @@ test('failed aggregate verification independently certifies successful immutable
   const owner = action('verify-immutable-release-candidate');
   const ownerSource = owner.runs.steps.map((step) => step.run ?? '').join('\n');
   assert.match(ownerSource, /verify-release-candidate-identity\.mjs/);
-  assert.match(ownerSource, /gh release download/);
+  assert.match(ownerSource, /download-release-assets\.mjs/);
   assert.match(ownerSource, /verify-artifacts\.mjs/);
   const downloadStep = owner.runs.steps.find((step) => step.id === 'download');
   const verifyStep = owner.runs.steps.find((step) => step.id === 'verify');
