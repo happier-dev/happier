@@ -1329,6 +1329,26 @@ describe('Environment Telemetry capability views', () => {
     return { ...detail, content: { ...detail.content, telemetry } };
   };
 
+  it.each([true, false])('opens Settings with one total status read (panel demand: %s)', async telemetryApplied => {
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied }));
+    const statusReads = () => calls.filter(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1).length;
+    try {
+      await settle();
+      expect(statusReads()).toBe(telemetryApplied ? 1 : 0);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu.settings');
+      await vi.waitFor(async () => {
+        await settle();
+        expect(screen.findByTestId('project-deployments.telemetry.llm')?.findAll(node =>
+          typeof node.props.children === 'string' && node.props.children.toLowerCase().includes('last sample')).length ?? 0).toBeGreaterThan(0);
+      });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+      expect(statusReads()).toBe(1);
+    } finally { await screen.unmount(); }
+  });
+
   it('refreshes Product on an events status push and follows the live stream only while open', async () => {
     let metricAt = now;
     let eventAt: number | null = null;

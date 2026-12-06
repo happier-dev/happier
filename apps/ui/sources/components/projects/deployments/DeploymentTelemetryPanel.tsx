@@ -452,11 +452,6 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   }> | null>(null);
   const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); }, [props.initialTelemetryTab]);
   const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
-  const onOpenSettingsProp = props.onOpenSettings;
-  const onOpenSettingsMenu = React.useMemo(
-    () => onOpenSettingsProp ? () => onOpenSettingsProp(reads?.status) : null,
-    [onOpenSettingsProp, reads?.status],
-  );
   const collectorStatus = useMachineServiceResource({
     accountLifetime: lifetime,
     reference: active && (demandCollectorStatus || tab === 'product') ? reads?.statusReference() ?? null : null,
@@ -467,6 +462,12 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     projection: CAPTURE_STATUS_PROJECTION,
     createClient: createResourceClient,
   });
+  const status = collectorStatus?.value;
+  const openSettings = useEventCallback(() => {
+    const current = collectorStatus?.freshness === 'fresh' && !collectorStatus.error ? status : undefined;
+    props.onOpenSettings?.(current ? async () => current : reads?.status);
+  });
+  const onOpenSettingsMenu = props.onOpenSettings ? openSettings : null;
   const refreshStatus = collectorStatus?.refresh;
   const [openTrace, setOpenTrace] = React.useState<Readonly<{
     reads: TelemetryCaptureReads;
@@ -544,7 +545,6 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   }), [openTraceId, reads, lifetime, active, locale, canAddCheck]);
   const data = captureTab ? state.data : null;
   const failed = captureTab !== null && state.failure !== null && !state.reading;
-  const status = collectorStatus?.value;
   const statusFailure = captureResourceFailure(collectorStatus?.error);
   const readiness = status?.environmentReadiness;
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
