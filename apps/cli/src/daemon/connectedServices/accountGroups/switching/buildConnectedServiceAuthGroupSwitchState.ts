@@ -5,10 +5,8 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import {
-    isOwnedQualifiedConnectedAccountGroupMemberV4,
-    qualifiedConnectedAccountGroupMemberSelectorKeyV4,
-} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4,
+    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceAuthGroupPolicy } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_MANUAL_OVERRIDABLE_RUNTIME_BLOCKER_KEYS } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 
@@ -148,24 +146,17 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         ConnectedServiceAuthGroupMemberRuntimeState
     >();
     const members: ConnectedServiceAuthGroupSwitchState['members'][number][] = [];
-    const usedIds = new Set(input.group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
-        .map(member => member.connectedAccountId));
     let activeBorrowedProfileId: string | null = null;
-    for (const member of input.group.members) {
-        let profileId: string;
+    for (const { kind, profileId, member } of projectQualifiedConnectedAccountGroupSelectorMembersV4(input.group.members)) {
         let profile: QualifiedConnectedAccountProfileV4 | undefined;
         let borrowedQuota: ConnectedServiceAuthGroupMemberRuntimeState | undefined;
-        if (isOwnedQualifiedConnectedAccountGroupMemberV4(member)) {
-            profileId = member.connectedAccountId;
+        if (kind === 'owned') {
             profile = profilesByAccountId.get(profileId);
         } else {
             if (!input.includeBorrowedForSelectionRead) continue;
-            profileId = qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
-            // The read uses opaque selector IDs. Reserve owned IDs before assigning a Team member.
-            while (usedIds.has(profileId)) profileId = `${profileId}:`;
-            usedIds.add(profileId);
             if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
-            borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId);
+            borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId)
+                ?? (member.enabled ? { borrowedQuota: { windows: [] } } : undefined);
         }
         members.push({ profileId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt });
         memberStatesByProfileId.set(

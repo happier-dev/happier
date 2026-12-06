@@ -6,6 +6,8 @@ import { QualifiedConnectedAccountIdSchema, QualifiedConnectedAccountRefSchema }
 import { QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServiceAuthGroupPolicyV2Schema, ConnectedServiceAuthGroupStateV1Schema } from './connectedServiceSchemas.js';
 import { RPC_METHODS } from '../rpc/methods.js';
+import { TeamCredentialQuotaWindowV4Schema } from '../teams/credentials/quotaWindowV4.js';
+import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 
 export const CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD = RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET;
 
@@ -66,6 +68,7 @@ export const ConnectedServicePoolSelectionGetRequestV1Schema = lazyZodSchema(() 
   machineId: z.string().check(z.trim(), z.minLength(1)),
   group: QualifiedConnectedAccountGroupRefSchema,
   providerLimitId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  includeBorrowedQuota: z.optional(z.literal(true)),
   /** Evaluates retained facts only; it neither switches accounts nor predicts a refreshed quota. */
   hypothetical: z.optional(z.strictObject({
     strategy: zMini.optional(ConnectedServiceAuthGroupPolicyV2Schema.shape.strategy),
@@ -73,11 +76,32 @@ export const ConnectedServicePoolSelectionGetRequestV1Schema = lazyZodSchema(() 
   })),
 }));
 
+const BorrowedPoolMemberQuotaSchema = lazyZodSchema(() => z.strictObject({
+  profileId: ProfileIdSchema,
+  windows: z.array(TeamCredentialQuotaWindowV4Schema),
+  freshness: z.optional(z.strictObject({
+    capturedAtMs: z.number().check(z.int(), z.positive()),
+    staleAfterMs: z.number().check(z.int(), z.positive()),
+  })),
+}));
+export type BorrowedPoolMemberQuota = z.infer<typeof BorrowedPoolMemberQuotaSchema>;
+
+/** A share discloses a fraction and a window, without the provider's absolute cap. */
+export function projectBorrowedPoolQuotaMeter(window: BorrowedPoolMemberQuota['windows'][number]): ConnectedServiceQuotaMeterV1 {
+  return {
+    meterId: window.meterId, label: window.label, remainingPct: window.remainingPct,
+    used: null, limit: null, utilizationPct: null, unit: 'unknown', status: 'ok', details: {},
+    resetsAt: window.resetsAt,
+    ...(window.windowDurationMs === null ? {} : { windowDurationMs: window.windowDurationMs }),
+  };
+}
+
 export const ConnectedServicePoolSelectionGetResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     group: QualifiedConnectedAccountGroupRefSchema,
     observedAtMs: FiniteNumberSchema,
     selection: ConnectedServicePoolSelectionV1Schema,
+    borrowedQuota: z.optional(z.array(BorrowedPoolMemberQuotaSchema)),
     hypothetical: z.optional(z.strictObject({
       strategy: ConnectedServiceAuthGroupPolicyV2Schema.shape.strategy,
       atMs: z.number().check(z.nonnegative()),

@@ -16,6 +16,7 @@ import { DirectRouteGrantSignatureV2Schema } from '../machines/peer/mediation/di
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TeamCredentialActionOperationConsumerV1Schema } from '../teams/credentials/actionOperationV1.js';
+import { TeamCredentialQuotaWindowV4Schema } from '../teams/credentials/quotaWindowV4.js';
 import { PluginUiArtifactDigestV1Schema } from '../plugins/ui/artifactIntegrity.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { TeamCredentialRequestPolicyV1Schema, TeamCredentialSessionUsePolicyV1Schema } from '../teams/credentials/resourceV1.js';
@@ -692,13 +693,7 @@ export const ProviderBrokerQuotaOpenResponseV4Schema = lazyZodSchema(() => z.uni
   z.strictObject({ ok: z.literal(false), reasonCode: z.literal('machine_required') }),
   ProviderBrokerQuotaFailureV4Schema,
 ]));
-export const TeamCredentialQuotaWindowV4Schema = lazyZodSchema(() => z.strictObject({
-  meterId: IdentitySchema,
-  label: IdentitySchema,
-  windowDurationMs: z.nullable(z.number().check(z.positive())),
-  remainingPct: z.number().check(z.minimum(0), z.maximum(100)),
-  resetsAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
-}));
+export { TeamCredentialQuotaWindowV4Schema };
 const ProviderBrokerQuotaContributionWindowV4Schema = lazyZodSchema(() => z.extend(TeamCredentialQuotaWindowV4Schema, {
   observations: z.number().check(z.int(), z.positive()),
 }));

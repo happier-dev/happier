@@ -23,6 +23,7 @@ import {
   type UsageResetCelebrationWindow,
 } from './UsageResetCelebration';
 import {
+  useUsagePageLayoutId,
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
@@ -202,8 +203,8 @@ function buildRuns(
   return runs;
 }
 
-/** Limits follows a selection, or the single available account when no pool governs it. */
-function readNextLimitsAccount(
+/** Resolve the selector's pick to the existing Plan row. */
+function readNextPoolAccount(
   pools: readonly UsagePlanPool[],
   selections: ReadonlyMap<string, UsagePoolSelectionState>,
   accounts: readonly UsagePlanAccount[],
@@ -215,8 +216,7 @@ function readNextLimitsAccount(
     const picked = readUsagePoolAccount(pool, accounts, profileId);
     if (picked) return picked;
   }
-  const solo = accounts.length === 1 ? accounts[0] : undefined;
-  return solo && !pools.some(pool => pool.accountKeys.includes(solo.key)) && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null;
+  return null;
 }
 
 function readNextLimitsQuotaRetry(
@@ -239,6 +239,7 @@ function runKey(run: Run): string {
 }
 
 export function UsageCapacityWidget(props: UsageBodyProps) {
+  const isPlans = useUsagePageLayoutId() === 'plans';
   const chartTheme = useUsagePluginTheme();
   const [valuesOpen, setValuesOpen] = React.useState(false);
   const valuesLabels = usageChartValuesLabels();
@@ -299,7 +300,12 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ),
     [projection.accounts, nameOf],
   );
-  const next = selections && readNextLimitsAccount(selectionPools, selections, projection.accounts);
+  const nextPoolAccount = selections && readNextPoolAccount(selectionPools, selections, projection.accounts);
+  const solo = projection.accounts.length === 1 ? projection.accounts[0] : undefined;
+  const next = nextPoolAccount ?? (selections !== null && solo
+    && !selectionPools.some(pool => pool.accountKeys.includes(solo.key))
+    && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null);
+  const nextRemaining = nextPoolAccount?.headline?.remainingFraction ?? null;
   // Until the selector answers, which account leads is not known: the headline's room is held and no caption is said,
   // so the tightest standing in never turns into the next account after arrival (acceptance 11-13 #2).
   const deciding = selections !== null && next === null && [...selections.values()].some(state => state === 'loading');
@@ -314,7 +320,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // not change the pooled figure, so it leads before the selector answers too. Only "first back at" (every route used
   // up) says more than it.
   const pooledHeadline = projection.pooledHeadline.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
-  const compact = pooled && pooledHeadline === null && (next !== null || deciding
+  const memberCount = projection.pooledHeadline.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
+  const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
   // every plan standing in.
@@ -498,6 +505,12 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             </Text>
           ) : null}
         </View>
+      ) : memberCount !== null ? (
+        <View style={styles.hero}>
+          <Text style={[styles.heroUnit, text.title]}>
+            {t('connectedServices.purposeTargets.poolAccounts', { count: memberCount })}
+          </Text>
+        </View>
       ) : tightest && tightestName && heroPercent !== null ? (
         <View style={styles.hero}>
           <View style={styles.heroLine}>
@@ -555,6 +568,13 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             {`${nameOf(next).title} · ${t('usage.board.plans.cellUnknown')}`}
           </Text>
         </View>
+      ) : null}
+      {isPlans && nextPoolAccount ? (
+        <Text style={[styles.subline, text.detail]} numberOfLines={1} testID={`${props.testID}.nextAccount`}>
+          {[`${t('common.next')} ${nameOf(nextPoolAccount).title}`, nextRemaining === null
+            ? t('usage.board.plans.cellUnknown')
+            : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(nextRemaining) })].join(' · ')}
+        </Text>
       ) : null}
       {pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
@@ -818,6 +838,7 @@ function CapacityCell(
   const otherWindows = cell.account.windows.filter((other) => other !== window
     && !amountWindows.some((entry) => entry.window === other));
   const remaining = window?.remainingFraction ?? null;
+  const resetPhrase = window?.resetAtMs == null ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
   const countdown =
     window?.resetAtMs != null
       ? formatPlanCountdown(window.resetAtMs, nowMs)
@@ -844,7 +865,9 @@ function CapacityCell(
   const unread = cell.account.observedAtMs === null && cell.account.state.status !== 'pending' && !noAllowance;
   const statusDetail = cell.excluded ?? staleDetail ?? usedUpDetail
     ?? (noAllowance ? t('usage.board.plans.cellNoAllowance') : unread ? t('usage.board.plans.paceNotLoaded') : null);
-  const detail = [statusDetail, ...secondaryAmounts].filter(Boolean).join(' · ') || null;
+  const sharedWindow = cell.account.source === null ? window : null;
+  const detail = [sharedWindow?.label, sharedWindow && usedUpDetail === null ? resetPhrase : null,
+    statusDetail, ...secondaryAmounts].filter(Boolean).join(' · ') || null;
   // A percent-only reading (a percentage and a reset, no absolute used or limit) says what it is: "92% left".
   const percentLeft = remaining === null ? null : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(remaining) });
   const value = figure?.amount ?? percentLeft;
@@ -868,7 +891,7 @@ function CapacityCell(
   );
   const valueText = remaining === null || !window ? valueInk : <ChartDatum testID={`${props.testID}.datum`}
     datum={{ keyboard: false, label: `${props.name.title} · ${window.label}`, value: figure?.amount ?? formatHappierDataExactShare(remaining, getPreferredLanguage()),
-      subtitle: [window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, nowMs),
+      subtitle: [resetPhrase,
         ...otherWindows.map(other => windowNote(other))].filter(Boolean).join(' · ') }}>{valueInk}</ChartDatum>;
   const detailLine = detail === null && props.listed ? null : (
     <Text
@@ -887,7 +910,7 @@ function CapacityCell(
   // A left-out account says why in words on its caption line; an unnumbered badge would only repeat it.
   const rank = cell.rank !== null ? <UsagePlanRank rank={cell.rank} selected={cell.selected} /> : null;
   // A full allowance is its bar and name: a figure appears only below full, where it tells the accounts apart (82C B5).
-  const figureShown = props.lone || remaining !== 1 || secondaryAmounts.length > 0 ? valueText : null;
+  const figureShown = sharedWindow || props.lone || remaining !== 1 || secondaryAmounts.length > 0 ? valueText : null;
   // A cell with no figure says its one short qualifier ("no allowance reported") where its neighbours say their figure
   // ("On-demand spend · No allowance"), so every cell in a row is bar, figure-or-qualifier, name (82F F6).
   const qualifierAsFigure = !props.lone && !props.listed && figureShown === null && valueText === null
@@ -911,8 +934,9 @@ function CapacityCell(
         cell.selected ? t('usage.board.plans.usedFirstInUse') : null,
         window?.label ?? figure?.window.label,
         value,
-        window?.resetAtMs != null ? formatPlanResetPhrase(window.resetAtMs, nowMs) : null,
-        detail,
+        resetPhrase,
+        statusDetail,
+        ...secondaryAmounts,
         // Every other window stays readable here and in Projections; none is stacked into the bar.
         ...otherWindows.map((other) => windowNote(other)),
       ]

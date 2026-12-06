@@ -1104,16 +1104,19 @@ function pooledLimitsSlice(
   return { query, slice, model };
 }
 
-async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>, width: number) {
+async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>, width: number, layoutId?: string) {
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
   const captions: string[] = [];
   const lend = (caption: string | null) => { if (caption !== null && captions.at(-1) !== caption) captions.push(caption); };
   const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
     <WidgetFrameBodyCaptionContext.Provider value={lend}>
       <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
         geometry: { width, height: 240 } }}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} {...(layoutId ? { layoutId } : {})}>
         <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={fixture.slice} query={fixture.query} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
       </WidgetPresentationProvider>
     </WidgetFrameBodyCaptionContext.Provider>
   </InjectedAuthProvider>);
@@ -1167,11 +1170,52 @@ it('orders the pooled bar by daemon preference even when the daemon keeps anothe
   expect(screen.getTextContent()).toContain('41%');
 });
 
-it('keeps today\'s Limits headline when the pool has no comparable pair: one member with a cap is no pooled figure', async () => {
+it('shows only the member count as the headline when a pool member has no cap', async () => {
   // Pro reports a percentage without a cap, so only Max could be summed: a single segment is no pooled headline.
   const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 900);
   expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
   expect(screen.findHostByTestId('capacity.segment.max')).toBeNull();
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacityPooledUnit', { count: 1 }));
-  expect(screen.findHostByTestId('capacity.tightest') ?? screen.findByTestId('capacity.reading')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
+  expect(screen.findHostByTestId('capacity.cell.pro')?.props.accessibilityLabel).toContain('25%');
+});
+
+it('shows the borrowed rows and the selector’s next account only on Plans', async () => {
+  const { formatPlanResetPhrase } = await import('./plans/UsagePlanParts');
+  const fixture = pooledLimitsSlice({});
+  const group = fixture.slice.pools![0]!.group;
+  const now = Date.now();
+  const resetsAt = now + 86_430_000;
+  const candidates = ['team:full', 'team:low'].map((profileId, priority) => ({
+    profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: priority === 0 ? 100 : 31,
+  }));
+  const slice = { ...fixture.slice, pools: [{ group, memberAccountIds: candidates.map(row => row.profileId), activeAccountId: null,
+    selection: { status: 'available' as const, machineId: 'machine', value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      group, observedAtMs: now,
+      selection: { selected: candidates[1], reason: 'selected', excluded: [], decisionTrace: {
+        activeProfileId: candidates[1]!.profileId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'active_stickiness',
+        sticky: true, orderedEligibleCandidates: candidates, candidates: [],
+      } },
+      borrowedQuota: candidates.map(row => ({ profileId: row.profileId, freshness: { capturedAtMs: now, staleAfterMs: 60_000 },
+        windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
+          remainingPct: row.leastLimitedScore, resetsAt }] })),
+    }) },
+  }] };
+  const borrowed = { ...fixture, slice, model: { ...fixture.model, slice } };
+  const { screen } = await renderPooledLimits(borrowed, 390, 'plans');
+  const next = screen.findHostByTestId('capacity.nextAccount');
+  expect(next).not.toBeNull();
+  expect(next?.props.children).toContain('31%');
+  const low = screen.findHostByTestId('capacity.cell.team:low')?.props.accessibilityLabel?.split(',')[0];
+  expect(low).toBeTruthy();
+  expect(next?.props.children).toContain(low);
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.getTextContent()).toContain('100%');
+  expect(screen.getTextContent()).toContain('Weekly');
+  expect(screen.getTextContent()).toContain(`Weekly · ${formatPlanResetPhrase(resetsAt, now)}`);
+  const elsewhere = await renderPooledLimits(borrowed, 390, 'overview');
+  expect(elsewhere.screen.findHostByTestId('capacity.nextAccount')).toBeNull();
 });

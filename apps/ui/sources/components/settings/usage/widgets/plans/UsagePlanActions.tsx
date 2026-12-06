@@ -25,6 +25,8 @@ import { useUsageSelectorMachineId } from './useUsagePlans';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { UsagePlanAccount } from './usagePlansModel';
 
+type OwnedPlanAccount = UsagePlanAccount & { source: NonNullable<UsagePlanAccount['source']> };
+
 /** A write's outcome line: a failure is announced; a waiting approval says it is waiting. */
 function PlanNotice(props: Readonly<{ kind: 'error' | 'pending'; message: string; testID: string }>) {
   const { theme } = useUnistyles();
@@ -71,7 +73,7 @@ export function UsageCalendarExportButton(props: Readonly<{ input: UsageCalendar
 }
 
 /** No browser destination is derived here: the admitted Connected Account descriptor owns it. */
-export function UsageBillingButton(props: Readonly<{ account: UsagePlanAccount; serverId: string; testID: string }>) {
+export function UsageBillingButton(props: Readonly<{ account: OwnedPlanAccount; serverId: string; testID: string }>) {
   const machineId = useUsageSelectorMachineId();
   const registry = useProjectedConnectedServicesRegistry();
   const destinationKnown = registry.entries.some(entry => entry.service?.pluginId === props.account.service.pluginId
@@ -148,7 +150,7 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
 
 /** The entered price is personal metadata. Its Action owns Account-mode sealing and persistence. */
 export function UsageSubscriptionPriceEditor(props: Readonly<{
-  account: UsagePlanAccount; serverId: string; testID: string; onSettled(): void;
+  account: OwnedPlanAccount; serverId: string; testID: string; onSettled(): void;
 }>) {
   const viewer = useActiveServerAccountScope();
   const scopeKey = JSON.stringify([props.serverId, viewer?.accountId ?? null, props.account.key]);

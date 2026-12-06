@@ -3254,6 +3254,12 @@ identity matches that active account; missing or mismatched clocks are `null`.
 Observation time and legacy switch timestamps do not stand in for this fact.
 These are 0.3 development-source read projections, not a new selection writer.
 
+With `includeBorrowedQuota: true`, the selector includes the recipient's
+admitted shared windows and their reported freshness. Plans and the existing
+`usage.query` pool slice use this projection from the selected Machine.
+The response carries remaining percentages, window durations and provider
+resets when supplied by the share. Absolute capacity is outside the share.
+
 In 0.3 development source, `connectedServices.pools.get { group }` reads one
 qualified pool through the captured Account's existing group endpoint. Its
 `{ group }` result includes the saved policy, ordered membership and active

@@ -43,7 +43,7 @@ function register(readPoolSelection?: (request: ConnectedServicePoolSelectionGet
 }
 
 describe('connected-account pool selection RPC', () => {
-  it.each(['borrowed', 'mixed', 'refused', 'legacy', 'expired'] as const)(
+  it.each(['borrowed', 'mixed', 'refused', 'legacy', 'expired', 'plain-transport'] as const)(
     'ranks quota from the signed-in recipient broker read for a %s pool',
     async scenario => {
       const members = [31, 100].map(remainingPct => ({
@@ -83,11 +83,12 @@ describe('connected-account pool selection RPC', () => {
       const home = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         expect(new URL(String(url)).pathname).toBe(PROVIDER_BROKER_OPEN_HTTP_PATH_V1);
         const request = ProviderBrokerQuotaOpenRequestV4Schema.parse(body);
-        expect(request).toMatchObject({ initiatorMachineId: 'machine', consumer: { kind: 'quota_read' } });
+        expect(request.consumer).toMatchObject({ kind: 'quota_read' });
+        expect(request.initiatorMachineId).toBe(scenario === 'plain-transport' ? undefined : 'machine');
         expect(config?.headers).toMatchObject({ [PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER]: '1' });
         reads.push(request.resourceId);
         const granted = config?.headers?.authorization === 'Bearer recipient';
-        const data = (granted ? {
+        const data = (scenario === 'plain-transport' ? { ok: false, reasonCode: 'machine_required' } : granted ? {
           ok: true, routes: [],
           plainWindows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000,
             remainingPct: Number(request.resourceId), resetsAt: 100_000, observations: 1 }],
@@ -115,12 +116,19 @@ describe('connected-account pool selection RPC', () => {
       const handler = register(async (request) => ({
         group, ...await coordinator.readSelection({
           serviceId: request.group.service, groupId: request.group.groupId, hypothetical: request.hypothetical,
+          includeBorrowedQuota: request.includeBorrowedQuota,
+          ...(scenario === 'plain-transport' ? { plainBorrowedQuotaOnly: true } : {}),
         }),
       }));
-      const request = { machineId: 'machine', group, ...(scenario === 'expired' ? { hypothetical: { atMs: 1_400 } } : {}) };
+      const request = { machineId: 'machine', group, includeBorrowedQuota: true,
+        ...(scenario === 'expired' ? { hypothetical: { atMs: 1_400 } } : {}) };
       const result = ConnectedServicePoolSelectionGetResponseV1Schema.parse(await handler(request));
       if (!('selection' in result)) throw new Error(result.code);
       const high = qualifiedConnectedAccountGroupMemberSelectorKeyV4(members[1]!);
+      expect(result.borrowedQuota).toHaveLength(2);
+      expect(result.borrowedQuota?.find(member => member.profileId === high)?.windows).toEqual(scenario === 'refused' || scenario === 'plain-transport' ? [] : [
+        { meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000, remainingPct: 100, resetsAt: 100_000 },
+      ]);
       if (scenario === 'borrowed' || scenario === 'mixed') {
         expect(result.selection.selected).toMatchObject({ profileId: high, leastLimitedScore: 100 });
         expect(result.selection.decisionTrace.orderedEligibleCandidates.map(candidate => candidate.leastLimitedScore))

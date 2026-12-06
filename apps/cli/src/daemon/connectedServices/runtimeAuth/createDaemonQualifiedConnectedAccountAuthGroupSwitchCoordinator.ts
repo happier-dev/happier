@@ -1,3 +1,4 @@
+import { projectBorrowedPoolQuotaMeter } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { PredictiveSoftSwitchCapability } from '../accountGroups/switching/predictiveSoftSwitchPolicy';
@@ -193,24 +194,27 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         ])) };
     };
 
-    const readBorrowedQuota = async (group: QualifiedConnectedAccountGroupV4, signal?: AbortSignal) => {
+    const readBorrowedQuota = async (
+        group: QualifiedConnectedAccountGroupV4,
+        input: Readonly<{ signal?: AbortSignal; plainBorrowedQuotaOnly?: true }>,
+    ) => {
         const quota = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>();
         const read = params.readTeamCredentialQuota;
         if (!read) return quota;
         const resourceIds = new Set(group.members.flatMap(member =>
             member.enabled && !isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.teamCredential.resourceId] : []));
         await Promise.all([...resourceIds].map(async resourceId => {
-            const result = await read({ resourceId, signal, includeFreshness: true });
-            if (!result.ok || !result.freshness) return;
-            quota.set(resourceId, buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+            const result = await read({ resourceId, signal: input.signal, includeFreshness: true,
+                ...(input.plainBorrowedQuotaOnly ? { plainQuotaOnly: true } : {}),
+            });
+            if (!result.ok) return;
+            const runtimeState = result.freshness ? buildConnectedServiceAuthGroupRuntimeStateFromMeters({
                 ...result.freshness,
-                meters: result.windows.map(window => ({
-                    meterId: window.meterId, label: window.label, remainingPct: window.remainingPct,
-                    used: null, limit: null, utilizationPct: null, unit: 'unknown', status: 'ok', details: {},
-                    resetsAt: window.resetsAt,
-                    ...(window.windowDurationMs === null ? {} : { windowDurationMs: window.windowDurationMs }),
-                })),
-            }));
+                meters: result.windows.map(projectBorrowedPoolQuotaMeter),
+            }) : {};
+            quota.set(resourceId, { ...runtimeState, borrowedQuota: {
+                windows: result.windows, ...(result.freshness ? { freshness: result.freshness } : {}),
+            } });
         }));
         return quota;
     };
@@ -220,6 +224,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         serviceId: QualifiedConnectedAccountServiceRef;
         groupId: string;
         observationOnly?: boolean;
+        plainBorrowedQuotaOnly?: true;
     }>) => {
         const service =
             QualifiedConnectedAccountServiceRefSchema.parse(
@@ -257,7 +262,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             profiles = listed.accounts;
         }
         const [borrowedQuotaByResourceId] = await Promise.all([
-            includeBorrowedForSelectionRead ? readBorrowedQuota(group, input.signal) : undefined,
+            includeBorrowedForSelectionRead ? readBorrowedQuota(group, input) : undefined,
             profiles.length > 0 ? params.hydrateQuotaSnapshotsForGroup?.({ signal: input.signal, group, profiles }) : undefined,
         ]);
         return buildState({

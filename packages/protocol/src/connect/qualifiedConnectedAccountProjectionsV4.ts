@@ -267,6 +267,20 @@ export function qualifiedConnectedAccountGroupMemberSelectorKeyV4(member: Qualif
   return 'memberKey' in member ? `team:${member.memberKey}` : `owned:${member.connectedAccountId}`;
 }
 
+/** Daemon selection and Usage membership must use the same collision-free member IDs. */
+export function projectQualifiedConnectedAccountGroupSelectorMembersV4(members: readonly QualifiedConnectedAccountGroupMemberV4[]) {
+  const usedIds = new Set(members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []));
+  return members.map(member => {
+    if (isOwnedQualifiedConnectedAccountGroupMemberV4(member)) {
+      return { kind: 'owned' as const, profileId: member.connectedAccountId, member };
+    }
+    let profileId = qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
+    while (usedIds.has(profileId)) profileId += ':';
+    usedIds.add(profileId);
+    return { kind: 'borrowed' as const, profileId, member };
+  });
+}
+
 export function readQualifiedConnectedAccountGroupMemberSelectorV4(
   member: z.infer<typeof QualifiedConnectedAccountGroupMemberV4Schema>,
 ): QualifiedConnectedAccountGroupMemberSelectorV4 {

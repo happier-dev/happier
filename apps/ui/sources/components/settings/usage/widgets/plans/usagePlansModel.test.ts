@@ -122,6 +122,42 @@ describe('Pooled Limits headline', () => {
   });
   const read = (accountId: string, ...meters: MeterInput[]) => quotaRead({ accountId, meters });
 
+  it('projects borrowed member windows from the selector even when the recipient owns no plans', () => {
+    const makeCandidate = (profileId: string, remainingPercent: number) => ({
+      profileId, priority: 1, createdAtMs: 1, enabled: true, leastLimitedScore: remainingPercent,
+    });
+    const candidates = [makeCandidate('team:first', 100), makeCandidate('team:second', 31)];
+    const observed = {
+      group, observedAtMs: NOW, activeSince: null,
+      selection: {
+        selected: candidates[0]!, reason: 'selected' as const, excluded: [],
+        decisionTrace: {
+          activeProfileId: null, reason: 'selected' as const, strategy: 'least_limited' as const,
+          selectionBasis: 'preference' as const, sticky: false, orderedEligibleCandidates: candidates,
+          candidates: candidates.map(({ profileId }) => ({
+            profileId, decision: 'eligible' as const, quotaEvidence: { status: 'fresh' as const },
+          })),
+        },
+      },
+      borrowedQuota: candidates.map(({ profileId, leastLimitedScore }) => ({
+        profileId,
+        freshness: { capturedAtMs: NOW - 100, staleAfterMs: 1000 },
+        windows: [{ meterId: 'weekly', label: 'Weekly', remainingPct: leastLimitedScore,
+          windowDurationMs: 7 * DAY, resetsAt: NOW + DAY }],
+      })),
+    };
+    const plans = projectUsagePlans(undefined, NOW, [{
+      ...pool(candidates.map(candidate => candidate.profileId)), selection: { status: 'available', value: observed },
+    }], [{ source: 'quota', status: 'unsupported', errorCode: 'no_connected_accounts' }]);
+    expect(plans.noPlansConnected).toBe(false);
+    expect(plans.pools[0]?.accountKeys).toEqual(plans.accounts.map(account => account.key));
+    expect(plans.accounts.map(account => account.headline)).toMatchObject([
+      { label: 'Weekly', remainingFraction: 1, resetAtMs: NOW + DAY },
+      { label: 'Weekly', remainingFraction: 0.31, resetAtMs: NOW + DAY },
+    ]);
+    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'member_count', accountCount: 2 });
+  });
+
   it('uses sum of remaining allowance / sum of total allowance across comparable pool members', () => {
     const daily = { ...counted, meterId: 'daily', label: 'Daily', windowDurationMs: DAY };
     const reads = [
@@ -134,7 +170,7 @@ describe('Pooled Limits headline', () => {
       read('unknown', { ...weekly, usedPct: null }),
       read('outside', counted),
     ];
-    const members = ['large', 'small', 'spent', 'tokens', 'daily', 'percent-only', 'unknown', 'unread'];
+    const members = ['large', 'small', 'spent'];
     const plans = projectUsagePlans(reads, NOW, [pool(members), {
       ...pool(['small']), group: { ...group, groupId: 'overlapping-pool' },
     }]);
@@ -147,6 +183,15 @@ describe('Pooled Limits headline', () => {
     ])).toEqual([['large', 0.25], ['small', 1], ['spent', 0]]);
   });
 
+  it('shows the full member count when only a subset can be weighted', () => {
+    const plans = projectUsagePlans([
+      read('small', counted),
+      read('large', { ...counted, used: 60, limit: 80 }),
+      read('percent-only', { ...weekly, usedPct: 20 }),
+    ], NOW, [pool(['small', 'large', 'percent-only', 'unread'])]);
+    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'member_count', accountCount: 4 });
+  });
+
   it.each([
     { reason: 'single member', reads: [read('first', counted)] },
     { reason: 'mixed units', reads: [read('first', counted), read('second', { ...counted, unit: 'tokens' })] },
@@ -154,9 +199,10 @@ describe('Pooled Limits headline', () => {
     { reason: 'different limits in the same window', reads: [read('first', counted), read('second', { ...counted, meterId: 'weekly-model' })] },
     { reason: 'no reported caps', reads: [read('first', { ...weekly, usedPct: 10 }), read('second', { ...weekly, usedPct: 20 })] },
     { reason: 'no reading', reads: [] },
-  ])('has no headline when there is no comparable pair ($reason)', ({ reason, reads }) => {
+  ])('has no pooled percentage when there is no comparable pair ($reason)', ({ reason, reads }) => {
     const plans = projectUsagePlans(reads, NOW, [pool(reason === 'single member' ? ['first'] : ['first', 'second'])]);
-    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'absent' });
+    expect(projectUsagePoolHeadline(plans.accounts, plans.pools))
+      .toEqual(reason === 'single member' ? { kind: 'absent' } : { kind: 'member_count', accountCount: 2 });
   });
 });
 

@@ -392,11 +392,11 @@ function PlanRow(
               </Text>
               {props.insights ? <PlanExtras value={props.insights} compact={false} testID={props.testID} /> : null}
             </View>
-            <View style={styles.actions}>
-              <UsageBillingButton account={account} serverId={props.serverId} testID={`${props.testID}.billing`} />
-              <UsageSubscriptionPriceEditor account={account} serverId={props.serverId}
+            {account.source ? <View style={styles.actions}>
+              <UsageBillingButton account={{ ...account, source: account.source }} serverId={props.serverId} testID={`${props.testID}.billing`} />
+              <UsageSubscriptionPriceEditor account={{ ...account, source: account.source }} serverId={props.serverId}
                 testID={`${props.testID}.priceEditor`} onSettled={props.onSettled} />
-            </View>
+            </View> : null}
           </View>
         </UsagePlanDisclosure>
     </View>

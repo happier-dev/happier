@@ -2601,6 +2601,8 @@ export async function startDaemonSessionControlRuntime(
       serviceId: request.group.service,
       groupId: request.group.groupId,
       providerLimitId: request.providerLimitId,
+      includeBorrowedQuota: request.includeBorrowedQuota,
+      ...(context?.contentMode !== 'e2ee' && !context?.verifiedLocalPeer ? { plainBorrowedQuotaOnly: true } : {}),
       hypothetical: request.hypothetical,
     });
     return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: request.group, ...result });

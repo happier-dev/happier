@@ -56,6 +56,7 @@ export type ConnectedServiceAuthGroupQuotaSnapshot = Readonly<{
 }>;
 
 export type ConnectedServiceAuthGroupMemberRuntimeState = Readonly<{
+  borrowedQuota?: Omit<import('@happier-dev/protocol/connect/connectedServicePoolSelection').BorrowedPoolMemberQuota, 'profileId'>;
   subscription?: ProviderAccountSubscriptionV1;
   credentialHealthStatus?: ConnectedServiceCredentialHealthStatusV1 | null;
   cooldownStartedAtMs?: number | null;

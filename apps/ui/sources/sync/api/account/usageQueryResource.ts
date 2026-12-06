@@ -1,4 +1,5 @@
-import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4,
+    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
@@ -407,13 +408,15 @@ export async function readUiQuota(context: UsageQueryAccountContext, input: Conn
 
 function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readonly UsageQuery[]): UsagePoolSourceSnapshot[] {
     const scope = readOpenedQuotaScope(context);
+    const groups = (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
+        group: group.ref,
+        memberAccountIds: projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members)
+            .flatMap(row => row.kind === 'owned' || row.member.enabled ? [row.profileId] : []),
+        activeAccountId: group.activeConnectedAccountId,
+    }));
     return queries.map(query => {
         const selection = getUsageQueryPoolMachineSelection(scope?.state.machines ?? {}, query.machines, context.accountLifetime.scope);
-        return { query, value: (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
-            group: group.ref, memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
-            activeAccountId: group.activeConnectedAccountId,
-            selection,
-        })) };
+        return { query, value: groups.map(group => ({ ...group, selection })) };
     });
 }
 
@@ -434,13 +437,17 @@ async function readUiUsagePools(context: UsageQueryAccountContext, opened: reado
         else targets.set(key, { machineId, group: pool.group, positions: [position] });
     }));
     if (!targets.size) return opened;
+    const borrowedGroups = new Set((readOpenedQuotaScope(context)?.state.profile.connectedAccountGroupsV4 ?? [])
+        .filter(group => group.members.some(member => member.enabled && !isOwnedQualifiedConnectedAccountGroupMemberV4(member)))
+        .map(group => JSON.stringify(group.ref)));
     let values = [...opened];
     try {
         await withUiConnectedServiceReader(context, signal, async (_quota, readSelection) => {
             await Promise.all([...targets.values()].map(async ({ machineId, group, positions }) => {
                 let selection: UsageQueryPoolSnapshot['selection'];
                 try {
-                    const value = await readSelection({ machineId, group });
+                    const value = await readSelection({ machineId, group,
+                        ...(borrowedGroups.has(JSON.stringify(group)) ? { includeBorrowedQuota: true } : {}) });
                     selection = 'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
                         : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
                 } catch (error) {

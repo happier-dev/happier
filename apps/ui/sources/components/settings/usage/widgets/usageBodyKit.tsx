@@ -165,7 +165,7 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
  * The facts the Usage page already says once: the filter bar's period chip and Tokens | Cost lens, and, when the view
  * holds a card that leads with money, that card's basis chip.
  */
-type UsagePageCaptionFacts = Readonly<{ periodKey: string | null; session: string | null; metric: UsageAccountingMetric | null;
+type UsagePageCaptionFacts = Readonly<{ layoutId: string | null; periodKey: string | null; session: string | null; metric: UsageAccountingMetric | null;
   basisSaid: boolean; costBasisKind: string | null }>;
 
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
@@ -174,6 +174,7 @@ const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts |
 
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
+  layoutId?: string | null;
   period: UsageQuery['period'] | null;
   /** The one Session the page's scope chip reads ("This session"), so cards reading it don't name it again. */
   session?: string | null;
@@ -187,9 +188,14 @@ export function UsagePageCaptionHost(props: Readonly<{
   const periodKey = props.period ? JSON.stringify(props.period) : null;
   const session = props.session ?? null;
   const costBasisKind = props.costBasisKind ?? null;
-  const value = React.useMemo(() => ({ periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
-    [periodKey, session, props.metric, props.basisSaid, costBasisKind]);
+  const layoutId = props.layoutId ?? null;
+  const value = React.useMemo(() => ({ layoutId, periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
+    [layoutId, periodKey, session, props.metric, props.basisSaid, costBasisKind]);
   return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
+}
+
+export function useUsagePageLayoutId(): string | null {
+  return React.useContext(UsagePageCaptionFactsContext)?.layoutId ?? null;
 }
 
 /**

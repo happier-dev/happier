@@ -584,6 +584,8 @@ export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggre
       || (!['pending', 'not_loaded', 'error'].includes(pool.selection.status) && pool.selection.errorCode !== 'no_machine') || pool.selection.value
       || (pool.selection.machineId !== previous.selection.machineId && pool.selection.errorCode !== 'no_machine')
       || pool.activeAccountId !== previous.activeAccountId || !sameStrictJsonValue(pool.memberAccountIds, previous.memberAccountIds)) return pool;
+    // A previous borrowed read cannot establish current Team quota disclosure.
+    if ('borrowedQuota' in previous.selection.value) return pool;
     return { ...pool, selection: { ...pool.selection, machineId: previous.selection.machineId, value: previous.selection.value,
       status: 'stale' as const, ...(previous.selection.asOfMs === undefined ? {} : { asOfMs: previous.selection.asOfMs }) } };
   });

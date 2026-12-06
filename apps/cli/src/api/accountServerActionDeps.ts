@@ -1,5 +1,5 @@
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -837,13 +837,18 @@ export function createAccountServerActionDeps(input: Readonly<{
           const poolsRead = settleRead(connectedAccountInputs.then(async (result): Promise<UsagePoolSourceSnapshot[]> => {
             if (!result.ok) throw result.error;
             if (!result.value) return [];
-            const groups = result.value.profile.connectedAccountGroupsV4.map(group => ({
-              group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
-              memberAccountIds: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId),
-              activeAccountId: group.activeConnectedAccountId,
-            }));
+            const groups = result.value.profile.connectedAccountGroupsV4.map(group => {
+              const members = projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members);
+              return {
+                group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
+                memberAccountIds: members.flatMap(row => row.kind === 'owned' || row.member.enabled ? [row.profileId] : []),
+                activeAccountId: group.activeConnectedAccountId,
+                includeBorrowedQuota: members.some(row => row.kind === 'borrowed' && row.member.enabled),
+              };
+            });
             const canReadSelection = !context.externalActionCredential && !context.externalActionExecutionAuthorization;
-            const readSelection = async (machineId: string, group: (typeof groups)[number]['group']): Promise<UsageQueryPoolSnapshot['selection']> => {
+            const readSelection = async (machineId: string, group: (typeof groups)[number]['group'],
+              includeBorrowedQuota: boolean): Promise<UsageQueryPoolSnapshot['selection']> => {
               try {
                 context.signal?.throwIfAborted();
                 const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
@@ -862,7 +867,8 @@ export function createAccountServerActionDeps(input: Readonly<{
                   },
                 });
                 const value = ConnectedServicePoolSelectionGetResponseV1Schema.parse(await action({
-                  actionId: 'connectedServices.pools.selection.get', input: { machineId, group }, context,
+                  actionId: 'connectedServices.pools.selection.get', input: { machineId, group,
+                    ...(includeBorrowedQuota ? { includeBorrowedQuota: true } : {}) }, context,
                   ...(context.signal ? { signal: context.signal } : {}),
                 }));
                 context.signal?.throwIfAborted();
@@ -874,7 +880,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             };
             const selections = new Map<string, ReturnType<typeof readSelection>>();
             return await Promise.all(poolQueries.map(async query => ({ query,
-              value: await Promise.all(groups.map(async ({ groupKey, ...row }): Promise<UsageQueryPoolSnapshot> => {
+              value: await Promise.all(groups.map(async ({ groupKey, includeBorrowedQuota, ...row }): Promise<UsageQueryPoolSnapshot> => {
                 const machineId = query.machines.length === 1 ? query.machines[0] : undefined;
                 if (!machineId || !canReadSelection) {
                   return { ...row, selection: { status: 'unsupported', errorCode: 'machine_context_unavailable' } };
@@ -882,7 +888,7 @@ export function createAccountServerActionDeps(input: Readonly<{
                 const key = JSON.stringify([machineId, groupKey]);
                 let selection = selections.get(key);
                 if (!selection) {
-                  selection = readSelection(machineId, row.group);
+                  selection = readSelection(machineId, row.group, includeBorrowedQuota);
                   selections.set(key, selection);
                 }
                 return { ...row, selection: await selection };

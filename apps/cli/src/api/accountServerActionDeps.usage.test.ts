@@ -280,6 +280,57 @@ describe('CLI and MCP personal usage Account transport', () => {
     }
   });
 
+  it('returns the recipient pool windows through the existing MCP Usage Action', async () => {
+    const app = fastify();
+    const machineId = 'recipient-machine';
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service: { pluginId: 'example.usage', localId: 'quota' }, groupId: 'borrowed' },
+      incarnation: 'fixture-pool', displayName: null, policy: {}, activeConnectedAccountId: null,
+      generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 100, updatedAt: 150,
+      members: ['first', 'second'].map(memberKey => ({ v: 1, memberKey,
+        teamCredential: { teamId: 'team', resourceId: memberKey }, state: {}, createdAt: 100, updatedAt: 150 })),
+    });
+    const now = Date.now();
+    const borrowedQuota = [100, 31].map((remainingPct, index) => ({
+      profileId: index === 0 ? 'team:first' : 'team:second',
+      freshness: { capturedAtMs: now, staleAfterMs: 1_000 },
+      windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604_800_000, remainingPct, resetsAt: now + 60_000 }],
+    }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v1/account/profile', async () => ({ id: 'recipient', connectedAccountsV4: [], connectedAccountGroupsV4: [group] }));
+    app.get(`/v1/machines/${machineId}`, async () => ({
+      machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain',
+        activeAt: Date.now(), presenceProtocolVersion: 1 },
+    }));
+    socketBoundary.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+      expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+      expect(payload).toMatchObject({ method: `${machineId}:${CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD}` });
+      return { ok: true, result: { group: group.ref, observedAtMs: now, borrowedQuota, selection: {
+        selected: null, reason: 'manual_strategy', excluded: [],
+        decisionTrace: { activeProfileId: null, reason: 'manual_strategy', strategy: 'manual', selectionBasis: 'manual_strategy',
+          sticky: false, orderedEligibleCandidates: [], candidates: [] },
+      } } };
+    } }));
+    const serverHttpBaseUrl = 'http://recipient-usage.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
+      token: 'recipient-token', serverId: 'home', serverHttpBaseUrl,
+    }) });
+    try {
+      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{ machines: [machineId],
+        includeAccounting: false, includeComparison: false, includeQuota: true, includeQuotaHistory: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false,
+      }] }, { surface: 'mcp', serverId: 'home' });
+      expect(result.ok).toBe(true);
+      const { results } = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
+      expect(results[0]?.pools).toMatchObject([{ group: group.ref, memberAccountIds: borrowedQuota.map(row => row.profileId),
+        selection: { status: 'available', machineId, value: { borrowedQuota } } }]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('starts pool selection alongside Accounting and reads Session evidence before pools settle', async () => {
     const app = fastify();
     const releaseAccounting = createDeferred();

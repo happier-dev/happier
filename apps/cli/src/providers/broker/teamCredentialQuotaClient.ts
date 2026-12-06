@@ -16,7 +16,7 @@ import type { ProviderBrokerMachineCarrierTunnel } from '@/daemon/peer/iroh/prov
 import { logger } from '@/ui/logger';
 
 export type TeamCredentialQuotaReader = (
-    request: TeamCredentialQuotaReadRequest & Readonly<{ includeFreshness?: true }>,
+    request: TeamCredentialQuotaReadRequest & Readonly<{ includeFreshness?: true; plainQuotaOnly?: true }>,
 ) => Promise<WithBrokerQuotaFreshness<TeamCredentialQuotaReadResult>>;
 export type TeamCredentialQuotaTunnelOpen = (request: Readonly<{
     brokerOpen: ProviderBrokerQuotaRouteV4 & Readonly<{ ok: true }>;
@@ -60,7 +60,8 @@ export function createTeamCredentialQuotaReader(host: Readonly<{
         const signal = request.signal ?? new AbortController().signal;
         try {
             signal.throwIfAborted();
-            const machineId = host.initiatorMachineId;
+            // Without a confidential return path, leave sealed evidence unopened at Home's quota admission.
+            const machineId = request.plainQuotaOnly ? undefined : host.initiatorMachineId;
             const opened = await host.openBroker({
                 v: 4, resourceId: request.resourceId,
                 ...(machineId ? { initiatorMachineId: machineId } : {}),

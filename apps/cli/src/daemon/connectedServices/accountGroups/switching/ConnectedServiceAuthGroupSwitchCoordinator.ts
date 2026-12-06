@@ -45,7 +45,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { observeCurrentConnectedServiceMaterializationPhase } from '../../materialize/materializationPhase';
 import type { AutomaticQuotaResetContext, ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../../quotas/ConnectedServiceQuotasCoordinator';
-import type { ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import type { BorrowedPoolMemberQuota, ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { switchAfterCredentialHealth, type CredentialHealthSwitchInput } from './credentialHealthSwitch';
 import { confirmMemberQuotaExhaustion, type ConfirmMemberQuotaExhaustionInput, type ConnectedServiceMemberQuotaExhaustionConfirmation } from './confirmMemberQuotaExhaustion';
 
@@ -689,6 +689,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             serviceId: TServiceIdentity;
             groupId: string;
             observationOnly?: boolean;
+            plainBorrowedQuotaOnly?: true;
         }>): Promise<ConnectedServiceAuthGroupSwitchState<TServiceIdentity>>;
         commitSwitch(input: Readonly<{
             signal?: AbortSignal;
@@ -775,6 +776,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         serviceId: TServiceIdentity;
         groupId: string;
         providerLimitId?: string;
+        includeBorrowedQuota?: true;
+        plainBorrowedQuotaOnly?: true;
         hypothetical?: ConnectedServicePoolSelectionGetRequestV1['hypothetical'];
     }>): Promise<Readonly<{
         observedAtMs: number;
@@ -782,6 +785,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         hypothetical?: Readonly<{ strategy: ConnectedServiceAuthGroupPolicyV2['strategy']; atMs: number }>;
         activeAccountRef: Readonly<{ service: TServiceIdentity; accountId: string }> | null;
         activeSince: NonNullable<ConnectedServiceAuthGroupStateV1['activeSince']> | null;
+        borrowedQuota?: BorrowedPoolMemberQuota[];
     }>> {
         const loaded = await this.deps.loadState({ ...input, observationOnly: true });
         const observedAtMs = this.deps.nowMs();
@@ -790,6 +794,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             : { ...loaded.policy, strategy: input.hypothetical.strategy };
         return {
             observedAtMs,
+            ...(input.includeBorrowedQuota ? { borrowedQuota: [...loaded.memberStatesByProfileId].flatMap(([profileId, member]) =>
+                member.borrowedQuota ? [{ profileId, ...member.borrowedQuota }] : []) } : {}),
             ...(input.hypothetical ? { hypothetical: { strategy: policy.strategy, atMs } } : {}),
             activeAccountRef: loaded.activeProfileId && !loaded.activeBorrowedProfile
                 ? { service: loaded.serviceId, accountId: loaded.activeProfileId } : null,

@@ -636,6 +636,14 @@ deadline: a reading reads as old only after a refresh was missed, never while it
 on-time replacement is in flight. Spawn and daemon startup do not impose a second
 freshness ceiling. A Pool's deliberate pre-turn probe preference may request
 an earlier observation without shortening the retained observation's validity.
+In 0.3 development, the read-only qualified Pool selector reads shared windows
+through the same recipient quota grant and freshness as Team Services. The
+existing `usage.query` Action and Plans can request those windows for the
+admitted members. Each row has the share's remaining percentage, window and
+provider reset when available. Team shares disclose percentages without
+absolute caps. Plans shows a member count when any member lacks a comparable
+measured cap, and computes a pooled percentage only from a complete cohort.
+The Plans view uses the selector's pick for its next-account line.
 A same-account credential refresh retains the authorized group generation in
 the continuation identity, including on replacement replay.
 Same-account quota fan-out reads effective Pool bindings from the runtime
