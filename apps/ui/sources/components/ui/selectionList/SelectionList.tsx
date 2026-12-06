@@ -207,10 +207,17 @@ function buildSelectionListStatusAnnouncement(
     let nextAnnouncement: string | null = null;
     let loadingAnnouncement: string | null = null;
     let statusHintAnnouncement: string | null = null;
+    // A search that matched nothing is said first; a browse-only section the search left out says nothing.
+    const noMatch = displayedSectionById.get(SELECTION_LIST_NO_MATCH_SECTION_ID)?.resultHint;
+    if (noMatch) {
+        signatures.push(`${SELECTION_LIST_NO_MATCH_SECTION_ID}\u0000static\u0000\u0000${noMatch}`);
+        statusHintAnnouncement = noMatch;
+    }
 
     for (const section of sections) {
         const displayedSection = displayedSectionById.get(section.id);
         if (section.kind === 'static') {
+            if (!displayedSection && section.whileSearching === 'hide') continue;
             const resultHint = displayedSection?.resultHint ?? section.resultHint;
             if (!resultHint) continue;
             const title = section.title?.trim() ?? '';
@@ -1310,8 +1317,9 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         fixedHeight !== undefined ? { height: fixedHeight } : null,
         measuredPopoverHeight.hidden ? { opacity: 0 } : null,
         measureNativeHeight && !measuredPopoverHeight.hidden ? { opacity: 1 } : null,
+        // A held height never outgrows the cap: when the room shrinks (a phone keyboard), the cap wins.
         fixedHeight === undefined && stabilizedMinHeight !== undefined
-            ? { minHeight: stabilizedMinHeight }
+            ? { minHeight: typeof props.maxHeight === 'number' ? Math.min(stabilizedMinHeight, props.maxHeight) : stabilizedMinHeight }
             : null,
     ];
 
