@@ -4149,9 +4149,11 @@ class Sync {
 
         onSessionVisible = (sessionId: string) => {
             if (this.embedSessionScope && (sessionId !== this.embedSessionScope.scope.sessionId || !this.embedSessionScope.isCurrent())) return;
-            for (const repository of this.sessionSystemRecordRepositories.values()) repository.refreshObserved();
             // Entering a Session presents its current state, not the state one frame behind.
             socketApplyFrame.flushNow();
+            const session = storage.getState().sessions[sessionId];
+            const address = normalizeSessionAddress(session?.serverId, sessionId);
+            if (address) this.readSessionSystemRecordObservation(address)?.repository.refreshObserved({ session: address });
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
             this.sessionTranscriptRetention.scheduleSweep();
             const prevViewport = this.getSessionViewport(sessionId);
@@ -4170,8 +4172,6 @@ class Sync {
             this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
 
             // Notify voice assistant about session visibility
-            const session = storage.getState().sessions[sessionId];
-            const address = normalizeSessionAddress(session?.serverId, sessionId);
             if (!this.embedSessionScope && session && address) {
                 voiceHooks.onSessionFocus(
                     address,

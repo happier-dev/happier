@@ -470,9 +470,13 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
         invalidateAll() {
             for (const sessionId of sessions.keys()) invalidate({ serverId: options.scope.serverId, sessionId });
         },
-        refreshObserved(options?: Readonly<{ force?: boolean }>) {
+        refreshObserved(options?: Readonly<{ force?: boolean; session?: SessionAddress }>) {
             if (retired) return;
-            for (const retained of sessions.values()) for (const entry of retained.queries.values()) {
+            const session = options?.session;
+            if (session && !isScopeHome(session)) return;
+            const targeted = session ? sessions.get(session.sessionId) : undefined;
+            const observedSessions = session ? (targeted ? [targeted] : []) : sessions.values();
+            for (const retained of observedSessions) for (const entry of retained.queries.values()) {
                 if (entry.listeners.size === 0) continue;
                 // Ordinary refresh demand joins the read already serving this
                 // observation; only a real invalidation or force needs a newer read.

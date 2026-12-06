@@ -83,6 +83,34 @@ describe('Account-scoped Session System Record repository', () => {
         expect(unrelatedVisits).toBe(0);
         repository.retire();
     });
+
+    it('retries only observed records for the foreground Session', async () => {
+        const target = { ...session, sessionId: 'session-two' };
+        const requests: string[] = [];
+        let reachable = false;
+        const repository = createSessionSystemRecordRepository({ scope, request: async path => {
+            requests.push(path);
+            if (!reachable) throw new TypeError('Failed to fetch');
+            return page();
+        } });
+        const stopSource = repository.subscribe(session, query, () => {});
+        const stopTarget = repository.subscribe(target, query, () => {});
+        try {
+            await Promise.all([repository.refresh(session, query), repository.refresh(target, query)]);
+            expect(repository.getSnapshot(session, query).freshness).toBe('stale');
+            expect(repository.getSnapshot(target, query).freshness).toBe('stale');
+            requests.length = 0;
+            reachable = true;
+
+            repository.refreshObserved({ session: target });
+            await flushHookEffects();
+
+            expect(requests.map(path => path.match(/\/sessions\/([^/]+)/)?.[1])).toEqual([target.sessionId]);
+            expect(repository.getSnapshot(target, query).freshness).toBe('fresh');
+            expect(repository.getSnapshot(session, query).freshness).toBe('stale');
+        } finally { stopSource(); stopTarget(); repository.retire(); }
+    });
+
     it.each(['list', 'read'] as const)('shares list/addressed record identity and opening when %s arrives first', async first => {
         const value = { v: 1, destination: 'transcript', title: 'Visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
             source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Visible' } } } };
