@@ -3120,6 +3120,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             for (const [key, { slice }] of slicesByQuery) {
                 if (matches(slice.requestedQuery)) slicesByQuery.delete(key);
             }
+            syncRetainedHomeObserver();
             const refusedQueryKey = getUsageQueryKey(query);
             for (const withdraw of readingAccess) withdraw.accounting(matches, errorCode, refusedQueryKey);
             if (denied.length === 1) sessionInputs.beginDetailAdmission(origin)(denied[0]!, refusal);
@@ -3404,6 +3405,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         if (subjects?.subjects.length) activitySessions.set(slice.key, subjects);
                         if (publishSlices) slicesByQuery.set(slice.key, { slice, workInput, activitySessions: subjects });
                     }
+                    if (publishSlices) syncRetainedHomeObserver();
                     // Keep the read's initial clock basis: a held read that
                     // crosses a quota boundary cannot renew its old derivation.
                     // Lasting coverage refusals settle this input basis too.
@@ -3765,6 +3767,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         allowance = undefined;
                         owner.projectionDocuments.clear();
                         slicesByQuery.clear();
+                        syncRetainedHomeObserver();
                         if (readUsageAuthorityRefusalCode(errorCode)) {
                             options?.onFailureContent?.(createUsageQueryResourceContent({ v: 1, results: [] }));
                         }
@@ -4180,7 +4183,20 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         }
     }
     syncQualifiedSubscriptions();
-    const unwatch = subscribeHomeAccountChange(event => {
+    let unwatchRetainedHome: (() => void) | undefined;
+    function syncRetainedHomeObserver() {
+        // Closed Resource entries keep admitted slices for this Account. Keep
+        // hearing their exact Home changes until the last slice is withdrawn.
+        if (slicesByQuery.size > 0) {
+            unwatchRetainedHome ??= subscribeHomeAccountChange(onRetainedHomeChange, {
+                reconnect: { readNotCurrent: () => [...listeners.values()].some(({ reference }) => readNeedsRecovery(reference)) },
+            });
+        } else {
+            unwatchRetainedHome?.();
+            unwatchRetainedHome = undefined;
+        }
+    }
+    function onRetainedHomeChange(event: HomeAccountChangeEvent) {
         if (event.usageQueryAffects !== false && areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) {
             // Exact Session changes fence their own admission. A content-free
             // Account wake is not evidence that every loaded Session changed:
@@ -4200,7 +4216,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             owner.invalidate(projectionChanged ? event
                 : accountingUnchanged ? 'session-evidence' : event);
         }
-    }, { reconnect: { readNotCurrent: () => [...listeners.values()].some(({ reference }) => readNeedsRecovery(reference)) } });
+    }
     const readProviderRows = () => {
         const scope = readOpenedQuotaScope(sharedContext);
         return scope ? getProviderAccountUsageCacheState().entriesByCredentialScope[scope.providerScope] : undefined;
@@ -4327,7 +4343,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         pendingCoachSuppressionsRead = undefined;
         allowance = undefined;
         accountStores.delete(lifetime);
-        unwatch();
+        syncRetainedHomeObserver();
         unwatchProvider();
         unwatchFeatures();
         unwatchState?.();
@@ -4352,7 +4368,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         allowance = undefined;
         accountStores.delete(lifetime);
         listeners.clear();
-        unwatch();
+        syncRetainedHomeObserver();
         unwatchProvider();
         unwatchFeatures();
         unwatchState?.();

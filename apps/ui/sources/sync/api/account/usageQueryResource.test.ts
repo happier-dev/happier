@@ -4064,6 +4064,15 @@ describe('usage query captured Resource adapter', () => {
   });
 
   it.each([false, true])('reopens settled Usage facts without walking or republishing them, and refreshes a change received while closed (quota: %s)', async connected => {
+    const homeChanges = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const subscribe = homeChanges.subscribeHomeAccountChange;
+    let retainedObservers = 0;
+    if (!connected) vi.spyOn(homeChanges, 'subscribeHomeAccountChange').mockImplementation((listener, options) => {
+      const unsubscribe = subscribe(listener, options);
+      if (typeof options?.reconnect !== 'object' || options.serverIds?.length) return unsubscribe;
+      retainedObservers++;
+      return () => { retainedObservers--; unsubscribe(); };
+    });
     let now = Date.UTC(2026, 10, 1, 12);
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let eventCount = 1;
@@ -4093,6 +4102,7 @@ describe('usage query captured Resource adapter', () => {
       includeActivity: false, includeModelTimeline: false });
     const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
       input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    if (!connected) expect.soft(retainedObservers, 'a Home without retained Usage slices needs no Usage observer').toBe(0);
     const settle = async () => {
       await flushHookEffects({ cycles: 20 });
       await expect.poll(() => entry.getSnapshot().value !== undefined && entry.getSnapshot().pending === 'idle').toBe(true);
@@ -4101,6 +4111,7 @@ describe('usage query captured Resource adapter', () => {
     let release = entry.subscribe(() => {}, true);
     try {
       await settle(); release();
+      if (!connected) expect(retainedObservers, 'retained slices still need one observer after the view closes').toBe(1);
       const retained = entry.getSnapshot().value!;
       const tokens = decodeUsageQueryResource(retained).results[0]!.accounting!.totals.tokens;
       let factReads = 0;
@@ -4155,6 +4166,10 @@ describe('usage query captured Resource adapter', () => {
         'a withdrawal while closed must reach the existing Account admission').toBe(4);
       expect(home!.requests.filter(row => row.path === '/v2/usage/query')).toHaveLength(initialPosts + 3);
     } finally { release(); }
+    if (!connected) {
+      retireActiveServerAccountScopeLifetime();
+      expect(retainedObservers, 'retiring the Account releases its retained observation').toBe(0);
+    }
   });
 
   it('revisits the same resolved accounting demand without reads when only its presentation changes after an unrelated push', async () => {
