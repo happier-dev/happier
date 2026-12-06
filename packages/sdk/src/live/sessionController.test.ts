@@ -6,7 +6,7 @@ import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
   parseAccountStoredContentCompatibilityHttpHeadersV1, parseAccountStoredContentCompatibilitySocketAuthV1,
   RPC_METHODS, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, wrapApiTokenEncryptionAccessV1,
@@ -51,7 +51,8 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata: unknown; agentState: AgentState }>, pq: 'reissued' | 'predecessor' | null = null) {
+  initial?: Readonly<{ metadata: unknown; agentState: AgentState }>, pq: 'reissued' | 'predecessor' | null = null,
+  protectedSuite: 'self' | 'other' = 'self') {
   let rows = [row(1, 'first')];
   let state: AgentState = initial?.agentState ?? { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
   let stateVersion = 1;
@@ -87,9 +88,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     contentPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(accountSeed), 'base64') };
   const wrappingSecret = new Uint8Array(32).fill(7);
   const contentRoot = new Uint8Array(32).fill(44);
-  const accountXWingPublicKey = pq === 'reissued'
-    ? encodeBase64((await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey, 'base64url')
-    : undefined;
+  const xWingRecipient = pq ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot)) : null;
+  const accountXWingPublicKey = pq === 'reissued' && xWingRecipient ? encodeBase64(xWingRecipient.publicKey, 'base64url') : undefined;
   const wrapperInput = { wrappingSecret, contentPrivateKey: deriveBoxSecretKeyFromSeed(accountSeed),
     randomBytes: (length: number) => new Uint8Array(length).fill(3) };
   const encryptionAccess = accountXWingPublicKey
@@ -99,9 +99,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     serverIdentityId: context.serverIdentityId, accountId: context.accountId, contentPublicKey: context.contentPublicKey,
     ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) });
   const randomBytes = (length: number) => new Uint8Array(length).fill(4);
-  let dataEncryptionKey = encodeBase64(pq
-    ? sealEncryptedDataKeyEnvelopeV1({ dataKey, suite: 'self', contentRoot, purpose: 'session', randomBytes })
-    : sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes }), 'base64');
+  const sealViewerEnvelope = async () => {
+    if (!xWingRecipient) return sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      recipientPublicKey: deriveBoxPublicKeyFromSeed(accountSeed), randomBytes });
+    if (protectedSuite === 'self') return sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      suite: 'self', contentRoot, purpose: 'session', randomBytes });
+    return sealEncryptedDataKeyEnvelopeV1({ dataKey, suite: 'other', purpose: 'session',
+      recipientPublicKey: xWingRecipient.publicKey, kem: await loadXWingDraft11(), randomBytes });
+  };
+  let dataEncryptionKey = encodeBase64(await sealViewerEnvelope(), 'base64');
   const storedState = async (value: unknown) => contentCredential
     ? encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey), 'base64') : JSON.stringify(value);
   const wireRow = async (entry: ReturnType<typeof row>) => {
@@ -632,6 +638,19 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => Object.values(controller.getSnapshot().transcript.messagesById)
       .some(message => 'text' in message && message.text === 'first')).toBe(true);
     await controller.close();
+  });
+
+  it('opens an OTHER Session with a reissued Account credential and reports reissue to a predecessor', async () => {
+    const reissued = await fixture('e2ee', true, undefined, 'reissued', 'other');
+    const controller = await reissued.client.sessions.get('session-1').live();
+    await expect.poll(() => Object.values(controller.getSnapshot().transcript.messagesById)
+      .some(message => 'text' in message && message.text === 'first')).toBe(true);
+    await controller.close();
+
+    const predecessor = await fixture('e2ee', true, undefined, 'predecessor', 'other');
+    await expect(predecessor.client.sessions.get('session-1').live())
+      .rejects.toMatchObject({ code: 'api_token_content_reissue_required' });
+    expect(predecessor.requests.some(path => path.includes('transcript.follow'))).toBe(false);
   });
 
   it('fails closed on unavailable socket content instead of falling back to Action reads', async () => {

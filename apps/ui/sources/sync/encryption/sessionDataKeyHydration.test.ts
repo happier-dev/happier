@@ -211,7 +211,7 @@ describe('sessionDataKeyHydration present-envelope failures', () => {
 
         expect(decryptEncryptionKeys).toHaveBeenCalledWith(
             ['envelope-current'],
-            {},
+            { dataKeyPurpose: 'session' },
         );
         expect(result.states.get('keyless')).toBe('unopenable_envelope');
         expect(sessionDataKeys.has('keyless')).toBe(false);

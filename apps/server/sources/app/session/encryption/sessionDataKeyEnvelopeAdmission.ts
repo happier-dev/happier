@@ -1,5 +1,6 @@
 import { decodeBase64 } from "privacy-kit";
-import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SessionRecipientEnvelopeInputV1Schema, type SessionDataKeyEnvelopeErrorCodeV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
 import type {
@@ -18,24 +19,26 @@ import type {
  */
 export type DirectSessionRecipientEnvelopeAdmission =
     | Readonly<{ outcome: "not_required" }>
-    | Readonly<{ outcome: "write"; encryptedDataKey: string }>
+    | Readonly<{ outcome: "write"; encryptedDataKey: string; suite?: "other" }>
     | Readonly<{ outcome: "reuse_existing" }>
     | Readonly<{ outcome: "grant_without_envelope"; reason: AccountRecipientEnvelopeUnavailableReason }>
     | Readonly<{ outcome: "rejected"; error: DirectSessionRecipientEnvelopeError }>;
 
 export type DirectSessionRecipientEnvelopeError = Extract<
     SessionDataKeyEnvelopeErrorCodeV1,
-    "invalid_request" | "data_key_not_required" | "recipient_envelope_required" | "recipient_key_unavailable"
+    "invalid_request" | "data_key_not_required" | "recipient_envelope_required" | "recipient_key_unavailable" | "recipient_changed"
 >;
 
 export type DirectSessionRecipientEnvelopeAdmissionParams = Readonly<{
     sessionEncryptionMode: "e2ee" | "plain";
-    recipientReadiness: AccountRecipientEnvelopeReadiness;
     /** A structurally valid canonical tuple already exists for this recipient. */
     hasExistingEnvelope: boolean;
     /** The optional request field, still unparsed. Only `undefined` means omitted. */
     input: unknown;
-}>;
+}> & (
+    | Readonly<{ recipientReadiness: AccountRecipientEnvelopeReadiness; verifiedOtherRecipientFingerprint?: undefined }>
+    | Readonly<{ recipientReadiness?: never; verifiedOtherRecipientFingerprint: string | null }>
+);
 
 /**
  * Decides the envelope half of one direct access grant.
@@ -65,6 +68,12 @@ export function admitDirectSessionRecipientEnvelope(
     }
 
     if (!supplied) {
+        // A stored recipient tuple carries no binding revision. A protected regrant must
+        // carry a freshly prepared wrap so it cannot silently reuse a pre-rotation slot.
+        if (params.verifiedOtherRecipientFingerprint !== undefined) {
+            return { outcome: "rejected", error: params.verifiedOtherRecipientFingerprint === null
+                ? "recipient_key_unavailable" : "recipient_envelope_required" };
+        }
         if (params.recipientReadiness.status === "unavailable") {
             return { outcome: "grant_without_envelope", reason: params.recipientReadiness.reason };
         }
@@ -73,17 +82,24 @@ export function admitDirectSessionRecipientEnvelope(
             : { outcome: "rejected", error: "recipient_envelope_required" };
     }
 
-    // The wire schema proves the request is a canonical Base64 string of exactly
-    // one envelope's length; the codec additionally proves the bytes carry the v1
-    // version byte, so material no conforming producer could have emitted is
-    // rejected here rather than stored as an unopenable tuple.
     const parsed = SessionRecipientEnvelopeInputV1Schema.safeParse(params.input);
     if (!parsed.success) return { outcome: "rejected", error: "invalid_request" };
-    if (!isLegacyEncryptedDataKeyEnvelopeV1(decodeBase64(parsed.data.encryptedDataKey))) {
+    const { encryptedDataKey } = parsed.data;
+    const tag = readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(encryptedDataKey));
+    if ("recipientContentPublicKeyFingerprint" in parsed.data) {
+        if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return { outcome: "rejected", error: "invalid_request" };
+        const currentFingerprint = params.verifiedOtherRecipientFingerprint;
+        if (!currentFingerprint) return { outcome: "rejected", error: "recipient_key_unavailable" };
+        if (currentFingerprint !== parsed.data.recipientContentPublicKeyFingerprint) {
+            return { outcome: "rejected", error: "recipient_changed" };
+        }
+        return { outcome: "write", encryptedDataKey, suite: "other" };
+    }
+    if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG || params.verifiedOtherRecipientFingerprint !== undefined) {
         return { outcome: "rejected", error: "invalid_request" };
     }
-    if (params.recipientReadiness.status === "unavailable") {
+    if (params.recipientReadiness?.status !== "available") {
         return { outcome: "rejected", error: "recipient_key_unavailable" };
     }
-    return { outcome: "write", encryptedDataKey: parsed.data.encryptedDataKey };
+    return { outcome: "write", encryptedDataKey };
 }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { encodeBase64 } from "privacy-kit";
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from "@happier-dev/protocol";
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import tweetnacl from 'tweetnacl';
 
 import type { AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 
@@ -20,6 +27,43 @@ const notReady = (reason: "plain_account" | "encryption_setup_required" | "encry
     ({ status: "unavailable", reason }) as const satisfies AccountRecipientEnvelopeReadiness;
 
 describe("admitDirectSessionRecipientEnvelope", () => {
+    it("rejects a stale OTHER after X-Wing rotation with unchanged predecessor readiness", async () => {
+        const bytes = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes);
+        bytes[0] = ENCRYPTED_DATA_KEY_OTHER_TAG;
+        const encryptedDataKey = encodeBase64(bytes);
+        const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(16));
+        const mlDsaSeed = new Uint8Array(32).fill(17);
+        const expected = { homeId: "srv_session_share", accountId: "recipient",
+            ed25519Pk: encodeProtocolBase64(signer.publicKey, 'base64url') };
+        const mlDsa65Pk = encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), 'base64url');
+        const admit = async (seedByte: number) => {
+            const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(seedByte));
+            const binding = { ...expected, v: 1 as const, mlDsa65Pk, predecessorInstallations: [],
+                xWingDraft11Pk: encodeProtocolBase64(recipient.publicKey, 'base64url') };
+            const admitted = await verifyAccountPqEnrollmentV1({
+                binding,
+                incumbentSignature: encodeProtocolBase64(tweetnacl.sign.detached(
+                    createAccountPqEnrollmentSigningInput(binding), signer.secretKey), 'base64url'),
+                possessionSignature: encodeProtocolBase64(await signAccountMlDsa65(
+                    createAccountPqPossessionSigningInput(binding), mlDsaSeed), 'base64url'),
+            }, expected);
+            if (!admitted) throw new Error('Expected the signed recipient binding to verify');
+            return projectVerifiedOtherResourceRecipientV1(admitted.binding).bindingFingerprint;
+        };
+        const fingerprint = await admit(18);
+        const nextFingerprint = await admit(19);
+        const base = { sessionEncryptionMode: "e2ee", hasExistingEnvelope: false } as const;
+        const input = { v: 1, encryptedDataKey, recipientContentPublicKeyFingerprint: fingerprint };
+        expect(admitDirectSessionRecipientEnvelope({ ...base, input, verifiedOtherRecipientFingerprint: fingerprint }))
+            .toEqual({ outcome: "write", encryptedDataKey, suite: "other" });
+        expect(admitDirectSessionRecipientEnvelope({ ...base, input, verifiedOtherRecipientFingerprint: nextFingerprint }))
+            .toEqual({ outcome: "rejected", error: "recipient_changed" });
+        expect(admitDirectSessionRecipientEnvelope({ ...base, input, recipientReadiness: ready }))
+            .toEqual({ outcome: "rejected", error: "recipient_key_unavailable" });
+        expect(admitDirectSessionRecipientEnvelope({ ...base, input: { v: 1, encryptedDataKey: validEnvelopeB64 },
+            verifiedOtherRecipientFingerprint: fingerprint })).toEqual({ outcome: "rejected", error: "invalid_request" });
+    });
+
     describe("Plain Session", () => {
         it("requires nothing and writes nothing", () => {
             expect(admitDirectSessionRecipientEnvelope({

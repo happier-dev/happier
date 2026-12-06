@@ -2,8 +2,13 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { bindSessionAccessActionHttpRequestV1, isSessionAccessActionIdV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionGrantMutationV1Schema, type SessionGrantIntentV1, type SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
+import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
-import { SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PrepareSessionGrantRecipientRequestV1Schema, PrepareSessionGrantRecipientResponseV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema, type SessionAccessPrincipalSummaryV1, type SessionAccessCreationDecisionV1, type SessionAccessCreationRefusalV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionPublicLinkGetActionResultV1Schema, SessionPublicLinkRemoveActionResultV1Schema, SessionPublicLinkCreateActionInputV1Schema, SessionPublicLinkCreateActionResultV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -11,6 +16,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessAccountSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import { generateStoredContentPublicShareMaterialV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { randomUUID } from '@/platform/randomUUID';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -128,6 +134,7 @@ async function recordTeamShareWhenKeyHeld(params: Readonly<{
 async function materializeSessionGrant(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
+    signal?: AbortSignal;
     sessionId: string;
     mutation: SessionGrantMutationV1;
 }>): Promise<Readonly<{
@@ -153,6 +160,7 @@ async function materializeSessionGrant(params: Readonly<{
         includeMetadataTupleMutationSnapshot: false,
         includeTurns: false,
         includeServedKeyRow: true,
+        signal: params.signal,
         isCurrent: () => { checkEncryptionScope(); return true; },
     }).catch((error: unknown) => {
         if (error instanceof SessionSnapshotReadError && error.errorCode === 'stale_response') {
@@ -180,7 +188,55 @@ async function materializeSessionGrant(params: Readonly<{
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
 
-    const response = await params.authority.request(`/v1/user/${encodeURIComponent(params.mutation.subject.accountId)}`);
+    const recipientAccountId = params.mutation.subject.accountId;
+    const readTransferableKey = async () => await readTransferableSessionDataKey({
+        session: requiresLayoutMigration
+            ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
+            : snapshot.servedKeyRow ?? null,
+        encryption,
+    });
+    const callerEnvelope = snapshot.servedKeyRow?.dataEncryptionKey;
+    const tag = typeof callerEnvelope === 'string' ? decodeEncryptedDataKeyEnvelopeV1Base64(callerEnvelope)?.[0] : undefined;
+    if (tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+        const homeId = resolvePortableServerIdentityForRoutingId(params.authority.scope.serverId);
+        if (!homeId) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
+            sessionId: params.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
+        });
+        const response = await params.authority.request('/v2/sessions/access-grants/list', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: params.signal,
+        });
+        checkEncryptionScope();
+        const payload: unknown = await response.json().catch(() => null);
+        checkEncryptionScope();
+        if (!response.ok) throw createSessionAccessApiErrorFromResponse(payload, response.status);
+        const projection = PrepareSessionGrantRecipientResponseV1Schema.safeParse(payload);
+        if (!projection.success || projection.data.recipientAccountId !== recipientAccountId) {
+            throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        }
+        const verified = await verifyAccountPqCurrentBinding(projection.data.pqEnrollment, {
+            homeId, accountId: recipientAccountId, ed25519Pk: projection.data.recipientEd25519Pk,
+        });
+        checkEncryptionScope();
+        if (!verified) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
+        const dataKey = await readTransferableKey();
+        checkEncryptionScope();
+        if (!dataKey) throw new SessionAccessApiError('session_data_key_unavailable');
+        const kem = await loadXWingDraft11();
+        checkEncryptionScope();
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
+            dataKey, kem, purpose: 'session', randomBytes: getRandomBytes,
+        });
+        checkEncryptionScope();
+        return {
+            mutation: { ...params.mutation, accountEnvelopeInput: { v: 1, encryptedDataKey, recipientContentPublicKeyFingerprint } },
+            retainedEnvelopeFallback: false,
+            checkCurrentness: checkEncryptionScope,
+        };
+    }
+
+    const response = await params.authority.request(`/v1/user/${encodeURIComponent(recipientAccountId)}`);
     checkEncryptionScope();
     const payload: unknown = await response.json();
     checkEncryptionScope();
@@ -206,12 +262,7 @@ async function materializeSessionGrant(params: Readonly<{
         contentPublicKeyB64: recipient.contentPublicKey,
         contentPublicKeySigB64: recipient.contentPublicKeySig,
     })) throw new SessionAccessApiError('session_access_invalid_recipient_envelope');
-    const sessionDataKey = await readTransferableSessionDataKey({
-        session: requiresLayoutMigration
-            ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
-            : snapshot.servedKeyRow ?? null,
-        encryption,
-    });
+    const sessionDataKey = await readTransferableKey();
     checkEncryptionScope();
     if (!sessionDataKey) {
         // Revocation deliberately leaves a recipient tuple inert. Only the
@@ -394,6 +445,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                 const materialized = await materializeSessionGrant({
                     authority,
                     check,
+                    signal,
                     sessionId,
                     mutation: SessionGrantMutationV1Schema.parse(grant),
                 });

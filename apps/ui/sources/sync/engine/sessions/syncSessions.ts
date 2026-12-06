@@ -173,7 +173,7 @@ type SessionEncryption = {
 };
 
 type NewSessionSocketEncryption = {
-    decryptEncryptionKey: (value: string) => Promise<Uint8Array | null>;
+    decryptEncryptionKey: Encryption['decryptEncryptionKey'];
     initializeSessions: Encryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => SessionEncryption | null;
     removeSessionEncryption?: Encryption['removeSessionEncryption'];
@@ -305,7 +305,7 @@ export async function buildNewSessionFromSocketUpdate(params: {
                     sessionDataKeys,
                 }),
                 encryption: {
-                    decryptEncryptionKeys: (values) => Promise.all(values.map((value) => encryption.decryptEncryptionKey(value))),
+                    decryptEncryptionKeys: (values, scope) => Promise.all(values.map(value => encryption.decryptEncryptionKey(value, scope))),
                     ...(encryption.getCurrentEncryptionGenerationScope ? {
                         getCurrentEncryptionGenerationScope: (scope) => encryption.getCurrentEncryptionGenerationScope!(scope),
                     } : {}),

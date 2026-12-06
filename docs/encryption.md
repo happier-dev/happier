@@ -8447,6 +8447,22 @@ readiness, and successful envelope opening remain separate facts. The Home owns 
 and readiness and validates envelope structure; only the recipient can authenticate
 and open the envelope.
 
+For a development Session whose stored owner tuple is SELF, the direct Account
+grant uses an OTHER Session envelope. The UI replaces its directory lookup with
+one explicit recipient preparation through `/v2/sessions/access-grants/list`.
+The Home checks current management and share eligibility and returns only the
+requested recipient's signed binding and Account locator. The client verifies
+both signatures against the pinned Home, exact Account and projected locator
+before opening the Session key and sealing it for that recipient. Ordinary
+inspection and app-open omit the proof.
+
+The grant transaction rechecks the full binding's fingerprint under the Account
+and Session fence before atomically writing the grant and the envelope. A
+protected regrant supplies a fresh wrap because the tuple stores no binding
+revision. Exact Session demand opens OTHER with the Account's scoped X-Wing
+material. Native notification previews stay generic for OTHER. Activation
+follows the protected Session birth writer.
+
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF
 or OTHER in that set returns `recipient_changed` before any envelope update or

@@ -23,8 +23,8 @@ export async function resolveMachineLiveStreamContent(
         const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId: context.targetServerId,
             serverUrl: context.targetServerUrl, runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier,
             token: context.token, credentials, timeoutMs: context.timeoutMs, readTransport: context.readTransport,
-            ...(encryption ? { decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value,
-                { serverId: context.targetServerId, workClass: 'interactive' }) } : {}) });
+            ...(encryption ? { decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value,
+                { ...scope, serverId: context.targetServerId }) } : {}) });
         if (crypto.encryptionMode === 'plain') return { mode: 'plain' };
         if (!encryption || !await initializeScopedSessionReader({ sessionId, serverId: context.targetServerId,
             context: crypto, encryption })) throw new MachineLiveStreamPayloadErrorV1('stream_encryption_material_unavailable');

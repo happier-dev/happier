@@ -19,6 +19,7 @@ import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/ses
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
+import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 
 import { createServerRequestForExplicitServerScope } from './createServerRequestWithServerScope';
@@ -44,13 +45,15 @@ export type ScopedSessionCryptoContext =
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
 
+type ScopedSessionEnvelopeOpener = (value: string, scope: EncryptionScopeInput) => Promise<Uint8Array | null>;
+
 async function hydrateScopedSessionCryptoContext(params: Readonly<{
   sessionId: string;
   encryptionMode?: 'plain' | 'e2ee';
   dataEncryptionKey: string | null | undefined;
   viewerRole: 'owner' | 'recipient';
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   isCurrent?: () => boolean;
 }>): Promise<ScopedSessionCryptoContext> {
   if (params.isCurrent?.() === false) return { encryptionMode: 'unknown', sessionDataKey: null };
@@ -64,7 +67,8 @@ async function hydrateScopedSessionCryptoContext(params: Readonly<{
       credentialKind: readSessionDataKeyCredentialKind(params.credentials),
       sessionDataKeys,
     }),
-    encryption: { decryptEncryptionKeys: values => Promise.all(values.map(value => params.decryptEncryptionKey!(value))) },
+    encryption: { decryptEncryptionKeys: (values, scope) => Promise.all(values.map(value =>
+      params.decryptEncryptionKey!(value, { ...scope, workClass: 'interactive' }))) },
     sessionDataKeys,
     shouldContinue: params.isCurrent,
   });
@@ -103,7 +107,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   homeCarrier?: HomeCarrier;
   token: string;
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs: number;
   explicitRetry?: true;
   signal?: AbortSignal;
@@ -156,7 +160,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   token: string;
   /** The exact scope's stored credentials; the bearer `token` identifies the in-flight operation. */
   credentials?: AuthCredentials;
-  decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
+  decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs?: number;
   explicitRetry?: true;
   signal?: AbortSignal;
@@ -226,8 +230,8 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
   const cryptoContext = admittedSession ? await hydrateScopedSessionCryptoContext({
     sessionId, encryptionMode: admittedSession.encryptionMode, dataEncryptionKey: admittedSession.dataEncryptionKey,
     viewerRole: admittedSession.viewerRole, credentials: context.credentials,
-    decryptEncryptionKey: value => encryption.decryptEncryptionKey(value, {
-      serverId: context.targetServerId, workClass: 'interactive',
+    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+      ...scope, serverId: context.targetServerId,
     }), isCurrent: admittedSession.isCurrent,
   }) : await resolveScopedSessionCryptoContext({
     serverId: context.targetServerId,
@@ -239,8 +243,8 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
     sessionId,
     timeoutMs: context.timeoutMs,
     readTransport: context.readTransport,
-    decryptEncryptionKey: (value) => encryption.decryptEncryptionKey(value, {
-      serverId: context.targetServerId, workClass: 'interactive',
+    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+      ...scope, serverId: context.targetServerId,
     }),
   });
   assertCurrent();

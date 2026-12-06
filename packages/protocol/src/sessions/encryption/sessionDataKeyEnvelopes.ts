@@ -15,7 +15,10 @@ import {
 import {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BASE64_LENGTH,
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
+  ENCRYPTED_DATA_KEY_ENVELOPE_SUITES,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 
 /**
@@ -240,6 +243,11 @@ export function classifySessionDataKeyEnvelopeItemV1(
   }
 }
 
+const SessionOtherRecipientEnvelopeFieldsV1Schema = lazyZodSchema(() => z.strictObject({
+  encryptedDataKey: canonicalBase64BytesSchema(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes),
+  recipientContentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
+}));
+
 export const PatchSessionDataKeyEnvelopeEntryV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
   encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
@@ -273,10 +281,10 @@ export type PatchSessionDataKeyEnvelopesResultV1 = Readonly<
  * Structural admission only: the sealed envelope still has to open against the
  * recipient's current binding, which stays with the Session envelope service.
  */
-export const SessionRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
-}));
+export const SessionRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ v: z.literal(1), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema }),
+  z.strictObject({ v: z.literal(1), ...SessionOtherRecipientEnvelopeFieldsV1Schema.shape }),
+]));
 export type SessionRecipientEnvelopeInputV1 = Readonly<
   z.infer<typeof SessionRecipientEnvelopeInputV1Schema>
 >;

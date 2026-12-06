@@ -3,6 +3,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { decodeHex } from '@/encryption/hex';
 import { CRYPTO_GOLDEN_VECTORS } from '@happier-dev/protocol/crypto/cryptoGoldenVectors';
 import * as dataKeyEnvelope from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { Encryption } from '../encryption';
 import { DataKeyOpeningCancelledError } from '../dataKeyOpenings';
@@ -74,6 +75,27 @@ describe('web crypto worker through Encryption', () => {
         ])).resolves.toEqual([null, key, null, null]);
         expect(TestWorker.instances).toHaveLength(1);
         expect(TestWorker.instances[0]!.terminated).toBe(false);
+    });
+
+    it('transfers one X-Wing seed for a batch of OTHER Session envelopes', async () => {
+        const seed = new Uint8Array(32).fill(133);
+        const recipient = await createXWingDraft11Recipient(seed);
+        const kem = await loadXWingDraft11();
+        const keys = [new Uint8Array(32).fill(17), new Uint8Array(32).fill(18)];
+        const items = keys.map((dataKey, index) => ({
+            envelopeBase64: encodeBase64(dataKeyEnvelope.sealEncryptedDataKeyEnvelopeV1({
+                suite: 'other', purpose: 'session', dataKey, recipientPublicKey: recipient.publicKey, kem,
+                randomBytes: (length) => new Uint8Array(length).fill(70 + index),
+            })),
+        }));
+
+        const worker = createNativeCryptoWorker();
+        await expect(worker.decryptDataKeyEnvelopeV1({
+            scope, items, material: {}, other: { recipientSeedBase64: encodeBase64(seed), purpose: 'session' },
+        })).resolves.toMatchObject({ status: 'ok', items: keys.map(key => encodeBase64(key)) });
+
+        expect(TestWorker.instances).toHaveLength(1);
+        expect(TestWorker.instances[0]!.requestBuffers).toHaveLength(items.length + 1);
     });
 
     it('accepts a valid first Worker response delayed beyond the native bridge deadline', async () => {

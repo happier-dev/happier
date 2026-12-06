@@ -23,18 +23,20 @@ afterEach(() => {
     // duplicates its large schema/module graph and exhausts the worker heap.
 });
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }>) {
+async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; homeId?: string; contentRoot?: Uint8Array }>) {
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `follow-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const { upsertServerProfile, setServerProfileIdentityForUrl, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
     const active = await upsertAndActivateServer({ serverUrl: 'https://active.example', name: 'Active' });
     // Each case is its own Home: the per-Home Account encryption owner (3b75c5855f) is shared by every reader of
     // one Home credential, so a reused Home would carry earlier cases' opened Session readers into this one.
     const targetUrl = `https://target-${crypto.randomUUID()}.example`;
-    const target = await upsertServerProfile({ serverUrl: targetUrl, name: 'Target' });
+    const profile = await upsertServerProfile({ serverUrl: targetUrl, name: 'Target' });
+    const target = (options?.homeId && await setServerProfileIdentityForUrl(targetUrl, options.homeId)) || profile;
     const { storage } = await import('@/sync/domains/state/storageStore');
     storage.getState().activateProfileScope({ serverId: active.id, accountId: 'active-account' });
-    storage.setState({ settingsScope: { serverId: target.id, accountId: 'target-account' } });
+    const scopeServerId = resolveServerProfileScopeId(target);
+    storage.setState({ settingsScope: { serverId: scopeServerId, accountId: 'target-account' } });
     const token = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { encodeBase64 } = await import('@/encryption/base64');
@@ -45,6 +47,7 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }
             encryption: {
                 publicKey: encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
                 machineKey: encodeBase64(MANAGER_CONTENT_KEYS.secretKey, 'base64'),
+                ...(options.contentRoot ? { contentRoot: encodeBase64(options.contentRoot, 'base64') } : {}),
             },
         } : {}),
     }));
@@ -77,7 +80,7 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee' }
     const [encryptedShared] = options?.accountEncryption === 'e2ee'
         ? await new AES256Encryption(new Uint8Array(32).fill(11)).encrypt([{ v: 1 }]) : [];
     const sharedMetadata = encryptedShared ? encodeBase64(encryptedShared, 'base64') : currentSession.metadata;
-    return { target, targetUrl, request, credentials, token, storage, active, TokenStorage, ownerMetadata, sharedMetadata };
+    return { target, scopeServerId, targetUrl, request, credentials, token, storage, active, TokenStorage, ownerMetadata, sharedMetadata };
 }
 
 describe('Session access exact Account transport', () => {
@@ -457,7 +460,9 @@ describe('Session access exact Account transport', () => {
             availability: 'available',
         }).set(logicalGrant)).resolves.toMatchObject({ changed: true });
 
-        expect(env.request.mock.calls.filter(([url]) => new URL(url).pathname === '/v2/sessions/same')).toHaveLength(1);
+        expect(env.request.mock.calls.map(([url]) => new URL(url).pathname)
+            .filter(path => path === '/v2/sessions/same' || path.includes('access-grants') || path.startsWith('/v1/user/')))
+            .toEqual(['/v2/sessions/same', '/v1/user/recipient', '/v2/sessions/access-grants/set']);
         expect(logicalGrant).not.toHaveProperty('accountEnvelopeInput');
         const encryptedDataKey = (
             physicalBody as {
@@ -469,6 +474,110 @@ describe('Session access exact Account transport', () => {
             envelope: decodeBase64(encryptedDataKey!),
             recipientSecretKeyOrSeed: recipient.content.secretKey,
         })).toEqual(sessionDataKey);
+    });
+
+    it.each(['valid', 'rotated', 'missing', 'wrong locator'] as const)('prepares an exact protected Session share with %s proof', async (proof) => {
+        const homeId = `srv_${crypto.randomUUID()}`;
+        const contentRoot = new Uint8Array(32).fill(13);
+        const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot });
+        const { createSessionAccessClient } = await import('./sessionAccessApi');
+        const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+        const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } =
+            await import('@happier-dev/protocol/auth/accountRecoveryRotation');
+        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+        const dataKey = new Uint8Array(32).fill(11);
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: tweetnacl.randomBytes,
+        });
+        const signing = tweetnacl.sign.keyPair();
+        const mlDsaSeed = new Uint8Array(32).fill(16);
+        const initialRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(14));
+        const rotatedRecipient = proof === 'rotated' ? await createXWingDraft11Recipient(new Uint8Array(32).fill(17)) : null;
+        const rotatedMlDsaSeed = new Uint8Array(32).fill(20);
+        const binding = {
+            v: 1 as const, homeId, accountId: 'recipient',
+            predecessorInstallations: [],
+            ed25519Pk: encodeBase64(signing.publicKey, 'base64url'),
+            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), 'base64url'),
+            xWingDraft11Pk: encodeBase64(initialRecipient.publicKey, 'base64url'),
+        };
+        const initialEnrollment = {
+            binding,
+            incumbentSignature: encodeBase64(tweetnacl.sign.detached(
+                createAccountPqEnrollmentSigningInput(binding), signing.secretKey,
+            ), 'base64url'),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(
+                createAccountPqPossessionSigningInput(binding), mlDsaSeed,
+            ), 'base64url'),
+        };
+        const rotatedBinding = rotatedRecipient ? {
+            v: 2 as const, homeId, accountId: binding.accountId, ed25519Pk: binding.ed25519Pk,
+            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(rotatedMlDsaSeed), 'base64url'),
+            xWingDraft11Pk: encodeBase64(rotatedRecipient.publicKey, 'base64url'),
+            previousBindingDigest: computeAccountPqBindingDigestV1(initialEnrollment),
+            historyDigest: computeAccountRecoveryHistoryDigestV1(new Uint8Array(145).fill(18)),
+            expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+        } : null;
+        const rotatedSigningInput = rotatedBinding && createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding);
+        const pqEnrollment = rotatedBinding && rotatedSigningInput ? {
+            binding: rotatedBinding,
+            possessionSignature: encodeBase64(await signAccountMlDsa65(rotatedSigningInput, rotatedMlDsaSeed), 'base64url'),
+        } : initialEnrollment;
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same') return Response.json({ session: {
+                id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(ownerEnvelope, 'base64'),
+                metadataLayoutVersion: 1, metadataVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata,
+                agentStateVersion: 1, agentState: null, share: null,
+            } });
+            if (path === '/v2/sessions/access-grants/list') {
+                expect(init?.method).toBe('POST');
+                expect(JSON.parse(String(init?.body))).toStrictEqual({
+                    sessionId: 'same', recipientAccountId: 'recipient', prepareRecipientEnvelope: true,
+                });
+                return Response.json(proof === 'missing' ? {} : {
+                    recipientAccountId: 'recipient',
+                    recipientEd25519Pk: proof === 'wrong locator'
+                        ? encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') : binding.ed25519Pk,
+                    pqEnrollment,
+                });
+            }
+            if (path === '/v2/sessions/access-grants/set') return Response.json({
+                changed: true, grant: {
+                    subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false,
+                },
+            });
+            throw new Error(`Unexpected path ${path}`);
+        });
+        const result = createSessionAccessClient({
+            scope: { serverId: env.scopeServerId, accountId: 'target-account' }, sessionId: 'same', availability: 'available',
+        }).set({
+            subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false,
+        });
+        const paths = () => env.request.mock.calls.map(([url]) => new URL(url).pathname)
+            .filter(path => path === '/v2/sessions/same' || path.includes('access-grants') || path.startsWith('/v1/user/'));
+        const preparationPaths = ['/v2/sessions/same', '/v2/sessions/access-grants/list'];
+        if (proof === 'missing' || proof === 'wrong locator') {
+            await expect(result).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
+            expect(paths()).toEqual(preparationPaths);
+            return;
+        }
+        await expect(result).resolves.toMatchObject({ changed: true });
+        expect(paths()).toEqual([...preparationPaths, '/v2/sessions/access-grants/set']);
+        const [, init] = env.request.mock.calls.find(([url]) => url.endsWith('/access-grants/set'))!;
+        const input = JSON.parse(String(init?.body)).accountEnvelopeInput;
+        expect(input.recipientContentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(
+            rotatedSigningInput ?? createAccountPqEnrollmentSigningInput(binding),
+        ));
+        expect(openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(input.encryptedDataKey), recipient: rotatedRecipient ?? initialRecipient, kem: await loadXWingDraft11(), purpose: 'session',
+        })).toEqual(dataKey);
     });
 
     it.each([

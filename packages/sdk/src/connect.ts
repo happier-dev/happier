@@ -1009,7 +1009,7 @@ function createClient(
             path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}',
           })), signal);
           signal.throwIfAborted();
-          const key = openSessionDataKey(session.dataEncryptionKey, material.machineKey, material.contentRoot);
+          const key = await openSessionDataKey(session.dataEncryptionKey, material, signal);
           return { context: { mode: 'e2ee', encryption: createSessionContentEncryption(key) }, dispose: () => key.fill(0) };
         },
         closeSignal: lifecycle.controller.signal, registerCloseCleanup: lifecycle.registerCloseCleanup, options,

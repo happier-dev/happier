@@ -90,9 +90,9 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       signal: params.signal,
       ...(params.context.encryption
         ? {
-            decryptEncryptionKey: (value: string) =>
+            decryptEncryptionKey: (value, scope) =>
               params.context.encryption!.decryptEncryptionKey(value, {
-                serverId: params.context.targetServerId, workClass: 'interactive',
+                ...scope, serverId: params.context.targetServerId, signal: params.signal,
               }),
           }
         : {}),

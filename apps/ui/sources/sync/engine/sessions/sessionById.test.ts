@@ -1940,7 +1940,7 @@ describe('fetchAndApplySessionById', () => {
       log: { log: () => {} },
     });
 
-    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', { workClass: 'interactive' });
+    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', { dataKeyPurpose: 'session', workClass: 'interactive' });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),
       { shouldContinue: expect.any(Function) },

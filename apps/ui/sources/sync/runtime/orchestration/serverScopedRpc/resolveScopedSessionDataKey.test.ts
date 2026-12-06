@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 
 import { resolveScopedSessionCryptoContext } from './resolveScopedSessionDataKey';
 import { resetSessionByIdHttpReadsForTests } from '@/sync/engine/sessions/sessionByIdHttp';
@@ -13,6 +14,7 @@ async function resolveScopedSessionDataKey(
 }
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
+const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
 
 vi.mock('@/utils/system/runtimeFetch', () => {
     // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
@@ -41,7 +43,40 @@ const validSessionById = {
 };
 
 describe('resolveScopedSessionDataKey', () => {
+  it.each(['ios', 'android'] as const)('opens a recipient OTHER envelope for exact %s Session demand in JS', async platform => {
+    Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: platform });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { createFakeCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto');
+    const { resolveScopedSessionEncryption } = await import('./resolveScopedSessionDataKey');
+    const secret = new Uint8Array(32).fill(22);
+    const dataKey = new Uint8Array(32).fill(43);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
+    const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'session', dataKey,
+      recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(47) });
+    const encryption = await Encryption.create(secret);
+    const worker = createFakeCryptoWorker();
+    const decryptDataKeyEnvelopeV1 = vi.spyOn(worker, 'decryptDataKeyEnvelopeV1');
+    encryption.configureNativeCryptoWorker({ worker, routing: { mode: 'require', minPayloadBytes: 0 } });
+    const context = { scope: 'scoped', encryption, targetServerId: 'server-a', targetAccountId: 'recipient',
+      targetServerUrl: 'https://server-a.test', token: 't', timeoutMs: 1000 } as const satisfies Parameters<typeof resolveScopedSessionEncryption>[0]['context'];
+    const sessionId = 'admitted-share';
+    const result = await resolveScopedSessionEncryption({ context, sessionId, admittedSession: {
+      id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(envelope, 'base64'), viewerRole: 'recipient', isCurrent: () => true,
+    } });
+    const message = { text: 'shared content' };
+    const ciphertext = encodeBase64(await sealSessionDataKeyBundleV0(message, dataKey), 'base64');
+    await expect(result.decryptRaw(ciphertext)).resolves.toEqual(message);
+    expect(decryptDataKeyEnvelopeV1).not.toHaveBeenCalled();
+    expect(runtimeFetchMock).not.toHaveBeenCalled();
+  });
+
   afterEach(async () => {
+    Object.defineProperty(Platform, 'OS', originalPlatform);
     runtimeFetchMock.mockReset();
     resetSessionByIdHttpReadsForTests();
     try {
@@ -172,7 +207,7 @@ describe('resolveScopedSessionDataKey', () => {
     });
 
     expect(runtimeFetchMock.mock.calls.some(([input]) => String(input).includes('/v2/sessions/session-1'))).toBe(true);
-    expect(decrypt).toHaveBeenCalledWith('k1');
+    expect(decrypt).toHaveBeenCalledWith('k1', { dataKeyPurpose: 'session', workClass: 'interactive' });
     expect(key).toEqual(expectedKey);
   });
 

@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
+import { AccountPqEnrollmentFactsV1Schema } from '../../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
 import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema, GroupPrincipalRefV1Schema } from '../../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
@@ -188,6 +190,19 @@ export const SessionAccessGrantsListRequestV1Schema = lazyZodSchema(() => z.stri
   recipientAccountId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type SessionAccessGrantsListRequestV1 = z.infer<typeof SessionAccessGrantsListRequestV1Schema>;
+
+/** Exact private preparation on the access-grants transport, separate from roster inspection. */
+export const PrepareSessionGrantRecipientRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: SessionAccessGrantsListRequestV1Schema.shape.sessionId,
+  recipientAccountId: z.string().check(z.minLength(1)),
+  prepareRecipientEnvelope: z.literal(true),
+}));
+export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+  recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+  pqEnrollment: AccountPqCurrentBindingProofSchema,
+}));
+export type PrepareSessionGrantRecipientResponseV1 = z.infer<typeof PrepareSessionGrantRecipientResponseV1Schema>;
 
 /**
  * One Team credential selection this Session keeps only while the named Team

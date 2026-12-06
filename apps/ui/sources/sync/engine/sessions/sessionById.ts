@@ -734,10 +734,10 @@ export async function fetchAndApplySessionById(params: Readonly<{
     // envelope. Reusing the existing singular opener keeps one decision owner without
     // duplicating the crypto routing this call site never needed.
     encryption: {
-      decryptEncryptionKeys: async (values) => {
+      decryptEncryptionKeys: async (values, scope) => {
         const opened: Array<Uint8Array | null> = [];
         for (const value of values) {
-          opened.push(await params.encryption.decryptEncryptionKey(value, { ...hydrationScope, workClass: 'interactive' }));
+          opened.push(await params.encryption.decryptEncryptionKey(value, { ...scope, workClass: 'interactive' }));
         }
         return opened;
       },

@@ -170,7 +170,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       let dataKey: Uint8Array | undefined;
       let plaintext: Uint8Array | undefined;
       try {
-        if (standaloneKey?.success) dataKey = openSessionDataKey(standaloneKey.data, accountKey);
+        if (standaloneKey?.success) dataKey = await openSessionDataKey(standaloneKey.data, { machineKey: accountKey }, options?.signal);
         let sessionOptions: string | undefined;
         // Layout-zero and shared-recipient rows have no optional owner projection.
         // A present envelope must still open successfully; corruption is not absence.

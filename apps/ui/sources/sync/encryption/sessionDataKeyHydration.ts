@@ -247,7 +247,7 @@ async function decryptBatch(params: Readonly<{
     envelopes: readonly string[];
     scope: EncryptionScopeInput;
 }>): Promise<Array<Uint8Array | null>> {
-    return params.encryption.decryptEncryptionKeys(params.envelopes, params.scope);
+    return params.encryption.decryptEncryptionKeys(params.envelopes, { ...params.scope, dataKeyPurpose: 'session' });
 }
 
 export async function hydrateSessionDataKeys(params: Readonly<{

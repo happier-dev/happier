@@ -1,11 +1,54 @@
 import { hexToBytes } from '@noble/hashes/utils';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
+import { createAccountPqCurrentBindingSigningInput, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
+import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
+import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1 } from './resourceGrantAccessV1.js';
 import type { AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
+
+export type VerifiedOtherResourceRecipientV1 = Readonly<{
+  recipientAccountId: string;
+  publicKey: Uint8Array;
+  bindingFingerprint: string;
+}>;
+
+type PreparedOtherResourceRecipientEnvelopeV1 = Readonly<{
+  recipientAccountId: string;
+  recipientContentPublicKeyFingerprint: string;
+  encryptedDataKey: string;
+}>;
+
+/** Project only a binding already verified against the admitted Home, Account and locator. */
+export function projectVerifiedOtherResourceRecipientV1(binding: AccountPqCurrentBinding): VerifiedOtherResourceRecipientV1 {
+  return {
+    recipientAccountId: binding.accountId,
+    publicKey: decodeBase64(binding.xWingDraft11Pk, 'base64url'),
+    bindingFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(binding)),
+  };
+}
+
+/** Only explicitly admitted recipients can produce a protected resource tuple. */
+export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly<{
+  recipient: VerifiedOtherResourceRecipientV1;
+  dataKey: Uint8Array;
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  kem: XWingDraft11Kem;
+  randomBytes: (length: number) => Uint8Array;
+}>): PreparedOtherResourceRecipientEnvelopeV1 {
+  return {
+    recipientAccountId: params.recipient.recipientAccountId,
+    recipientContentPublicKeyFingerprint: params.recipient.bindingFingerprint,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'other', purpose: params.purpose, dataKey: params.dataKey,
+      recipientPublicKey: params.recipient.publicKey, kem: params.kem, randomBytes: params.randomBytes,
+    })),
+  };
+}
 
 export type ResourceRecipientReadinessSummaryV1 = Readonly<{
   readyCount: number;

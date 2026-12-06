@@ -1,9 +1,9 @@
 import { z } from "zod/mini";
-import { SessionAccessGrantsListRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessGrantRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PrepareSessionGrantRecipientRequestV1Schema, PrepareSessionGrantRecipientResponseV1Schema, SessionAccessGrantsListRequestV1Schema, SessionAccessGrantsListResponseV1Schema, SetSessionAccessGrantRequestV1Schema, SetSessionAccessGrantResponseV1Schema, RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema, SetSessionAccessContextRequestV1Schema, SetSessionAccessContextResponseV1Schema, ResolveSessionAccessPrincipalsRequestV1Schema, ResolveSessionAccessPrincipalsResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { inspectSessionAccessGrants } from "@/app/session/access/sessionAccessGrantInspection";
-import { assertSessionAccessManageAccessInTx, putSessionAccessGrantInTx, deleteSessionAccessGrantInTx, setSessionAccessContextInTx, sessionAccessGrantMutationCursorLockOptions, type SessionAccessGrantErrorCode } from "@/app/session/access/sessionAccessGrantService";
+import { assertSessionAccessManageAccessInTx, prepareSessionGrantRecipientInTx, putSessionAccessGrantInTx, deleteSessionAccessGrantInTx, setSessionAccessContextInTx, sessionAccessGrantMutationCursorLockOptions, type SessionAccessGrantErrorCode } from "@/app/session/access/sessionAccessGrantService";
 import { acquireSessionAccessTransitionCursorLocksInTx } from "@/app/session/access/sessionAccessTransitionEffects";
 import { projectReleasedDirectShareEvent, scheduleReleasedDirectShareEvent } from "@/app/session/access/publishSessionAccessChange";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -25,7 +25,7 @@ function errorStatus(error: SessionAccessGrantErrorCode): 400 | 403 | 404 | 409 
         || error === "session_access_external_sharing_requires_team_admin"
         || error === "session_access_external_sharing_disabled") return 403;
     if (error === "session_access_session_not_found" || error === "session_access_subject_not_found") return 404;
-    if (error === "session_access_team_policy_required") return 409;
+    if (error === "session_access_team_policy_required" || error === "recipient_changed") return 409;
     return 400;
 }
 
@@ -66,16 +66,26 @@ export function registerSessionAccessGrantRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: { apiTokenSessionAction: 'session.access.grants.list',
             restrictedCredentialBinding: { scope: 'session', session: 'body.sessionId', allowSessionRuntime: false } },
-        schema: { body: SessionAccessGrantsListRequestV1Schema, response: {
-            200: SessionAccessGrantsListResponseV1Schema, ...errors,
+        schema: { body: z.union([SessionAccessGrantsListRequestV1Schema, PrepareSessionGrantRecipientRequestV1Schema]), response: {
+            200: z.union([SessionAccessGrantsListResponseV1Schema, PrepareSessionGrantRecipientResponseV1Schema]), ...errors,
             403: z.union([SessionAccessGrantListSignInRefusalV1Schema, ErrorSchema]),
         } },
     }, async (request, reply) => {
+        const body = request.body;
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        if ("prepareRecipientEnvelope" in body) {
+            const result = await inReadSnapshot(tx => prepareSessionGrantRecipientInTx(tx, {
+                actorAccountId: request.userId, sessionId: body.sessionId,
+                recipientAccountId: body.recipientAccountId, authentication,
+            }));
+            if (!result.ok) return reply.code(errorStatus(result.error)).send({ error: result.error });
+            return reply.send(result.value);
+        }
         const result = await inspectSessionAccessGrants({
             actorAccountId: request.userId,
-            sessionId: request.body.sessionId,
-            ...(request.body.recipientAccountId === undefined ? {} : { recipientAccountId: request.body.recipientAccountId }),
-            authentication: readSessionAccessAuthenticationFromRequest(request),
+            sessionId: body.sessionId,
+            ...(body.recipientAccountId === undefined ? {} : { recipientAccountId: body.recipientAccountId }),
+            authentication,
         });
         if (!result.ok) {
             if (result.error === "session_access_authentication_required" && result.signInTeamId !== undefined) {
