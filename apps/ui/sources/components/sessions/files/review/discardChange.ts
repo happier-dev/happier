@@ -1,11 +1,16 @@
 import type { ScmComparisonDiscardEntry, ScmChangeDiscardResultEntry } from '@happier-dev/protocol/scm';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { decodeBase64 } from '@/encryption/base64';
 import { machineScmChangeDiscard, type MachineScmCallOptions } from '@/sync/ops/scm/machineScm';
 import { workspaceWriteFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { machineWorkspaceFileReplaceApply } from '@/sync/ops/machineWorkspaceFileReplace';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
-import { downloadBulkPayloadViaDirectExportToDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
+import {
+  createBufferedTransferDestination,
+  downloadBulkPayloadViaDirectExportToDestination,
+  downloadDaemonWorkspaceFileToDestination,
+} from '@/sync/domains/transfers/runtime/transferRuntime';
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice, subscribePresentationNotices,
   type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sendFileReviewNote } from './sendFileReviewNote';
@@ -28,17 +33,18 @@ export type DiscardChangeParams = Readonly<{
 
 async function readPreviousBytes(params: DiscardChangeParams, previous: NonNullable<ScmChangeDiscardResultEntry['previous']>): Promise<Uint8Array> {
   if ('inlineBase64' in previous) return decodeBase64(previous.inlineBase64);
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  const result = await downloadBulkPayloadViaDirectExportToDestination({ machineId: params.target.machineId,
-    serverId: params.target.serverId, preparedExport: previous.export, releasePreparedExport: true,
-    request: { t: 'workspace_file_download_v1', workingDirectory: params.target.rootPath, path: params.entry.path, asZip: false },
-    destination: { writeBytes: async bytes => { parts.push(bytes.slice()); length += bytes.length; }, close: async () => {} } });
+  const { machineId, serverId, rootPath } = params.target;
+  const { path } = params.entry;
+  const buffered = createBufferedTransferDestination(previous.export.sizeBytes);
+  const target = { machineId, serverId, preparedExport: previous.export, destination: buffered.destination };
+  const result = pqcWriterActivationEnabled
+    ? await downloadDaemonWorkspaceFileToDestination({ ...target, rootPath, request: { path, asZip: false } })
+    : await downloadBulkPayloadViaDirectExportToDestination({
+      ...target, releasePreparedExport: true,
+      request: { t: 'workspace_file_download_v1', workingDirectory: rootPath, path, asZip: false },
+    });
   if (!result.ok) throw new Error(result.error);
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-  return bytes;
+  return buffered.toBytes();
 }
 
 function failureReason(errorCode?: string): FailureReason {

@@ -5,6 +5,7 @@ import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protoc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteCarrierAdmission } from '@happier-dev/transfers';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
@@ -33,7 +34,9 @@ import {
 import {
     createMachineCarrierTransportFailure,
     MACHINE_CARRIER_INTERRUPTED_TRANSFER_ERROR,
+    MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
     MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE,
+    MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE,
     rebaseMachineCarrierHttpEndpoint,
     type MachineCarrierHttpLease,
     type MachineCarrierHttpRequester,
@@ -169,6 +172,7 @@ function isDirectTransferOpenResponse(value: unknown): value is DirectTransferOp
 
 async function createDirectExportChunkReader(transferId: string, admission: FiniteCarrierAdmission | undefined) {
     if (!admission) {
+        if (pqcWriterActivationEnabled) return null;
         const recipient = createTransferRecipientKeyPair();
         return {
             recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
@@ -229,7 +233,7 @@ function toDirectTransferExportPrepareFailure(error: unknown): Readonly<{
     };
 }
 
-async function releasePreparedDirectTransferExport(params: Readonly<{
+export async function releasePreparedDirectTransferExport(params: Readonly<{
     machineId: string;
     serverId?: string | null;
     transferId: string;
@@ -674,6 +678,11 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     }
     carrierRoute = acquiredRoute;
     const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
+    if (!chunkReader) {
+        failure = { error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
+        await cleanupFailedDestination(new Error(failure.error));
+        return { ok: false, ...failure };
+    }
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
     const carrierRequest = carrierRoute.request;
 
@@ -982,6 +991,9 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
     }
     carrierRoute = acquiredRoute;
     const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
+    if (!chunkReader) {
+        return { ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
+    }
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
 
     let failure: Readonly<{ error: string; errorCode?: string }> = { error: 'Direct export download unavailable' };

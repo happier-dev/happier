@@ -12,6 +12,12 @@ import { copyPreparedFilesystemFile as copyAdmittedBytes } from './preparedFiles
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
 import { createTransferRecipientKeyPair } from './transferChunkEncryption';
 import { decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
+import { MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from './machineCarrierHttpLease';
+
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 const callGuardedMachineRpcWithPolicyMock = vi.hoisted(() => vi.fn());
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
@@ -59,7 +65,12 @@ async function createManifestHash(payloadBytes: Uint8Array): Promise<string> {
 }
 
 describe('directTransferExportDownload', () => {
+    afterEach(() => {
+        writerActivation.enabled = false;
+    });
+
     it('opens one finite manifest using the carrier admission and streams chunks without per-chunk keys', async () => {
+        writerActivation.enabled = true;
         const transferId = 'finite-export';
         const admission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
         const payload = new TextEncoder().encode('{"finite":true}');
@@ -88,6 +99,25 @@ describe('directTransferExportDownload', () => {
                     return Response.json({ transferId, sequence, kind: 'chunk', payloadBase64: await sender.sealChunk(sequence, bytes) });
                 } }) })).resolves.toEqual({ ok: true, payload: { finite: true } });
         expect(phases).toEqual(['open', '0', '1']);
+    });
+
+    it('refuses to open protected export bytes without finite carrier admission', async () => {
+        const expiresAt = Date.now() + 60_000;
+        const request = vi.fn(async () => new Response(null, { status: 403 }));
+        const release = vi.fn(async () => {});
+        callGuardedMachineRpcWithPolicyMock.mockResolvedValue({
+            success: true, transferId: 'missing-admission', sizeBytes: 1, expiresAt,
+            endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/bWlzc2luZy1hZG1pc3Npb24',
+                authorizationToken: 'export-token', expiresAt }],
+        });
+        writerActivation.enabled = true;
+        await expect(downloadBulkJsonPayloadViaDirectExport({
+            machineId: 'machine', request: { t: 'prompt_asset_download_v1', path: '/finite' },
+            parsePayload: value => value,
+            acquirePreparedCarrier: async () => ({ kind: 'browser_stream', request, release }),
+        })).resolves.toEqual({ ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE });
+        expect(request).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledTimes(1);
     });
 
     it.each(['completed', 'integrity', 'cancelled', 'unknown'] as const)(

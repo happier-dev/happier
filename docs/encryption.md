@@ -5618,6 +5618,10 @@ The frontier does not infer Account mode from keys or create encryption material
 
 ### Finite Machine transfers
 
+With the existing PQC writer seam enabled, the UI requires finite admission
+before a direct export reads bytes. Exported file-review Undo uses the admitted
+workspace download and retains the preimage locally before offering Undo.
+
 The 0.3 finite transfer profile puts one X-Wing draft-11 envelope for the
 stream key in the authenticated start record. Direct carriers bind the Iroh
 grant from the admitted handshake. Routed Machine RPC binds the existing

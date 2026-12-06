@@ -7,7 +7,7 @@ import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMac
 import { uploadBulkPayloadFromFileViaMachineCarrier } from '../plumbing/uploadBulkPayloadFromFileViaMachineCarrier';
 import type { TransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
 import { resolveMachineCarrierRoute } from '../plumbing/machineCarrierHttpLease';
-import { downloadBulkPayloadViaDirectExportToDestination } from '../plumbing/directTransferExportDownload';
+import { downloadBulkPayloadViaDirectExportToDestination, releasePreparedDirectTransferExport } from '../plumbing/directTransferExportDownload';
 import { captureFilesystemTransferAccountScope } from '../plumbing/filesystemTransferAccountScope';
 
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
@@ -214,6 +214,11 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             return { ok: false, error: error instanceof Error ? error.message : 'Download Account custody is unavailable', errorCode: 'action_account_scope_changed' };
         }
         if (machineRoute.kind === 'unavailable') {
+            if (params.preparedExport) {
+                await releasePreparedDirectTransferExport({
+                    machineId: params.machineId, serverId: captured.serverId, transferId: params.preparedExport.transferId,
+                });
+            }
             await params.destination.cleanup();
             return { ok: false, error: machineRoute.error, errorCode: machineRoute.errorCode };
         }

@@ -5,9 +5,9 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
-import { createEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createEncryptedTransferChunkEnvelope, startFiniteTransfer } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { ScmWorkingEntry } from '@happier-dev/protocol/scm';
@@ -16,12 +16,22 @@ import { WorkspaceFilesReplaceActionInputSchema, WorkspaceFilesReplaceActionOutp
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => ({ responses: [] as unknown[], requests: [] as unknown[] }));
 const transfer = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>() }));
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 vi.mock('@/utils/system/runtimeFetch', async importOriginal => {
   const actual = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
   // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type; the getter's
@@ -61,6 +71,7 @@ const afterHash = 'b'.repeat(64);
 
 describe('comparison Discard and guarded Undo', () => {
   let serverId: string;
+  let actionMachine: ExternalActionAccountHttpBoundary['machine'];
   beforeEach(async () => {
     rpc.requests.length = 0; rpc.responses.length = 0;
     transfer.fetch.mockReset(); transfer.fetch.mockRejectedValue(new Error('Unexpected transfer request'));
@@ -82,6 +93,7 @@ describe('comparison Discard and guarded Undo', () => {
           return typeof response === 'function' ? response(input, context.requestId) : response;
         },
       });
+      actionMachine = boundary.machine;
       homes.answer(serverId, '/v1/machines', { body: [boundary.machine] });
       homes.answer(serverId, 'GET /v1/machines/m1', { body: { machine: boundary.machine } });
       for (const path of [`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
@@ -96,6 +108,7 @@ describe('comparison Discard and guarded Undo', () => {
     await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://discard-review.test')!.token! });
   });
   afterEach(async () => {
+    writerActivation.enabled = false;
     retirePresentationNotice(); await standardCleanup();
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection(); await homes.reset();
@@ -563,6 +576,63 @@ describe('comparison Discard and guarded Undo', () => {
     expect(result).not.toHaveProperty('undo');
     expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: messages.undo_unavailable });
     expect(rpc.responses).toHaveLength(0);
+  });
+
+  it('materializes a protected Undo export through the admitted Home carrier', async () => {
+    writerActivation.enabled = true;
+    homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({
+      features: { machines: { enabled: true, transfer: { enabled: true } } }, capabilities: {},
+    }) });
+    const daemonState = MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: {
+      supported: { import: true, export: true }, listenerClasses: {
+        loopback_http: { enabled: false, configured: false, active: false },
+        tailscale_serve_https: { enabled: false, configured: false, active: false },
+      }, lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
+    } });
+    const machine = { ...actionMachine,
+      daemonState: encodePlainMachineStoredContent(daemonState) };
+    homes.answer(serverId, '/v1/machines', { body: [machine] });
+    homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [machine] });
+    homes.answer(serverId, 'GET /v1/machines/m1', { body: { machine } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({
+      id: 'm1', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, daemonState,
+    })]);
+    const { getReadyServerFeatures } = await import('@/sync/api/capabilities/getReadyServerFeatures');
+    await getReadyServerFeatures({ serverId, force: true });
+
+    const bytes = new Uint8Array([0, 255, 128, 13, 10]);
+    const hasher = createTransferManifestHasher(); hasher.update(bytes);
+    const transferId = 'previous';
+    const expiresAt = Date.now() + 60_000;
+    const manifest = { transferId, totalChunks: 1, sizeBytes: bytes.length, manifestHash: hasher.digestManifestHash() };
+    const context = { homeId: 'srv_discard_review', accountId: 'review-account', grantId: transferId, transferId, direction: 'download' } as const;
+    const response = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    let sender: Awaited<ReturnType<typeof startFiniteTransfer>>;
+    rpc.responses.push({
+      success: true, entries: [{ path: 'a.txt', status: 'restored', hashBefore: beforeHash, hashAfter: afterHash,
+        previous: { export: { transferId, sizeBytes: bytes.length, manifestHash: manifest.manifestHash, name: 'a.txt', expiresAt, endpointCandidates: [{ kind: 'http',
+          url: 'http://127.0.0.1:46001/machine-transfers/direct/cHJldmlvdXM', authorizationToken: 'undo-export-token', expiresAt }] } } }],
+    }, async (request: { method: string; payload: unknown }) => {
+      expect(request.method).toBe(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
+      const phase = PreparedTransferRpcRequestV1Schema.parse(request.payload);
+      expect(phase.authorizationToken).toBe('undo-export-token');
+      sender = await startFiniteTransfer({ context, manifest, recipientPublicKeyBase64: phase.recipientPublicKeyBase64 ?? '' });
+      return response(sender.manifest);
+    }, async (request: { method: string; payload: unknown }) => {
+      expect(request.method).toBe(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK);
+      expect(PreparedTransferRpcRequestV1Schema.parse(request.payload).recipientPublicKeyBase64).toBeUndefined();
+      return response({ transferId, sequence: 0, kind: 'chunk', payloadBase64: await sender.sealChunk(0, bytes) });
+    }, { success: true, hash: beforeHash });
+
+    const result = await discardChange(input());
+    if (!result.ok || !result.undo) throw new Error('Protected exported Undo must be available');
+    expect(await result.undo()).toEqual({ success: true });
+    expect(transfer.fetch).not.toHaveBeenCalled();
+    expect(rpc.requests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE }),
+      expect.objectContaining({ payload: expect.objectContaining({ content: 'AP+ADQo=', expectedHash: afterHash }) }),
+    ]));
   });
 
   it.each([['FILE_CHANGED', 'moved_on'], ['CHANGE_MOVED_ON', 'moved_on'], ['INVALID_REQUEST', 'update_required']] as const)(
