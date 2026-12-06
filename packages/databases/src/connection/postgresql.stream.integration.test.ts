@@ -8,8 +8,7 @@ import { openPostgresqlConnection } from './postgresql.js';
 
 const run = promisify(execFile);
 const image = process.env.HAPPIER_TEST_NATIVE_POSTGRES_IMAGE;
-const target = { kind: 'manual' as const, accountId: 'account', installationId: 'installation', projectKey: 'project',
-    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' }, savedSecretId: 'fixture' };
+const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'fixture' };
 const proxy = 'exec 3<>/dev/tcp/127.0.0.1/5432 || exit; cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait';
 
 it.skipIf(!image)('preserves private PostgreSQL read-role framing and native cancellation over admitted streams', async () => {

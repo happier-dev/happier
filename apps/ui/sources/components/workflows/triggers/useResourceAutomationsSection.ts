@@ -390,7 +390,7 @@ function useWorkflowLinkController(input: Readonly<{
     // These subject identities have no shared grant roster. Environment-bound
     // databases still use their containing Source's audience.
     const privateSubject = subject?.kind === 'project' || subject?.kind === 'healthCheck' || subject?.kind === 'plugin'
-        || (subject?.kind === 'database' && (subject.target.kind === 'worktree' || subject.target.kind === 'manual'));
+        || (subject?.kind === 'database' && (subject.target.kind === 'worktree' || subject.target.kind === 'connection' || subject.target.kind === 'manual'));
     const audience = machineSubject ? machineSharing.audience : profileSubject ? profileSharing.audience
         : sourceAudience ?? (privateSubject ? NO_SHARED_AUDIENCE : databaseSource.audience ?? sessionAudience.value ?? undefined);
     const review = useDocumentShareController(demanded && binding && workflow?.kind === 'artifact'

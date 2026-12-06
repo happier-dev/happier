@@ -1246,7 +1246,7 @@ describe('Database Insights surfaces', () => {
     }
   });
 
-  it.each(['deployment_service', 'managed_deployment', 'manual'] as const)('enables statistics on the reviewed %s and rereads once', async kind => {
+  it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('enables statistics on the reviewed %s and rereads once', async kind => {
     const environment = { serverId: 'home', environmentId: 'prod', projectSourceId: 'billing' };
     const selected: DatabaseDescriptorV1 = {
       ...descriptor,
@@ -1255,7 +1255,7 @@ describe('Database Insights surfaces', () => {
         : kind === 'managed_deployment'
           ? { kind, environment, targetLinkId: 'link', contribution: { pluginId: 'fixture.provider', contributionId: 'postgres' },
               platformProjectId: 'billing', branchId: 'production', database: 'billing' }
-          : { ...scope, kind, savedSecretId: 'fixture' },
+          : { kind, ownerAccountId: scope.accountId, connectionId: 'fixture' },
       capabilities: [{ operation: 'stats.enable', available: true }],
       access: { canRead: true, canWrite: true },
     };
@@ -1287,7 +1287,7 @@ describe('Database Insights surfaces', () => {
         </PluginUiHostPresentationScope>
       ),
       launchInput: projectNativeJsonValueForTransport({
-        scope: kind === 'manual' ? scope : { kind: 'environment', environment },
+        scope: kind === 'connection' ? scope : { kind: 'environment', environment },
         descriptor: selected,
       }),
       subPath: 'insights',

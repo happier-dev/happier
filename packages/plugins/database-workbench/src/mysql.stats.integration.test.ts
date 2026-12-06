@@ -12,8 +12,7 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
     const neighbor = `dbw_stats_neighbor_${process.pid}`;
     const owned: string[] = [];
 
-    const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-        workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' } } as const;
+    const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
 
     async function read(request: DatabaseStatsReadV1) {
         const result = await executeMysqlOperation({ operation: 'stats.read', target, request }, async statement => {

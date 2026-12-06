@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
+  Action,
   Button,
   EmptyState,
   ListDetailLayout,
@@ -30,11 +31,12 @@ import { RelationStructure } from './RelationStructure.js';
 import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
-import { DatabaseForget } from './DatabaseConnection.js';
+import { DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
+import { DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
 import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
-import { replaceWorkbenchPageLocation } from './hostClient.js';
+import { createHostTargetCatalogueClient, replaceWorkbenchPageLocation } from './hostClient.js';
 import {
   databaseTargetKey,
   readWorkbenchLaunchInput,
@@ -45,6 +47,8 @@ import {
   WORKBENCH_DISPLAY_PAGE_ROWS,
 } from './mount.js';
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
+import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope']; onForgot?: () => void }>) {
@@ -72,8 +76,8 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
           testID="database-automations" />
       ) : null}
       {/* A database connected by hand is forgotten here, last and quiet, at its own width; the Action's review confirms it. */}
-      {props.onForgot && descriptor.target.kind === 'manual' ? (
-        <Row><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
+      {props.onForgot && descriptor.target.kind === 'connection' ? (
+        <Row><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
       ) : null}
     </Stack>
   );
@@ -137,9 +141,45 @@ function WorkbenchPage(context: RenderContext) {
   const { target, display, place, root } = React.useMemo(() => decodeWorkbenchSubPath(context.subPath), [context.subPath]);
   const file = useHostDatabaseWorkbench()?.openableSqliteTarget;
   if (file) return <LinkedWorkbenchPage context={context} target={file} place={place} root filePreview />;
+  const launch = target ? undefined : readWorkbenchLaunchInput(context);
+  if (!target && !launch && context.surface.target.kind === 'app') return <DatabaseCatalogue hostApi={context.hostApi} />;
   return target
     ? <LinkedWorkbenchPage context={context} target={target} display={display} place={place} root={root} />
-    : <MountedWorkbenchPage context={context} launch={readWorkbenchLaunchInput(context)} place={place} root={root} />;
+    : <MountedWorkbenchPage context={context} launch={launch ?? null} place={place} root={root} />;
+}
+
+function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
+  const t = usePluginTranslation();
+  const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
+  const [cursor, setCursor] = React.useState<string>();
+  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  const [page, setPage] = React.useState<Awaited<ReturnType<typeof client.targets>>>();
+  const [error, setError] = React.useState<unknown>();
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setError(undefined);
+    void client.targets({ scope: { kind: 'catalog', cursor } }, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPage(result);
+    }, failure => {
+      if (!controller.signal.aborted) setError(failure);
+    });
+    return () => controller.abort();
+  }, [client, cursor, attempt]);
+  if (error) return <CatalogueReadFailure error={error} refresh={retry} />;
+  if (!page) return <LoadingState layout="line" rows={1} />;
+  return <Stack gap="medium">
+    <PageHeader title={t('plugins.database.catalogue.title', 'Database connections')} />
+    {page.targets.length === 0 ? <EmptyState layout="centered"
+      title={t('plugins.database.catalogue.empty', 'No saved connections')}
+      description={t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
+    <Action.Control action={DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1} variant="secondary"
+      title={t('plugins.database.catalogue.migrate', 'Migrate saved connections from this Machine')}
+      reviewedInput={{}} controller={{ prepare: () => ({ input: {} }), onSettled: retry }} />
+    {page.targets.map(descriptor => <Button key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
+      variant="secondary" onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setError); }} />)}
+    {page.nextCursor ? <Button title={t('plugins.database.catalogue.next', 'Next')} variant="secondary"
+      onPress={() => setCursor(page.nextCursor)} /> : null}
+  </Stack>;
 }
 
 function LinkedWorkbenchPage({ context, target, display, place, root, filePreview = false }: Readonly<{

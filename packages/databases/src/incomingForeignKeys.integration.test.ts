@@ -16,8 +16,7 @@ import { executeSqliteOperation } from './sqlite/operations.js';
 const postgresUrl = process.env.HAPPIER_TEST_NATIVE_POSTGRES_URL;
 const mysqlUrl = process.env.HAPPIER_TEST_NATIVE_MYSQL_URL;
 const target = {
-    kind: 'manual', accountId: 'fixture', installationId: 'fixture', projectKey: 'fixture', savedSecretId: 'fixture',
-    workspace: { serverId: 'fixture', machineId: 'fixture', workspaceId: 'fixture', rootPath: '/fixture' },
+    kind: 'connection', ownerAccountId: 'fixture', connectionId: 'fixture',
 } as const;
 
 function structureInput(relation: DatabaseRelationV1): DatabaseOperationInputV1 {

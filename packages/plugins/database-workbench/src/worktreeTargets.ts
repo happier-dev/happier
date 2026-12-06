@@ -16,14 +16,15 @@ import type {
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 import type { DatabaseManualIdentity } from './manualTargets.js';
 
-type WorktreeScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' }>;
+type WorktreeListScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' | 'project' }>;
+type WorktreeScope = Extract<WorktreeListScope, { kind: 'worktree' }>;
 type Entry = Readonly<{ scope: WorktreeScope; serviceId: string; serviceName?: string; variables: readonly string[];
     readEnvironment: PluginServiceLaunchEnvironmentInputV1['readEnvironment'] }>;
 type LevelStore = Pick<StorageService['daemon'], 'get' | 'set'>;
 type Request = Readonly<{ identity: Partial<DatabaseManualIdentity>; requester: DatabaseRequesterKindV1 | undefined;
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
-type ListRequest = Request & Readonly<{ input: DatabaseTargetsListInputV1;
+type ListRequest = Request & Readonly<{ input: { scope: WorktreeListScope };
     storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined }>;
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
@@ -38,7 +39,7 @@ function selectableDotenvConnectionString(value: string | undefined): string | u
         return undefined;
     }
 }
-function admittedScope(scope: DatabaseTargetsListInputV1['scope'], identity: Request['identity']) {
+function admittedScope(scope: WorktreeListScope, identity: Request['identity']) {
     if (!identity.requesterAccount || !identity.chosenMachine) throw new PluginError({
         code: 'plugin_service_unavailable',
         message: 'Database discovery requires the admitted Account and Machine identity. Reconnect the Machine and retry the database action.',
@@ -47,7 +48,7 @@ function admittedScope(scope: DatabaseTargetsListInputV1['scope'], identity: Req
             recovery: 'Reconnect the Machine and retry the database action.' },
         remediation: { kind: 'retry' },
     });
-    if (scope.kind === 'environment' || scope.accountId !== identity.requesterAccount.accountId
+    if (scope.accountId !== identity.requesterAccount.accountId
         || scope.installationId !== identity.chosenMachine.installationId) return unavailable();
     if (scope.kind === 'worktree') {
         const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;

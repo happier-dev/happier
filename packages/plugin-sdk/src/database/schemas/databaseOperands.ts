@@ -2,6 +2,8 @@ import { z } from 'zod/mini';
 import { DatabaseTargetV1Schema } from './databaseTargets.js';
 import { DatabaseNamedCellV1Schema, DatabaseValueV1Schema, DatabaseValueRangeV1Schema, type DatabaseValueV1 } from './databaseValues.js';
 
+import { SavedDatabaseQueryStatementOperandV1Schema } from './savedDatabaseQuery.js';
+
 const name = z.string().check(z.minLength(1));
 const nonnegativeInteger = z.number().check(z.int(), z.nonnegative());
 const positiveInteger = z.number().check(z.int(), z.positive());
@@ -53,6 +55,10 @@ export const DatabaseReadStatementInputV1Schema = z.strictObject({
     statement: DatabaseStatementV1Schema, demand: z.optional(DatabaseReadStatementDemandV1Schema),
 });
 export type DatabaseReadStatementInputV1 = z.infer<typeof DatabaseReadStatementInputV1Schema>;
+/** The Workbench resolves this operand before calling the native engine ABI. */
+export const DatabaseStatementReadSavedQueryInputV1Schema = z.extend(SavedDatabaseQueryStatementOperandV1Schema, {
+    operation: z.literal('statement.run'), mode: z.literal('read'), demand: z.optional(DatabaseReadStatementDemandV1Schema),
+});
 export const DatabaseWriteStatementInputV1Schema = z.strictObject({
     operation: z.literal('statement.run'), ...databaseOperationContextV1, mode: z.literal('write'),
     executionMode: z.literal('transaction'), statements: z.array(DatabaseStatementV1Schema).check(z.minLength(1)),

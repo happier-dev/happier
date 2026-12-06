@@ -2450,13 +2450,27 @@ The mounted Connect form submits Saved Secret associations through host
 selected Worktree file target through the existing daemon Action, then opens
 the returned descriptor in the shared Workbench.
 
+Saved connections live in the requester-bound `database-connections`
+Collection. It addresses a connection by `ownerAccountId` and `connectionId`.
+The catalog reads one index page for the requested Account or Team and Project.
+The connection migration copies legacy Machine associations before deleting
+their former records. Connect, Verify and migration request approval by default.
+
+Read on `saved-database-queries` addresses one exact
+`{ownerAccountId,rowId,revision}` and returns definition metadata and status.
+SQL is available to admitted definition readers. To execute the revision with
+rows and completeness, use the existing `database.statement.run` read Action
+with `savedQuery` and ordered `parameters`. The Workbench resolves the SQL and
+connection. P3 admits access for the forwarded requester independently of the
+revision's trust status.
+
 Navigate and Draft Read address an existing Database Workbench on the selected
 answering client with its published `mountId`. Navigate uses the same location
 owner as the page controls. Draft Read admits Access Read for the selected
 database under the invoking principal before reading either the current SQL
 draft or SQL-only History from the answering device.
 
-The Workbench publishes Connect, Forget, Access Set, finding list and detail,
+The Workbench publishes Connect, Remove connection, Access Set, finding list and detail,
 Prepare brief, Open, Navigate and Draft Read in CLI and MCP discovery. The
 catalogue carries their declared input and result schemas. Invocation uses the
 same target and approval policy as the other Action surfaces. The client

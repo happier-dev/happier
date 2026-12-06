@@ -74,8 +74,7 @@ describe('shared stats dialects', () => {
         expect(result.data[0]).not.toHaveProperty('size');
     });
     it('executes SQLite stats through the shared operation owner and preserves typed unsupported groups', () => {
-        const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-            workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' } } as const;
+        const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
         const database = openSqliteDatabaseSync(':memory:');
         try {
             database.exec('CREATE TABLE selected(id INTEGER)');

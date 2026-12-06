@@ -385,7 +385,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             return { ok: true, operation: input.operation, status: !row ? 'activity_ended' : row[0] === 't' ? 'signal_sent' : 'signal_failed' };
         }
         case 'stats.enable': {
-            if (input.target.kind !== 'managed_deployment' && input.target.kind !== 'manual') {
+            if (input.target.kind !== 'managed_deployment' && input.target.kind !== 'connection') {
                 return unavailable('statistics_setup_requires_target_support');
             }
             const setup = (await query({ text: POSTGRESQL_STATISTICS_ENABLE_SQL_V1.probe, values: [] })).rows[0];

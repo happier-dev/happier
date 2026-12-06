@@ -18,7 +18,7 @@ import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plug
 import { createHostWorkbenchClient } from './hostClient.js';
 import { workbenchTargetKey, createWorkbenchInstance } from '../workbench.js';
 import { createDatabaseConnectionResourceRuntime, type DatabaseOperationExecution } from '../../resources.js';
-import { openManualDatabaseConnection } from '../../connection.js';
+import { openDatabaseConnection } from '../../connection.js';
 import { databaseOperationActions } from '../../operationActions.js';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -212,8 +212,7 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
   const database = openSqliteDatabaseSync(path);
   database.exec("CREATE TABLE first(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO first VALUES(1, 'before'); CREATE TABLE second(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO second VALUES(1, 'before');");
   database.close();
-  const target = { kind: 'manual' as const, accountId: 'account', installationId: 'installation', projectKey: 'project',
-    savedSecretId: 'selected', workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+  const target = { kind: 'connection', ownerAccountId: 'account', connectionId: 'selected' } as const;
   const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected', engine: 'sqlite', origin: { label: 'Manual' },
     capabilities: [], access: { canRead: true, canWrite: true }, placement: {
       serverId: 'home', accountId: 'account', machineId: 'machine', installationId: 'installation',
@@ -227,8 +226,8 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
   const controllers = [new AbortController(), new AbortController()];
   const runtime = createDatabaseConnectionResourceRuntime({ resolve: async input => {
     connections++;
-    return { descriptor, connection: await openManualDatabaseConnection({ target,
-      secretValue: await input.secrets.readSavedSecret(target.savedSecretId), access: 'read', signal: input.signal }) };
+    return { descriptor, connection: await openDatabaseConnection({
+      connectionString: await input.secrets.readSavedSecret('selected-secret'), access: 'read', signal: input.signal }) };
   } });
   const unavailable = () => { throw new Error('No nested Action or resource call'); };
   const producers = await Promise.all(controllers.map(async controller => {
@@ -284,7 +283,7 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
     };
     const targetKey = workbenchTargetKey(target);
     const instance = createWorkbenchInstance({ client: createHostWorkbenchClient(host, { pageLocation: false }),
-      scope: { ...target, kind: 'worktree' }, selectedTarget: descriptor,
+      scope: { kind: 'catalog' }, selectedTarget: descriptor,
       location: { targetKey, relation: { schema: 'main', name: 'first' }, mode: 'data', sort: [], columns: ['id', 'label'], page: { rows: 40, offset: 0 }, fkTrail: [] },
       cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
     return { fixture, instance };
@@ -298,11 +297,11 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
     expect(resourceReads).toBe(baselineReads);
     const before = [...readInvocations];
     const held = pages.map(page => page.get().data);
-    for (const { producer } of producers) await producer.notify!({ target: { ...target, savedSecretId: 'unrelated' } });
+    for (const { producer } of producers) await producer.notify!({ target: { ...target, connectionId: 'unrelated' } });
     await Promise.all(pages.map(page => page.demand()));
     expect(readInvocations).toEqual(before);
     expect(pages.map(page => page.get().data)).toEqual(held);
-    const write = await openManualDatabaseConnection({ target, secretValue: pathToFileURL(path).toString(), access: 'write' });
+    const write = await openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write' });
     try {
       expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
         statements: [{ sql: "UPDATE first SET label='after';", parameters: [] }, { sql: "UPDATE second SET label='after';", parameters: [] }] }))

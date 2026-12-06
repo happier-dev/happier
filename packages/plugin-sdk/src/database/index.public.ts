@@ -1,4 +1,11 @@
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from './accessRead.js';
+export {
+    DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
+    SavedDatabaseQueryRefV1Schema, SavedDatabaseQueryRevisionContentV1Schema, SavedDatabaseQueryStatementOperandV1Schema,
+    SavedDatabaseQueryTrustStatusV1Schema, SavedDatabaseQueryV1Schema,
+    type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
+    type SavedDatabaseQueryStatementOperandV1, type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
+} from './savedDatabaseQuery.js';
 export { DatabaseActivityCancelInputV1Schema, DatabaseStatsEnableInputV1Schema } from './projections.js';
 export type { DatabaseAccessDecisionV1 } from './projections.js';
 export type { DatabaseAccessRefusalV1 } from './projections.js';
@@ -128,6 +135,7 @@ export { DatabaseInsightSourceOperationSchemasV1, DatabaseInsightSourceReadSchem
 export { DatabaseManagedDeploymentTargetV1Schema } from './projections.js';
 export { DatabaseReadAccessAttachInputV1Schema, DatabaseReadAccessCreateInputV1Schema, DatabaseReadAccessSetupResultV1Schema,
     type DatabaseReadAccessAttachInputV1, type DatabaseReadAccessCreateInputV1, type DatabaseReadAccessSetupResultV1 } from './readAccess.js';
+export { DatabaseConnectionRefV1Schema, DatabaseConnectionTargetV1Schema, type DatabaseConnectionTargetV1 } from './projections.js';
 export { DatabaseManualTargetV1Schema } from './projections.js';
 export { DatabaseOperationInputV1Schema } from './projections.js';
 export { DatabaseOperationResultV1Schema } from './projections.js';

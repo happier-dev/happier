@@ -1,3 +1,7 @@
+import type { DatabaseStatementReadSavedQueryInputV1, SavedDatabaseQueryTrustStatusV1 } from '@happier-dev/database-protocol/v1';
+import type { DatabaseActionOperationInputV1 } from './operationActions.js';
+import type { DatabaseConnectionRefV1 } from './databaseConnections.js';
+import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import type {
     DatabaseDescriptorV1,
@@ -45,6 +49,9 @@ export function createDatabaseRuntime(options: Readonly<{
     resolve: DatabaseOperationResolver;
     admit: DatabaseOperationAdmission;
     listTargets?: DatabaseActionProducers['listTargets'];
+    resolveSavedStatement?: (operand: DatabaseStatementReadSavedQueryInputV1, context: PluginInvocationContext) => Promise<Readonly<{
+        connectionRef: DatabaseConnectionRefV1; statement: DatabaseStatementV1; status: SavedDatabaseQueryTrustStatusV1;
+    }>>;
 }>): DatabaseActionProducers & Required<Pick<DatabaseActionProducers, 'executeOperation'>> & {
     executeResolvedOperation: ExecuteResolvedDatabaseOperation;
 } {
@@ -127,7 +134,18 @@ export function createDatabaseRuntime(options: Readonly<{
     return {
         listTargets: options.listTargets,
         executeResolvedOperation,
-        async executeOperation(input, context) {
+        async executeOperation(input: DatabaseActionOperationInputV1, context) {
+            if ('savedQuery' in input) {
+                const resolveSavedStatement = options.resolveSavedStatement;
+                if (!resolveSavedStatement) throw new PluginError({ code: 'database_saved_queries_unavailable' });
+                const { connectionRef, statement, status } = await resolveSavedStatement(input, context);
+                const { result } = await executeResolvedOperation({ operation: input.operation, mode: input.mode,
+                    target: { kind: 'connection', ...connectionRef }, statement, demand: input.demand,
+                }, context);
+                return result.ok && result.operation === 'statement.run'
+                    ? { ...result, provenance: { savedQuery: input.savedQuery, status } }
+                    : result;
+            }
             const { result } = await executeResolvedOperation(input, context);
             return result;
         },

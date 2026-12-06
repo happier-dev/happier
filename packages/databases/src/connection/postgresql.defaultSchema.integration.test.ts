@@ -11,17 +11,7 @@ const run = promisify(execFile);
 const binaries =
   process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
 const target = {
-  kind: 'manual',
-  accountId: 'account',
-  installationId: 'installation',
-  projectKey: 'project',
-  workspace: {
-    serverId: 'home',
-    machineId: 'machine',
-    workspaceId: 'workspace',
-    rootPath: '/project',
-  },
-  savedSecretId: 'fixture',
+  kind: 'connection', ownerAccountId: 'account', connectionId: 'fixture',
 } as const;
 
 // The Workbench opens the catalogue's first schema (rail, Overview tables, Insights tables), so the connection's

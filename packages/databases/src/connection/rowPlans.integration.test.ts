@@ -11,8 +11,7 @@ import { openPostgresqlConnection } from './postgresql.js';
 
 const run = promisify(execFile);
 const binaries = process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
-const target = { kind: 'manual', accountId: 'account', installationId: 'installation', projectKey: 'project',
-    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' }, savedSecretId: 'fixture' } as const;
+const target = { kind: 'connection', ownerAccountId: 'account', connectionId: 'fixture' } as const;
 const relation = { schema: 'public', name: 'items' };
 
 it('uses the native PostgreSQL primary-key index for a cell and resumes nullable keysets in either direction', async () => {

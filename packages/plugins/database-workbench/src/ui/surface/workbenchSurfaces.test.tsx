@@ -28,6 +28,7 @@ import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automat
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../../resources.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
@@ -703,7 +704,7 @@ describe('Database workbench surfaces', () => {
   ] as const)('offers the recovery control on %s for a %s database (D2)', async (stage, failure) => {
     const target = failure === 'stopped'
       ? { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const
-      : { ...scope, kind: 'manual', savedSecretId: 'billing-secret' } as const;
+      : { kind: 'connection', ownerAccountId: scope.accountId, connectionId: 'billing-secret' } as const;
     const connected = { ...descriptor, target };
     const resources = connectionResourceHandlers(connected);
     let running = stage !== 'open';
@@ -2054,13 +2055,16 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['manual', 'service'] as const)('offers Forget database at the end of a %s database Overview only when it was connected by hand', async kind => {
+  it.each(['private', 'private with secret deletion', 'service'] as const)('removes a %s database with a separate opt-in for Saved Secret deletion', async kind => {
     const forget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
-    const { kind: _kind, ...placement } = scope;
-    const shown = kind === 'manual'
-      ? { ...descriptor, target: { ...placement, kind: 'manual' as const, savedSecretId: 'saved-url' } }
+    const shown = kind !== 'service'
+      ? { ...descriptor, target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'saved-url' } }
       : descriptor;
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+      if (request.action === 'secrets.delete') {
+        expect(request.input).toEqual({ secretId: 'saved-url', expectedUpdatedAt: 4 });
+        return { ok: true, result: { deleted: true } };
+      }
       expect(request.action).toEqual(forget);
       expect(request.input).toEqual({ target: shown.target });
       return { ok: true, result: { ok: true } };
@@ -2072,22 +2076,32 @@ describe('Database workbench surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(shown), executeAction: daemonAnswers([shown]), actionControl: control.handler,
+      handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return { secretId: 'saved-url' };
+        if (request.action === 'secrets.list') return { secrets: [{ secretId: 'saved-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
+        return daemonAnswers([shown])(request);
+      }, actionControl: control.handler,
         replacePageLocation: async ({ subPath }) => subPath },
     });
     try {
       await settle(20);
       if (kind === 'service') {
-        expect(control.presentation('Forget database')).toBeUndefined();
+        expect(control.presentation('Remove connection')).toBeUndefined();
         return;
       }
-      // A quiet control at its own width; the review the Action carries confirms it.
-      expect(control.presentation('Forget database')?.variant).toBe('secondary');
-      await act(async () => control.press('Forget database'));
+      await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      const option = await fixture.getByRole('checkbox', { name: 'Also delete saved secret Reporting' });
+      expect(option.state?.checked).toBe(false);
+      if (kind === 'private with secret deletion') await fixture.press(option);
+      await act(async () => control.press('Remove connection'));
       await settle();
-      expect(write).toHaveBeenCalledTimes(1);
+      expect(write.mock.calls.map(([request]) => request.action)).toEqual([forget]);
+      if (kind === 'private with secret deletion') {
+        await act(async () => control.press('Delete Reporting'));
+        await settle();
+        expect(write.mock.calls.map(([request]) => request.action)).toEqual([forget, 'secrets.delete']);
+      }
       expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
-      expect(control.presentation('Forget database')).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -3410,8 +3424,7 @@ describe('Database workbench surfaces', () => {
   it.each(['servicesPanel', 'rightSidebarTab'] as const)('connects a Saved Secret to the selected checkout from an empty %s', async (container) => {
     const connect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
     const forget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
-    const { kind: _kind, ...placement } = scope;
-    const installed = { ...descriptor, target: { ...placement, kind: 'manual' as const, savedSecretId: 'saved-url' } };
+    const installed = { ...descriptor, target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'saved-url' } };
     let targets: DatabaseDescriptorV1[] = [];
     let ready = false;
     const operate = vi.fn((request: PluginUiTestkitExecuteActionInput) => daemonAnswers(targets)(request));
@@ -3428,6 +3441,7 @@ describe('Database workbench surfaces', () => {
       return { ok: true, result: { ok: true } };
     });
     const control = createPluginUiActionControlTestHost(write);
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const render = container === 'servicesPanel' ? renderPanel : renderRail;
     function SavedKeyPicker(input: SavedSecretChoiceListProps) {
       const select = input.onSelect;
@@ -3452,7 +3466,7 @@ describe('Database workbench surfaces', () => {
       }, container },
       target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), executeAction: operate, actionControl: control.handler },
+      handlers: { ...connectionResourceHandlers(), executeAction: operate, actionControl: control.handler, openSurface },
     });
     try {
       const start = await fixture.findByRole('button', { name: 'Connect a database' });
@@ -3475,7 +3489,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Connection name')).toBeTruthy();
       const name = document.querySelector<HTMLInputElement>('input[aria-label="Connection name"]')!;
       expect(name).toBeTruthy();
-      expect(control.presentation('Test and connect')).toMatchObject({ disabled: false, variant: 'primary' });
+      expect(control.presentation('Connect privately')).toMatchObject({ disabled: false, variant: 'primary' });
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Database with a Saved Secret');
         name.dispatchEvent(new Event('input', { bubbles: true }));
@@ -3485,13 +3499,12 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('radio', { name: 'Saved database URL' }));
       expect((await fixture.getByRole('radio', { name: 'Saved database URL' })).state?.checked).toBe(true);
       expect(name.value).toBe('Database with a Saved Secret');
-      await act(async () => control.press('Test and connect'));
+      await act(async () => control.press('Connect privately'));
       expect(control.presentation('Try again')).toBeDefined();
-      expect(control.presentation('Forget database')).toBeDefined();
       ready = true;
       await act(async () => control.press('Try again'));
       await settle();
-      expect(await fixture.getByText(installed.label)).toBeTruthy();
+      expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }) }));
       expect(write.mock.calls.map(([request]) => request.action)).toEqual([connect, connect]);
       // A connected database is forgotten from its Overview, never from its row or the rail at rest (DBW ORCH 11-28).
       expect(control.presentation('Forget database')).toBeUndefined();

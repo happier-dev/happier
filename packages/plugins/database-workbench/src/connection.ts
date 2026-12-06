@@ -3,11 +3,9 @@ import {
     DatabaseBuiltinEngineIdV1Schema,
     type DatabaseEngineIdV1,
     type DatabaseCapabilityV1,
-    type DatabaseManualTargetV1,
     type DatabaseOperationClassV1,
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
-import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { openSqliteConnection } from './sqlite.js';
@@ -92,17 +90,4 @@ export async function openDatabaseConnection(input: Readonly<{
             phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
         } });
     }
-}
-
-/** Admission and Saved Secret acquisition belong to the caller; this handle contains no public address. */
-export async function openManualDatabaseConnection(input: Readonly<{
-    target: DatabaseManualTargetV1;
-    secretValue: Awaited<ReturnType<SecretsService['readSavedSecret']>>;
-    access: DatabaseOperationClassV1;
-    signal?: AbortSignal;
-    databaseEngines?: DatabaseEnginesServiceV1;
-    onSelectedEngine?: (engine: DatabaseEngineIdV1) => Promise<void>;
-}>): Promise<DatabaseWorkbenchConnection> {
-    return openDatabaseConnection({ connectionString: input.secretValue, access: input.access, signal: input.signal,
-        databaseEngines: input.databaseEngines, onSelectedEngine: input.onSelectedEngine });
 }

@@ -21,8 +21,9 @@ export function readWorkbenchLaunchInput(
     const target = linkedDescriptor.target;
     const scope: WorkbenchLaunchInput['scope'] = 'environment' in target
       ? { kind: 'environment', environment: target.environment }
-      : { kind: 'worktree', accountId: target.accountId, workspace: target.workspace,
-          installationId: target.installationId, projectKey: target.projectKey };
+      : target.kind === 'connection' ? { kind: 'catalog' }
+        : { kind: 'worktree', accountId: target.accountId, workspace: target.workspace,
+            installationId: target.installationId, projectKey: target.projectKey };
     return { scope, descriptor: linkedDescriptor };
   }
   const input = context.launchInput ?? context.launch?.input;

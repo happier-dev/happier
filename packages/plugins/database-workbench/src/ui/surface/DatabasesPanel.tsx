@@ -87,9 +87,9 @@ function DatabaseRows(
   );
   if (connecting && scope.kind === 'worktree') {
     return <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-      onCancel={() => setConnecting(false)} onForgot={() => { setConnecting(false); refresh(); }} onConnected={() => {
+      onCancel={() => setConnecting(false)} onConnected={descriptor => {
       setConnecting(false);
-      refresh();
+      void openWorkbenchPage(props.context.hostApi, descriptor);
     }} />;
   }
   if (status === 'loading' && targets.length === 0)

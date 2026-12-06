@@ -36,11 +36,18 @@ export const DatabaseManagedDeploymentTargetV1Schema = z.strictObject({
 export const DatabaseManualTargetV1Schema = z.strictObject({
     kind: z.literal('manual'), ...workspaceContext, savedSecretId: id,
 });
+export const SavedDatabaseQueryRefV1Schema = z.strictObject({
+    ownerAccountId: id, rowId: id, revision: z.number().check(z.int(), z.positive()),
+});
+export const DatabaseConnectionRefV1Schema = z.strictObject({ ownerAccountId: id, connectionId: id });
+export const DatabaseConnectionTargetV1Schema = z.extend(DatabaseConnectionRefV1Schema, { kind: z.literal('connection') });
 /** A structural owner reference, never a credential URL or an independent database record. */
 export const DatabaseTargetV1Schema = z.discriminatedUnion('kind', [
     DatabaseWorktreeTargetV1Schema, DatabaseDeploymentServiceTargetV1Schema,
-    DatabaseManagedDeploymentTargetV1Schema, DatabaseManualTargetV1Schema,
+    DatabaseManagedDeploymentTargetV1Schema, DatabaseConnectionTargetV1Schema,
 ]);
+export type DatabaseConnectionRefV1 = z.infer<typeof DatabaseConnectionRefV1Schema>;
+export type DatabaseConnectionTargetV1 = z.infer<typeof DatabaseConnectionTargetV1Schema>;
 export type DatabaseTargetV1 = z.infer<typeof DatabaseTargetV1Schema>;
 export type DatabaseWorktreeTargetV1 = z.infer<typeof DatabaseWorktreeTargetV1Schema>;
 export type DatabaseDeploymentServiceTargetV1 = z.infer<typeof DatabaseDeploymentServiceTargetV1Schema>;

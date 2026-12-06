@@ -9,8 +9,7 @@ import { openMysqlConnection } from './mysql.js';
 
 const run = promisify(execFile);
 const image = process.env.HAPPIER_TEST_NATIVE_MYSQL_IMAGE;
-const target = { kind: 'manual' as const, accountId: 'account', installationId: 'installation', projectKey: 'project',
-    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' }, savedSecretId: 'fixture' };
+const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'fixture' };
 // This exact bridge uses Bash and cat shipped by the current mysql:8.4 template.
 const proxy = 'exec 3<>/dev/tcp/127.0.0.1/3306; cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait';
 

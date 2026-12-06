@@ -18,8 +18,7 @@ it('uses index order for primary keys and native NULL placement in both directio
         { name: 'label', nativeType: 'text', semanticType: 'text', nullable: true, generated: false },
     ], primaryKey: ['id'], indexes: [], foreignKeys: [], capabilities: [] };
     const input: DatabaseRowsReadInputV1 = { operation: 'rows.read', target: {
-        kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-        workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' },
+        kind: 'connection', ownerAccountId: 'a', connectionId: 's',
     }, relation, columns: [], order: [], page: { rows: 2 } };
     const order = (request: DatabaseRowsReadInputV1) => compileMysqlRowsRead(request, metadata).statement.text.split(' ORDER BY ')[1];
     expect(order(input)).toBe('`id` ASC LIMIT ?');
@@ -48,8 +47,7 @@ it.skipIf(!image)('uses native MySQL primary-key order without filesort and resu
             await client.query('INSERT INTO items VALUES (1,NULL),(2,NULL),(3,\'a\'),(4,\'b\')');
             const relation = { schema: 'app', name: 'items' };
             const base: DatabaseRowsReadInputV1 = { operation: 'rows.read', target: {
-                kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-                workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' },
+                kind: 'connection', ownerAccountId: 'a', connectionId: 's',
             }, relation, columns: ['id'], order: [], page: { rows: 2 } };
             const plans: string[] = [];
             const statements: string[] = [];

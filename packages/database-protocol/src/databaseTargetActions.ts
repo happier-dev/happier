@@ -2,7 +2,7 @@ import { type ProtocolSchemaOutput, defineProtocolLiteral, defineProtocolObject,
 
 import {
     DatabaseAgentAccessV1Schema,
-    DatabaseManualTargetV1Schema,
+    DatabaseConnectionTargetV1Schema,
     DatabaseTargetV1Schema,
     DatabaseTargetsConnectScopeV1Schema,
     DatabaseWorktreeTargetV1Schema,
@@ -16,8 +16,8 @@ export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type DatabaseTargetsConnectInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsConnectInputV1Schema>;
 
-/** Forget removes the manual association only; no Saved Secret mutation is represented. */
-export const DatabaseTargetsForgetInputV1Schema = defineProtocolObject({ target: DatabaseManualTargetV1Schema }, { policy: 'closed' });
+/** Remove only the connection row. */
+export const DatabaseTargetsForgetInputV1Schema = defineProtocolObject({ target: DatabaseConnectionTargetV1Schema }, { policy: 'closed' });
 export type DatabaseTargetsForgetInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsForgetInputV1Schema>;
 export const DatabaseTargetsForgetResultV1Schema = defineProtocolObject({ ok: defineProtocolLiteral(true) }, { policy: 'closed' });
 export type DatabaseTargetsForgetResultV1 = ProtocolSchemaOutput<typeof DatabaseTargetsForgetResultV1Schema>;
@@ -30,7 +30,7 @@ export type DatabaseAccessReadInputV1 = ProtocolSchemaOutput<typeof DatabaseAcce
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from '@happier-dev/plugin-sdk/database';
 /** The one writer of a Machine-local (worktree or manual) database's agent level. Environment access is written by the Environment. */
 export const DatabaseAccessSetInputV1Schema = defineProtocolObject({
-    target: defineProtocolUnion([DatabaseWorktreeTargetV1Schema, DatabaseManualTargetV1Schema]), agentAccess: DatabaseAgentAccessV1Schema,
+    target: defineProtocolUnion([DatabaseWorktreeTargetV1Schema, DatabaseConnectionTargetV1Schema]), agentAccess: DatabaseAgentAccessV1Schema,
 }, { policy: 'closed' });
 export type DatabaseAccessSetInputV1 = ProtocolSchemaOutput<typeof DatabaseAccessSetInputV1Schema>;
 export const DatabaseAccessSetResultV1Schema = defineProtocolObject({ ok: defineProtocolLiteral(true), agentAccess: DatabaseAgentAccessV1Schema }, { policy: 'closed' });

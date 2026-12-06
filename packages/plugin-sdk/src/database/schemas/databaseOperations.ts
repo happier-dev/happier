@@ -1,3 +1,4 @@
+import { SavedDatabaseQueryReadResultV1Schema } from './savedDatabaseQuery.js';
 import { createDatabaseEngineCapabilityV1Schema } from '@happier-dev/protocol/plugins/contributions/databaseEngines';
 import { z } from 'zod/mini';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -39,6 +40,8 @@ import {
     DatabaseValueV1Schema, DatabaseValueRangeV1Schema, DatabaseWriteValueV1Schema,
     type DatabaseValueV1,
 } from './databaseValues.js';
+
+import { SavedDatabaseQueryProvenanceV1Schema } from './savedDatabaseQuery.js';
 
 const name = z.string().check(z.minLength(1));
 const nonnegativeInteger = z.number().check(z.int(), z.nonnegative());
@@ -150,12 +153,14 @@ export const DatabaseTargetsListInputV1Schema = z.strictObject({
             ])),
         }),
         z.strictObject({ kind: z.literal('project'), accountId: name, installationId: name, projectKey: name }),
+        z.strictObject({ kind: z.literal('catalog'), content: z.optional(z.literal('savedQueries')), teamId: z.optional(name), projectKey: z.optional(name), cursor: z.optional(name) }),
     ]),
 });
 export type DatabaseTargetsListInputV1 = z.infer<typeof DatabaseTargetsListInputV1Schema>;
 export const DatabaseTargetsListResultV1Schema = z.strictObject({
     targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema,
-    dotenvFilesRead: z.optional(z.array(name)),
+    dotenvFilesRead: z.optional(z.array(name)), nextCursor: z.optional(name),
+    savedQueries: z.optional(z.array(SavedDatabaseQueryReadResultV1Schema)),
 });
 export type DatabaseTargetsListResultV1 = z.infer<typeof DatabaseTargetsListResultV1Schema>;
 
@@ -232,6 +237,7 @@ export const DatabaseOperationResultV1Schema = z.union([
     z.strictObject({ ok: z.literal(true), operation: z.literal('rows.read'), result: DatabaseRowsResultV1Schema }),
     z.safeExtend(DatabaseCellResultV1Schema, { ok: z.literal(true), operation: z.literal('cell.read') }),
     z.strictObject({ ok: z.literal(true), operation: z.literal('statement.run'), results: z.array(DatabaseStatementResultV1Schema),
+        provenance: z.optional(SavedDatabaseQueryProvenanceV1Schema),
         // This scopes completeness to the ordered entry list. Absence means all
         // native entries are present; each entry separately describes its rows.
         completeness: z.optional(DatabaseCompletenessV1Schema) }),

@@ -1,3 +1,4 @@
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
@@ -12,8 +13,9 @@ import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-s
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { type PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { ResourcesService } from '@happier-dev/plugin-sdk/resources';
-import type { StorageScopeService, StorageService } from '@happier-dev/plugin-sdk/storage';
+import type { StorageScopeService, StorageService, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_ACCESS_SET_ACTION_ID_V1,
@@ -30,18 +32,28 @@ import {
 import {
     DatabaseDescriptorV1Schema,
     type DatabaseDescriptorV1,
-    type DatabaseManualTargetV1,
+    type DatabaseConnectionTargetV1,
 } from '@happier-dev/plugin-sdk/database';
+import { fitDatabaseOperationResult } from '@happier-dev/databases';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from './actions.js';
-import { openManualDatabaseConnection } from './connection.js';
+import { openDatabaseConnection } from './connection.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1 } from './resources.js';
 import { createDatabaseRuntime } from './runtime.js';
 import { createNativeFindingFixture } from './insights/nativeFixture.testkit.js';
 import { plugin as databasePlugin } from './manifest.js';
+import { databaseConnections } from './databaseConnections.js';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import {
+    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID,
+    DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+} from './actionIdsDatabaseConnections.js';
+import { resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries } from './savedQueries.js';
+import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
+import { databaseAccountStorageAccess } from './storageAccess.js';
 
-const target: DatabaseManualTargetV1 = { kind: 'manual', accountId: 'alice', installationId: 'installation',
-    projectKey: 'project', savedSecretId: 'selected', workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'selected' };
+const workspace = { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } as const;
 const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected', engine: 'sqlite', origin: { label: 'Manual' }, capabilities: [],
     placement: { serverId: 'server', accountId: 'alice', machineId: 'machine', installationId: 'installation' } };
 const directories: string[] = [];
@@ -49,6 +61,56 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 
 describe('semantic database Action runtime', () => {
+    it('runs a Draft exact revision with parameters and completeness through the existing statement Action', async () => {
+        const native = await createNativeFindingFixture();
+        const savedQuery = { ownerAccountId: 'alice', rowId: 'first-query:1', revision: 1 };
+        const connectionRef = { ownerAccountId: 'bob', connectionId: 'test-connection' };
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: databasePlugin.manifest.id,
+        });
+        await collection.put({ rowId: savedQuery.rowId, events: [],
+            body: { ...savedQuery, connectionRef, sql: 'SELECT ? AS answer UNION ALL SELECT 99',
+                label: 'First query', queryId: 'first-query', parameters: [{ name: 'answer' }], visibility: 'private' },
+        }, { expectedRevision: 'absent' });
+        const observed: unknown[] = [];
+        const runtime = createDatabaseRuntime({
+            async admit() { throw new Error('A direct operation is admitted by its resolver'); },
+            async resolveSavedStatement(operand, context) {
+                observed.push(context.requesterAccount?.accountId);
+                return resolveSavedDatabaseQueryStatementForRequester(operand, context);
+            },
+            async resolve({ input, context, access }) {
+                observed.push({ target: input.target, requester: context.requesterAccount?.accountId, access });
+                const { descriptor, connection } = await native.resolve();
+                return { descriptor, connection: { ...connection, async execute(operation) {
+                    return fitDatabaseOperationResult(operation, await connection.execute(operation));
+                } } };
+            },
+        });
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Statement execution requires the saved-query Collection'); },
+            collection(declared) {
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+            },
+        };
+        const plugin = definePlugin({ id: databasePlugin.manifest.id, version: '0.0.0', hostAccess: databaseAccountStorageAccess,
+            accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries }, actions: createDatabaseActions({ ...runtime, useAccountStorage: true }) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const invocation = { requesterAccount: { accountId: 'alice' }, authority: 'present_user' as const };
+        const input = { operation: 'statement.run', mode: 'read', savedQuery,
+            parameters: [{ type: 'integer', value: '42' }], demand: { rows: 1 } } as const;
+        try {
+            await expect(kit.invokeAction(runId, input, invocation)).resolves.toMatchObject({
+                ok: true, operation: 'statement.run', provenance: { savedQuery, status: 'draft' },
+                results: [{ rows: [{ cells: [{ type: 'integer', value: '42' }] }], completeness: { complete: false } }],
+            });
+            expect(observed).toEqual(['alice', { target: { kind: 'connection', ...connectionRef }, requester: 'alice', access: 'read' }]);
+            await expect(kit.invokeAction(runId, { ...input, statement: { sql: 'SELECT 17', parameters: [] } }, invocation))
+                .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+            expect(observed).toHaveLength(2);
+        } finally { await kit.dispose(); await native.dispose(); }
+    });
     it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {
         const native = await createNativeFindingFixture();
         const entered = createDeferred<void>();
@@ -82,6 +144,110 @@ describe('semantic database Action runtime', () => {
             expect(warnings).toEqual([{ code: 'action_failed' }]);
         } finally { failDelivery(); await action.catch(() => {}); await kit.dispose(); await native.dispose(); }
     });
+    it('connects privately using a Saved Secret ref and removes only the connection', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-private-connection-')); directories.push(directory);
+        const path = join(directory, 'connection.sqlite');
+        openSqliteDatabaseSync(path).close();
+        const secretRef = 'private-connection-secret';
+        const privateValue = pathToFileURL(path).toString();
+        const savedSecrets = new Map([[secretRef, privateValue]]);
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: databaseConnections, pluginId: databasePlugin.manifest.id,
+        });
+        const storage: StorageService = {
+            ...createMemoryDaemonStorageFixture().storage,
+            account: {
+                get kv(): never { throw new Error('Private connections must be stored in a Collection'); },
+                collection(declared) {
+                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection);
+                },
+            },
+        };
+        const unexpected = async (): Promise<never> => { throw new Error('Removing a connection cannot administer its Saved Secret'); };
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
+            storage, secrets: {
+                async readSavedSecret(ref) {
+                    const value = savedSecrets.get(ref);
+                    if (value === undefined) throw new Error('Unknown Saved Secret');
+                    return value;
+                },
+                saveShared: unexpected, status: unexpected, get: unexpected, set: unexpected, delete: unexpected,
+            },
+        } });
+        const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' as const };
+        const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project', workspace } as const;
+        const connect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
+        const remove = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
+        try {
+            const descriptor = DatabaseDescriptorV1Schema.parse(await kit.invokeAction(connect, {
+                scope, savedSecretRef: secretRef, label: 'Private database',
+            }, invocation));
+            expect(descriptor.target).toMatchObject({ kind: 'connection', ownerAccountId: 'alice' });
+            if (descriptor.target.kind !== 'connection') throw new Error('Expected the new connection address');
+            const rowId = descriptor.target.connectionId;
+            const row = await collection.get(rowId);
+            expect(row?.value).toMatchObject({ label: 'Private database', savedSecretRef: secretRef, projectKey: 'project' });
+            expect(JSON.stringify(row)).not.toContain(privateValue);
+            await expect(kit.invokeAction(remove, { target: descriptor.target }, invocation)).resolves.toMatchObject({ ok: true });
+            await expect(collection.get(rowId)).resolves.toBeNull();
+            expect(savedSecrets.has(secretRef)).toBe(true);
+        } finally {
+            await kit.dispose();
+        }
+    });
+    it('shares the saved secret through its owner only after an explicit Team promotion', async () => {
+        const accountId = 'alice';
+        const connectionId = 'test-connection';
+        const teamId = 'analytics';
+        const privateRef = 'personal-secret';
+        const sharedRef = formatSharedSavedSecretRefV1('team-credential');
+        const privateValue = 'postgresql://workbench:synthetic-secret@example.invalid/analytics';
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: databasePlugin.manifest.id });
+        const grant = vi.fn<typeof collection.sharing.setGrant>(async () => ({ changed: true }));
+        const boundary = { ...collection, sharing: { ...collection.sharing, setGrant: grant } };
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Promotion requires the connection Collection'); },
+            collection(declared) {
+                return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, boundary);
+            },
+        };
+        await collection.put({ connectionId, ownerAccountId: accountId, label: 'Analytics', engine: 'postgresql',
+            placement: 'machine', savedSecretRef: privateRef, agentAccess: 'read',
+        }, { expectedRevision: 'absent' });
+        const original = await collection.get(connectionId);
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account }, secrets: {
+                async readSavedSecret(ref) { expect(ref).toBe(privateRef); return privateValue; },
+                async saveShared(id, request) {
+                    expect(id).toBe(DATABASE_CONNECTION_SHARED_SECRET_ID);
+                    expect(new TextDecoder().decode(request.bytes) === privateValue).toBe(true);
+                    expect(request.audience).toEqual({ teamGrants: [teamId] });
+                    return { ref: sharedRef, resourceRevision: 1 };
+                },
+                status: unexpected, get: unexpected, set: unexpected, delete: unexpected,
+            } },
+        });
+        const input = {
+            target: { ownerAccountId: accountId, connectionId }, id: DATABASE_CONNECTION_SHARED_SECRET_ID,
+            purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience: { teamGrants: [teamId] },
+        };
+        try {
+            expect(JSON.stringify({ original, input })).not.toContain(privateValue);
+            expect(grant).not.toHaveBeenCalled();
+            const result = await kit.invokeAction(DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input, {
+                requesterAccount: { accountId }, authority: 'present_user', agentCaller: false,
+            });
+            expect(result).toEqual({ ok: true });
+            const updated = await collection.get(connectionId);
+            expect(updated?.value.savedSecretRef).toBe(sharedRef);
+            expect(grant).toHaveBeenCalledExactlyOnceWith(connectionId, {
+                principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated?.revision,
+            }, expect.anything());
+        } finally { await kit.dispose(); }
+    });
+
     it('activates the actual manifest through public Connect, held reads, committed writes and Forget', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-manifest-')); directories.push(directory);
         const path = join(directory, 'selected.sqlite');
@@ -129,7 +295,17 @@ describe('semantic database Action runtime', () => {
             },
             database: unavailable,
         };
-        const storage: StorageService = { daemon: daemonStorage, ephemeral: scopeStorage, daemonSession: scopeStorage };
+        const { collection, control } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: databasePlugin.manifest.id });
+        const query = vi.fn(collection.query);
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Connection storage must use the indexed Collection'); },
+            collection<TDefinition extends PluginAccountCollectionDefinition>(declaration: TDefinition) {
+                return resolveWorkbenchAccountCollectionFixture(declaration, databaseConnections, { ...collection, query, sharing: { ...collection.sharing,
+                    async get() { throw new PluginError({ code: 'collection_content_unavailable' }); },
+                } });
+            },
+        };
+        const storage: StorageService = { account, daemon: daemonStorage, ephemeral: scopeStorage, daemonSession: scopeStorage };
         let acquisitions = 0;
         const secrets = { async readSavedSecret() { acquisitions++; return pathToFileURL(path).toString(); },
             saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
@@ -148,66 +324,71 @@ describe('semantic database Action runtime', () => {
         const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: { storage, secrets, resources, logger } });
         try {
             expect({ storageReads, acquisitions }).toEqual({ storageReads: 0, acquisitions: 0 });
-            const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project', workspace: target.workspace } as const;
+            const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project', workspace } as const;
+            const catalog = { kind: 'catalog', projectKey: scope.projectKey } as const;
             const connected = DatabaseDescriptorV1Schema.parse(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
                 { scope, savedSecretRef: 'selected', label: 'Selected' }, invocation));
-            expect(connected).toMatchObject({ engine: 'sqlite', target, access: { canRead: true, canWrite: true } });
+            const connection = connected.target;
+            expect(connected).toMatchObject({ engine: 'sqlite', target: { kind: 'connection', ownerAccountId: 'alice' }, access: { canRead: true, canWrite: true } });
+            expect(JSON.stringify(connected)).not.toContain(pathToFileURL(path).toString());
             const beforeList = acquisitions;
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope }, invocation))
+            const beforeRowReads = control.getCallCount();
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope: catalog }, invocation))
                 .toMatchObject({ targets: [connected] });
+            expect(query).toHaveBeenCalledTimes(1);
+            expect(control.getCallCount()).toBe(beforeRowReads);
             expect(acquisitions).toBe(beforeList);
-            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target },
-                { ...invocation, requesterAccount: { accountId: 'visitor' } })).rejects.toMatchObject({ code: 'database_target_unavailable' });
-            // A manual address starts at Agents: Read (P3 A1/D14).
+            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection },
+                { ...invocation, requesterAccount: { accountId: 'visitor' } })).rejects.toMatchObject({ code: 'collection_content_unavailable' });
             const agentReadOnly = { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' };
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target },
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection },
                 { ...invocation, authority: 'account_automation' })).toMatchObject({ ok: true, descriptor: { access: agentReadOnly } });
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target },
-                { ...invocation, agentCaller: true })).toMatchObject({ ok: true, descriptor: { access: agentReadOnly } });
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection },
+                { ...invocation, agentCaller: true, sessionId: 'database-session' })).toMatchObject({ ok: true, descriptor: { access: agentReadOnly } });
             const readAccessId = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
             const setAccessId = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
-            expect(await kit.invokeAction(readAccessId, { target }, { ...invocation, agentCaller: true }))
+            expect(await kit.invokeAction(readAccessId, { target: connection }, { ...invocation, agentCaller: true, sessionId: 'database-session' }))
                 .toEqual({ setBy: 'machine', agentAccess: 'read', access: agentReadOnly });
             const beforeAccessSet = acquisitions;
-            expect(await kit.invokeAction(setAccessId, { target, agentAccess: 'read' }, invocation)).toEqual({ ok: true, agentAccess: 'read' });
+            expect(await kit.invokeAction(setAccessId, { target: connection, agentAccess: 'read' }, invocation)).toEqual({ ok: true, agentAccess: 'read' });
             expect(acquisitions).toBe(beforeAccessSet);
-            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target },
-                { ...invocation, authority: undefined })).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection },
+                { ...invocation, authority: undefined })).rejects.toMatchObject({ code: 'database_target_unavailable' });
             const demand = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
-            producer = await demand.createProducer!(createTestResourceInvocationContext({ ...invocation, daemonStorage, secrets,
-                context: { kind: 'surface', mountInstanceKey: 'pane', launchInput: { operation: 'describe', target } } }));
+            producer = await demand.createProducer!(createTestResourceInvocationContext({ ...invocation, accountStorage: account, daemonStorage, secrets,
+                context: { kind: 'surface', mountInstanceKey: 'pane', launchInput: { operation: 'describe', target: connection } } }));
             let publications = 0;
             const observation = await producer.observe(() => { publications++; }, resourceContext);
             try {
-                const read = { operation: 'statement.run', target, subscriptionId: 'pane', mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } } satisfies JsonValue;
+                const read = { operation: 'statement.run', target: connection, subscriptionId: 'pane', mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } } satisfies JsonValue;
                 const heldAcquisitions = acquisitions;
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'before' }] }] }] });
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true });
                 expect(acquisitions).toBe(heldAcquisitions);
-                expect(await kit.invokeAction(runId, { operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                expect(await kit.invokeAction(runId, { operation: 'statement.run', target: connection, mode: 'write', executionMode: 'transaction',
                     statements: [{ sql: "UPDATE selected SET label='committed' WHERE label=? /* audit-private-comment */",
                         parameters: [{ type: 'text', value: 'before' }] }] }, invocation)).toMatchObject({ ok: true });
-                expect(writeAudit).toEqual([{ operation: 'statement.run', target, requesterAccountId: 'alice',
+                expect(writeAudit).toEqual([{ operation: 'statement.run', target: connection, requesterAccountId: 'alice',
                     statements: [{ shape: 'update selected set label = ? where label = ?', affectedRows: '1' }] }]);
                 expect(publications).toBe(1);
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'committed' }] }] }] });
                 // G1: the agent reads through the held demand at Read; then the owner sets None.
-                expect(await kit.invokeAction(runId, read, { ...invocation, agentCaller: true })).toMatchObject({ ok: true });
-                expect(await kit.invokeAction(setAccessId, { target, agentAccess: 'none' }, invocation)).toEqual({ ok: true, agentAccess: 'none' });
+                expect(await kit.invokeAction(runId, read, { ...invocation, agentCaller: true, sessionId: 'database-session' })).toMatchObject({ ok: true });
+                expect(await kit.invokeAction(setAccessId, { target: connection, agentAccess: 'none' }, invocation)).toEqual({ ok: true, agentAccess: 'none' });
                 // Each request is admitted for its own requester; the held connection never carries a person's access to an agent.
-                await expect(kit.invokeAction(runId, read, { ...invocation, agentCaller: true }))
+                await expect(kit.invokeAction(runId, read, { ...invocation, agentCaller: true, sessionId: 'database-session' }))
                     .rejects.toMatchObject({ code: 'database_agent_access_none' });
                 await expect(kit.invokeAction(runId, read, { ...invocation, authority: 'account_automation' }))
                     .rejects.toMatchObject({ code: 'database_agent_access_none' });
                 const heldPerson = acquisitions;
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true });
                 expect(acquisitions).toBe(heldPerson);
-                expect(await kit.invokeAction(readAccessId, { target }, invocation))
+                expect(await kit.invokeAction(readAccessId, { target: connection }, invocation))
                     .toEqual({ setBy: 'machine', agentAccess: 'none', access: { canRead: true, canWrite: true } });
             } finally { await observation.dispose(); await producer.dispose(); producer = undefined; }
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1), { target }, invocation)).toEqual({ ok: true });
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope }, invocation)).toMatchObject({ targets: [] });
-            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target }, invocation))
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1), { target: connection }, invocation)).toEqual({ ok: true });
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope: catalog }, invocation)).toMatchObject({ targets: [] });
+            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection }, invocation))
                 .rejects.toMatchObject({ code: 'database_target_unavailable' });
         } finally { await producer?.dispose(); await kit.dispose(); kv.close(); }
     });
@@ -236,7 +417,7 @@ describe('semantic database Action runtime', () => {
         });
         it('reads native Activity while the held database demand is busy', async () => {
             const pgDescriptor: DatabaseDescriptorV1 = { ...descriptor, engine: 'postgresql' };
-            const open = (signal?: AbortSignal) => openManualDatabaseConnection({ target, secretValue, access: 'read', signal });
+            const open = (signal?: AbortSignal) => openDatabaseConnection({ connectionString: secretValue, access: 'read', signal });
             const unavailable = async (): Promise<never> => { throw new Error('Unexpected secrets operation'); };
             const secrets = { async readSavedSecret() { return secretValue; },
                 saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
@@ -332,8 +513,8 @@ describe('semantic database Action runtime', () => {
                 executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
             };
             const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
-                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openManualDatabaseConnection({
-                    target, secretValue, access: input.access, signal: input.context.signal,
+                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
+                    connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
@@ -369,8 +550,8 @@ describe('semantic database Action runtime', () => {
             const warnings: unknown[] = [];
             let publications = 0;
             const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
-                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openManualDatabaseConnection({
-                    target, secretValue, access: input.access, signal: input.context.signal,
+                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
+                    connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
@@ -420,7 +601,7 @@ describe('semantic database Action runtime', () => {
         const secrets = { async readSavedSecret() { acquisitions++; return secretValue; },
             saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
         const demand = createDatabaseConnectionResourceRuntime({ async resolve(input) {
-            const connection = await openManualDatabaseConnection({ target, secretValue: await input.secrets.readSavedSecret(target.savedSecretId), access: 'read' });
+            const connection = await openDatabaseConnection({ connectionString: await input.secrets.readSavedSecret('selected'), access: 'read' });
             openings++;
             return { descriptor, connection: { ...connection, async close() { closures++; await connection.close(); } } };
         } });
@@ -442,7 +623,7 @@ describe('semantic database Action runtime', () => {
         const resolvedAccesses: string[] = [];
         const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
             resolvedAccesses.push(input.access);
-            const connection = await openManualDatabaseConnection({ target, secretValue: await input.context.services.secrets.readSavedSecret(target.savedSecretId), access: input.access });
+            const connection = await openDatabaseConnection({ connectionString: await input.context.services.secrets.readSavedSecret('selected'), access: input.access });
             openings++;
             return { descriptor, connection: { ...connection, async close() { closures++; await connection.close(); } } };
         } });

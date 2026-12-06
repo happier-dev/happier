@@ -146,7 +146,7 @@ it('discovers the selected launched service from prepared originals, isolates cu
             label: 'billing-db · CUSTOM_DATABASE', origin: { label: 'billing-db' }, access: { canRead: true, canWrite: true }, target: { ...scope,
             source: { kind: 'service', serviceId: 'postgres', variable: 'CUSTOM_DATABASE' } } }], completeness: { complete: true } });
         expect(accessReads).toBe(0);
-        expect(manualScansWhileLaunchedPending).toBe(1);
+        expect(manualScansWhileLaunchedPending).toBe(0);
         expect(JSON.stringify(result)).not.toContain('private-selected');
         expect(JSON.stringify(result)).not.toContain(original);
         await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), {

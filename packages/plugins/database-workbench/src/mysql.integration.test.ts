@@ -11,8 +11,7 @@ suite('MySQL 8 real transport fixture', () => {
     let connection: MysqlConnection;
     let databaseCreated = false;
     const database = `dbw_u3_${process.pid}`;
-    const target = { kind: 'manual' as const, accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-        workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' } };
+    const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
     const relation = (name: string) => ({ schema: database, name });
     const run = (sql: string) => connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] } });
     beforeAll(async () => {

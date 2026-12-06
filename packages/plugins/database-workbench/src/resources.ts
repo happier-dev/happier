@@ -23,7 +23,7 @@ export type DatabaseDemandResolver = (input: Readonly<{
     requesterAccount: Readonly<{ accountId: string }>;
     secrets: Pick<SecretsService, 'readSavedSecret'>;
     signal: AbortSignal;
-}> & Pick<PluginDynamicResourceInvocationOptionsV1, 'chosenMachine' | 'daemonStorage' | 'agentCaller' | 'authority' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>)
+}> & Pick<PluginDynamicResourceInvocationOptionsV1, 'chosenMachine' | 'daemonStorage' | 'accountStorage' | 'agentCaller' | 'authority' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>)
     => Promise<Readonly<{ descriptor: DatabaseDescriptorV1; connection: Pick<DatabaseWorkbenchConnection, 'execute' | 'close'> }>>;
 
 /** Private result of invoking the selected connection, including its admitted placement. */
@@ -53,6 +53,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             const targetKey = workbenchTargetKey(input.target);
             const open = () => options.resolve({
                 input, requesterAccount, secrets, signal: context.signal,
+                ...(context.accountStorage ? { accountStorage: context.accountStorage } : {}),
                 ...(context.chosenMachine ? { chosenMachine: context.chosenMachine } : {}),
                 ...(context.daemonStorage ? { daemonStorage: context.daemonStorage } : {}),
                 ...(context.deploymentDatabases ? { deploymentDatabases: context.deploymentDatabases } : {}),

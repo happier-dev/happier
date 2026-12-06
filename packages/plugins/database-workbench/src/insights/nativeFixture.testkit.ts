@@ -5,12 +5,11 @@ import { executeSqliteOperation, type SqliteNativeValue } from '@happier-dev/dat
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type {
     DatabaseDescriptorV1,
-    DatabaseManualTargetV1,
+    DatabaseConnectionTargetV1,
     DatabaseOperationInputV1,
 } from '@happier-dev/plugin-sdk/database';
 
-export const target: DatabaseManualTargetV1 = { kind: 'manual', accountId: 'alice', installationId: 'installation',
-    projectKey: 'project', savedSecretId: 'selected', workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+export const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'selected' };
 const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected', engine: 'sqlite', origin: { label: 'Manual' }, capabilities: [],
     placement: { serverId: 'server', accountId: 'alice', machineId: 'machine', installationId: 'installation' } };
 export const invocation = { chosenMachine: { machineId: 'machine', installationId: 'installation' } };

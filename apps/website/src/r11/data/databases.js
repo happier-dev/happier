@@ -574,7 +574,7 @@ export default {
           time: 'Step 1',
           station: 'Discover',
           title: 'Your databases, already listed',
-          text: 'Dev databases from your worktrees (with Where Happier looked showing which dotenv files were checked), deployed Environments, and linked Neon, Supabase or Railway databases show up on their own. Open any .sqlite, .db or .sqlite3 file straight from a worktree’s or Session’s Files list in the read-only SQLite viewer, or ask an Agent to open it. Connect other databases with a saved connection string.',
+          text: 'Dev databases from your worktrees (with Where Happier looked showing which dotenv files were checked), deployed Environments, and linked Neon, Supabase or Railway databases show up on their own. Open any .sqlite, .db or .sqlite3 file straight from a worktree’s or Session’s Files list in the read-only SQLite viewer, or ask an Agent to open it. Connect other databases privately from Saved Secrets. Find those connections in the Databases rail and share them with a Team when you choose.',
           pic: { ...FIND_DEV, crop: [880, 200, 1880, 1300], alt: 'Database Workbench listing local worktree dev databases and deployed Environments.' },
         },
         {
@@ -595,7 +595,7 @@ export default {
           time: 'Step 4',
           station: 'SQL & EXPLAIN',
           title: 'SQL Console &amp; EXPLAIN ANALYZE',
-          text: 'Schema-aware autocomplete, query history, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately, never pasted into the statement.',
+          text: 'Schema-aware autocomplete, query history, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions, and the query owner can verify a revision with editor access to its database.',
           pic: { ...WB_CONSOLE, alt: 'Console for billing_dev: a query for open invoices with $1 as a separate text parameter, Read selected because editing is off for this database, then Run and Explain.' },
         },
         {

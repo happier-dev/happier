@@ -140,8 +140,7 @@ describe('database Action approval scope (P3 U3)', () => {
   const editsApply = 'happier.database/actions/edits/apply';
   const deploymentTarget = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'staging',
     projectSourceId: 'source' }, deploymentId: 'deployment', targetLinkId: 'staging-runtime', serviceId: 'db', database: 'app' };
-  const manualTarget = { kind: 'manual', accountId: 'owner', installationId: 'installation', projectKey: 'project',
-    savedSecretId: 'secret', workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+  const connectionTarget = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'saved' } as const;
 
   it('carries the exact Home database write refusal before preparing Agent review', async () => {
     const actionId = DATABASE_EDITS_APPLY_ACTION_ID_V1;
@@ -182,7 +181,7 @@ describe('database Action approval scope (P3 U3)', () => {
   it('admits a Machine-local database target as global-only without an Environment read', async () => {
     let reads = 0;
     const resolve = createDeploymentApprovalScopeResolverV1(async () => { reads++; throw new Error('No Environment read expected'); });
-    expect(await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: manualTarget },
+    expect(await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: connectionTarget },
       context: {}, phase: 'prepare' })).toEqual({ scope: null });
     expect(reads).toBe(0);
   });
@@ -211,6 +210,18 @@ describe('database Action approval scope (P3 U3)', () => {
       write: await requiresApproval(write),
       readWithExplicitAsk: await requiresApproval(read, explicitAsk),
     }).toEqual({ read: false, write: true, readWithExplicitAsk: true });
+  });
+
+  it('routes a bounded saved-query read to the daemon without an Environment', async () => {
+    const noEnvironment = createDeploymentApprovalScopeResolverV1(async () => { throw new Error('No Environment read expected'); });
+    const resolve = withMachineLocalDatabaseAgentLevelV1(noEnvironment, async () => { throw new Error('No agent write-level read expected'); });
+    const input = {
+      operation: 'statement.run', mode: 'read', savedQuery: { ownerAccountId: 'owner', rowId: 'analysis', revision: 1 }, parameters: [],
+    };
+    expect(await resolve({ actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, input,
+      context: { surface: 'cli', authority: 'account_automation' }, phase: 'prepare' })).toEqual({ scope: null });
+    expect(await resolve({ actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: { ...input, mode: 'write' },
+      context: {}, phase: 'prepare' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
 
   it('refuses a deployment database target that names another Project', async () => {

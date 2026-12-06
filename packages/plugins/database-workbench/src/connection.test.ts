@@ -9,13 +9,10 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as databases from '@happier-dev/databases';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import type { DatabaseManualTargetV1 } from '@happier-dev/plugin-sdk/database';
-import { findDatabaseConnectionDescriptor, openManualDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
+import type { DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 
-const target: DatabaseManualTargetV1 = {
-    kind: 'manual', accountId: 'account', installationId: 'installation', projectKey: 'project', savedSecretId: 'selected-secret',
-    workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' },
-};
+const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'account', connectionId: 'selected' };
 const directories: string[] = [];
 const connections: DatabaseWorkbenchConnection[] = [];
 afterEach(async () => {
@@ -51,13 +48,13 @@ describe('manual Saved Secret native connection selection', () => {
         const db = openSqliteDatabaseSync(path);
         db.exec("CREATE TABLE selected(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO selected VALUES (1,'selected');"); db.close();
         const secretValue = pathToFileURL(path).toString().replace(/^file:/u, `${scheme}:`);
-        const read = await openManualDatabaseConnection({ target, secretValue, access: 'read' }); connections.push(read);
+        const read = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(read);
         expect(read.engine).toBe('sqlite');
         expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'selected' }] }] }] });
         expect(await read.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='forbidden'", parameters: [] }] }))
             .toMatchObject({ ok: false, status: 'failed' });
-        const write = await openManualDatabaseConnection({ target, secretValue, access: 'write' }); connections.push(write);
+        const write = await openDatabaseConnection({ connectionString: secretValue, access: 'write' }); connections.push(write);
         expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='changed'", parameters: [] }] }))
             .toMatchObject({ ok: true });
         expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
@@ -70,13 +67,13 @@ describe('manual Saved Secret native connection selection', () => {
         const path = join(directory, 'local.sqlite');
         const db = openSqliteDatabaseSync(path); db.exec('CREATE TABLE local_only(id INTEGER)'); db.close();
         const address = pathToFileURL(path); address.hostname = 'other-machine';
-        await expect(openManualDatabaseConnection({ target, secretValue: address.toString(), access: 'read' }))
+        await expect(openDatabaseConnection({ connectionString: address.toString(), access: 'read' }))
             .rejects.toMatchObject({ code: 'ERR_INVALID_FILE_URL_HOST' });
     });
 
     it('reports the URL owner error without disclosing malformed secret content', async () => {
         const secretValue = '{"url":"postgresql://user:private-credential@host/db"}';
-        await expect(openManualDatabaseConnection({ target, secretValue, access: 'read' })).rejects.toMatchObject({
+        await expect(openDatabaseConnection({ connectionString: secretValue, access: 'read' })).rejects.toMatchObject({
             code: 'invalid_database_connection_url', message: 'The database connection URL is invalid',
         });
     });
@@ -85,7 +82,7 @@ describe('manual Saved Secret native connection selection', () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-abort-')); directories.push(directory);
         const path = join(directory, 'missing.sqlite');
         const controller = new AbortController(); controller.abort();
-        await expect(openManualDatabaseConnection({ target, secretValue: pathToFileURL(path).toString(), access: 'write', signal: controller.signal }))
+        await expect(openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write', signal: controller.signal }))
             .rejects.toMatchObject({ name: 'AbortError' });
         expect(existsSync(path)).toBe(false);
     });
@@ -109,7 +106,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         if (directory) await rm(directory, { recursive: true, force: true });
     });
     it('uses the acquired address on its private native connection', async () => {
-        const connection = await openManualDatabaseConnection({ target, secretValue, access: 'read' }); connections.push(connection);
+        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(connection);
         expect(connection.engine).toBe('postgresql');
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-postgresql'::text", parameters: [] } }))
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-postgresql' }] }] }] });
@@ -122,17 +119,17 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         await run(psql, [...admin, '-c', 'CREATE DATABASE dbw_reconnect']);
         const address = new URL(secretValue);
         address.pathname = '/dbw_reconnect';
-        const input = { target, secretValue: address.href, access: 'read' } as const;
+        const input = { connectionString: address.href, access: 'read' } as const;
         await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS false']);
         try {
-            await expect(openManualDatabaseConnection(input)).rejects.toMatchObject({
+            await expect(openDatabaseConnection(input)).rejects.toMatchObject({
                 code: 'database_engine_error',
                 data: { failureCause: { nativeErrorCode: '55000' } },
             });
         } finally {
             await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS true']);
         }
-        const connection = await openManualDatabaseConnection(input); connections.push(connection);
+        const connection = await openDatabaseConnection(input); connections.push(connection);
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
             sql: 'SELECT current_database()', parameters: [],
         } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'dbw_reconnect' }] }] }] });
@@ -141,7 +138,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
 
 const mysqlAddress = process.env.HAPPIER_TEST_MYSQL_URL;
 it.skipIf(!mysqlAddress)('selects the real MySQL adapter for an acquired manual address', async () => {
-    const connection = await openManualDatabaseConnection({ target, secretValue: mysqlAddress!, access: 'read' }); connections.push(connection);
+    const connection = await openDatabaseConnection({ connectionString: mysqlAddress!, access: 'read' }); connections.push(connection);
     expect(connection.engine).toBe('mysql');
     expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-mysql'", parameters: [] } }))
         .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-mysql' }] }] }] });

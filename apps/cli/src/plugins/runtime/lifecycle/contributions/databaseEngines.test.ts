@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { definePlugin, type DatabaseEngineConnectionV1 } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { openSqliteConnection } from '../../../../../../../packages/plugins/database-workbench/src/sqlite';
-import { openManualDatabaseConnection } from '../../../../../../../packages/plugins/database-workbench/src/connection';
+import { openDatabaseConnection } from '../../../../../../../packages/plugins/database-workbench/src/connection';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
@@ -141,9 +141,8 @@ describe('contributed database engine catalogue compatibility', () => {
         try {
             expect(engines.list()).toMatchObject([{ engineId: 'acme-analytical', scheme: 'analytical' }]);
             expect({ loads, opens }).toEqual({ loads: 0, opens: 0 });
-            const target = { kind: 'manual' as const, accountId: 'account', installationId: 'installation', projectKey: 'project', savedSecretId: 'secret',
-                workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: directory } };
-            const connection = await openManualDatabaseConnection({ target, secretValue: 'analytical://fixture/selected', access: 'read',
+            const target = { kind: 'connection' as const, ownerAccountId: 'account', connectionId: 'connected-fixture' };
+            const connection = await openDatabaseConnection({ connectionString: 'analytical://fixture/selected', access: 'read',
                 signal: controller.signal, databaseEngines: engines });
             expect(connection.engine).toBe('acme-analytical');
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
@@ -158,7 +157,7 @@ describe('contributed database engine catalogue compatibility', () => {
             expect(disabled.list()).toEqual([]);
             await expect(disabled.open('acme-analytical', { connectionString: 'analytical://fixture/selected', access: 'read' }))
                 .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
-            await expect(openManualDatabaseConnection({ target, secretValue: 'analytical://fixture/selected', access: 'read', databaseEngines: disabled }))
+            await expect(openDatabaseConnection({ connectionString: 'analytical://fixture/selected', access: 'read', databaseEngines: disabled }))
                 .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
         } finally { await registry.dispose(); await rm(directory, { recursive: true, force: true }); }
     });

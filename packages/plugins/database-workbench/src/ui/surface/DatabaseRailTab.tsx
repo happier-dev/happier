@@ -27,6 +27,7 @@ import {
   WorkbenchRailList,
   type RailIntent,
 } from './WorkbenchRail.js';
+import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { WorkbenchMain } from './WorkbenchPage.js';
 import { InsightsDetailsTab, InsightsRailList } from './insights/InsightsRail.js';
 import { AddTelemetrySetup } from './insights/InsightsSetup.js';
@@ -202,10 +203,10 @@ function RailTab(
       description={translate('plugins.database.connect.description',
         'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')}>
       <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-        onCancel={() => setConnecting(false)} onForgot={() => { setConnecting(false); picker.refresh(); }} onConnected={descriptor => {
+        onCancel={() => setConnecting(false)} onConnected={descriptor => {
         picker.select(databaseTargetKey(descriptor));
         setConnecting(false);
-        picker.refresh();
+        void openWorkbenchPage(props.context.hostApi, descriptor);
       }} />
     </ItemGroup>;
   }

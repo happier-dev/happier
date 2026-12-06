@@ -6,8 +6,7 @@ import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-de
 import { fitDatabaseOperationResult } from './resultEnvelope.js';
 
 it('measures preceding statement data a fixed number of times while fitting later rows', () => {
-    const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 'db',
-        workspace: { serverId: 's', machineId: 'm', workspaceId: 'w', rootPath: '/project' } } as const;
+    const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 'db' } as const;
     const input = DatabaseOperationInputV1Schema.parse({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
         statements: [{ sql: 'UPDATE a RETURNING body', parameters: [] }, { sql: 'UPDATE b RETURNING body', parameters: [] }] });
     const preceding = 'é'.repeat(6_000_000);

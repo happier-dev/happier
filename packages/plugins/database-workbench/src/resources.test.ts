@@ -1,3 +1,4 @@
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -7,20 +8,21 @@ import { pathToFileURL } from 'node:url';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
-import type { DatabaseDescriptorV1, DatabaseManualTargetV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseDescriptorV1, DatabaseConnectionTargetV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
-import { openManualDatabaseConnection } from './connection.js';
-import { createManualDatabaseTargets } from './manualTargets.js';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { openDatabaseConnection } from './connection.js';
+import { databaseConnections, resolveConnection } from './databaseConnections.js';
 import { createDatabaseConnectionResourceRuntime } from './resources.js';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
-const target: DatabaseManualTargetV1 = { kind: 'manual', accountId: 'alice', installationId: 'installation',
-    projectKey: 'project', savedSecretId: 'selected-secret',
-    workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'selected' };
+const savedSecretRef = 'selected-secret';
+const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
+    workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } } as const;
 const descriptor: DatabaseDescriptorV1 = { target, label: 'Selected database', engine: 'sqlite', origin: { label: 'Manual' },
     capabilities: [], access: { canRead: true, canWrite: true },
     placement: { serverId: 'server', accountId: 'alice', machineId: 'machine', installationId: 'installation' } };
@@ -29,8 +31,8 @@ const unavailable = () => { throw new Error('No Action or Resource port is used 
 describe('database connection Resource', () => {
     it('publishes the admitted worktree database subject in the snapshot and held Describe', async () => {
         const worktree: DatabaseWorktreeTargetV1 = {
-            kind: 'worktree', accountId: target.accountId, installationId: target.installationId,
-            projectKey: target.projectKey, workspace: target.workspace,
+            kind: 'worktree', accountId: scope.accountId, installationId: scope.installationId,
+            projectKey: scope.projectKey, workspace: scope.workspace,
             source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' },
         };
         const admitted: DatabaseDescriptorV1 = { ...descriptor, target: worktree, engine: 'postgresql' };
@@ -42,7 +44,7 @@ describe('database connection Resource', () => {
         const signal = new AbortController().signal;
         const options: PluginDynamicResourceInvocationOptionsV1 = {
             signal, context: { kind: 'surface', mountInstanceKey: 'worktree', launchInput: { operation: 'describe', target: worktree } },
-            requesterAccount: { accountId: target.accountId }, secrets: { readSavedSecret: unavailable },
+            requesterAccount: { accountId: scope.accountId }, secrets: { readSavedSecret: unavailable },
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable,
         };
@@ -77,8 +79,8 @@ describe('database connection Resource', () => {
         database.exec('CREATE TABLE first(label TEXT); CREATE TABLE second(label TEXT);'); database.close();
         const secretValue = pathToFileURL(path).toString();
         const runtime = createDatabaseConnectionResourceRuntime({ async resolve(input) {
-            return { descriptor: unavailableSubject, connection: await openManualDatabaseConnection({ target,
-                secretValue: await input.secrets.readSavedSecret(target.savedSecretId), access: 'read', signal: input.signal }) };
+            return { descriptor: unavailableSubject, connection: await openDatabaseConnection({
+                connectionString: await input.secrets.readSavedSecret(savedSecretRef), access: 'read', signal: input.signal }) };
         } });
         const controller = new AbortController();
         const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
@@ -88,7 +90,7 @@ describe('database connection Resource', () => {
             readAction: unavailable, observeAction: unavailable };
         const producer = await runtime.createProducer!(options);
         await producer.read(options);
-        const write = await openManualDatabaseConnection({ target, secretValue, access: 'write' });
+        const write = await openDatabaseConnection({ connectionString: secretValue, access: 'write' });
         const first = { schema: 'main', name: 'first' };
         const second = { schema: 'main', name: 'second' };
         try {
@@ -99,7 +101,7 @@ describe('database connection Resource', () => {
                     } }] }] })).toMatchObject({ ok: true });
                 await producer.notify!({ target, relation });
             }
-            await producer.notify!({ target: { ...target, savedSecretId: 'unrelated' }, relation: first });
+            await producer.notify!({ target: { ...target, connectionId: 'unrelated' }, relation: first });
             const relationRevisions = [{ relation: first, revision: 3 }];
             expect(JSON.parse(String(await producer.read(options))))
                 .toEqual({ descriptor: unavailableSubject, ownWriteRevision: 0, relationRevisions });
@@ -116,11 +118,11 @@ describe('database connection Resource', () => {
         const path = join(directory, 'selected.sqlite');
         const db = openSqliteDatabaseSync(path);
         db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('held');"); db.close();
-        const sessions: Awaited<ReturnType<typeof openManualDatabaseConnection>>[] = [];
+        const sessions: Awaited<ReturnType<typeof openDatabaseConnection>>[] = [];
         const runtime = createDatabaseConnectionResourceRuntime({
             async resolve(input) {
-                const connection = await openManualDatabaseConnection({ target, access: 'read', signal: input.signal,
-                    secretValue: await input.secrets.readSavedSecret(target.savedSecretId, { signal: input.signal }) });
+                const connection = await openDatabaseConnection({ access: 'read', signal: input.signal,
+                    connectionString: await input.secrets.readSavedSecret(savedSecretRef, { signal: input.signal }) });
                 sessions.push(connection);
                 return { descriptor, connection };
             },
@@ -148,21 +150,24 @@ describe('database connection Resource', () => {
         expect(sessions).toHaveLength(2);
     });
 
-    // SECURITY-1202-B31: the fresh session after an ended one goes back through the manual
-    // target owner for the same requester, so revocation applies at that reopen.
+    // SECURITY-1202-B31: the fresh session after an ended one goes back through the connection
+    // owner for the same requester, so revocation applies at that reopen.
     it('reopens an ended session only through the same requester admission and its current Saved Secret', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-reopen-')); directories.push(directory);
         const path = join(directory, 'selected.sqlite');
         const db = openSqliteDatabaseSync(path);
         db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('held');"); db.close();
-        // Daemon KV and Saved Secret reads are the system boundaries; target admission stays real.
-        const rows = new Map<string, JsonValue>();
-        const storage: Pick<StorageScopeService, 'get' | 'set' | 'delete' | 'list'> = {
-            async get<T extends JsonValue = JsonValue>(key: string) { return (rows.get(key) ?? null) as T | null; },
-            async set(key, value) { rows.set(key, value); },
-            async delete(key) { rows.delete(key); },
-            async list(options) { return { items: [...rows.keys()].filter(key => key.startsWith(options?.prefix ?? '')).map(key => ({ key })) }; },
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: 'happier.database' });
+        const accountStorage: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Connection resolution must use the Collection'); },
+            collection(declared) {
+                return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection);
+            },
         };
+        const insert = (expectedRevision: number | 'absent' = 'absent') => collection.put({
+            ownerAccountId: target.ownerAccountId, connectionId: target.connectionId, label: descriptor.label, engine: descriptor.engine,
+            savedSecretRef, placement: 'machine', projectKey: scope.projectKey, originScope: scope, agentAccess: 'read',
+        }, { expectedRevision });
         let secretRevoked = false;
         const secretReads: string[] = [];
         const secrets = { async readSavedSecret(ref: string) {
@@ -171,19 +176,14 @@ describe('database connection Resource', () => {
             return pathToFileURL(path).toString();
         } };
         const chosenMachine = { machineId: 'machine', installationId: 'installation' };
-        const owner = createManualDatabaseTargets({ storage, identity: { requesterAccount: { accountId: 'alice' }, chosenMachine } });
-        await owner.connect({ scope: { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
-            workspace: target.workspace }, savedSecretId: target.savedSecretId, label: 'Selected database', secrets });
-        const sessions: Awaited<ReturnType<typeof openManualDatabaseConnection>>[] = [];
+        await insert();
+        const sessions: Awaited<ReturnType<typeof openDatabaseConnection>>[] = [];
         const reopenIdentities: unknown[] = [];
         const runtime = createDatabaseConnectionResourceRuntime({
             async resolve(context) {
                 reopenIdentities.push({ requesterAccount: context.requesterAccount, secrets: context.secrets });
-                // The manifest's manual branch, through the real target owner.
-                const resolved = await createManualDatabaseTargets({ storage: context.daemonStorage, identity: context })
-                    .resolve({ input: context.input, access: 'read', requester: resolveDatabaseRequesterKindV1(context),
-                        secrets: context.secrets, signal: context.signal });
-                sessions.push(resolved.connection as Awaited<ReturnType<typeof openManualDatabaseConnection>>);
+                const resolved = await resolveConnection(context.input.target, 'read', context);
+                sessions.push(resolved.connection);
                 return resolved;
             },
         });
@@ -192,7 +192,7 @@ describe('database connection Resource', () => {
         const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
             context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } },
             requesterAccount, secrets, chosenMachine, agentCaller: false, authority: 'present_user',
-            daemonStorage: storage,
+            accountStorage,
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable };
         const producer = await runtime.createProducer!(options);
@@ -209,13 +209,14 @@ describe('database connection Resource', () => {
             // Removing the stored target refuses at the owner before the Saved Secret is read again.
             secretRevoked = false;
             const readsBeforeForget = secretReads.length;
-            await owner.forget({ target });
+            const stored = await collection.get(target.connectionId);
+            if (!stored) throw new Error('Expected a connection row');
+            const tombstone = await collection.delete(target.connectionId, { expectedRevision: stored.revision });
             expect.soft(await Promise.resolve(producer.invoke!(read, { signal: controller.signal })).catch(error => error))
                 .toMatchObject({ code: 'database_target_unavailable' });
             expect({ sessions: sessions.length, secretReads: secretReads.length }).toEqual({ sessions: 1, secretReads: readsBeforeForget });
             // Restored, the next demand reopens for the same requester and Saved Secret port.
-            await owner.connect({ scope: { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
-                workspace: target.workspace }, savedSecretId: target.savedSecretId, label: 'Selected database', secrets });
+            await insert(tombstone.revision);
             expect(await producer.invoke!(read, { signal: controller.signal }))
                 .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'held' }] }] }] } });
             expect(sessions).toHaveLength(2);
@@ -251,7 +252,7 @@ describe('database connection Resource', () => {
         });
         const running = await launch();
         if (running.kind !== 'unchanged') throw new Error('Expected the service launch to retain its database');
-        const sessions: Pick<Awaited<ReturnType<typeof openManualDatabaseConnection>>, 'close'>[] = [];
+        const sessions: Pick<Awaited<ReturnType<typeof openDatabaseConnection>>, 'close'>[] = [];
         const runtime = createDatabaseConnectionResourceRuntime({
             async resolve(context) {
                 const resolved = await owner.resolve({ identity: context, storage: context.daemonStorage,
@@ -296,8 +297,8 @@ describe('database connection Resource', () => {
             async resolve(input) {
                 resolutions++;
                 expect(input.requesterAccount.accountId).toBe('alice');
-                const secretValue = await input.secrets.readSavedSecret(target.savedSecretId, { signal: input.signal });
-                return { descriptor, connection: await openManualDatabaseConnection({ target, secretValue, access: 'read', signal: input.signal }) };
+                const secretValue = await input.secrets.readSavedSecret(savedSecretRef, { signal: input.signal });
+                return { descriptor, connection: await openDatabaseConnection({ connectionString: secretValue, access: 'read', signal: input.signal }) };
             },
         });
         const controller = new AbortController();
@@ -329,13 +330,13 @@ describe('database connection Resource', () => {
             }
             expect(await producer.invoke!(read, { signal: controller.signal }))
                 .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'before' }] }] }] } });
-            await expect(producer.invoke!({ ...read, target: { ...target, savedSecretId: 'other' } }, { signal: controller.signal }))
+            await expect(producer.invoke!({ ...read, target: { ...target, connectionId: 'other' } }, { signal: controller.signal }))
                 .rejects.toMatchObject({ code: 'database_demand_target_mismatch' });
-            const write = await openManualDatabaseConnection({ target, secretValue: pathToFileURL(path).toString(), access: 'write' });
+            const write = await openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write' });
             try { expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
                 statements: [{ sql: "UPDATE selected SET label='after'", parameters: [] }] })).toMatchObject({ ok: true }); }
             finally { await write.close(); }
-            producer.notify!({ target: { ...target, savedSecretId: 'unrelated' } }); expect(invalidations).toBe(0);
+            producer.notify!({ target: { ...target, connectionId: 'unrelated' } }); expect(invalidations).toBe(0);
             producer.notify!({ target }); expect(invalidations).toBe(1);
             expect(JSON.parse(String(await producer.read(options)))).toEqual({ descriptor: published, ownWriteRevision: 1, relationRevisions: [] });
             expect(await producer.invoke!(read, { signal: controller.signal }))

@@ -22,6 +22,9 @@ export const DatabaseEngineIdV1Schema: ProtocolComposableSchema<SchemaOutput<'da
     projectZodProtocolSchema(databaseTargets.DatabaseEngineIdV1Schema);
 export const DatabaseManagedDeploymentTargetV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseManagedDeploymentTargetV1'>> =
     projectZodProtocolSchema(databaseTargets.DatabaseManagedDeploymentTargetV1Schema);
+export const DatabaseConnectionRefV1Schema = projectZodProtocolSchema(databaseTargets.DatabaseConnectionRefV1Schema);
+export const DatabaseConnectionTargetV1Schema = projectZodProtocolSchema(databaseTargets.DatabaseConnectionTargetV1Schema);
+export type DatabaseConnectionTargetV1 = ReturnType<typeof DatabaseConnectionTargetV1Schema.parse>;
 export const DatabaseManualTargetV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseManualTargetV1'>> =
     projectZodProtocolSchema(databaseTargets.DatabaseManualTargetV1Schema);
 export const DatabaseTargetV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseTargetV1'>> =

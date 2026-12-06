@@ -11,8 +11,8 @@ export type DatabaseEngineIdV1 = z.infer<typeof DatabaseEngineIdV1Schema>;
 export {
     DatabaseWorktreeSourceV1Schema, DatabaseWorktreeTargetV1Schema,
     DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema,
-    DatabaseManualTargetV1Schema, DatabaseTargetV1Schema,
+    DatabaseConnectionRefV1Schema, DatabaseConnectionTargetV1Schema, DatabaseManualTargetV1Schema, DatabaseTargetV1Schema,
     type DatabaseWorktreeSourceV1, type DatabaseWorktreeTargetV1,
     type DatabaseDeploymentServiceTargetV1, type DatabaseManagedDeploymentTargetV1,
-    type DatabaseManualTargetV1, type DatabaseTargetV1,
+    type DatabaseConnectionRefV1, type DatabaseConnectionTargetV1, type DatabaseManualTargetV1, type DatabaseTargetV1,
 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';

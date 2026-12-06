@@ -1,8 +1,28 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases';
+import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseActions } from './actions.js';
-import { createManualDatabaseTargets } from './manualTargets.js';
+import { migrateManualDatabaseTargetsAction } from './manualTargets.js';
+import {
+    DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
+} from './actionIdsDatabaseConnections.js';
+import { databaseAccountStorageAccess, DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
+import {
+    admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
+    listDatabaseConnectionPage, projectConnectionDescriptor,
+    readConnectionPersonalSecretAction, removeOwnedDatabaseConnection, requireDatabaseConnectionCollection,
+    resolveConnection, saveDatabaseConnectionForTeamAction, updateConnectionAccess,
+} from './databaseConnections.js';
+import {
+    SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+} from './actionIdsSavedQueries.js';
+import {
+    createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage, readSavedDatabaseQueryAction,
+    resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction,
+} from './savedQueries.js';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1 } from './resources.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from './runtime.js';
@@ -44,11 +64,6 @@ const sqliteFileViews = [
     { ...sqliteFileView, id: 'sqlite-session-file', target: { kind: 'session' } },
 ] satisfies import('@happier-dev/plugin-sdk/ui').PluginUiViewV2Input[];
 
-function manualTargets(context: PluginInvocationContext) {
-    return createManualDatabaseTargets({ storage: context.services.storage.daemon, identity: context,
-        databaseEngines: context.services.databaseEngines, logger: context.services.logger });
-}
-
 const worktreeTargets = createWorktreeDatabaseTargets();
 const worktreeRequest = (context: PluginInvocationContext) => ({ identity: context, storage: context.services.storage.daemon,
     requester: resolveDatabaseRequesterKindV1(context), databaseEngines: context.services.databaseEngines,
@@ -63,27 +78,41 @@ function deploymentTargets(context: Pick<PluginInvocationContext['services'], 'd
 const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, context, access }) => {
     if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).admit(input, access);
     if (input.target.kind === 'worktree') return worktreeTargets.admit({ input, access, ...worktreeRequest(context) });
-    return manualTargets(context).admit({ target: input.target, access, requester: resolveDatabaseRequesterKindV1(context),
-        signal: context.signal });
+    return admitConnection(input.target, access, connectionActionContext(context));
 };
 
 const runtime = createDatabaseRuntime({
     async listTargets(input, context) {
         if (input.scope.kind === 'environment') return deploymentTargets(context.services).listTargets(input);
-        const discovered = worktreeTargets.list({ input, ...worktreeRequest(context) });
-        const manual = manualTargets(context).list({ input, requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
-        // Retain the worktree discovery refusal when both paths fail.
-        void manual.catch(() => {});
-        const worktree = await discovered;
-        return { ...worktree, targets: [...worktree.targets, ...(await manual).targets] };
+        if (input.scope.kind === 'catalog') {
+            const requester = context.requesterAccount;
+            if (!requester) throw new PluginError({ code: 'database_target_unavailable' });
+            const { teamId, projectKey, cursor } = input.scope;
+            if (input.scope.content === 'savedQueries') {
+                const { queries, nextCursor } = await listSavedDatabaseQueryPage({ teamId, cursor }, context);
+                return { targets: [], savedQueries: queries,
+                    completeness: nextCursor ? { complete: false, reason: 'page' } : { complete: true },
+                    ...(nextCursor ? { nextCursor } : {}),
+                };
+            }
+            const audience = teamId ? { kind: 'team' as const, teamId } : { kind: 'account' as const, ownerAccountId: requester.accountId };
+            const page = await listDatabaseConnectionPage(requireDatabaseConnectionCollection(context), { audience, projectKey, cursor }, context.signal);
+            const connectionContext = connectionActionContext(context);
+            return {
+                targets: page.rows.map(row => projectConnectionDescriptor(row.value, connectionContext, !teamId)),
+                completeness: page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
+                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            };
+        }
+        return worktreeTargets.list({ input: { scope: input.scope }, ...worktreeRequest(context) });
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
         if (input.target.kind === 'worktree') return worktreeTargets.resolve({ input, access, ...worktreeRequest(context) });
-        return manualTargets(context).resolve({ input, access, requester: resolveDatabaseRequesterKindV1(context),
-            secrets: context.services.secrets, signal: context.signal });
+        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets });
     },
     admit: admitDatabaseOperation,
+    resolveSavedStatement: resolveSavedDatabaseQueryStatementForRequester,
 });
 
 function isDeploymentTarget(target: DatabaseTargetV1): boolean {
@@ -96,6 +125,8 @@ export const plugin = definePlugin({
     displayName: 'Database',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
+    hostAccess: databaseAccountStorageAccess,
+    accountCollections: { [databaseConnections.id]: databaseConnections, [savedDatabaseQueries.id]: savedDatabaseQueries },
     contributionPoints: {
         [DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pointId]: DatabaseInsightSourceContributionProtocolV1.point(),
     },
@@ -133,7 +164,7 @@ export const plugin = definePlugin({
             title: { key: 'plugins.database.section.title', fallback: 'Databases' },
         }, {
             // One database's tables, rows, structure and Console, opened from that section.
-            id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
+            id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
             title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
             description: { key: 'plugins.database.page.description', fallback: 'Browse tables, run SQL and review changes before they’re applied.' },
         }, {
@@ -160,7 +191,7 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction', 'openSurface', 'actionControl'],
         }, {
             id: WORKBENCH_PAGE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
+            requiredHostMethods: ['executeAction', 'openSurface', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
         }, {
             id: WORKBENCH_FILE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
             requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState'],
@@ -180,11 +211,11 @@ export const plugin = definePlugin({
         },
     },
     actions: { ...createDatabaseActions({
+        useAccountStorage: true,
         ...runtime,
         ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit: admitDatabaseOperation }),
-        connectTarget(input, context) {
-            return manualTargets(context).connect({ scope: input.scope, savedSecretId: input.savedSecretRef,
-                label: input.label, secrets: context.services.secrets, signal: context.signal });
+        async connectTarget(input, context) {
+            return projectConnectionDescriptor(await connectDatabasePrivately(input, context), connectionActionContext(context), true);
         },
         async readAccess(input, context) {
             if (isDeploymentTarget(input.target)) {
@@ -192,16 +223,17 @@ export const plugin = definePlugin({
                 return { setBy: 'environment', serverId: admitted.environment.serverId,
                     environmentId: admitted.environment.environmentId, expectedRevision: admitted.environment.revision, access: admitted.access };
             }
-            const admitted = input.target.kind === 'worktree'
-                ? await worktreeTargets.readAccess({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) })
-                : await manualTargets(context).admit({ target: input.target, access: 'read',
-                requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
-            return { setBy: 'machine', agentAccess: admitted.agentAccess, access: admitted.access };
+            if (input.target.kind === 'worktree') {
+                const admitted = await worktreeTargets.readAccess({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) });
+                return { setBy: 'machine', agentAccess: admitted.agentAccess, access: admitted.access };
+            }
+            const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
+            return { setBy: 'machine', agentAccess: admitted.value.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
         },
         async setAccess(input, context) {
             const agentAccess = input.target.kind === 'worktree'
                 ? await worktreeTargets.setAccess({ target: input.target, agentAccess: input.agentAccess, ...worktreeRequest(context) })
-                : await manualTargets(context).setAccess({ target: input.target, agentAccess: input.agentAccess, signal: context.signal });
+                : await updateConnectionAccess(input.target, input.agentAccess, context);
             return { ok: true, agentAccess };
         },
         async attachReadAccess(input, context) {
@@ -215,9 +247,21 @@ export const plugin = definePlugin({
             return service.createReadAccess(input);
         },
         forgetTarget(input, context) {
-            return manualTargets(context).forget({ target: input.target, signal: context.signal });
+            return removeOwnedDatabaseConnection(input.target, context);
         },
-    }), ...openWorkbenchActions, [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction },
+    }), ...openWorkbenchActions, [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction,
+        [DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1]: migrateManualDatabaseTargetsAction,
+        [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionPersonalSecretAction,
+        [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
+        [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
+        [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: createVerifySavedDatabaseQueryAction(async (ref, context) => {
+            await admitConnection({ kind: 'connection', ...ref }, 'write', connectionActionContext(context));
+        }),
+    },
     resources: {
         ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
             kind: 'asset' as const,
@@ -226,6 +270,7 @@ export const plugin = definePlugin({
         }])),
         [DATABASE_CONNECTION_RESOURCE_ID_V1]: {
             source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
+            hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
             runtime: createDatabaseConnectionResourceRuntime({
                 resolve(context) {
                     if (context.input.target.kind === 'managed_deployment' || context.input.target.kind === 'deployment_service') {
@@ -234,10 +279,7 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    return createManualDatabaseTargets({ storage: context.daemonStorage, identity: context, databaseEngines: context.databaseEngines }).resolve({
-                        input: context.input, access: 'read', requester: resolveDatabaseRequesterKindV1(context),
-                        secrets: context.secrets, signal: context.signal,
-                    });
+                    return resolveConnection(context.input.target, 'read', context);
                 },
             }),
         },

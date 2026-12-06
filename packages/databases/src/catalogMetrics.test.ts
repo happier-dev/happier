@@ -3,8 +3,7 @@ import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/databas
 import { executePostgresqlOperation, type PostgresqlQuery } from './postgresql/operations.js';
 import { executeMysqlOperation, type MysqlQuery } from './mysql/operations.js';
 
-const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-    workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' } } as const;
+const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
 const input = { operation: 'relations.list', target, schema: 'app', page: { rows: 3 } } as const;
 
 describe('catalog directory metrics', () => {

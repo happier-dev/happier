@@ -241,7 +241,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
   const setup = isStatsSetupReason(props.observation.reason);
   const descriptor = props.descriptor;
   const ownServer = descriptor?.target.kind === 'deployment_service';
-  const canUseOwnLogin = (descriptor?.target.kind === 'managed_deployment' || descriptor?.target.kind === 'manual')
+  const canUseOwnLogin = (descriptor?.target.kind === 'managed_deployment' || descriptor?.target.kind === 'connection')
     && props.canWrite;
   const canEnable = (ownServer || canUseOwnLogin) && props.observation.reason === 'extension_missing'
     && descriptor.capabilities.some(capability => capability.operation === 'stats.enable' && capability.available);

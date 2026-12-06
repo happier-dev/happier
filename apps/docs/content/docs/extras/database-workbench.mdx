@@ -19,6 +19,8 @@ operations. Check the operations shown for your selected database and login.
   and database, or [add a connection](/organize/projects-and-worktrees#databases-and-telemetry).
   If discovery is empty, **Where Happier looked** lists the dotenv files read
   for the checkout's declared configuration.
+- Open **Database** in the app rail for saved connections. Databases discovered
+  from checkout services stay in **Dev servers**.
 - In a deployed Environment, open **Data** and choose the database. If
   Workbench asks for a read login, an Environment manager can set it up where
   supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
@@ -31,6 +33,20 @@ choose another viewer from the file’s viewer menu.
 An Agent can open the same read-only preview with the
 `happier.database/actions/ui/open` Action. Its `target` input takes a worktree
 database address with a `sqlite_file` source and a path relative to that worktree.
+
+## Private connections and saved query revisions
+
+Choose **Connect privately** and select or create a Saved Secret. The connection
+is private to your Account, and its credential stays in Saved Secrets until you
+remove it. **Remove connection** keeps the Saved Secret by default. You can also
+choose to delete a private Saved Secret through its own confirmation.
+
+**Save connection for Team** shares the connection and a Saved Secret with the
+selected Team after approval. Saved query revisions can be shared for viewing.
+The owner can verify a revision with editor access to its database. Editing SQL
+or parameters creates a new Draft revision. Each saved revision keeps its own
+Draft, Verified, or Deprecated status. Database access still controls who can
+run it.
 
 ## Read data and stage edits
 
@@ -58,9 +74,9 @@ are available.
 ## Set access for Agents
 
 Open **Read only** or **Can edit**, choose an **Agents** level and save. A
-discovered worktree database starts at **Read and write (asks first)**. A manually
-connected database starts at **Read**. The Machine stores the choice for each
-of these targets.
+discovered worktree database starts at **Read and write (asks first)**. A private
+connection starts at **Read**. Worktree databases keep this setting on the
+Machine, and saved connections keep it in the Account.
 
 For a deployed database, an Environment manager sets the Agent level and who can
 edit under [Database access](/organize/projects-and-worktrees#databases-and-telemetry).

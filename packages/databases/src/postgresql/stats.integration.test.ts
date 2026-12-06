@@ -63,8 +63,7 @@ describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
                 return value === null || value === undefined ? null : value === true ? 't' : value === false ? 'f' : typeof value === 'object' ? JSON.stringify(value) : String(value);
             })), command: 'SELECT', rowCount: objects.length };
         };
-        const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
-            workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: directory } } as const;
+        const target = { kind: 'connection', ownerAccountId: 'a', connectionId: 's' } as const;
         const facts = decodePostgresqlSetupV1(await query(compilePostgresqlSetupV1()));
         expect(facts).toMatchObject({ database: 'postgres', currentUser: 'postgres', serverAddress: null,
             pgStatStatements: { schema: 'custom stats', version: expect.stringMatching(/^1\.\d+$/u) } });

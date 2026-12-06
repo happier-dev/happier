@@ -208,10 +208,8 @@ describe('producer-backed database Action declarations', () => {
 
     it.each([
         { kind: 'worktree', binding: target, subjectTarget: target },
-        { kind: 'manual', binding: { kind: 'manual', accountId: target.accountId, installationId: target.installationId,
-            projectKey: target.projectKey, workspace: target.workspace, savedSecretId: 'saved-connection' },
-            subjectTarget: { kind: 'manual', accountId: target.accountId, installationId: target.installationId,
-                projectKey: target.projectKey, workspace: target.workspace, savedSecretId: 'saved-connection' } },
+        { kind: 'connection', binding: { kind: 'connection', ownerAccountId: target.accountId, connectionId: 'saved-connection' },
+            subjectTarget: { kind: 'connection', ownerAccountId: target.accountId, connectionId: 'saved-connection' } },
         { kind: 'deployment_service', binding: { kind: 'deployment_service',
             environment: { serverId: 'home', projectSourceId: 'app', environmentId: 'environment' },
             targetLinkId: 'runtime', deploymentId: 'serving', serviceId: 'postgres', database: 'app' },

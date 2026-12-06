@@ -7,10 +7,15 @@ import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
+import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
+import {
+  DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+} from '../../actionIdsDatabaseConnections.js';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { databaseActionSettlement } from '../actionSettlement.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
@@ -21,11 +26,10 @@ const describeAction = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
 const forgetAction = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
 type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
 
-export function DatabaseConnection({ scope, onConnected, onFileOpened, onForgot, onCancel }: Readonly<{
+export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
   scope: WorktreeScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onFileOpened(): void;
-  onForgot(): void;
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
@@ -43,7 +47,7 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onForgot,
       ]} />
     {source === 'file'
       ? <SQLiteFileConnection scope={scope} onOpened={onFileOpened} onCancel={onCancel} />
-      : <SavedSecretConnection scope={scope} onConnected={onConnected} onForgot={onForgot} onCancel={onCancel} />}
+      : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} />}
   </Stack>;
 }
 
@@ -56,10 +60,9 @@ function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel():
   </Form.Actions>;
 }
 
-function SavedSecretConnection({ scope, onConnected, onForgot, onCancel }: Readonly<{
+function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
   scope: WorktreeScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
-  onForgot(): void;
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
@@ -82,7 +85,7 @@ function SavedSecretConnection({ scope, onConnected, onForgot, onCancel }: Reado
     <ConnectActions onCancel={onCancel} footnote={t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
     <Action.Control action={connectAction}
       variant="primary"
-      title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Test and connect')}
+      title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Connect privately')}
       disabled={!ref || awaitingApproval}
       controller={{
         prepare: () => ref ? { input: projectNativeJsonValueForTransport({
@@ -97,8 +100,6 @@ function SavedSecretConnection({ scope, onConnected, onForgot, onCancel }: Reado
         },
       }} />
     </ConnectActions>
-    {failed && ref ? <DatabaseForget target={{ kind: 'manual', accountId: scope.accountId, installationId: scope.installationId,
-      projectKey: scope.projectKey, workspace: scope.workspace, savedSecretId: ref }} onForgot={onForgot} /> : null}
   </>;
 }
 
@@ -181,15 +182,99 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
   </>;
 }
 
+export function SaveDatabaseForTeam({ target }: Readonly<{
+  target: Extract<DatabaseDescriptorV1['target'], { kind: 'connection' }>;
+}>) {
+  const t = usePluginTranslation();
+  const [presenting, setPresenting] = React.useState(false);
+  const [teamId, setTeamId] = React.useState('');
+  const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  if (!presenting) return <Button title={t('plugins.database.connect.saveForTeam', 'Save for Team')} variant="secondary"
+    onPress={() => setPresenting(true)} />;
+  const input = {
+    target: { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId },
+    id: DATABASE_CONNECTION_SHARED_SECRET_ID,
+    purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+    audience: { teamGrants: [teamId.trim()] },
+  };
+  return <Stack gap="small">
+    <TextField label={t('plugins.database.connect.teamId', 'Team ID')} value={teamId} onChange={setTeamId} />
+    <Action.Control action={DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1} variant="secondary"
+      title={t('plugins.database.connect.saveForTeam', 'Save for Team')} disabled={teamId.trim().length === 0}
+      reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: result => {
+        const settled = projectPluginActionControlExecutionV1(result, t);
+        setExecution(settled);
+        if (settled.status === 'success' && !isPluginActionApprovalRequestCreated(settled.result)) setPresenting(false);
+      } }} />
+    <Action.Failure execution={execution} />
+    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => setPresenting(false)} />
+  </Stack>;
+}
+
 export function DatabaseForget({ target, onForgot }: Readonly<{
-  target: Extract<DatabaseDescriptorV1['target'], { kind: 'manual' }>;
+  target: Extract<DatabaseDescriptorV1['target'], { kind: 'connection' }>;
   onForgot(): void;
 }>) {
   const t = usePluginTranslation();
-  const input = projectNativeJsonValueForTransport({ target });
-  return <Action.Control action={forgetAction} title={t('plugins.database.connect.forget', 'Forget database')}
-    variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
-      const result = projectPluginActionControlExecutionV1(value, t);
-      if (result.status === 'success' && DatabaseTargetsForgetResultV1Schema.safeParse(result.result).success) onForgot();
-    } }} />;
+  const host = usePluginHostApi();
+  const [review, setReview] = React.useState(false);
+  const [secret, setSecret] = React.useState<{ secretId: string; name: string; updatedAt: number }>();
+  const [deleteSecret, setDeleteSecret] = React.useState(false);
+  const [removed, setRemoved] = React.useState(false);
+  const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  const input = React.useMemo(() => projectNativeJsonValueForTransport({ target }), [target]);
+  const ref = React.useMemo(() => projectNativeJsonValueForTransport({
+    ownerAccountId: target.ownerAccountId, connectionId: target.connectionId,
+  }), [target.ownerAccountId, target.connectionId]);
+  React.useEffect(() => {
+    if (!review) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    void (async () => {
+      const result = await host.executeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, options);
+      const secretId = result && typeof result === 'object' && !Array.isArray(result) && 'secretId' in result
+        && typeof result.secretId === 'string' ? result.secretId : undefined;
+      if (!secretId) return;
+      const response = await host.executeAction('secrets.list', { secretId }, options);
+      const listed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(response);
+      const entry = listed.secrets.find(candidate => candidate.secretId === secretId);
+      if (!controller.signal.aborted) setSecret(entry);
+    })().catch(error => {
+      if (!controller.signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
+    });
+    return () => controller.abort();
+  }, [host, ref, review, t]);
+  if (!review) return <Button title={t('plugins.database.connect.remove', 'Remove connection')}
+    variant="secondary" onPress={() => setReview(true)} />;
+  if (removed && secret) return <Stack gap="small">
+    <Action.Control action="secrets.delete" title={t('plugins.database.connect.deleteSecret', 'Delete {name}', { name: secret.name })}
+      variant="secondary" controller={{
+        prepare: () => ({ input: { secretId: secret.secretId, expectedUpdatedAt: secret.updatedAt } }),
+        onSettled: value => {
+          const result = projectPluginActionControlExecutionV1(value, t);
+          setExecution(result);
+          if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) onForgot();
+        },
+      }} />
+    <Button title={t('plugins.database.connect.keepSecret', 'Keep Saved Secret')} variant="secondary" onPress={onForgot} />
+    <Action.Failure execution={execution} />
+  </Stack>;
+  return <Stack gap="small">
+    {secret ? <Checkbox checked={deleteSecret} onChange={setDeleteSecret}
+      label={t('plugins.database.connect.alsoDeleteSecret', 'Also delete saved secret {name}', { name: secret.name })} /> : null}
+    <Action.Failure execution={execution} />
+    <Action.Control action={forgetAction} title={t('plugins.database.connect.remove', 'Remove connection')}
+      variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
+        const result = projectPluginActionControlExecutionV1(value, t);
+        setExecution(result);
+        if (result.status !== 'success' || !DatabaseTargetsForgetResultV1Schema.safeParse(result.result).success) return;
+        if (secret && deleteSecret) setRemoved(true);
+        else onForgot();
+      } }} />
+    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => {
+      setReview(false);
+      setDeleteSecret(false);
+      setExecution({ status: 'idle' });
+    }} />
+  </Stack>;
 }

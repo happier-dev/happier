@@ -1998,6 +1998,9 @@
 | `./database` | `DatabaseColumnV1` | type | any |
 | `./database` | `DatabaseCompletenessV1` | type | any |
 | `./database` | `DatabaseCompletenessV1Schema` | value | any |
+| `./database` | `DatabaseConnectionRefV1Schema` | value | any |
+| `./database` | `DatabaseConnectionTargetV1` | type | any |
+| `./database` | `DatabaseConnectionTargetV1Schema` | value | any |
 | `./database` | `DatabaseContinuationV1` | type | any |
 | `./database` | `DatabaseContinuationV1Schema` | value | any |
 | `./database` | `DatabaseDeploymentServiceTargetV1` | type | any |
@@ -2095,6 +2098,8 @@
 | `./database` | `DatabaseSemanticTypeV1` | type | any |
 | `./database` | `DatabaseStatementExplainInputV1` | type | any |
 | `./database` | `DatabaseStatementExplainInputV1Schema` | value | any |
+| `./database` | `DatabaseStatementReadSavedQueryInputV1` | type | any |
+| `./database` | `DatabaseStatementReadSavedQueryInputV1Schema` | value | any |
 | `./database` | `DatabaseStatementResultV1` | type | any |
 | `./database` | `DatabaseStatementResultV1Schema` | value | any |
 | `./database` | `DatabaseStatementRunInputV1` | type | any |
@@ -2138,6 +2143,17 @@
 | `./database` | `DatabaseWriteStatementInputV1` | type | any |
 | `./database` | `DatabaseWriteStatementInputV1Schema` | value | any |
 | `./database` | `DatabaseWriteValueV1` | type | any |
+| `./database` | `SavedDatabaseQueryReadResultV1` | type | any |
+| `./database` | `SavedDatabaseQueryReadResultV1Schema` | value | any |
+| `./database` | `SavedDatabaseQueryRefV1` | type | any |
+| `./database` | `SavedDatabaseQueryRefV1Schema` | value | any |
+| `./database` | `SavedDatabaseQueryRevisionContentV1Schema` | value | any |
+| `./database` | `SavedDatabaseQueryStatementOperandV1` | type | any |
+| `./database` | `SavedDatabaseQueryStatementOperandV1Schema` | value | any |
+| `./database` | `SavedDatabaseQueryTrustStatusV1` | type | any |
+| `./database` | `SavedDatabaseQueryTrustStatusV1Schema` | value | any |
+| `./database` | `SavedDatabaseQueryV1` | type | any |
+| `./database` | `SavedDatabaseQueryV1Schema` | value | any |
 | `./database` | `TELEMETRY_ANALYTICS_SCHEMAS_V1` | value | any |
 | `./database` | `TELEMETRY_COSTS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1` | value | any |

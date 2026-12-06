@@ -8,8 +8,7 @@ import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/databas
 import { openPostgresqlConnection } from './postgresql.js';
 
 const binaries = process.env.HAPPIER_INDEX_ADVICE_POSTGRES_BIN;
-const target = { kind: 'manual', accountId: 'account', installationId: 'installation', projectKey: 'project',
-    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' }, savedSecretId: 'fixture' } as const;
+const target = { kind: 'connection', ownerAccountId: 'account', connectionId: 'fixture' } as const;
 const workload = 'SELECT * FROM app."order; items" WHERE "lookup""id" = 417 ORDER BY sort_key';
 const read = (sql: string) => ({ operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] } } as const);
 const advice = (statementKey: string) => ({ operation: 'stats.read', target,

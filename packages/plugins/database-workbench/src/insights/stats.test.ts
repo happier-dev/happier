@@ -21,8 +21,7 @@ it('keeps selected insight demand pending, shares its native read, and distingui
         presentDeviceStorageError(error) { throw error; } };
     const location: WorkbenchLocation = { targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 20, offset: 0 }, fkTrail: [] };
     const instance = createWorkbenchInstance({ client, selectedTarget: descriptor, location, cataloguePageRows: 20,
-        scope: { kind: 'worktree', accountId: target.accountId, installationId: target.installationId,
-            projectKey: target.projectKey, workspace: target.workspace },
+        scope: { kind: 'catalog' },
         consoleStorage: () => ({ read: async () => null, write: async () => {} }), statementRanges: () => [] });
     try {
         const request = { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } as const;

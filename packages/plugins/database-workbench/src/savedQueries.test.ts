@@ -1,0 +1,233 @@
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
+import { SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
+import { createHash } from 'node:crypto';
+import { createCanonicalJsonSigningInput, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
+import { decideDatabaseAccessV1 } from '@happier-dev/databases';
+import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { describe, expect, it } from 'vitest';
+import {
+    SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1,
+    SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+} from './actionIdsSavedQueries.js';
+import { databaseAccountStorageAccess } from './storageAccess.js';
+import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
+import {
+    readSavedDatabaseQueryAction, savedDatabaseQueries, saveSavedDatabaseQueryAction,
+    createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
+} from './savedQueries.js';
+
+const plugin = definePlugin({
+    id: SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId,
+    version: '0.0.0',
+    hostAccess: databaseAccountStorageAccess,
+    accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries },
+    actions: {
+        [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
+    },
+});
+
+type QueryCollection = PluginAccountCollectionForDefinition<typeof savedDatabaseQueries>;
+
+async function storeRevision(collection: QueryCollection, value: SavedDatabaseQueryV1) {
+    const { certification, deprecatedAtMs, ...body } = value;
+    const { connectionRef, sql, parameters } = body;
+    const contentDigest = createHash('sha256').update(createCanonicalJsonSigningInput({ connectionRef, sql, parameters })).digest('hex');
+    const events = [
+        ...(certification ? [{ kind: 'verified', byAccountId: certification.certifierAccountId, at: certification.certifiedAtMs, contentDigest } as const] : []),
+        ...(deprecatedAtMs === undefined ? [] : [{ kind: 'deprecated', byAccountId: body.ownerAccountId, at: deprecatedAtMs, contentDigest } as const]),
+    ];
+    await collection.put({ rowId: value.rowId, body, events }, { expectedRevision: 'absent' });
+}
+
+describe('saved database query read Action', () => {
+    const ref = { ownerAccountId: 'owner', rowId: 'quarterly-sales-v1', revision: 1 };
+
+    it('saves an executable edit as a Draft without modifying the Verified revision', async () => {
+        const { collection, control } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        });
+        const saved = SavedDatabaseQueryV1Schema.parse({
+            ...ref, queryId: 'quarterly-sales', label: 'Quarterly sales',
+            connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+            sql: 'select count(*) from sales', parameters: [], visibility: 'private',
+            certification: { revision: 1, certifierAccountId: 'owner', certifiedAtMs: 1200 },
+        });
+        await storeRevision(collection, saved);
+        const original = await collection.get(ref.rowId);
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+            },
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        try {
+            const result = await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                previous: ref, label: saved.label, connectionRef: saved.connectionRef,
+                sql: 'select count(*) from sales where cancelled = false', parameters: [],
+            }, { requesterAccount: { accountId: 'owner' } });
+            expect(result).toMatchObject({ revision: 2, status: 'draft' });
+            expect(control.inspect(ref.rowId)).toEqual({ revision: 1, deleted: false });
+            await expect(collection.get(ref.rowId)).resolves.toEqual(original);
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } }))
+                .resolves.toMatchObject({ status: 'verified', sql: saved.sql });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+    it('reads an exact Team-shared definition for the admitted requester and refuses an unrelated Account', async () => {
+        const { collection: owner } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
+        const value = SavedDatabaseQueryV1Schema.parse({ ...ref, queryId: 'quarterly-sales', label: 'Quarterly sales',
+            connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+            sql: 'select $1 /* résumé */', parameters: [{ name: 'city', defaultValue: { type: 'text', value: 'Montréal' } }], visibility: 'shared',
+            certification: { revision: 1, certifierAccountId: 'owner', certifiedAtMs: 1200 },
+        });
+        const contentDigest = 'f8e95d443bf3f84aed5f6e34c51d2e96a398ac1ebb4e0ee7aef877eb4fdf90b6';
+        await storeRevision(owner, value);
+        let teamGrant: { readonly rowId: string; readonly teamId: string } | undefined;
+        const read = async (accountId: string, agentCaller: boolean) => {
+            const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
+            const account: PluginAccountStorageScope = {
+                get kv(): never { throw new Error('Saved queries must not read account KV'); },
+                collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                    const scope = { ...collection, sharing: { ...collection.sharing,
+                        async get(address: { ownerAccountId: string; rowId: string }) {
+                            // The Account Collection transport supplies only the Team reader's granted row.
+                            const admitted = accountId === 'viewer' && teamGrant?.teamId === 'analytics'
+                                && address.rowId === teamGrant.rowId && address.ownerAccountId === ref.ownerAccountId
+                                ? await owner.get(address.rowId) : null;
+                            if (!admitted) throw new PluginError({ code: 'collection_unavailable' });
+                            return { ...admitted, ownerAccountId: ref.ownerAccountId, access: 'view' as const };
+                        },
+                    } };
+                    return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, scope);
+                },
+            };
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+                services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+            try {
+                return await kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, {
+                    requesterAccount: { accountId }, agentCaller, ...(agentCaller ? { sessionId: 'query-session', authority: 'present_user' as const } : {}),
+                });
+            } finally { await kit.dispose(); }
+        };
+        await expect(read('viewer', false)).rejects.toMatchObject({ code: 'collection_unavailable' });
+        const ownerStorage: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                const scope: QueryCollection = { ...owner, sharing: { ...owner.sharing,
+                    async setGrant(rowId, grant) {
+                        expect(grant.accessLevel).toBe('view');
+                        expect(grant.principal).toEqual({ kind: 'team', teamId: 'analytics' });
+                        expect(grant.expectedRevision).toEqual((await owner.get(rowId))?.revision);
+                        teamGrant = { rowId, teamId: 'analytics' };
+                        return { changed: true };
+                    },
+                } };
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, scope);
+            },
+        };
+        const ownerKit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account: ownerStorage } } });
+        try {
+            await expect(ownerKit.invokeAction(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, {
+                query: ref, audience: { kind: 'team', teamId: 'analytics' },
+            }, { requesterAccount: { accountId: 'owner' } })).resolves.toEqual({ ok: true });
+            await expect(read('viewer', false)).resolves.toMatchObject({ ...ref, status: 'verified', sql: value.sql, contentDigest });
+            await expect(read('viewer', true)).resolves.toMatchObject({ ...ref, status: 'verified' });
+            await expect(read('unrelated', false)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            await ownerKit.invokeAction(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } });
+            await expect(read('viewer', false)).resolves.toMatchObject({ ...ref, status: 'deprecated', contentDigest });
+            const row = await owner.get(ref.rowId);
+            if (!row) throw new Error('Expected the saved revision');
+            const { certification: _certification, ...rewritten } = value;
+            await owner.put({ ...row.value, body: { ...rewritten, sql: 'SELECT 17' } }, { expectedRevision: row.revision });
+            const changedDigest = createHash('sha256').update(createCanonicalJsonSigningInput({
+                connectionRef: value.connectionRef, sql: 'SELECT 17', parameters: value.parameters,
+            })).digest('hex');
+            expect(changedDigest).not.toBe(contentDigest);
+            await expect(read('viewer', false)).resolves.toMatchObject({ ...ref, status: 'draft', sql: 'SELECT 17', contentDigest: changedDigest });
+        } finally { await ownerKit.dispose(); }
+    });
+
+    it('requires admitted account storage even on the installed Machine', async () => {
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: createMemoryDaemonStorageFixture().storage } });
+        try {
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, {
+                requesterAccount: { accountId: 'viewer' },
+            })).rejects.toMatchObject({ code: 'database_saved_queries_unavailable' });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+    it('appends owner certification after one P3 admission and leaves the executable row unchanged', async () => {
+        const definition = SavedDatabaseQueryV1Schema.parse({
+            ...ref, queryId: 'quarterly-sales', label: 'Quarterly sales',
+            connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+            sql: 'select count(*) from sales', parameters: [], visibility: 'shared',
+        });
+        const { collection, control } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        });
+        await storeRevision(collection, definition);
+        const viewerStorage = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        }).collection;
+        let mayWrite = false;
+        const admissions: string[] = [];
+        const verifyPlugin = definePlugin({ id: plugin.manifest.id, version: plugin.manifest.version, hostAccess: databaseAccountStorageAccess,
+            accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries }, actions: {
+                [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
+                [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: createVerifySavedDatabaseQueryAction(async (connectionRef, context) => {
+                    admissions.push(context.requesterAccount!.accountId);
+                    expect(connectionRef).toEqual(definition.connectionRef);
+                    const decision = decideDatabaseAccessV1({ person: { mayWrite, editingOff: false },
+                        requester: 'person', agentAccess: 'read', operation: 'write' });
+                    if (!decision.ok) throw new PluginError({ code: decision.refusal });
+                }),
+            },
+        });
+        const kit = await createPluginTestkit({ manifest: verifyPlugin.manifest, module: verifyPlugin });
+        const invoke = (accountId: string, action: string = SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1) => {
+            const account: PluginAccountStorageScope = {
+                get kv(): never { throw new Error('Verification must not read account KV'); },
+                collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                    return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, (accountId === 'owner' ? collection : viewerStorage));
+                },
+            };
+            return kit.invokeAction(action, ref, {
+                requesterAccount: { accountId },
+                services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } },
+            });
+        };
+        try {
+            await expect(invoke('viewer')).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+            expect(admissions).toEqual([]);
+            await expect(invoke('owner')).rejects.toMatchObject({ code: 'database_not_an_editor' });
+            expect(admissions).toEqual(['owner']);
+            mayWrite = true;
+            expect(control.inspect(ref.rowId)).toEqual({ revision: 1, deleted: false });
+            await expect(invoke('owner')).resolves.toMatchObject({ ...ref, status: 'verified' });
+            expect(admissions).toEqual(['owner', 'owner']);
+            expect(control.inspect(ref.rowId)).toEqual({ revision: 2, deleted: false });
+            await expect(collection.get(ref.rowId)).resolves.toMatchObject({ value: {
+                body: definition, events: [{ kind: 'verified', byAccountId: 'owner', at: expect.any(Number), contentDigest: expect.any(String) }],
+            } });
+            await expect(invoke('owner', SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1))
+                .resolves.toMatchObject({ ...ref, status: 'verified', sql: definition.sql });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+});

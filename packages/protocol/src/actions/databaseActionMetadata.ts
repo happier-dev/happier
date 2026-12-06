@@ -84,7 +84,7 @@ const databaseActionDeclarations = {
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
         confirmationWhen: { op: 'eq', path: 'mode', value: 'write' },
         confirmation: { title: 'Run these database changes?' },
-        secretInputPaths: [...confidentialStatementInput, 'statements.[].parameters.[].value'],
+        secretInputPaths: [...confidentialStatementInput, 'statements.[].parameters.[].value', 'parameters.[].value'],
     },
     [database.DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1]: {
         ...targetWrite, title: 'Explain SQL', placementBindings: ['toolbar'], approvalScope: 'environment',

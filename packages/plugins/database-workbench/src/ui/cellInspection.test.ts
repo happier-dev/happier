@@ -35,7 +35,7 @@ it('assembles contiguous cell continuation slices and does not read an already c
     const result = await inspectJsonCell(initial, async range => {
         reads.push(range.offset);
         return range.offset === 0 ? { value: initial, completeness: { complete: false, reason: 'response_envelope', continuation: {
-            kind: 'cell', input: { target: { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', workspace: { serverId: 's', machineId: 'm', workspaceId: 'w', rootPath: '/p' }, savedSecretId: 'connection' }, relation: { schema: 'public', name: 'items' }, key: [{ column: 'id', value: { type: 'integer', value: '1' } }], column: 'json' },
+            kind: 'cell', input: { target: { kind: 'connection', ownerAccountId: 'a', connectionId: 'connection' }, relation: { schema: 'public', name: 'items' }, key: [{ column: 'id', value: { type: 'integer', value: '1' } }], column: 'json' },
             range: { offset: 1, length: 4, unit: 'utf8_bytes', total: 5 } } } }
             : { value: { ...initial, value: '1,2]', range: { offset: 1, length: 4, unit: 'utf8_bytes', total: 5 } }, completeness: { complete: false, reason: 'page' } };
     });

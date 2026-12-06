@@ -9,7 +9,7 @@ import { QualifiedProjectKeyV1Schema } from '../workspaces/workspaceRefV1.js';
 import { DeploymentEnvironmentRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
 import { DeploymentBackupRestoreDatabaseDestinationV1Schema } from '../deployments/deploymentBackupRestoreV1.js';
 import { environmentSecretBindingIdentityV1, type EnvironmentDataRoleAddressV1 } from '../deployments/storedAppInputV1.js';
-import { DatabaseManualTargetV1Schema, DatabaseWorktreeTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, type DatabaseTargetV1 } from '../databases/databaseTargetIdentityV1.js';
+import { DatabaseConnectionTargetV1Schema, DatabaseManualTargetV1Schema, DatabaseWorktreeTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, type DatabaseTargetV1, type DatabaseManualTargetV1 } from '../databases/databaseTargetIdentityV1.js';
 import { SavedHealthCheckSelectorV1Schema } from '../deployments/healthCheckSourceV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
@@ -42,7 +42,7 @@ export const AutomationDatabaseSubjectV1Schema = lazyZodSchema(() => {
             kind: z.literal('environment'),
             environmentId: DeploymentEnvironmentRefV1Schema.shape.environmentId,
             service: destination.service,
-        }), DatabaseWorktreeTargetV1Schema, DatabaseManualTargetV1Schema, z.strictObject({
+        }), DatabaseWorktreeTargetV1Schema, DatabaseManualTargetV1Schema, DatabaseConnectionTargetV1Schema, z.strictObject({
             kind: managed.kind,
             environmentId: DeploymentEnvironmentRefV1Schema.shape.environmentId,
             targetLinkId: managed.targetLinkId,
@@ -55,7 +55,7 @@ type DatabaseFindingBinding = Readonly<{ kind: 'environment_binding'; environmen
 
 /** Match the existing write-role binding, independent of its endpoint or credential revision. */
 export function projectAutomationDatabaseFindingSubjectV1(serverId: string,
-    target: DatabaseTargetV1 | DatabaseFindingBinding): AutomationDatabaseFindingSubjectV1 {
+    target: DatabaseTargetV1 | DatabaseManualTargetV1 | DatabaseFindingBinding): AutomationDatabaseFindingSubjectV1 {
     const binding = target.kind === 'managed_deployment'
         ? { environmentId: target.environment.environmentId, address: { targetLinkId: target.targetLinkId } }
         : target.kind === 'deployment_service'

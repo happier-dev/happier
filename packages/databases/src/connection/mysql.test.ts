@@ -9,8 +9,7 @@ const driver = vi.hoisted(() => ({ createConnection: vi.fn() }));
 vi.mock('mysql2', () => ({ createConnection: driver.createConnection }));
 afterEach(() => vi.clearAllMocks());
 
-const target = { kind: 'manual', accountId: 'account', installationId: 'installation', projectKey: 'project',
-    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' }, savedSecretId: 'fixture' } as const;
+const target = { kind: 'connection', ownerAccountId: 'account', connectionId: 'fixture' } as const;
 
 function nativeFrame(names: string[], rows: (string | number | null)[][]) {
     return [rows, names.map(name => ({ name, columnType: 253, characterSet: 45 }))];

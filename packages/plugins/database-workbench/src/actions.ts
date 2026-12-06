@@ -3,18 +3,20 @@ import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import * as database from '@happier-dev/database-protocol';
 import * as databaseAbi from '@happier-dev/plugin-sdk/database';
-import { databaseOperationActions } from './operationActions.js';
+import { databaseOperationActions, type DatabaseActionOperationInputV1 } from './operationActions.js';
 import { exportSelectedRows } from './selectedExport.js';
 import { FileDownloadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { projectDatabaseDescriptor } from './descriptor.js';
+import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 
 export type DatabaseActionProducers = Readonly<{
+    useAccountStorage?: true;
     listTargets?: (input: databaseAbi.DatabaseTargetsListInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseTargetsListResultV1 | Promise<databaseAbi.DatabaseTargetsListResultV1>;
     connectTarget?: (input: database.DatabaseTargetsConnectInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseDescriptorV1 | Promise<databaseAbi.DatabaseDescriptorV1>;
     forgetTarget?: (input: database.DatabaseTargetsForgetInputV1, context: PluginInvocationContext) => void | Promise<void>;
-    executeOperation?: (input: databaseAbi.DatabaseOperationInputV1, context: PluginInvocationContext)
+    executeOperation?: (input: DatabaseActionOperationInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseOperationResultV1 | Promise<databaseAbi.DatabaseOperationResultV1>;
     listFindings?: (input: databaseAbi.DatabaseFindingsListInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseFindingsListResultV1 | Promise<databaseAbi.DatabaseFindingsListResultV1>;
@@ -40,6 +42,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     const actions: Record<string, PluginActionDefinition> = {};
     const surfacesWithoutMcp = ['ui', 'cli', 'plugin', 'agent'] as const;
     const common = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: [...surfacesWithoutMcp, 'mcp'] } as const;
+    const accountStorage = producers.useAccountStorage ? { hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID] } : {};
     const exportMetadata = databaseActionMetadata[database.DATABASE_ROWS_EXPORT_ACTION_ID_V1];
     actions[databaseActionLocalIdV1(database.DATABASE_ROWS_EXPORT_ACTION_ID_V1)] = {
         ...common, ...exportMetadata,
@@ -67,7 +70,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (listTargets) {
         const metadata = databaseActionMetadata[database.DATABASE_TARGETS_LIST_ACTION_ID_V1];
         actions[databaseActionLocalIdV1(database.DATABASE_TARGETS_LIST_ACTION_ID_V1)] = {
-            ...common, ...metadata,
+            ...common, ...metadata, ...accountStorage,
             inputSchema: databaseAbi.DatabaseTargetsListInputV1Schema,
             resultSchema: databaseAbi.DatabaseTargetsListResultV1Schema,
             // definePlugin supplies the value admitted by this exact input schema.
@@ -81,7 +84,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (connectTarget) {
         const metadata = databaseActionMetadata[database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1];
         actions[databaseActionLocalIdV1(database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1)] = {
-            ...common, ...metadata,
+            ...common, ...metadata, ...accountStorage,
             inputSchema: database.DatabaseTargetsConnectInputV1ProtocolSchema,
             resultSchema: databaseAbi.DatabaseDescriptorV1Schema,
             // The SDK admits the canonical association input before acquiring a connection.
@@ -93,7 +96,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (forgetTarget) {
         const metadata = databaseActionMetadata[database.DATABASE_TARGETS_FORGET_ACTION_ID_V1];
         actions[databaseActionLocalIdV1(database.DATABASE_TARGETS_FORGET_ACTION_ID_V1)] = {
-            ...common, ...metadata,
+            ...common, ...metadata, ...accountStorage,
             inputSchema: database.DatabaseTargetsForgetInputV1ProtocolSchema,
             resultSchema: database.DatabaseTargetsForgetResultV1ProtocolSchema,
             // The existing producer removes the association and retains the Saved Secret.
@@ -108,7 +111,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
         const metadata = databaseActionMetadata[actionId];
         actions[databaseActionLocalIdV1(actionId)] = {
             // Agents reach writes too: the access decider and the D13 level decide admission and Ask.
-            ...common, ...metadata, inputSchema,
+            ...common, ...metadata, ...accountStorage, inputSchema,
             resultSchema: databaseAbi.DatabaseOperationResultV1Schema,
             ...(actionId === database.DATABASE_STATS_READ_ACTION_ID_V1 ? { widgetMetric: {
                 template: 'figure' as const, title: 'Database size', unit: { kind: 'bytes' as const },
@@ -116,7 +119,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             } } : {}),
             // All entries come from the P1 operation union; the SDK has already parsed the input.
             run: async (input: JsonValue, context: PluginInvocationContext) => {
-                const result = await executeOperation(input as databaseAbi.DatabaseOperationInputV1, context);
+                const result = await executeOperation(input as DatabaseActionOperationInputV1, context);
                 return projectNativeJsonValueForTransport(result.ok && result.operation === 'describe'
                     ? { ...result, descriptor: projectDatabaseDescriptor(result.descriptor) } : result);
             },
@@ -183,7 +186,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (readAccess) {
         const metadata = databaseActionMetadata[database.DATABASE_ACCESS_READ_ACTION_ID_V1];
         actions[databaseActionLocalIdV1(database.DATABASE_ACCESS_READ_ACTION_ID_V1)] = {
-            ...common, ...metadata,
+            ...common, ...metadata, ...accountStorage,
             inputSchema: database.DatabaseAccessReadInputV1ProtocolSchema,
             resultSchema: database.DatabaseAccessReadResultV1ProtocolSchema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
@@ -194,7 +197,7 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
     if (setAccess) {
         const metadata = databaseActionMetadata[database.DATABASE_ACCESS_SET_ACTION_ID_V1];
         actions[databaseActionLocalIdV1(database.DATABASE_ACCESS_SET_ACTION_ID_V1)] = {
-            ...common, ...metadata,
+            ...common, ...metadata, ...accountStorage,
             inputSchema: database.DatabaseAccessSetInputV1ProtocolSchema,
             resultSchema: database.DatabaseAccessSetResultV1ProtocolSchema,
             run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
