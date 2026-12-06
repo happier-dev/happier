@@ -238,6 +238,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
                     headers: { authorization: `Bearer ${holder}` } });
                 expect(response.statusCode, response.body).toBe(200);
+                expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At).toBeNull();
                 expect((await post(ack)).statusCode).toBe(403);
                 expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
                 expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
@@ -246,10 +247,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const accepted = await post(ack);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ phase: "ready" });
+            expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At).toBeNull();
             expect((await post(ack)).json()).toEqual({ phase: "ready" });
             const { contentRootUpgradeV1 } = await db.machine.findUniqueOrThrow({ where: { id: f.id } });
             expect(contentRootUpgradeV1).toMatchObject({ phase: "ready", acknowledgement: sealed.delivery });
             expect(contentRootUpgradeV1).not.toHaveProperty("sealed");
+            expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(200);
+            await db.machine.update({ where: { id: f.id }, data: { contentRootUpgradeV1: {
+                phase: "ready", request: operation,
+                acknowledgement: { ...sealed.delivery, accountXWingPk: encode(installationRecipient.publicKey) },
+                installationSignature: ack.installationSignature,
+            } } });
+            expect((await get(holder)).statusCode).toBe(403);
         },
     );
 

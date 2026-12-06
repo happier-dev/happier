@@ -3212,8 +3212,11 @@ The hardened terminal claim or a current local recovery proof can establish
 the same ready fact without a capsule.
 
 The write switch depends on the full eligible reader set. An offline reader
-without a key can hold it open even when the automatic cohort is empty. The Account write rollout requires composed reader admission and current
-writer evidence.
+without a key can hold it open even when the automatic cohort is empty.
+One Account-fenced owner evaluates completion after enrollment, durable
+acknowledgement or withdrawal of a Machine or sign-in. Its write activation
+stays disabled in this development slice. The Account write rollout requires
+composed reader admission and current writer evidence.
 
 Review publication identities, review mutation commitments, deployment create
 commitments, Automation evidence equality keys, and plugin collection identity

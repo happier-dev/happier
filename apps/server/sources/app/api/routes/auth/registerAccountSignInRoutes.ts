@@ -16,13 +16,16 @@ import { z } from "zod/mini";
 import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { eventRouter } from "@/app/events/eventRouter";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { inTx } from "@/storage/inTx";
 
 async function revoke(accountId: string, signInId: string): Promise<boolean> {
     const removed = await inTx(async tx => {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-        return revokeAccountSignInInTx(tx, accountId, signInId);
+        const withdrew = await revokeAccountSignInInTx(tx, accountId, signInId);
+        if (withdrew) await completeAccountContentRootUpgradeInTx(tx, accountId);
+        return withdrew;
     });
     if (removed) eventRouter.disconnectSignInSockets(accountId, signInId);
     return removed;

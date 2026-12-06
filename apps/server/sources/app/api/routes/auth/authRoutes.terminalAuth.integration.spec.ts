@@ -832,8 +832,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(malformed.json()).toEqual({ error: "invalid_provisioning_response" });
 
         const response = createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: terminal.publicKeyRaw });
-        const nonCanonicalResponse = response.replace(/=+$/u, "");
-        expect(nonCanonicalResponse).not.toBe(response);
+        const nonCanonicalResponse = `${response}=`;
         const nonCanonical = await app.inject({
             method: "POST",
             url: "/v1/auth/response",

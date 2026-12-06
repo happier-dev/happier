@@ -1,0 +1,51 @@
+import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
+
+import { isMachineContentRootUpgradeReady } from "@/app/machines/machineContentRootReadiness";
+import { ownPersistentMachineContentReaderWhere } from "@/app/machines/machinePredecessorInstallations";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import type { Tx } from "@/storage/inTx";
+import { publishAccountEncryptionCurrentnessAfterTx } from "./accountEncryptionCurrentness";
+import { acquireAccountSessionOwnerMetadataFenceInTx } from "./accountSessionOwnerMetadataFence";
+
+// Account Activation owns this cutover after the composed loaded gate.
+const accountScopedV2WriteActivationEnabled: boolean = false;
+
+/** The caller acquires exclusive admission at entry, before changing enrollment or reader eligibility. */
+export async function completeAccountContentRootUpgradeInTx(
+    tx: Tx,
+    accountId: string,
+    admittedEnrollment?: AccountPqEnrollmentV1,
+    activateWrites = accountScopedV2WriteActivationEnabled,
+): Promise<boolean> {
+    if (!activateWrites) return false;
+    await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+    const account = await tx.account.findUnique({
+        where: { id: accountId, status: "active", encryptionMode: "e2ee", accountScopedWriteV2At: null },
+        select: { pqSigningPublicKey: true, xWingContentPublicKey: true, legacySignInsRevoked: true },
+    });
+    if (!account?.pqSigningPublicKey || !account.xWingContentPublicKey) return false;
+    const enrollment = admittedEnrollment ?? await (await import("./accountContentKeyAdmission"))
+        .readAdmittedAccountPqEnrollmentInTx(tx, accountId);
+    if (!enrollment || enrollment.binding.accountId !== accountId) return false;
+
+    const readers = await tx.machine.findMany({
+        where: { accountId, ...ownPersistentMachineContentReaderWhere },
+        select: { id: true, installationId: true, installationPublicKey: true, signInId: true,
+            dataEncryptionKey: true, contentRootUpgradeV1: true },
+    });
+    const signIns = readers.some(reader => reader.signInId !== null) ? new Set((await tx.accountSignIn.findMany({
+        where: { accountId, kind: { in: ["account", "terminal"] } }, select: { id: true },
+    })).map(signIn => signIn.id)) : null;
+    const { binding } = enrollment;
+    for (const reader of readers) {
+        if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
+        if (reader.signInId === null ? account.legacySignInsRevoked : !signIns?.has(reader.signInId)) continue;
+        if (!isMachineContentRootUpgradeReady(reader, binding)) return false;
+    }
+
+    await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
+    await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    return true;
+}

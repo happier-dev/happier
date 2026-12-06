@@ -5,6 +5,7 @@ import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automati
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
@@ -450,6 +451,7 @@ export async function revokeMachineInTx(
     });
 
     if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
+    if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
     await invalidateManagedWakeControllerInTx(tx, updated.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,

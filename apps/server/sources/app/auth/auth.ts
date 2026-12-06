@@ -30,6 +30,7 @@ import {
     type VerifiedEphemeralSessionRunnerPrincipal,
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -2075,6 +2076,7 @@ class AuthModule {
                     where: { accountId, signInId: null, contentRootUpgradeV1: { not: DbNull } },
                     data: { contentRootUpgradeV1: DbNull },
                 });
+                await completeAccountContentRootUpgradeInTx(tx, accountId);
             }
         });
         return true;

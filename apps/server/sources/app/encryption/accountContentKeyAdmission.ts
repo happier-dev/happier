@@ -1,3 +1,4 @@
+import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { timingSafeEqual } from "node:crypto";
 
@@ -261,7 +262,8 @@ export async function admitAccountPqEnrollmentInTx(
         pqEnrollmentPredecessorInstallations: predecessorInstallations,
     } });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
-    await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+    if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return { status: "enrolled", enrollment };
 }
 
