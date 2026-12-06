@@ -347,9 +347,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         select: {
             ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
             ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
-            keyEnvelopes: { where: { recipientAccountId: params.accountId }, select: {
+            keyEnvelopes: readiness.status === 'available' ? { where: { recipientAccountId: params.accountId }, select: {
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
-            } },
+            } } : false,
             ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
         },
     }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
@@ -429,7 +429,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         }
         const envelope = params.accountId === row.ownerAccountId && readiness.status === "available"
             ? { encryptedDataKey: row.dataEncryptionKey, recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint }
-            : row.keyEnvelopes[0];
+            : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null,
@@ -493,7 +493,7 @@ export function discussionCandidateSql(accountId: string, includeTaskGrants = fa
     return sql.sql`d.${name('id')} IN (${discussionCandidateIdsSql(accountId, includeTaskGrants)})`;
 }
 
-export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: boolean, discussionId?: string): Prisma.Sql {
+export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: boolean, discussionId?: string, sharedOnly = false): Prisma.Sql {
     // Each discovery arm has a leading Account, Team or Group index. UNION
     // collapses overlapping grants before any message joins.
     const memberScope = (principal: 'team' | 'member') => resourceGrantMembershipSqlPredicate({
@@ -526,8 +526,8 @@ export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: 
             FROM (${sql.join(grants('TaskGrant', 'taskId', targetTask), ' UNION ALL ')}) task_ids`]
         : [];
     return sql.join([
-        sql.sql`SELECT d.${name('id')} AS id FROM ${name('Discussion')} d WHERE d.${name('ownerAccountId')} = ${accountId}
-            ${discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${discussionId}`}`,
+        ...(sharedOnly ? [] : [sql.sql`SELECT d.${name('id')} AS id FROM ${name('Discussion')} d WHERE d.${name('ownerAccountId')} = ${accountId}
+            ${discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${discussionId}`}`]),
         ...grants('DiscussionGrant', 'discussionId', discussionId),
         ...taskArms,
     ], ' UNION ');
@@ -581,10 +581,13 @@ async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: DiscussionView
             AND k.${name('recipientAccountId')} = ${input.accountId}
             AND k.${name('recipientContentPublicKeyFingerprint')} = ${readiness.binding.contentPublicKeyFingerprint}
             AND ${envelopeShape(sql.sql`k.${name('encryptedDataKey')}`)})))` : sql.sql`1 = 0`;
+    // Ordinary owned Discussions must match the owner's mode. A plain viewer
+    // can still hold a direct, Team or Group grant to an encrypted Discussion.
+    const sharedOnly = readiness.status === 'unavailable' && readiness.reason === 'plain_account';
     let after: string | null = null;
     for (;;) {
         const rows: { id: string }[] = await tx.$queryRaw(sql.sql`SELECT ids.id FROM (
-            ${discussionCandidateIdsSql(input.accountId, false, input.discussionId)}
+            ${discussionCandidateIdsSql(input.accountId, false, input.discussionId, sharedOnly)}
         ) ids
             WHERE (SELECT d.${name('archivedAt')} IS NULL AND d.${name('encryptionMode')} = 'e2ee' AND NOT (${ready})
                 FROM ${name('Discussion')} d WHERE d.${name('id')} = ids.id)

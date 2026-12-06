@@ -26,6 +26,7 @@ import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relation
 import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessionMessageReply';
 import { DISCUSSION_MESSAGE_SELECT, projectDiscussionAccountActorsInTx, projectDiscussionMessageV1, validateDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionMessageRow } from './projection';
 import { findAdmittedExternalTaskDiscussionIdsInTx, projectDiscussionForViewerInTx, readDiscussionRowInTx } from './queries';
+import { DISCUSSION_SELECT } from './discussionRow';
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
@@ -741,8 +742,12 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
             discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id } },
     })) throw new Error('Discussion publication lost its original reply custody');
-    const audienceAccountIds = await publishChangedInTx(tx, discussion.id, false,
-        producer === undefined && !newDocRoot ? { appendedMessageSeq: allocated.messageSeq } : undefined);
+    const audienceAccountIds = await publishChangedInTx(tx, discussion.id, false, {
+        // A managed Discussion publishes through the Task grant owner, which
+        // also qualifies the owner for disclosure independently of thread access.
+        audienceAccountIds: isManagedTaskDiscussionId(discussion.id) ? undefined : context.audienceAccountIds,
+        ...(producer === undefined && !newDocRoot ? { appendedMessageSeq: allocated.messageSeq } : {}),
+    });
     const admittedMessage = admitDiscussionStoredMessage(message, context.storageMode);
     if (!admittedMessage.ok) throw new Error(`Posted Discussion message projection failed: ${admittedMessage.error}`);
     const actors = await projectDiscussionAccountActorsInTx(tx, [admittedMessage.value], [], new Map([[discussion.id, audienceAccountIds]]));
@@ -772,11 +777,13 @@ async function manageDiscussion(input: ExactDiscussion & Readonly<{
 }>): Promise<DiscussionResult<DiscussionDetailsResponseV1>> {
     return inTx(async tx => {
         if (input.intent === 'rename') await acquireDiscussionMutationAccountsInTx(tx, input);
-        const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId, authentication: input.authentication });
+        const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
+            authentication: input.authentication, includeDiscussionRow: true });
         if (!context) return discussionFailure('discussion_not_found');
         if (context.access.level !== 'owner' && context.access.level !== 'admin') return discussionFailure('discussion_manage_denied');
-        const discussion = await readDiscussionRowInTx(tx, input);
+        const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
+        let current = discussion;
         let changed = false;
         if (input.intent === 'rename') {
             if (discussion.archivedAt) return discussionFailure('discussion_archived');
@@ -786,7 +793,8 @@ async function manageDiscussion(input: ExactDiscussion & Readonly<{
             if (failure) return discussionFailure(failure);
             if (input.titleContent.t === 'plain' && !DiscussionTitleV1Schema.safeParse(input.titleContent.v).success) return discussionFailure('discussion_invalid_content');
             changed = !isDeepStrictEqual(discussion.titleContent, input.titleContent);
-            if (changed) await tx.discussion.update({ where: { id: discussion.id }, data: { titleContent: input.titleContent } });
+            if (changed) current = await tx.discussion.update({ where: { id: discussion.id },
+                data: { titleContent: input.titleContent }, select: DISCUSSION_SELECT });
         } else {
             const archivedAt = input.intent === 'archive' ? discussion.archivedAt ?? new Date() : null;
             changed = archivedAt !== discussion.archivedAt;
@@ -798,11 +806,16 @@ async function manageDiscussion(input: ExactDiscussion & Readonly<{
                     const archived = await tx.discussion.updateMany({ where: { id: discussion.id, archivedAt: null }, data: { archivedAt } });
                     changed = archived.count === 1;
                     if (changed) {
+                        current = { ...discussion, archivedAt };
                         await withdrawDiscussionInputRepliesInTx(tx, { discussionId: discussion.id });
                         await detachDiscussionFollowSourceInTx(tx, { discussionId: discussion.id });
+                    } else {
+                        const archivedByOther = await readDiscussionRowInTx(tx, input);
+                        if (!archivedByOther) throw new Error('Managed Discussion disappeared inside its transaction');
+                        current = archivedByOther;
                     }
                 } else {
-                    await tx.discussion.update({ where: { id: discussion.id }, data: { archivedAt } });
+                    current = await tx.discussion.update({ where: { id: discussion.id }, data: { archivedAt }, select: DISCUSSION_SELECT });
                     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: discussion.id,
                         removedAt: null, sessionId: { not: null } }, select: { sessionId: true } });
                     for (const participant of participants) if (participant.sessionId) await attachDiscussionFollowSourceInTx(tx, {
@@ -811,8 +824,6 @@ async function manageDiscussion(input: ExactDiscussion & Readonly<{
                 }
             }
         }
-        const current = await readDiscussionRowInTx(tx, input);
-        if (!current) throw new Error('Managed Discussion disappeared inside its transaction');
         const projected = await projectDiscussionForViewerInTx(tx, { context, discussion: current,
             viewerAccountId: input.actorAccountId, authentication: input.authentication });
         if (!projected.ok) throw new Error(`Managed Discussion projection failed: ${projected.error}`);

@@ -9,7 +9,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as storage from '@/storage/prisma';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
-import { archiveDiscussion, createDiscussion, postDiscussionMessage, restoreDiscussion } from './mutations';
+import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
 import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
 import { loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
@@ -283,9 +283,37 @@ export function discussionReadCostContracts() {
         const isAudienceRead = (sql: string) => /\bFROM\s+(?:["`]\w+["`]\.)?["`]Discussion["`]/i.test(sql);
         const postEffectResolutions = afterInsert.slice(0, actorProjection).filter(isAudienceRead).length;
         const terminalResolutions = afterInsert.slice(actorProjection + 1).filter(isAudienceRead).length;
-        console.info('DISCUSSION_R3_POST', JSON.stringify({ finding, inserts, messageRefetches, postEffectResolutions, terminalResolutions }));
-        if (finding === 'R3-08') expect({ postEffectResolutions, terminalResolutions }).toEqual({ postEffectResolutions: 1, terminalResolutions: 1 });
+        console.info('DISCUSSION_R3_POST', JSON.stringify({ finding, statements: statements.length, inserts, messageRefetches, postEffectResolutions, terminalResolutions }));
+        if (finding === 'R3-08') expect({ postEffectResolutions, terminalResolutions }).toEqual({ postEffectResolutions: 0, terminalResolutions: 1 });
         else expect({ inserts, messageRefetches }).toEqual({ inserts: 1, messageRefetches: 0 });
+    });
+
+    it('projects management responses without selecting the full Discussion again', async () => {
+        const owner = await account(), stranger = await account();
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Initial' } },
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const input = { actorAccountId: owner.id, authentication, discussionId };
+        const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Renamed' } };
+        const results = [];
+        for (const [intent, mutate, discussion] of [
+            ['rename', () => renameDiscussion({ ...input, titleContent }), { titleContent }],
+            ['archive', () => archiveDiscussion(input), { archivedAt: expect.any(Number) }],
+            ['restore', () => restoreDiscussion(input), { archivedAt: null }],
+        ] as const) {
+            const measured = await sqlProfile.measure(mutate);
+            expect(measured.result).toMatchObject({ ok: true, value: { discussion } });
+            const fullSelects = measured.statements.filter(({ sql }) => /^SELECT\b/i.test(sql)
+                && /["`]titleContent["`]/i.test(sql) && /\bFROM\s+(?:["`]\w+["`]\.)?["`]Discussion["`]/i.test(sql)).length;
+            results.push({ intent, fullSelects, statements: measured.statements.length });
+        }
+        expect(await renameDiscussion({ ...input, actorAccountId: stranger.id, titleContent }))
+            .toEqual({ ok: false, error: 'discussion_not_found' });
+        console.info('DISCUSSION_MANAGE_SQL', JSON.stringify(results));
+        expect(results.map(({ fullSelects }) => fullSelects)).toEqual([1, 1, 1]);
     });
 
     it('bounds attention SQL across revoked candidate windows on a populated server', async () => {
@@ -598,6 +626,30 @@ export function discussionReadCostContracts() {
         await db.discussion.update({ where: { id: discussionId }, data: { dataEncryptionKey: envelope } });
         expect(await readDiscussionAttention({ actorAccountId: owner.id, authentication, limit: 1 }))
             .toEqual({ ok: true, value: { incomplete: false, discussions: [], nextCursor: null } });
+    });
+
+    it('excludes the owned inventory from the plain viewer key scan while retaining shared encrypted key refusal', async () => {
+        const viewer = await account(), owner = await account();
+        await seedDiscussions(viewer.id, 40);
+        const [discussionId] = await seedDiscussions(owner.id, 1);
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+        await db.discussion.update({ where: { id: discussionId }, data: { encryptionMode: 'e2ee' } });
+        const read = () => readDiscussionAttention({ actorAccountId: viewer.id, authentication, limit: 1 });
+        const countOwnedArms = (statements: readonly { sql: string }[]) => statements.filter(({ sql }) =>
+            /SELECT ids\.id FROM/i.test(sql) && !sql.includes('candidate_discussions AS')
+            && /FROM ["`]Discussion["`] d WHERE d\.["`]ownerAccountId["`] =/i.test(sql)).length;
+        const unshared = await sqlProfile.measure(read);
+        expect(unshared.result).toEqual({ ok: true, value: { incomplete: false, discussions: [], nextCursor: null } });
+        await db.discussionGrant.create({ data: { discussionId, principalKind: 'account', accountId: viewer.id,
+            createdByAccountId: owner.id, accessLevel: 'view' } });
+        const shared = await sqlProfile.measure(read);
+        expect(shared.result).toEqual({ ok: true, value: { incomplete: true, discussions: [], nextCursor: null } });
+        const arms = [unshared, shared].map(profile => countOwnedArms(profile.statements));
+        const recipientEnvelopeReads = shared.statements.filter(({ sql }) => /^SELECT\b.*\bFROM\s+(?:["`]\w+["`]\.)?["`]DiscussionKeyEnvelope["`]/i.test(sql)).length;
+        console.info('DISCUSSION_PLAIN_ATTENTION_SQL', JSON.stringify({ ownedKeyScanArms: arms,
+            statements: [unshared, shared].map(profile => profile.statements.length), recipientEnvelopeReads }));
+        expect(arms).toEqual([0, 0]);
+        expect(recipientEnvelopeReads).toBe(0);
     });
 
     it('B-S1 keeps erased/Agent/JSON-null authors unread, excludes own humans, and pages exact current cursors', async () => {
