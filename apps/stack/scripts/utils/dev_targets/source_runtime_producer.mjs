@@ -82,11 +82,12 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
 /** Register one executor with dev's existing source watcher. Commands-only
  * hosts are actual execution hosts; configured targets outside its eligible
  * service plans remain on-demand rather than speculative cold producers. */
-export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir, stackName, servicePlans,
+export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir, stackName, servicePlans, localServicePlan,
   localComponents, remoteComponents, env = process.env, signal, logger = console }, executorDependencies, transport) {
   const authority = resolveRuntimeBuildAuthority({ rootDir: getRootDir(import.meta.url), consumerStackName: stackName,
     env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir }, createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return null;
+  const placedLocalComponents = localComponents.filter(({ component }) => localServicePlan[component]);
   const targets = servicePlans.filter(plan => plan.commands || plan.services.server || plan.services.daemon)
     .map(plan => plan.target).sort((left, right) => Number(right.name === 'nl3') - Number(left.name === 'nl3'));
   // QA runs committed revisions (owner 2026-11-14): the producer follows HEAD and
@@ -124,9 +125,9 @@ export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir,
             target, repoDir, producerStackBaseDir: authority.producerStackBaseDir, producerStackName: authority.producerStackName,
             components: remoteComponents, sourceRevisionDescriptorPath, web: target.name === webTarget ? web : undefined,
             env, signal, logger }, executorDependencies, transport) }));
-          if (localComponents.length || webTarget === 'local') requests.push({ target: 'local', prepare: async () => {
+          if (placedLocalComponents.length || webTarget === 'local') requests.push({ target: 'local', prepare: async () => {
             const { prepareSourceRuntimeProducer } = await import('../../build/build_source_runtime.mjs');
-            if (localComponents.length) await prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components: localComponents, env, signal,
+            if (placedLocalComponents.length) await prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components: placedLocalComponents, env, signal,
               sourceRevision: { rev: revision.revision }, logger });
             if (webTarget === 'local') await publishProducerSourceWebUi({ repoDir, stackBaseDir, revision: web,
               uiInputDigest: web.uiInputDigest, sourceRevision: { rev: revision.revision }, env, signal, logger });

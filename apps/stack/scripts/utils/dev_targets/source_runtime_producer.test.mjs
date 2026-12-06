@@ -171,14 +171,18 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   const services = { server: false, daemon: false, expo: false };
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
     repoDir: `/srv/${name}`, cliHomeDir: `/state/${name}` }));
-  const requests = [], failures = [], uploads = [];
+  const requests = [], failures = [], uploads = [], localAttempts = [];
   const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, stackBaseDir: fixture.path('repo-source-fixture'),
     stackName: 'repo-source-fixture', servicePlans: targets.map(target => ({ target, services,
       commands: target.name !== 'mac-disabled' })),
-    localComponents: [],
+    localServicePlan: services,
+    localComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
     env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture' },
-    logger: { log() {}, error(message) { if (message.includes('unavailable')) failures.push(message); } },
+    logger: { log() {}, error(message) {
+      if (message.includes('unavailable')) failures.push(message);
+      if (message.startsWith('[source-producer:local]')) localAttempts.push(message);
+    } },
   }, {
     runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
     spawnProcess: input => {
@@ -190,6 +194,7 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   assert.deepEqual(producer.descriptors.map(descriptor => descriptor.paths[0]), [join(fixture.root, '.git/logs/HEAD')],
     'the producer follows HEAD, not other lanes\' checkout edits');
   await producer.executor.build();
+  assert.deepEqual(localAttempts, [], 'the controller has no placed runtime role to build');
   assert.equal(uploads.length, 2, 'each eligible host receives the controller\'s revision description');
   assert.ok(requests.every(request => request.args.some(arg => arg.includes('"descriptorPath"'))));
   assert.equal(requests.length, 2, 'eligible command hosts each receive one request; disabled mac receives none');

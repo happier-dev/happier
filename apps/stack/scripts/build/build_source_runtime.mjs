@@ -681,20 +681,20 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
     // a committed fallback for each service configuration so a repo-dev
     // checkout capture cannot evict the publication that QA reloads share.
     if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest) {
-      const keys = [component];
+      const keys = [[component, 1]];
       if (record.sourceCapture?.revision && (component === 'daemon' || component === 'server')) {
-        keys.push(JSON.stringify([component, record.serverComponent, record.dbProvider]));
+        keys.push([JSON.stringify([component, record.serverComponent, record.dbProvider]), 2]);
       }
-      for (const key of keys) {
-        if (!newestBuilt.has(key) || createdMs > newestBuilt.get(key).createdMs) {
-          newestBuilt.set(key, { directory, createdMs });
-        }
+      for (const [key, count] of keys) {
+        const newestForKey = [...(newestBuilt.get(key) ?? []), { directory, createdMs }];
+        newestForKey.sort((left, right) => right.createdMs - left.createdMs || left.directory.localeCompare(right.directory));
+        newestBuilt.set(key, newestForKey.slice(0, count));
       }
     }
     if (fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, fingerprint), {staleAfterMs:Infinity})) continue;
     candidates.push({ directory, info, completion, fingerprint });
   }
-  references.push(...[...newestBuilt.values()].map(({ directory }) => directory));
+  references.push(...[...newestBuilt.values()].flatMap(products => products.map(({ directory }) => directory)));
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);
@@ -830,7 +830,7 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), dryRun, signal,
-    references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions,
+    references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
     stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
   return { observationUnavailable: false, stacks, sharedRoots, revisions };
 }

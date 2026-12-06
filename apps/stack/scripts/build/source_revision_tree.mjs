@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { captureBuildInputFiles, readBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
@@ -21,6 +21,7 @@ import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../u
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
+import { readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
@@ -450,14 +451,15 @@ function revisionCloneStack(stacksRoot, treeDir) {
 }
 
 /**
- * Delete every base no Stack tree references, except the host's newest base.
+ * Retain the newest base, named cuts and bases still referenced by Stack trees.
  * Runs on new-base creation and on Stack release; there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
 export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = false, references = [], liveCommands, retiredBundles = [],
-  result = { bases: [], bytes: 0 }, stackCloneIsStopped }) {
+  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
+  const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ stacksRoot });
   liveCommands ??= await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return [];
   const pinned = dir => liveCommands.includes(dir + sep)
@@ -473,7 +475,7 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
       const marker = tree && await readJson(join(tree, TREE_MARKER));
       if (marker?.baseDir === baseDir) {
         const stack = stackCloneIsStopped && revisionCloneStack(stacksRoot, tree);
-        if (!stack || clonePinned(tree)) return null;
+        if (!stack || namedCuts.has(marker.revision) || clonePinned(tree)) return null;
         const canonical = await realpath(tree).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
         if (canonical !== join(await realpath(stacksRoot), relative(stacksRoot, tree))
           || clonePinned(canonical)
@@ -533,7 +535,8 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
   // A builder holds the base lock until its marker publishes the base. Without a
   // live holder, a markerless base or staging directory is a failed or killed build.
   for (const { dir, baseDir } of unpublished) {
-    if (pinned(dir) || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
+    if (namedCuts.has(basename(baseDir)) || pinned(dir)
+      || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       if (dir === baseDir && await readJson(join(baseDir, BASE_MARKER))) return;
       // Clones taken before a failed rebuild can still use the base.
@@ -549,7 +552,8 @@ export async function sweepSourceRevisionBases({ treesRoot, signal, dryRun = fal
     else await withBaseLock(baseDir, signal, inspect);
   }
   for (const { baseDir } of bases.slice(1)) {
-    if (pinned(baseDir) || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
+    if (namedCuts.has(basename(baseDir)) || pinned(baseDir)
+      || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       const clones = await readRetirableClones(baseDir, { pruneStale: true });
       if (clones === null || !await retire(baseDir, clones)) return;

@@ -2193,7 +2193,8 @@ envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles plus the newest completed product (using its immutable completion record,
+bundles plus the newest completed product for each role and the two newest committed
+server and daemon products for each service configuration (using their immutable completion records,
 not allocation-directory timestamps), and reclaims unreferenced bundles when process visibility is available
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
 Reload settlement invokes this same owner after releasing its rollback incumbent, including

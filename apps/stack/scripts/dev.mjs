@@ -953,7 +953,7 @@ async function main() {
   const remoteProducerServer = remoteServerRuntimeConfig
     ?? resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light' });
   const sourceProducerReload = stackMode && localProducerProvider.ok ? await createSourceRuntimeProducerReload({
-    repoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets,
+    repoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets, localServicePlan: servicePlans.local,
     localComponents: [{ component: 'server', serverComponent: serverComponentName, dbProvider: localProducerProvider.provider },
       { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: remoteProducerServer.serverComponentName,
