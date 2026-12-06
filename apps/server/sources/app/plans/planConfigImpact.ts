@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { HomePlansEditorPreviewV1Schema } from '@happier-dev/protocol/home/governance';
 import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+import type { output } from 'zod/mini';
 
 import type { Tx } from '@/storage/inTx';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
@@ -9,19 +12,9 @@ import { readAccountPlanAddOnsBatchInTx } from './accountPlanAddOns';
 import { accountTierWhere, countAccountsManagedServersInTx, countAccountsServerMonitorsInTx, resolveAlwaysOnPlan } from './accountPlanEntitlement';
 import { paidTeamGraceCutoff, winningTeamJoinSql } from './accountEntitlementSql';
 
-type PlanImpact = Readonly<{
-    planId: string;
-    changedLimits: readonly string[];
-    affectedAccounts: number;
-    affectedTeams: number;
-}>;
-type SlotImpact = Readonly<{ enrolled: number; overLimit: number }>;
+export type PlanConfigImpact = output<typeof HomePlansEditorPreviewV1Schema>['impact'];
 
-export type PlanConfigImpact =
-    | Readonly<{ status: 'invalid' | 'unavailable' }>
-    | Readonly<{ status: 'ok'; affectedAccounts: number; graceChanged: boolean;
-        plans: readonly PlanImpact[];
-        alwaysOn: { managedServers: SlotImpact; serverMonitors: { configured: number; overLimit: number } } }>;
+type PlanImpact = Extract<PlanConfigImpact, { status: 'ok' }>['plans'][number];
 
 function immutablePlanFacts(config: PlansConfigV1) {
     return { v: config.v, plans: config.plans.map(({ id, name, prices }) => ({ id, name, prices })),

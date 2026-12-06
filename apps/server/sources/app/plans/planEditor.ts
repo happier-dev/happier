@@ -26,12 +26,12 @@ export function readPlanEditorState(env: NodeJS.ProcessEnv, now: Date): ReadResu
     const raw = readPlansFeatureEnv(env).plansOverridesRaw;
     const document = raw === null ? { v: 1 as const, active: {} } : parsePlansOverrideDocument(raw, baseline.config);
     if (!document) return { ok: false, error: 'plans_overrides_invalid' };
-    const matured = document.scheduled && Date.parse(document.scheduled.effectiveAt) <= now.getTime();
-    const activeValues = matured ? document.scheduled!.values : document.active;
-    const scheduled = matured ? undefined : document.scheduled;
+    const scheduled = document.scheduled;
+    const matured = scheduled && Date.parse(scheduled.effectiveAt) <= now.getTime() ? scheduled : undefined;
+    const activeValues = matured?.values ?? document.active;
     return { ok: true, state: {
         baseline: baseline.config, document, activeValues,
-        effective: applyPlansOverrideValues(baseline.config, activeValues), scheduled,
+        effective: applyPlansOverrideValues(baseline.config, activeValues), scheduled: matured ? undefined : scheduled,
     } };
 }
 
@@ -68,11 +68,12 @@ export function projectPlanEditor(state: PlanEditorState, revision: number): Hom
 export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, planId: string | null) {
     if (!planId || readPlansFeatureEnv(env).plansOverridesRaw === null) return null;
     const read = readPlanEditorState(env, now);
-    if (!read.ok || !read.state.scheduled) return null;
-    const { state } = read;
-    const scheduled = applyPlansOverrideValues(state.baseline, state.scheduled.values);
-    const currentFields = fieldsFor(state.baseline, state.effective, state.activeValues);
-    const futureFields = new Map(fieldsFor(state.baseline, scheduled, state.scheduled.values)
+    if (!read.ok) return null;
+    const { baseline, effective, activeValues, scheduled } = read.state;
+    if (!scheduled) return null;
+    const scheduledConfig = applyPlansOverrideValues(baseline, scheduled.values);
+    const currentFields = fieldsFor(baseline, effective, activeValues);
+    const futureFields = new Map(fieldsFor(baseline, scheduledConfig, scheduled.values)
         .map(field => [field.path, field]));
     const changes = currentFields.flatMap(field => {
         if (field.path !== 'graceDays' && !field.path.startsWith(`plans.${planId}.limits.`)) return [];
@@ -81,7 +82,7 @@ export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, pla
         if (next === undefined || next === null || prior !== null && next >= prior) return [];
         return [{ path: field.path, from: prior, to: next }];
     });
-    return changes.length ? { effectiveAt: state.scheduled.effectiveAt, changes } : null;
+    return changes.length ? { effectiveAt: scheduled.effectiveAt, changes } : null;
 }
 
 export type PlanEditorCandidate = Readonly<{ ok: true; candidate: PlansConfigV1; document: PlansOverrideDocument }>
