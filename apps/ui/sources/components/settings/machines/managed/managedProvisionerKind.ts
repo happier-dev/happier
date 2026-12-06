@@ -19,6 +19,17 @@ export function describeManagedProvisionerKind(provider: PluginContributionIdent
     return { provider: title, name: kind ? t('managedMachines.detail.kindFact', { provider: title, kind }) : title };
 }
 
+/**
+ * What a provider's machines are, from its own declaration (machine-pick-1204 Kind filter): a sandbox wherever it
+ * runs, else a machine in the cloud; null for one on your own hardware or a provider this app can't read.
+ */
+export function classifyManagedProvisionerKind(provider: PluginContributionIdentityV1): 'sandbox' | 'cloud' | null {
+    const descriptor = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor;
+    if (!descriptor) return null;
+    if (descriptor.enrollmentRole === 'sandbox') return 'sandbox';
+    return descriptor.billing.location === 'cloud' ? 'cloud' : null;
+}
+
 /** A Machine by its settled name; null when this device can't name it yet. */
 export function readSettledMachineName(machineId: string): string | null {
     for (const machines of Object.values(storage.getState().machineListByServerId ?? {})) {

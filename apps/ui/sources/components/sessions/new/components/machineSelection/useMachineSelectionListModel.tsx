@@ -85,6 +85,16 @@ import {
     type ManagedMachineSelectionDraft,
     type ManagedMachineSelectionOffer,
 } from './managedMachineSelection';
+import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import {
+    machinePickerKindAdapter,
+    machinePickerKindFacts,
+    readMachinePickerMachineKinds,
+    readMachinePickerPresetKinds,
+    type MachinePickerKind,
+    type MachinePickerKindFacts,
+    type MachinePickerKindFilter,
+} from './machinePickerKind';
 
 type MachineSelectionListModel = Readonly<{
     rootStep: SelectionListStep;
@@ -99,6 +109,8 @@ type MachineSelectionListModel = Readonly<{
      * never listed, so a presentation that groups offline Machines cannot hide a repair reason.
      */
     offlineOnlyMachineIdsByServerId: Readonly<Record<string, ReadonlyArray<string>>>;
+    /** Each machine, preset and pool the list holds, once, with its kinds: the Kind filter's held facts. */
+    kindFacts: readonly MachinePickerKindFacts[];
 }>;
 
 export type ServerScopedMachinePoolGroup = Readonly<{
@@ -235,6 +247,11 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     isolationWorkKind?: MachineIsolationWorkKind;
     /** Titles for the non-shared buckets; `null` leaves that bucket untitled. Shared buckets always name their owner. */
     sectionTitles?: Readonly<Partial<Record<Exclude<MachineSelectionBucketId, 'shared'>, string | null>>>;
+    /**
+     * The Kind filter (machine-pick-1204 p-filter): machine, preset and pool rows that miss it leave their sections,
+     * and a section left empty goes. Rows that are not records (actions, a failed read) stay.
+     */
+    kindFilter?: MachinePickerKindFilter;
 }>;
 
 
@@ -244,6 +261,7 @@ const MACHINE_PICKER_CAPTIONS = <MachinePickerColumnCaptions />;
 /** A Presets header with no rows to name columns for still keeps "Presets · Manage" together, as its siblings do. */
 const MACHINE_PICKER_NO_CAPTIONS = <></>;
 const NO_OUTCOME_CLAUSE = (): string | null => null;
+const NO_KIND_FACTS: readonly MachinePickerKindFacts[] = Object.freeze([]);
 
 /**
  * Each row's outcome clause from the isolation owner's synced policy. The preset names come from one read of the
@@ -279,16 +297,9 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
 }
 
 /**
- * The machine row's second line (K1 picker anatomy): presence first ("Online", "Offline · last seen
- * 4 days ago"), then the row's own fact when it has one (a domain's reason, the Home's detail).
- */
-function machineStatusLine(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined, managedMachine?: ManagedMachineV1,
-    ownerNamedByGroup = false, outcome?: string | null): string {
-    return machineStatusParts(machine, scope, detail, managedMachine, ownerNamedByGroup, outcome, false).line;
-}
-
-/**
- * The same facts with the state said beside the name (machine-pick-1204 p-cols): a machine that is not online names
+ * The machine row's second line (K1 picker anatomy): presence first ("Online", "Offline · last seen 4 days ago"), then
+ * the row's own fact when it has one (a domain's reason, the Home's detail). In the composer picker
+ * (machine-pick-1204 p-cols) a machine that is not online names
  * its state ("Asleep", "Offline") inline after its name, and the line under it keeps what follows ("Starts when you
  * send", "Last seen 2 h ago"). Online rows keep "Online · …" on the line, led by their dot.
  */
@@ -551,6 +562,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     // The composer picker's columns (machine-pick-1204 p-cols); a phone collapses each row's to one trailing fact.
     const phone = useDeviceType() === 'phone';
     const pickerColumns = React.useMemo(() => purpose === 'session' ? { phone } : undefined, [phone, purpose]);
+    // The Kind filter (machine-pick-1204 p-filter), compiled once per change; null while nothing is on.
+    const kindFilter = params.kindFilter;
+    const matchesKind = React.useMemo(() => kindFilter && Object.keys(kindFilter).length > 0
+        ? compileEntityListFilterV1(machinePickerKindAdapter.registry, kindFilter) : null, [kindFilter]);
 
     // The row handlers are BEHAVIOUR, not data, so they are held in a ref and
     // invoked through stable wrappers instead of being memo dependencies.
@@ -868,6 +883,11 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         };
         const poolGroups = params.poolGroups ?? [];
         const hasPools = poolGroups.some((group) => group.pools.length > 0);
+        const keepKinds = (kinds: readonly MachinePickerKind[]) => matchesKind === null
+            || matchesKind(machinePickerKindFacts('', kinds)) === 'match';
+        const keepMachine = (serverId: string, machine: TMachine) => keepKinds(readMachinePickerMachineKinds(
+            machine.isShared === true, machinesByEnrolledMachineIdByServerId[serverId]?.[machine.id]));
+        const keepPools = keepKinds(['pool']);
         const temporaryComputers = purpose === 'session' ? params.temporaryComputers ?? [] : [];
         const managedMachines = supportsManagedMachineSelection(purpose) ? params.managedMachines ?? [] : [];
         for (const offer of managedMachines) presentationOptionIds.add(offer.id);
@@ -923,7 +943,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         // The composer picker (machine-pick-1204, approved): saved presets are their own section after Favorites, and
         // "One-off machine…" joins the actions group that ends the list. A failed read is one row in Presets, with Retry.
         const presetsFirstClass = pickerColumns !== undefined && !noMachineYet && managedMachines.length > 0;
-        const presetOffers = presetsFirstClass ? managedMachines.filter(offer => offer.kind !== 'one-off') : managedMachines;
+        const presetOffers = presetsFirstClass ? managedMachines.filter(offer => offer.kind !== 'one-off'
+            && keepKinds(readMachinePickerPresetKinds(offer.provisionerKind))) : managedMachines;
         const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
         const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
         const presetsFailureOption: SelectionListOption | null = presetsFailure ? {
@@ -935,7 +956,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             rightAccessory: <Text variant="label" style={{ color: theme.colors.text.primary }}>{t('common.retry')}</Text>,
             onSelect: presetsFailure.onRetry,
         } : null;
-        const managedMachineSection: SelectionListSectionDescriptor | null = presetsFirstClass ? {
+        // Under a Kind filter, Presets with no matching preset leave the list; a failed read still says so.
+        const managedMachineSection: SelectionListSectionDescriptor | null = presetsFirstClass
+            && (matchesKind === null || presetOffers.length > 0 || presetsFailureOption !== null) ? {
             kind: 'static',
             id: 'managed-machines',
             title: t('machinePresets.short'),
@@ -947,7 +970,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             rightAccessory: !presetsFailureOption && presetOffers.length > 0 ? MACHINE_PICKER_CAPTIONS : MACHINE_PICKER_NO_CAPTIONS,
             ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty') } : {}),
             options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
-        } : managedMachines.length > 0
+        } : !presetsFirstClass && managedMachines.length > 0
             ? {
                 kind: 'static',
                 id: 'managed-machines',
@@ -1198,7 +1221,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             });
 
             const offlineIdSet = new Set(offlineOnlyMachineIdsByServerId[group.serverId] ?? []);
-            const sections: SelectionListSectionDescriptor[] = bucketModel.buckets.map((bucket) => {
+            const sections: SelectionListSectionDescriptor[] = bucketModel.buckets.flatMap((unfiltered) => {
+                const bucket = matchesKind === null ? unfiltered
+                    : { ...unfiltered, machines: unfiltered.machines.filter((machine) => keepMachine(group.serverId, machine)) };
+                if (bucket.machines.length === 0 && matchesKind !== null) return [];
                 const sectionId = bucket.key ?? bucket.id;
                 const buildBucketOption = (machine: TMachine): SelectionListOption => {
                     const availability = resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId));
@@ -1283,7 +1309,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 } else {
                     options = bucket.machines.map(buildBucketOption);
                 }
-                return {
+                return [{
                     kind: 'static',
                     id: sectionId,
                     title: bucket.id === 'shared'
@@ -1294,9 +1320,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     ...(pickerColumns && bucket.id !== 'recent' ? { count: bucket.machines.length } : {}),
                     ...(pickerColumns ? { rightAccessory: MACHINE_PICKER_CAPTIONS } : {}),
                     options,
-                };
+                } satisfies SelectionListSectionDescriptor];
             });
-            const poolGroup = poolGroups.find((candidate) => candidate.serverId === group.serverId);
+            const poolGroup = keepPools ? poolGroups.find((candidate) => candidate.serverId === group.serverId) : undefined;
             const poolOptions = poolGroup ? buildPoolSectionOptions(poolGroup, group, 24) : [];
             // Pools follow your machines and shared ones (lab m-pick): a Pool whose machines are all offline must not
             // push the selected, online machine below the fold.
@@ -1333,6 +1359,11 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         }
 
         const sections: SelectionListSectionDescriptor[] = params.groups.flatMap((group) => {
+            // Under a Kind filter only the matching machines stay; a settled Home left with none says nothing.
+            const settled = !group.loading && !group.signedOut && !(group.error && group.machines.length === 0);
+            const groupMachines = matchesKind === null || !settled ? group.machines
+                : group.machines.filter((machine) => keepMachine(group.serverId, machine));
+            const machinesShown = matchesKind === null || !settled || groupMachines.length > 0;
             let options: SelectionListOption[];
             if (group.loading) {
                 options = [{
@@ -1360,7 +1391,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 }];
             } else {
                 const machineNames = resolveMachineDisplayNames(group.machines);
-                options = group.machines.map((machine) => {
+                options = groupMachines.map((machine) => {
                     const availability = resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId));
                     const presentation = params.resolveMachinePresentation?.(machine);
                     presentationOptionIds.add(`${group.serverId}::${machine.id}`);
@@ -1368,58 +1399,68 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         machine, group.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, JSON.stringify(availability.copySetupAction ?? null), params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], params.testIdPrefix, scopeForServer(group.serverId),
-                        outcomeClauseFor(group.serverId, machine.id),
-                    ], () => ({
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns,
+                    ], () => {
+                        // Any shared machine splits this Home's rows into groups named by owner.
+                        const status = machineStatusParts(machine, scopeForServer(group.serverId),
+                            availability.reason ?? (presentation ? presentation.subtitle : machineSubtitle(machine)),
+                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], machine.isShared === true,
+                            outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
+                        return {
                         id: `${group.serverId}::${machine.id}`,
                         testID: buildOptionTestID(params.testIdPrefix, machine),
                         label: presentation?.title ?? machineNames.get(machine.id) ?? machine.id,
                         // A name still arriving holds the title slot with the quiet bar (the name owner decides), never "Loading…".
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
-                        subtitle: machineStatusLine(
-                            machine,
-                            scopeForServer(group.serverId),
-                            availability.reason ?? (presentation ? presentation.subtitle : machineSubtitle(machine)),
-                            machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id],
-                            // Any shared machine splits this Home's rows into groups named by owner.
-                            machine.isShared === true,
-                            outcomeClauseFor(group.serverId, machine.id),
-                        ),
-                        subtitleLeading: (
+                        subtitle: status.line,
+                        // The composer picker reads the same on every Home (machine-pick-1204 p-cols): the state beside the
+                        // name, then CPU · Memory · Disk free through the row accessory's columns.
+                        ...(status.state !== null ? { titleAccessory: (
+                            <MachineStateTag machine={machine} serverId={group.serverId} word={status.state}
+                                readinessTestID={buildReadinessTestID(params.testIdPrefix, machine)} />
+                        ) } : { subtitleLeading: (
                             <MachinePresenceDot
                                 machine={machine}
                                 serverId={group.serverId}
                                 readinessTestID={buildReadinessTestID(params.testIdPrefix, machine)}
                             />
-                        ),
+                        ) }),
                         icon: (
                             <MachineRowMark
                                 machineId={machine.id}
                                 platform={machine.metadata?.platform ?? null}
                                 serverId={group.serverId}
                                 managedMachine={machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id]}
-                                size={20}
+                                size={pickerColumns ? 24 : 20}
                             />
                         ),
                         disabled: !availability.selectable,
                         ...copySetupOption(availability.copySetupAction, params.workerPlacement?.workspace, machine, buildOptionTestID(params.testIdPrefix, machine)),
+                        ...(pickerColumns ? { rightAccessory: (
+                            <MachineSelectionRowAccessory machine={machine} serverId={group.serverId} showCliGlyphs={false}
+                                autoDetectCliGlyphs={false} showFavoriteToggle={false} isFavorite={false} columns={pickerColumns} />
+                        ) } : {}),
                         onSelect: () => {
                             if (!resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId)).selectable) return;
                             selectScopedMachine(machine);
                         },
-                    } satisfies SelectionListOption));
+                    } satisfies SelectionListOption;
+                    });
                 });
             }
 
+            const captions = pickerColumns && groupMachines.length > 0 && settled ? { rightAccessory: MACHINE_PICKER_CAPTIONS } : {};
             const machineSection: SelectionListSectionDescriptor = {
                 kind: 'static',
                 id: `server:${group.serverId}`,
                 title: group.serverName,
-                count: group.loading || group.signedOut || group.error ? undefined : group.machines.length,
+                count: group.loading || group.signedOut || group.error ? undefined : groupMachines.length,
+                ...captions,
                 options,
             };
-            const ownershipGroups = !group.loading && !group.signedOut && group.machines.length > 0
-                ? buildMachineOwnershipGroups(group.machines)
+            const ownershipGroups = !group.loading && !group.signedOut && groupMachines.length > 0
+                ? buildMachineOwnershipGroups(groupMachines)
                 : [];
             const optionsById = new Map(options.map((option) => [option.id, option]));
             const machineSections: SelectionListSectionDescriptor[] = ownershipGroups.some((ownership) => ownership.key.startsWith('shared:'))
@@ -1430,15 +1471,16 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ? describeMachineSharedGroupTitle(ownership.custodian)
                         : t('machines.destinations.yours')}`,
                     count: ownership.machines.length,
+                    ...captions,
                     options: ownership.machines.flatMap((machine) => {
                         const option = optionsById.get(`${group.serverId}::${machine.id}`);
                         return option ? [option] : [];
                     }),
                 }))
-                : [machineSection];
-            const poolGroup = poolGroups.find((candidate) => candidate.serverId === group.serverId);
+                : machinesShown ? [machineSection] : [];
+            const poolGroup = keepPools ? poolGroups.find((candidate) => candidate.serverId === group.serverId) : undefined;
             if (!poolGroup) return machineSections;
-            const poolOptions = buildPoolSectionOptions(poolGroup, group, 20);
+            const poolOptions = buildPoolSectionOptions(poolGroup, group, pickerColumns ? 24 : 20);
             if (poolOptions.length === 0) return machineSections;
             const poolSection: SelectionListSectionDescriptor = {
                 kind: 'static',
@@ -1532,7 +1574,17 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         outcomeClauseFor,
         pickerColumns,
         params.managedMachinesFailure,
+        matchesKind,
     ]);
+    // What the Kind filter counts (machine-pick-1204 p-menu): each machine, preset and pool once, before any filter.
+    const kindFacts = React.useMemo((): readonly MachinePickerKindFacts[] => purpose !== 'session' ? NO_KIND_FACTS : [
+        ...params.groups.flatMap(group => group.machines.map(machine => machinePickerKindFacts(`machine:${group.serverId}:${machine.id}`,
+            readMachinePickerMachineKinds(machine.isShared === true, machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id])))),
+        ...(params.managedMachines ?? []).flatMap(offer => offer.kind === 'one-off' ? []
+            : [machinePickerKindFacts(`preset:${offer.id}`, readMachinePickerPresetKinds(offer.provisionerKind))]),
+        ...(params.poolGroups ?? []).flatMap(poolGroup => poolGroup.featureStatus === 'disabled' ? []
+            : poolGroup.pools.map(pool => machinePickerKindFacts(`pool:${poolGroup.serverId}:${pool.pool.id}`, ['pool']))),
+    ], [params.groups, params.managedMachines, params.poolGroups, machinesByEnrolledMachineIdByServerId, purpose]);
     const selectedOption = React.useMemo(() => {
         if (model.selectedOptionId === null) return null;
         for (const section of model.rootStep.sections) {
@@ -1566,5 +1618,6 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         selectedOption,
         managedWakeByServerId,
         offlineOnlyMachineIdsByServerId,
+        kindFacts,
     };
 }

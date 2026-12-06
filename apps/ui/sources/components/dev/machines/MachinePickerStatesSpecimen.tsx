@@ -18,14 +18,16 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 
 /**
  * Dev-only: the composer's machine picker (machine-pick-1204 group A) drawn by the real picker content and list model
  * with fixed machines, presets and actions. Live vitals come only from a reporting machine, so online rows here keep
  * their columns empty; sizes come from what the fixture publishes (none for a Machine outside the store: "—").
- * `?scene=cols|error|offline`.
+ * `?scene=cols|error|offline|homes` (`homes`: the same machines split across two Homes, the several-Home path).
  */
 const SERVER_NAME = 'Personal Home';
+const SECOND_SERVER_NAME = 'Team Home';
 const NOW = Date.now();
 const HOUR = 60 * 60 * 1000;
 const noop = () => {};
@@ -105,6 +107,7 @@ const PRESETS = [
     kind: 'Vercel sandbox',
     line: 'fathom · removed with its Session',
     size: { cpuCores: 2, memoryBytes: 4 * GB },
+    provisionerKind: 'sandbox',
   },
   {
     id: 'python',
@@ -112,6 +115,7 @@ const PRESETS = [
     kind: 'Docker container',
     line: 'On maya-mbp · fresh each Session',
     size: { cpuCores: 2, memoryBytes: 4 * GB },
+    provisionerKind: 'sandbox',
   },
   {
     id: 'gpu',
@@ -119,6 +123,7 @@ const PRESETS = [
     kind: 'Daytona sandbox',
     line: 'fathom · kept until you delete it',
     size: { cpuCores: 4, memoryBytes: 16 * GB, diskBytes: 50 * GB },
+    provisionerKind: 'sandbox',
   },
 ] as const;
 
@@ -128,25 +133,23 @@ export function MachinePickerStatesSpecimen(
   const phone = useDeviceType() === 'phone';
   const account = useActiveServerAccountScope();
   const serverId = account?.serverId ?? '';
-  const groups = React.useMemo(
-    () =>
-      serverId
-        ? [
-            {
-              serverId,
-              serverName: SERVER_NAME,
-              loading: false,
-              signedOut: false,
-              machines: MACHINES.map((row) => ({
-                ...row,
-                serverId,
-                serverName: SERVER_NAME,
-              })),
-            },
-          ]
-        : [],
-    [serverId],
-  );
+  const groups = React.useMemo(() => {
+    if (!serverId) return [];
+    const group = (id: string, name: string, rows: readonly Machine[]) => ({
+      serverId: id,
+      serverName: name,
+      loading: false,
+      signedOut: false,
+      machines: rows.map((row) => ({ ...row, serverId: id, serverName: name })),
+    });
+    // The second Home is the same one under another id: its rows read the same store facts.
+    return props.scene === 'homes'
+      ? [
+          group(serverId, SERVER_NAME, OWN.slice(0, 6)),
+          group(`${serverId}#team`, SECOND_SERVER_NAME, [...OWN.slice(6, 9), ...SHARED]),
+        ]
+      : [group(serverId, SERVER_NAME, MACHINES)];
+  }, [props.scene, serverId]);
   const recent = React.useMemo(
     () =>
       MACHINES.filter((row) => row.id === 'maya-mbp' || row.id === 'devbox'),
@@ -169,6 +172,7 @@ export function MachinePickerStatesSpecimen(
                   kind: 'preset',
                   title: preset.title,
                   subtitle: preset.line,
+                  provisionerKind: preset.provisionerKind,
                   onSelect: noop,
                   kindTag: (
                     <Text variant="meta" numberOfLines={1}>
@@ -261,8 +265,9 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.space.s16,
     backgroundColor: theme.colors.surface.base,
   },
+  // The composer popover's width cap, from its owner.
   card: {
-    width: 556,
+    width: SELECTION_LIST_LARGE_POPOVER_SIZE.maxWidthCap,
   },
   cardPhone: {
     width: '100%',

@@ -265,11 +265,12 @@ export function renderSelectionListSectionNodes(
     virtualizedSectionIds: ReadonlySet<string>,
     ctx: SelectionListSectionRenderContext,
 ): ReadonlyArray<React.ReactNode> {
-    return plan.map((sectionPlan) =>
+    return plan.map((sectionPlan, index) =>
         renderSelectionListSectionElement(
             sectionPlan,
             virtualizedSectionIds.has(sectionPlan.id),
             ctx,
+            index > 0,
         ),
     );
 }
@@ -289,6 +290,7 @@ function renderSelectionListSectionElement(
     sectionPlan: SectionRenderPlan,
     allowVirtualization: boolean,
     ctx: SelectionListSectionRenderContext,
+    followsSection: boolean,
 ): React.ReactElement | null {
     const wrapStyles = sectionWrapStyles;
     const dynStyles = dynamicRowStyles;
@@ -328,6 +330,7 @@ function renderSelectionListSectionElement(
             rightAccessory={renderSelectionListAccessory(sectionPlan.rightAccessory)}
             count={sectionPlan.count}
             action={measureMode ? undefined : sectionPlan.action}
+            followsSection={followsSection}
             {...(headerRowIndex === undefined
                 ? {}
                 : { gridRow: { rowIndex: headerRowIndex, columnCount: ctx.columnCount ?? 1 } })}
@@ -492,6 +495,7 @@ function renderSelectionListSectionElement(
         const virtualizedNode = (
             <SelectionListVirtualizedSection
                 section={sectionForRender}
+                followsSection={followsSection}
                 stepId={ctx.stepId}
                 rootTestID={ctx.rootTestID}
                 measureMode={measureMode}

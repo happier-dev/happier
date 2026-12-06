@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { View } from 'react-native';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
 import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
@@ -21,6 +22,17 @@ import {
 import type { MachinePoolSelectionStatus } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer, ManagedMachineUse } from './machineSelection/managedMachineSelection';
 import type { PresentManagedMachineConfiguration } from './machineSelection/ManagedMachineSelectionOffers';
+import {
+    MACHINE_PICKER_KINDS,
+    NO_MACHINE_PICKER_KIND_FILTER,
+    machinePickerKindAdapter,
+    machinePickerKindLabel,
+    type MachinePickerKindFacts,
+    type MachinePickerKindFilter,
+} from './machineSelection/machinePickerKind';
+import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
+import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 const ManagedMachineSelectionOffers = retryableLazy<React.ComponentProps<
     typeof import('./machineSelection/ManagedMachineSelectionOffers').ManagedMachineSelectionOffers
@@ -135,6 +147,9 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
     }, []);
     const managedMachines = props.managedMachines ?? (loadedOffers?.serverId === props.selectedServerId ? loadedOffers.offers : undefined);
     const [presetsFailure, setPresetsFailure] = React.useState<Readonly<{ onRetry: () => void }> | null>(null);
+    // The session list's filter, Filter → Kind (machine-pick-1204 p-menu / p-filter): a funnel ending the search field
+    // and, while a kind is on, the token line under it.
+    const [kindFilter, setKindFilter] = React.useState<MachinePickerKindFilter>(NO_MACHINE_PICKER_KIND_FILTER);
     const listModel = useMachineSelectionListModel<TMachine>({
         purpose: 'session',
         groups: props.groups,
@@ -174,7 +189,15 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         favoriteGroupPlacement: 'afterRecent',
         testIdPrefix: props.testIdPrefix,
         isolationWorkKind: props.isolationWorkKind,
+        kindFilter,
     });
+    const kindHeader = useMachinePickerKindHeader({
+        testIDPrefix: props.testIdPrefix ?? 'new-session-machine',
+        facts: listModel.kindFacts,
+        filter: kindFilter,
+        setFilter: setKindFilter,
+    });
+    const showKindFilter = (props.showSearch ?? true) && listModel.kindFacts.length > 0;
 
     const defaultOption = props.defaultOption;
     const leadingOptions = props.leadingOptions;
@@ -218,6 +241,10 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
             // menu height), as the composer's other pickers draw theirs. The picker page keeps list rows.
             optionPresentation={maxHeight === undefined ? undefined : 'menu'}
             maxHeight={maxHeight}
+            // A roster of machines: one hairline parts each group (machine-pick-1204 p-cols).
+            sectionRules
+            inputSuffix={showKindFilter ? kindHeader.filterButton : undefined}
+            inputAccessoryRow={showKindFilter && kindHeader.tokenRow ? <View style={styles.tokenRow}>{kindHeader.tokenRow}</View> : undefined}
             bodyFooter={props.bodyFooter}
             heightBehavior={
                 maxHeight === undefined
@@ -228,3 +255,34 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         </>
     );
 }
+
+/** Filter → Kind over the kinds this list holds, counted from its held rows when the menu asks. */
+function useMachinePickerKindHeader(input: Readonly<{
+    testIDPrefix: string;
+    facts: readonly MachinePickerKindFacts[];
+    filter: MachinePickerKindFilter;
+    setFilter: (filter: MachinePickerKindFilter) => void;
+}>) {
+    const language = usePreferredLanguage();
+    const { facts } = input;
+    const presentKinds = React.useMemo(() => {
+        const held = new Set(facts.flatMap(fact => fact.fields.kind ?? []));
+        return MACHINE_PICKER_KINDS.filter(kind => held.has(kind));
+    }, [facts]);
+    const bindings = React.useMemo(() => ({ fields: {
+        kind: { label: t('storeInstalled.groupKind'), icon: 'grid' as const,
+            valueOptions: presentKinds.map(value => ({ value, label: machinePickerKindLabel(value) })) },
+    } }), [presentKinds, language]);
+    const readHeldFacts = React.useCallback(() => facts, [facts]);
+    return useCollectionConditionHeader({ testIDPrefix: input.testIDPrefix, registry: machinePickerKindAdapter.registry,
+        bindings, filters: input.filter, setFilters: input.setFilter, baseFilter: NO_MACHINE_PICKER_KIND_FILTER, readHeldFacts });
+}
+
+const styles = StyleSheet.create((theme) => ({
+    // The token line stands on the search field's edge, a rhythm step above the hairline that closes the header
+    // (machine-pick-1204 p-filter); the tokens keep their own vertical padding.
+    tokenRow: {
+        paddingHorizontal: theme.space.s12,
+        paddingTop: theme.space.s4,
+    },
+}));

@@ -12,7 +12,8 @@ import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDi
 
 import { resolveMachinePickerPresence } from '../resolveMachinePickerPresence';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
+import { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext } from '@/components/ui/selectionList/SelectionListOptionStateContext';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -163,10 +164,14 @@ export function MachineSelectionRowAccessory<TMachine extends MachineDisplayRend
         props.onToggleFavorite?.(props.machine);
     }, [props]);
 
-    // The star stays out of the way until the person reaches the row (lab m-pick: a row at rest is its status and check); a
-    // favorite keeps its filled star. Touch reaches a row through its focus: the list opens on the selected row.
+    // The star stays out of the way until the person reaches the row (machine-pick-1204 p-cols: a row at rest, a favorite
+    // or the chosen one, is its status, columns and check). A pointer reaches a row by moving onto it, a keyboard by
+    // moving its cursor there; the row the list merely opens on is not reached, as its cursor does not paint. A finger
+    // reaches a row through its focus: the list opens on the selected row.
     const rowState = React.useContext(SelectionListOptionStateContext);
-    const reached = props.isFavorite || rowState === null || rowState.hovered || rowState.focused;
+    const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
+    const hoverPointer = useHoverCapablePrimaryPointer();
+    const reached = rowState === null || rowState.hovered || (rowState.focused && (explicitRowFocus || !hoverPointer));
     const showFavoriteToggle = props.showFavoriteToggle && props.onToggleFavorite !== undefined && reached;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const online = resolveMachinePickerPresence(props.machine, undefined, binding?.isCurrent() ? binding.scope : null).selectable;

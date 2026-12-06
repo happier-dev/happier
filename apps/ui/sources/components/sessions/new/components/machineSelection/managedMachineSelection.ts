@@ -73,6 +73,8 @@ export type ManagedMachineSelectionOffer = Readonly<{
     columnsLine?: ReactNode;
     /** What the preset makes, beside its name ("Vercel sandbox"). */
     kindTag?: ReactNode;
+    /** What its provider makes, for the picker's Kind filter: a sandbox, a cloud machine, or neither. */
+    provisionerKind?: 'sandbox' | 'cloud' | null;
     draft?: ManagedMachineSelectionDraft;
     disabled?: boolean;
     unavailableText?: string;
@@ -149,7 +151,7 @@ export function buildManagedMachineSelectionOffers(params: Readonly<{
     markFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => ReactNode;
     lineFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1, extra?: string) => ReactNode;
     /** The composer picker's parts for a preset row: its kind beside the name, its line and its size columns. */
-    pickerPartsFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => Pick<ManagedMachineSelectionOffer, 'kindTag' | 'columnsLine' | 'columns'>;
+    pickerPartsFor?: (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => Pick<ManagedMachineSelectionOffer, 'kindTag' | 'columnsLine' | 'columns' | 'provisionerKind'>;
     onConfigure: (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void;
 }>): readonly ManagedMachineSelectionOffer[] {
     return [...params.presets.flatMap((entry): ManagedMachineSelectionOffer[] => {

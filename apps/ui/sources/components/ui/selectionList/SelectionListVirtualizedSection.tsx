@@ -40,6 +40,8 @@ const stylesheet = StyleSheet.create(() => ({
 
 export type SelectionListVirtualizedSectionProps = Readonly<{
     section: SelectionListSection;
+    /** A section is drawn before this one (its header may open with the list's rule). */
+    followsSection?: boolean;
     /** Currently-active step id (used to namespace per-option testIDs). */
     stepId: string;
     /** Root testID prefix forwarded from the SelectionList orchestrator. */
@@ -194,6 +196,7 @@ export function SelectionListVirtualizedSection(
                 rightAccessory={renderSelectionListAccessory(props.section.rightAccessory)}
                 count={props.section.count}
                 action={measureMode ? undefined : props.section.action}
+                followsSection={props.followsSection}
                 {...(measureMode || headerGridRow === undefined ? {} : { gridRow: headerGridRow })}
             />
             <SelectionListVirtualizedRowStateProvider

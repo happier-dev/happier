@@ -18,6 +18,12 @@ import type { SelectionListSectionAction } from './_types';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
+ * A list that parts its sections with a hairline (a roster of records, machine-pick-1204 p-cols): each section after
+ * the first, titled or not, opens with one rule. Off by default: a command-bar list groups by type and rhythm (R13).
+ */
+export const SelectionListSectionRulesContext = React.createContext(false);
+
+/**
  * R6 — Premium UI design polish (Fix 1): a lighter, command-bar-style section
  * header used for SelectionList sections on web. Replaces the heavy `ItemGroup`
  * chrome (background card + 32pt padded title bar) that gave the picker a
@@ -51,6 +57,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     action?: SelectionListSectionAction;
     /** Stable testID anchor (e.g. `<sectionTestId>:header`). */
     testID?: string;
+    /** A section is drawn before this one: under {@link SelectionListSectionRulesContext} it opens with the rule. */
+    followsSection?: boolean;
     /** Optional host-owned layout override; typography and accessory behavior remain canonical here. */
     containerStyle?: StyleProp<ViewStyle>;
     /**
@@ -137,6 +145,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginRight: theme.space.s6,
         marginLeft: theme.space.s6,
     },
+    // The rule a section opens with (machine-pick-1204 p-cols): the rows above end the rhythm's half-step over it, and
+    // the title stands the full step under it.
+    rule: {
+        height: StyleSheet.hairlineWidth,
+        marginTop: theme.space.s6,
+        backgroundColor: theme.colors.border.default,
+    },
+    ruledContainer: {
+        paddingTop: theme.space.s12,
+    },
     count: {
         color: theme.colors.text.tertiary,
         fontSize: Platform.select({ ios: 13, default: 12 }),
@@ -157,7 +175,9 @@ export function SelectionListSectionHeader(
     const surface = React.useContext(SelectionListThemeSurfaceContext)?.sectionTitle;
     const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const isCard = presentation === 'card';
-    if (props.title === undefined || props.title.length === 0) return null;
+    const rules = React.useContext(SelectionListSectionRulesContext);
+    const rule = rules && props.followsSection === true ? <View style={styles.rule} /> : null;
+    if (props.title === undefined || props.title.length === 0) return rule;
     const title = props.title;
     // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·
     // Manage", and gives the trailing edge to that context; otherwise the action holds the trailing edge.
@@ -189,7 +209,7 @@ export function SelectionListSectionHeader(
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, props.containerStyle]}
+            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, rule ? styles.ruledContainer : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
             <Text
@@ -205,9 +225,10 @@ export function SelectionListSectionHeader(
             {trailing ? null : action}
         </View>
     );
-    if (gridAria === null) return header;
+    if (gridAria === null) return rule ? <View>{rule}{header}</View> : header;
     return (
         <View {...(gridAria.row as unknown as Record<string, never>)}>
+            {rule}
             {header}
         </View>
     );

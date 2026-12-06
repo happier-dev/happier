@@ -538,6 +538,15 @@ export const managedMachines: ManagedMachinesTranslations = {
             connectComputerHelp: "这台机器、通过 SSH，或另一台机器",
             createInCloud: "在云端创建",
             useOneYouHave: "使用已有的",
+            /** The Kind filter's values (machine-pick-1204 p-menu). */
+            kinds: {
+                mine: "你的机器",
+                cloud: "云端",
+                sandbox: "沙箱",
+                preset: "预设",
+                shared: "共享",
+                pool: "机器池",
+            },
         },
     },
     machinePresets: {

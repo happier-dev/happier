@@ -17,6 +17,7 @@ import type { ServerScopedMachine, ServerScopedMachineGroup } from '@/components
 import type { ManagedMachineSelectionOffer } from './managedMachineSelection';
 import { buildManagedMachineSelectionOffers } from './managedMachineSelection';
 import { ITEM_STATUS_SUBTITLE_MAX_LINES } from '@/components/ui/lists/itemTextClamp';
+import { checkCollectionFilterValue, readCollectionFilterTokens, removeCollectionFilterCondition } from '@/dev/testkit/harness/collectionFilterDriver';
 
 /** What a row says of its state: the word beside its name (machine-pick-1204 p-cols), then its line. */
 function rowStatus(option: { titleAccessory?: unknown; subtitle?: string } | undefined): string {
@@ -870,14 +871,15 @@ describe('useMachineSelectionListModel', () => {
     });
 
     it.each([
-        // A row at rest shows only its status and check (lab m-pick, L12 review D2); the star appears on the row the
-        // person reached (pointer or the focused row a touch list starts on) and on favorites.
-        { pointer: 'mouse with a touchscreen', fine: true, idleStars: 0 },
-        { pointer: 'touch', fine: false, idleStars: 0 },
-    ])('keeps machine favorites reachable with a $pointer primary pointer', async ({ fine, idleStars }) => {
+        // A row at rest, a favorite or the chosen one, shows only its status and check (machine-pick-1204 p-cols); the star
+        // appears on the row the person reached: under the pointer, the keyboard's cursor, or the focused row a touch
+        // list starts on. A hover pointer has not reached the row the list merely opens on.
+        { pointer: 'mouse with a touchscreen', fine: true, openRowStars: 0 },
+        { pointer: 'touch', fine: false, openRowStars: 1 },
+    ])('keeps machine favorites reachable with a $pointer primary pointer', async ({ fine, openRowStars }) => {
         const { Platform } = await import('react-native');
         const { renderScreen } = await import('@/dev/testkit');
-        const { SelectionListOptionStateContext } = await import('@/components/ui/selectionList/SelectionListOptionStateContext');
+        const { SelectionListExplicitRowFocusContext, SelectionListOptionStateContext } = await import('@/components/ui/selectionList/SelectionListOptionStateContext');
         const { MachineSelectionRowAccessory } = await import('./MachineSelectionRowAccessory');
         const previousOS = Platform.OS;
         Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true, writable: true });
@@ -887,22 +889,25 @@ describe('useMachineSelectionListModel', () => {
             : query === '(pointer: coarse)' || query === '(hover: none)' }));
         try {
             const machine = { ...createMachine('quiet'), active: false, activeAt: 0 };
-            const stars = async (state: Readonly<{ hovered: boolean; focused: boolean }>, isFavorite: boolean) => {
+            const stars = async (state: Readonly<{ hovered: boolean; focused: boolean }>, isFavorite: boolean, explicitFocus = false) => {
                 const screen = await renderScreen(
+                    <SelectionListExplicitRowFocusContext.Provider value={explicitFocus}>
                     <SelectionListOptionStateContext.Provider value={state}>
                         <MachineSelectionRowAccessory machine={machine} showCliGlyphs={false} autoDetectCliGlyphs={false}
                             showFavoriteToggle isFavorite={isFavorite} onToggleFavorite={() => {}} />
-                    </SelectionListOptionStateContext.Provider>,
+                    </SelectionListOptionStateContext.Provider>
+                    </SelectionListExplicitRowFocusContext.Provider>,
                 );
                 const count = screen.tree.findAll((node) => node.props.accessibilityRole === 'button'
                     && typeof node.props.onPress === 'function').length;
                 await screen.unmount();
                 return count;
             };
-            expect(await stars({ hovered: false, focused: false }, false)).toBe(idleStars);
-            expect(await stars({ hovered: true, focused: false }, false)).toBeGreaterThan(0);
-            expect(await stars({ hovered: false, focused: true }, false)).toBeGreaterThan(0);
-            expect(await stars({ hovered: false, focused: false }, true)).toBeGreaterThan(0);
+            expect(await stars({ hovered: false, focused: false }, false)).toBe(0);
+            expect(await stars({ hovered: false, focused: false }, true)).toBe(0);
+            expect(await stars({ hovered: true, focused: false }, true)).toBeGreaterThan(0);
+            expect(await stars({ hovered: false, focused: true }, false)).toBe(openRowStars);
+            expect(await stars({ hovered: false, focused: true }, false, true)).toBeGreaterThan(0);
         } finally {
             Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true, writable: true });
             vi.unstubAllGlobals();
@@ -1965,6 +1970,62 @@ describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
         for (const mark of marks) {
             expect(mark.icon.type).toBe(MachineRowMark);
             expect(mark.id.endsWith(mark.icon.props.machineId ?? '<none>')).toBe(true);
+        }
+        await rendered.unmount();
+    });
+
+    it('narrows every section by Kind from the search funnel, and the token × brings them back (machine-pick-1204 p-filter)', async () => {
+        const fixture = createFixture();
+        const shared = { ...createMachine('shared-1'), isShared: true, access: {
+            custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const,
+        } };
+        const groups = [{ ...fixture.groups[0]!, machines: [...fixture.groups[0]!.machines, createScopedMachine(shared)] }];
+        const trigger = 'new-session-machine-filter-open';
+        const rendered = await renderScreen(<NewSessionMachineSelectionContent {...buildParams(fixture, makeHandlers())} groups={groups}
+            managedMachines={[{ id: 'managed-machine:server-a:preset:node:1', homeId: 'server-a', kind: 'preset', presetId: 'node',
+                title: 'Node 22', provisionerKind: 'sandbox', onSelect: vi.fn() },
+            { id: 'managed-machine:server-a:preset:gpu:1', homeId: 'server-a', kind: 'preset', presetId: 'gpu',
+                title: 'GPU box', provisionerKind: 'cloud', onSelect: vi.fn() },
+            { id: 'managed-machine:server-a:one-off', homeId: 'server-a', kind: 'one-off', title: 'One-off', onSelect: vi.fn() }]}
+            onConnectMachine={vi.fn()} onOpenManagedPresets={vi.fn()} />);
+        try {
+            const step = () => (rendered.findByType(SelectionList).props as React.ComponentProps<typeof SelectionList>).rootStep;
+            const rows = () => step().sections.flatMap(section => section.kind === 'static'
+                ? [[section.id, section.options.map(option => option.id)] as const] : []);
+            const unfiltered = rows();
+            expect(unfiltered.map(([id]) => id)).toEqual(expect.arrayContaining(['recent', 'favorites', 'managed-machines', 'all', 'actions']));
+            expect(readCollectionFilterTokens(rendered.root, trigger)).toHaveLength(0);
+
+            // Sandboxes: only the sandbox preset, every other section gone; the actions group stays.
+            await checkCollectionFilterValue(rendered.root, trigger, 'kind', 'sandbox');
+            expect(rows()).toEqual([['managed-machines', ['managed-machine:server-a:preset:node:1']],
+                ['actions', ['managed-machine:server-a:one-off', 'connect-machine']]]);
+            expect(readCollectionFilterTokens(rendered.root, trigger)).toHaveLength(1);
+            const presets = step().sections.find(section => section.id === 'managed-machines');
+            expect(presets?.kind === 'static' ? presets.count : undefined).toBe(1);
+
+            // Shared instead: only the machine shared with you.
+            await checkCollectionFilterValue(rendered.root, trigger, 'kind', 'sandbox');
+            await checkCollectionFilterValue(rendered.root, trigger, 'kind', 'shared');
+            expect(rows().filter(([id]) => id !== 'actions').flatMap(([, ids]) => ids)).toEqual(['shared-1']);
+
+            // The token's × returns every section.
+            await removeCollectionFilterCondition(rendered.root, trigger, 'kind');
+            expect(rows()).toEqual(unfiltered);
+            expect(readCollectionFilterTokens(rendered.root, trigger)).toHaveLength(0);
+        } finally { await rendered.unmount(); }
+    });
+
+    it('draws the picker columns on the several-Home path too (machine-pick-1204 p-cols)', async () => {
+        const fixture = createFixture();
+        const rendered = await renderHook(() => useMachineSelectionListModel({ ...buildParams(fixture, makeHandlers()),
+            purpose: 'session', groups: [fixture.groups[0]!, { ...fixture.groups[0]!, serverId: 'server-b', serverName: 'Server B', machines: [] }] }));
+        const section = rendered.getCurrent().rootStep.sections.find((candidate) => candidate.id === 'server:server-a');
+        if (section?.kind !== 'static') throw new Error('expected the Server A section');
+        // The column captions stand on the section's header line, as on the one-Home path.
+        expect(section.rightAccessory).toBeTruthy();
+        for (const option of section.options) {
+            expect((option.rightAccessory as React.ReactElement<{ columns?: unknown }> | undefined)?.props.columns).toEqual({ phone: false });
         }
         await rendered.unmount();
     });

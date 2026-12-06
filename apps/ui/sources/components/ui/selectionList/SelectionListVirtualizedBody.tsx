@@ -124,6 +124,8 @@ export type SelectionListBodyVirtualizedItem =
           kind: 'section-header';
           rowKey: string;
           sectionId: string;
+          /** A section is drawn before this one (its header may open with the list's rule). */
+          followsSection: boolean;
           title?: string;
           rightAccessory?: SelectionListLazyVisual;
           count?: number;
@@ -212,6 +214,7 @@ export function flattenRenderPlanForVirtualizedList(
             kind: 'section-header',
             rowKey: `${sectionPlan.id}::header`,
             sectionId: sectionPlan.id,
+            followsSection: rows.length > 0,
             title: sectionPlan.title,
             rightAccessory: sectionPlan.rightAccessory,
             count: sectionPlan.count,
@@ -558,6 +561,7 @@ function renderVirtualizedListRow(
                     rightAccessory={renderSelectionListAccessory(item.rightAccessory)}
                     count={item.count}
                     action={measureMode ? undefined : item.action}
+                    followsSection={item.followsSection}
                     {...(measureMode || headerRowIndex === undefined
                         ? {}
                         : { gridRow: { rowIndex: headerRowIndex, columnCount: ctx.columnCount ?? 1 } })}
@@ -1002,6 +1006,7 @@ function renderDirectVirtualizedSourceItem(
                     monoTitle={header.monoTitle}
                     count={header.count}
                     rightAccessory={renderSelectionListAccessory(header.rightAccessory)}
+                    followsSection={item.sectionIndex > 0}
                 />
             </View>
         );

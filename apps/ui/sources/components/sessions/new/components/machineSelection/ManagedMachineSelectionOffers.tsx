@@ -14,6 +14,7 @@ import { useManagedMachineCreationPreference } from '@/components/settings/machi
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -171,6 +172,7 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
             kindTag: <ManagedPresetPickerKind serverId={serverId} accountScope={binding.scope} preset={preset} />,
             columnsLine: <ManagedPresetPickerLine serverId={serverId} accountScope={binding.scope} preset={preset} />,
             columns: <ManagedPresetPickerColumns serverId={serverId} accountScope={binding.scope} preset={preset} phone={phone} />,
+            provisionerKind: classifyManagedProvisionerKind(preset.launch.provider),
         }),
         onConfigure: configure,
     }) : [], [homeId, binding, presets, serverId, names, unavailable, configure, phone]);

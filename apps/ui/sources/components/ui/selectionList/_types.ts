@@ -420,6 +420,11 @@ export type SelectionListProps = Readonly<{
      */
     inputAccessoryRow?: React.ReactNode;
     /**
+     * Part each section after the first with one hairline (a roster of records: machine-pick-1204 p-cols). Off by
+     * default: a command-bar list groups its sections by type and rhythm alone.
+     */
+    sectionRules?: boolean;
+    /**
      * Filters that narrow what the list shows (machine, Agent, source, Home). Each renders as one
      * compact chip beside the search field — or on its own row beneath it when the list is too
      * narrow for both — and opens a small popover to change its value. The consumer owns what a

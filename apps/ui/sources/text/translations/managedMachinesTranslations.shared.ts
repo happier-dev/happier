@@ -547,6 +547,15 @@ export const managedMachinesEn = {
             connectComputerHelp: "This computer, over SSH, or another computer",
             createInCloud: "Create in the cloud",
             useOneYouHave: "Use one you have",
+            /** The Kind filter's values (machine-pick-1204 p-menu). */
+            kinds: {
+                mine: "Your machines",
+                cloud: "Cloud",
+                sandbox: "Sandboxes",
+                preset: "Presets",
+                shared: "Shared",
+                pool: "Pools",
+            },
         },
     },
     machinePresets: {

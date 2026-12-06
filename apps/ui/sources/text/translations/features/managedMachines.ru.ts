@@ -538,6 +538,15 @@ export const managedMachines: ManagedMachinesTranslations = {
             connectComputerHelp: "Эта машина, по SSH или другая машина",
             createInCloud: "Создать в облаке",
             useOneYouHave: "Использовать имеющуюся",
+            /** The Kind filter's values (machine-pick-1204 p-menu). */
+            kinds: {
+                mine: "Ваши машины",
+                cloud: "Облако",
+                sandbox: "Песочницы",
+                preset: "Пресеты",
+                shared: "Общие",
+                pool: "Пулы",
+            },
         },
     },
     machinePresets: {
