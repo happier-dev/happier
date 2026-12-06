@@ -211,10 +211,10 @@ async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
     return stored.success ? { status: "enrolled" as const, expected, enrollment: stored.data, mode: account.encryptionMode } : null;
 }
 
-/** Read the immutable result of admitted enrollment within the caller's Account fence. */
+/** Read the admitted binding for a current E2EE Account within the caller's Account fence. */
 export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqEnrollmentV1 | null> {
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    return state?.status === "enrolled" ? state.enrollment : null;
+    return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
 }
 
 export async function admitAccountPqEnrollmentInTx(

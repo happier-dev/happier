@@ -8,6 +8,14 @@ import {
 import type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 
+/**
+ * Read the signed PQ recipient binding after the caller has admitted the Account
+ * for a specific OTHER operation. A receiver verifies it against independent
+ * Home, Account and locator pins. Ordinary row projections stay on their
+ * existing key-free readiness contract.
+ */
+export { readAdmittedAccountPqEnrollmentInTx as readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+
 export type AccountRecipientEnvelopeReadiness =
     | Readonly<{
         status: "available";

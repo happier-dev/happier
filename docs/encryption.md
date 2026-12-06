@@ -4041,6 +4041,11 @@ against the exact Home, Account and cohort under the Account mutation fence.
 Noble supplies pure, hedged ML-DSA-65 and loads on demand. Public enrollment
 and the Account write switch stay closed in this development slice.
 
+The Account recipient-readiness owner exposes the signed PQ binding to
+operation-scoped OTHER callers for an admitted E2EE Account. Recipients verify
+the binding against their independently admitted Home, Account and locator.
+Ordinary list projections keep their existing readiness fields.
+
 ### Optional API credential content material (development)
 
 The development Protocol implements `wrapApiTokenEncryptionAccessV1` and

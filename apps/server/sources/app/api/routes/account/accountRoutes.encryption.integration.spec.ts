@@ -6,17 +6,20 @@ import {
     type AutomationDefinitionCreateRequest,
 } from "@happier-dev/protocol";
 
-import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, verifyAccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openXWingBoxV1, sealXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { AccountEncryptionCurrentnessResponseSchema } from "@happier-dev/protocol/account/encryptionMode";
 import { admitAccountContentKey, admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import type { AccountPqEnrollmentMutationRequestV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -397,7 +400,8 @@ describe("accountRoutes (encryption mode integration)", () => {
         } });
         const seed = new Uint8Array(32).fill(91);
         const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), "base64url");
-        const xWingDraft11Pk = encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), "base64url");
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(92));
+        const xWingDraft11Pk = encodeBase64(recipient.publicKey, "base64url");
         await getOrCreateServerIdentityId();
         const submit = (body: AccountPqEnrollmentMutationRequestV1) =>
             inTx(tx => admitAccountPqEnrollmentInTx(tx, account.id, body));
@@ -419,6 +423,26 @@ describe("accountRoutes (encryption mode integration)", () => {
         expect(await submit(payload)).toEqual(admitted);
         expect(await submit({ operation: "prepare_pq_enrollment" })).toEqual(admitted);
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { publicKey: true } })).toEqual({ publicKey });
+
+        const readRecipient = () => inTx(tx => readAccountPqRecipientEnrollmentInTx(tx, account.id));
+        const ready = await readRecipient();
+        const checked = await verifyAccountPqEnrollmentV1(ready, { homeId, accountId, ed25519Pk });
+        expect(checked).not.toBeNull();
+        if (!checked) throw new Error("Expected an independently verified recipient binding");
+        expect(await verifyAccountPqEnrollmentV1(ready, {
+            homeId, accountId, ed25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, "base64url"),
+        })).toBeNull();
+        const kem = await loadXWingDraft11();
+        const context = new TextEncoder().encode(accountId);
+        const plaintext = new Uint8Array(32).fill(93);
+        const envelope = await sealXWingBoxV1({
+            plaintext, recipientPublicKey: decodeBase64(checked.binding.xWingDraft11Pk, "base64url"),
+            purpose: "daemon-root", context, kem, randomBytes: tweetnacl.randomBytes,
+        });
+        expect(await openXWingBoxV1({ envelope, recipient, purpose: "daemon-root", context, kem })).toEqual(plaintext);
+
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+        expect(await readRecipient()).toBeNull();
     });
 
     it("GET /v1/account/encryption/currentness returns the Account sequence and retained key fingerprints", async () => {
