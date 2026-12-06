@@ -1,3 +1,4 @@
+import { readPluginUiExecutableConsumerDemand } from '../../reactNative/clientExecutableConsumerDemand';
 import { describe, expect, it } from 'vitest';
 import { EntityDropOutcomeV1Schema, type EntityDropAdmissionV1, type EntityDropOutcomeV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
@@ -31,6 +32,21 @@ function fixture() {
     return { runtime, binding, writes, setCurrent: (next: boolean) => { current = next; }, setAdmission: (next: EntityDropAdmissionV1) => { admission = next; } };
 }
 describe('mounted plugin entity bridge', () => {
+    it('shares executable demand across mounted consumers and withdraws it with their binding', () => {
+        const state = fixture();
+        const first = state.binding.demandSource('issue');
+        const second = state.binding.demandSource('issue');
+        const snapshot = readPluginUiExecutableConsumerDemand(scope);
+        expect(snapshot).toEqual(new Set(['dragSources/acme.board/issue']));
+        expect(readPluginUiExecutableConsumerDemand({ ...scope, accountId: 'other' }).size).toBe(0);
+        first();
+        expect(readPluginUiExecutableConsumerDemand(scope)).toBe(snapshot);
+        second();
+        expect(readPluginUiExecutableConsumerDemand(scope).size).toBe(0);
+        state.binding.demandTarget('board');
+        state.binding.dispose();
+        expect(readPluginUiExecutableConsumerDemand(scope).size).toBe(0);
+    });
     it.each(['pointer', 'keyboard', 'chooser'] as const)('preserves the author-declared domain outcome through %s drop and one pending Action', async route => {
         const runtime = createEntityDragDropRuntime();
         const sourceRegistration: PluginEntityDragSourceRegistration = {

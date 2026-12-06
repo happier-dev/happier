@@ -37,6 +37,7 @@ type AppShellVoiceExecutableProjection = Readonly<{
 export async function reconcileAppShellProjectedClientExecutables(input: Readonly<{
     projection: PluginUiProjectionModel | null;
     mountedActionProjections?: readonly PluginUiClientExecutableProjectionSource[];
+    consumerDemand?: ReadonlySet<string>;
     platform: PluginContributionClientPlatform;
     voice: AppShellVoiceExecutableProjection | null;
     /** Current daemon Voice catalog even when interaction/runtime activation is unavailable. */
@@ -52,6 +53,7 @@ export async function reconcileAppShellProjectedClientExecutables(input: Readonl
     const executableHost = input.executableHost ?? getInstalledPluginUiExecutableModuleHost();
     return await reconcileProjectedPluginUiClientExecutables({
         mountedActionProjections: input.mountedActionProjections,
+        consumerDemand: input.consumerDemand,
         actionProjection: input.projection
             ? Object.freeze({ projection: input.projection })
             : null,

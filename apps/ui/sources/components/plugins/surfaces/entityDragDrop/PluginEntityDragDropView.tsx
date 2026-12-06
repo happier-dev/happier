@@ -33,6 +33,7 @@ function canStartRowCarry(event: DragEvent, host: HTMLElement): boolean {
 /** Presentation/input adapter only. All registration, admission and writes remain with the mount binding. */
 export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ binding: PluginEntityDragDropBinding }>) {
     const { binding } = props;
+    React.useEffect(() => props.disabled ? undefined : binding.demandSource(props.sourceId), [binding, props.sourceId, props.disabled]);
     const mountId = React.useId();
     const referenceKey = JSON.stringify(props.reference);
     const mounted = React.useRef<ReturnType<PluginEntityDragDropBinding['mountSource']>>(null);
@@ -205,6 +206,7 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
     const input = React.useRef(props.input);
     input.current = props.input;
     const { binding } = props;
+    React.useEffect(() => props.disabled ? undefined : binding.demandTarget(props.targetId), [binding, props.targetId, props.disabled]);
     const inputKey = JSON.stringify(props.input ?? null);
     const getBounds = React.useCallback(() => readWindowBounds(toTreeDropMeasurableRef(node.current)) ?? measured.current, []);
     const refreshBounds = React.useCallback(async () => {

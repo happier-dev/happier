@@ -1,3 +1,4 @@
+import { acquirePluginUiExecutableConsumerDemand } from '../../reactNative/clientExecutableConsumerDemand';
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginDropTargetRuntime } from '@happier-dev/plugin-sdk';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
@@ -30,6 +31,8 @@ type PluginEntityDropTargetMountInput = Readonly<{ mountId: string; targetId: st
 export type PluginEntityDragDropBinding = Readonly<{
     runtime: EntityDragDropRuntime;
     runtimeMountId: (mountId: string) => string;
+    demandSource: (localId: string) => () => void;
+    demandTarget: (localId: string) => () => void;
     waitForSourceRegistration: (localId: string, signal?: AbortSignal) => Promise<boolean>;
     waitForTargetRegistration: (localId: string, signal?: AbortSignal) => Promise<boolean>;
     prepareSource: (input: PluginEntityDragSourceMountInput) => Readonly<{
@@ -139,6 +142,10 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
         if (refreshBounds) measurements.set(dispose, refreshBounds);
         return dispose;
     };
+    const demand = (family: 'dragSources' | 'dropTargets', localId: string) => {
+        if (!current()) return () => {};
+        return ownRetirement(acquirePluginUiExecutableConsumerDemand(input.scope, family, `${input.pluginId}/${localId}`));
+    };
     // Render may prepare and name a participant. Only register mutates the runtime.
     const prepareSource: PluginEntityDragDropBinding['prepareSource'] = mount => {
         if (!current()) return null;
@@ -226,6 +233,8 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
     return Object.freeze({
         runtime: input.runtime,
         runtimeMountId: id,
+        demandSource: localId => demand('dragSources', localId),
+        demandTarget: localId => demand('dropTargets', localId),
         waitForSourceRegistration: (localId, signal) => waitForRegistration(localId, input.readSource, input.isSourceDeclared, signal),
         waitForTargetRegistration: (localId, signal) => waitForRegistration(localId, input.readTarget, input.isTargetDeclared, signal),
         prepareSource,

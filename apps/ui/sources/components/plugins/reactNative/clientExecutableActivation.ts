@@ -297,6 +297,7 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
     mountedActionProjections?: readonly PluginUiClientExecutableProjectionSource[];
     voiceProjection?: PluginUiClientExecutableProjectionSource | null;
     voiceProviderIds?: ReadonlySet<string>;
+    consumerDemand?: ReadonlySet<string>;
     platform: PluginContributionClientPlatform;
     executableHost?: PluginUiExecutableModuleHost;
     loaderBackend?: PluginReactNativeLoaderBackend;
@@ -313,6 +314,7 @@ export async function reconcileProjectedPluginUiClientExecutables(input: Readonl
     const targets = resolveProjectedPluginUiClientExecutables({
         actionProjection: input.actionProjection,
         mountedActionProjections: input.mountedActionProjections,
+        consumerDemand: input.consumerDemand,
         voiceProjection: input.voiceProjection,
         voiceProviderIds: input.voiceProviderIds,
         platform: input.platform,

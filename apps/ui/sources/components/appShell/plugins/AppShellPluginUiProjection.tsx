@@ -108,6 +108,7 @@ import {
     subscribeBundledConversationRuntimeGeneration,
 } from '@/voice/registry/bundledConversationRuntimeGeneration';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
+import { usePluginUiExecutableConsumerDemand } from '@/components/plugins/reactNative/clientExecutableConsumerDemand';
 import { useVoiceProviderRuntimeDemand } from '@/voice/session/useVoiceProviderRuntimeDemand';
 import { bindVoiceProviderRuntimeDemandActivation, rejectVoiceProviderRuntimeDemands } from '@/voice/session/voiceProviderRuntimeDemand';
 import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
@@ -650,6 +651,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     const platform = resolvePluginUiProjectionPlatform();
     const clientExecutablePlatform = resolvePluginUiClientExecutablePlatform();
     const voiceProviderIds = useVoiceProviderRuntimeDemand();
+    const consumerDemand = usePluginUiExecutableConsumerDemand(accountLifetime?.scope ?? null);
     const selectedVoiceProviderId = useSettingsSelector(settings => resolveStoredVoiceProviderId(settings.voiceSettingsV1.providerId), ['voiceSettingsV1']);
     // A selected Voice provider needs its catalog at startup. Only an active
     // adapter needs the owning plugin's renderer and bundle declarations.
@@ -814,11 +816,13 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         voiceRuntimeGenerationRevision,
         voiceServerId,
         voiceProviderIds,
+        consumerDemand,
         availabilityReader: clientExecutableAvailabilityReader,
         accountLifetime,
     }), [
         accountLifetime,
         clientExecutableAvailabilityReader,
+        consumerDemand,
         clientExecutablePlatform,
         executableFacts,
         mountedActionProjections,
@@ -927,6 +931,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                 activate: () => reconcileAppShellProjectedClientExecutables({
                     projection: next,
                     mountedActionProjections: basis.mountedActionProjections,
+                    consumerDemand: basis.consumerDemand,
                     platform: basis.platform,
                     // Catalog authority is independent from executable
                     // interaction readiness. Keeping it here prevents a

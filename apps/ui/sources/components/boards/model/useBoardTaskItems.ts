@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { acquirePluginUiExecutableConsumerDemand } from '@/components/plugins/reactNative/clientExecutableConsumerDemand';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import {
@@ -25,6 +26,13 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
     const sources = projection.sources;
     const demanded = enabled && serverId !== null && (refs.some(ref => ref.kind === 'task')
         || filtered !== undefined && Object.keys(sources).length > 0);
+    React.useEffect(() => {
+        const lifetime = projection.accountLifetime;
+        if (!demanded || !lifetime?.isCurrent()) return;
+        const release = Object.values(sources).map(source => acquirePluginUiExecutableConsumerDemand(
+            lifetime.scope, 'workItems', source.id));
+        return () => { for (const dispose of release) dispose(); };
+    }, [demanded, projection.accountLifetime, sources]);
     const subscribe = React.useCallback((listener: () => void) => demanded ? composition.subscribe(listener) : () => {}, [composition, demanded]);
     const revision = React.useSyncExternalStore(subscribe, composition.revision, composition.revision);
     // The registry revision moves for every plugin; this visit re-reads only when its own sources' registrations change.

@@ -544,9 +544,11 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
     mountedActionProjections?: readonly ExecutableProjectionSource[];
     voiceProjection?: ExecutableProjectionSource | null;
     voiceProviderIds?: ReadonlySet<string>;
+    consumerDemand?: ReadonlySet<string>;
     platform: PluginContributionClientPlatform;
 }>): readonly PluginUiProjectedClientExecutableTarget[] {
     const candidates: ResolvedProjectedClientExecutableContribution[] = [];
+    const consumerCandidates: ResolvedProjectedClientExecutableContribution[] = [];
     if (input.actionProjection) {
         for (const descriptor of Object.values(input.actionProjection.projection.connectedAccountDescriptorsById ?? {})) {
             const client = descriptor.definition.authentication.account;
@@ -571,7 +573,7 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
                 const candidate = readClientContributionCandidate({ family, entry, localId: entry.definition.id,
                     contributionId: `${family}/${entry.definition.id}`, client: entry.definition.client,
                     entityDeclaration: entry.definition, source: input.actionProjection, platform: input.platform });
-                if (candidate) candidates.push(candidate);
+                if (candidate) consumerCandidates.push(candidate);
             }
         }
     }
@@ -585,6 +587,9 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
             if (candidate) candidates.push(candidate);
         }
     }
+    const demandedConsumers = consumerCandidates.filter(candidate => input.consumerDemand?.has(
+        `${candidate.family}/${candidate.pluginId}/${candidate.localId}`,
+    ));
     if (input.voiceProjection) {
         const source = input.voiceProjection;
         const voiceCandidates = Object.values(source.projection.voiceProvidersById).flatMap(entry => {
@@ -597,12 +602,19 @@ export function resolveProjectedPluginUiClientExecutables(input: Readonly<{
         // any additional Voice-only module.
         const demandedTargets = new Set([
             ...candidates,
+            ...demandedConsumers,
             ...voiceCandidates.filter(candidate => candidate.voiceProvider && input.voiceProviderIds?.has(candidate.voiceProvider.entry.id)),
         ].map(getPluginUiClientExecutableTargetAddressKey));
         candidates.push(...voiceCandidates.filter(candidate => demandedTargets.has(
             getPluginUiClientExecutableTargetAddressKey(candidate),
         )));
     }
+
+    const demandedTargets = new Set([
+        ...candidates,
+        ...demandedConsumers,
+    ].map(getPluginUiClientExecutableTargetAddressKey));
+    candidates.push(...consumerCandidates.filter(candidate => demandedTargets.has(getPluginUiClientExecutableTargetAddressKey(candidate))));
 
     const grouped = new Map<string, ProjectedClientExecutableTargetGroup>();
     for (const candidate of candidates.sort((left, right) => (

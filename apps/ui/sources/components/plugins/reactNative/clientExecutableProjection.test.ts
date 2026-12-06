@@ -426,10 +426,16 @@ describe('resolveProjectedPluginUiClientExecutables', () => {
             dropTargetsById: { [entry.id]: { ...entry, definition: definitions.dropTargets[0]! } },
             reactNativeBundlesById: { [`reactNativeBundle:${pluginId}:workItems/work-items`]: bundle('workItems/work-items'), [`reactNativeBundle:${pluginId}:dragSources/entry`]: bundle('dragSources/entry'), [`reactNativeBundle:${pluginId}:dropTargets/entry`]: bundle('dropTargets/entry') },
         };
-        const resolved = resolve(projected);
+        expect(resolve(projected), 'No mounted drag/drop/work-item consumers demand zero executable targets').toHaveLength(0);
+        const resolveDemanded = (model: PluginUiProjectionModel, family: 'dragSources' | 'dropTargets' | 'workItems', id: string) =>
+            resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: model }, platform: 'web',
+                consumerDemand: new Set([`${family}/${id}`]) });
+        const resolved = resolveDemanded(projected, 'dragSources', entry.id);
+        expect(resolveDemanded(projected, 'dropTargets', entry.id)).toHaveLength(1);
+        expect(resolveDemanded(projected, 'workItems', `${pluginId}/work-items`)).toHaveLength(1);
         expect(resolved).toHaveLength(1);
         expect(resolved[0]?.contributes).toMatchObject({ dragSources: [{ id: 'entry' }], dropTargets: [{ id: 'entry' }] });
-        const missing = resolve({ ...projected, reactNativeBundlesById: {} });
+        const missing = resolveDemanded({ ...projected, reactNativeBundlesById: {} }, 'dragSources', entry.id);
         expect(missing).toEqual([]);
         expect(resolved[0]?.contributes).toMatchObject({ workItems: [{ id: 'work-items' }] });
         expect(resolve({ ...projected, dragSourcesById: {}, dropTargetsById: {}, workItemsById: {} })).toEqual([]);
