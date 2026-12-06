@@ -24,7 +24,8 @@ import {
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { serverFetch, type ExpectedActiveServerFetchBasis } from '@/sync/http/client';
+import { serverFetch, type ExpectedActiveServerFetchBasis, type ServerFetch } from '@/sync/http/client';
+import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import {
     machinePluginSecretDelete,
     machinePluginSecretSet,
@@ -67,6 +68,7 @@ type ActiveAccountRequestContext = Readonly<{
     target: ScopedPluginSettingsAccountTarget;
     lifetime: ActiveServerAccountScopeLifetime;
     expectedActiveServer: ExpectedActiveServerFetchBasis;
+    request: ServerFetch;
     token: string;
     credentials: AuthCredentials;
     encryption: NonNullable<typeof sync.encryption> | null;
@@ -107,14 +109,26 @@ function captureActiveAccountRequestContext(
     ) {
         return null;
     }
-    return {
+    const expectedActiveServer = { serverId: snapshot.serverId, generation: snapshot.generation };
+    const request: ServerFetch = (path, init, options) => serverFetch(path, init, {
+        ...options, includeAuth: false, retry: 'none', expectedActiveServer,
+    });
+    const context: ActiveAccountRequestContext = {
         target,
         lifetime,
-        expectedActiveServer: { serverId: snapshot.serverId, generation: snapshot.generation },
+        expectedActiveServer,
+        request,
         token: credentials.token,
         credentials,
         encryption: sync.encryption,
     };
+    bindAccountEncryptionObservation(request, captureAccountEncryptionObservationForHome({
+        serverId: snapshot.serverId,
+        endpointUrl: snapshot.serverUrl,
+        credentials,
+        isCurrent: () => isCurrent(context),
+    }));
+    return context;
 }
 
 function isCurrent(context: ActiveAccountRequestContext): boolean {
@@ -400,13 +414,11 @@ function requestHeaders(context: ActiveAccountRequestContext): Readonly<Record<s
 /** The canonical mode owner, including its downgrade pin; any refusal leaves the record unavailable. */
 async function readAccountEncryptionMode(
     context: ActiveAccountRequestContext,
+    usage: 'identity' | 'fresh-authority',
 ): Promise<'plain' | 'e2ee' | null> {
     if (!isCurrent(context)) return null;
     const mode = await fetchAccountEncryptionMode(context.credentials, {
-        usage: 'fresh-authority',
-        request: (path, init) => serverFetch(path, init, {
-            includeAuth: false, retry: 'none', expectedActiveServer: context.expectedActiveServer,
-        }),
+        usage, request: context.request,
     }).then(result => result.mode, () => null);
     return isCurrent(context) ? mode : null;
 }
@@ -417,7 +429,7 @@ async function readAccountRecord(
 ): Promise<ScopedPluginSettingsAccountRecordRead> {
     if (!context) return { status: 'unavailable' };
     try {
-        const mode = await readAccountEncryptionMode(context);
+        const mode = await readAccountEncryptionMode(context, 'identity');
         if (!mode || !isCurrent(context)) return { status: 'unavailable' };
         const response = await serverFetch(
             `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`,
@@ -469,7 +481,7 @@ async function writeAccountRecord(input: Readonly<{
     try {
         const values = PluginAccountSettingsValuesV1Schema.safeParse({ v: 1, values: input.values });
         if (!values.success) return { status: 'unavailable' };
-        const mode = await readAccountEncryptionMode(context);
+        const mode = await readAccountEncryptionMode(context, 'fresh-authority');
         if (!mode || !isCurrent(context)) return { status: 'unavailable' };
         if (mode === 'e2ee' && !context.encryption) return { status: 'unavailable' };
         const content = mode === 'plain'

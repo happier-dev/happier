@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import type { SettingsChange } from '@happier-dev/plugin-sdk/settings';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -20,11 +20,21 @@ describe('Account plugin Settings HTTP issue admission', () => {
         let revision = 1;
         let values = { limit: 5, other: 'before' };
         let reads = 0;
+        let modeReads = 0;
+        let currentnessReads = 0;
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://portable-settings.test', serverIdentityId: 'srv_portable_settings', accountId: 'account-a',
+            configureSocket: configureConnectedServerSocketBoundary,
             request: async url => {
                 const path = new URL(String(url)).pathname;
-                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption') {
+                    modeReads += 1;
+                    return Response.json({ mode: 'plain', updatedAt: 1 });
+                }
+                if (path === '/v1/account/encryption/currentness') {
+                    currentnessReads += 1;
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
                 if (path === '/v1/account/plugin-settings/acme.settings') {
                     reads += 1;
                     return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1, values } } });
@@ -52,6 +62,11 @@ describe('Account plugin Settings HTTP issue admission', () => {
                     normalizedManifest: declaration.manifest, collectionContracts: [], uiSlots: [],
                     packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
             } }] } });
+        const { sync } = await import('@/sync/sync');
+        const binding = sync.getAccountEncryptionObservationBinding(connection.credentials);
+        expect(binding).not.toBeNull();
+        await binding!.read();
+        const beforeSettings = modeReads + currentnessReads;
         const controller = new AbortController();
         const settings = createUiAccountActionSettingsService({ pluginId: declaration.manifest.id,
             accountLifetime: lifetime, signal: controller.signal, isCurrent: () => lifetime.isCurrent(),
@@ -81,6 +96,7 @@ describe('Account plugin Settings HTTP issue admission', () => {
             await flushHookEffects();
             expect(changes.map(change => change.changedIds)).toEqual([['other'], ['limit']]);
             controller.abort();
+            expect(modeReads + currentnessReads - beforeSettings).toBe(0);
             const beforeRetirement = reads;
             revision = 4;
             publish();
