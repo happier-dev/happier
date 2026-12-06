@@ -56,15 +56,14 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         .find(value => value.service.pluginId === service.pluginId && value.service.localId === service.localId) ?? null;
     const projectedDeclaration = (service: Service) => readPluginAccountAvailability(account.accountLifetime.scope)
         .readAccountUiProjection()?.connectedAccountDescriptorsById?.[buildQualifiedPluginContributionKey(service)];
-    const authenticationDeclaration = (service: Service) => declaration(service)?.descriptor.authentication
+    const authenticationDeclaration = (service: Service, machineId?: string) => declaration(service)?.descriptor.authentication
         ?? projectedDeclaration(service)?.definition.authentication
-        ?? getConnectedAccountAuthentication(service, getConnectedServiceRegistrySnapshot(account.accountLifetime.scope));
-    const hasAccountArtifact = (service: Service) => Boolean(declaration(service)?.descriptor.authentication.account
-        ?? projectedDeclaration(service)?.definition.authentication.account);
+        // A bundled hint can identify an Account readiness failure. An explicit Machine
+        // route without Account evidence uses that Machine's own declaration.
+        ?? (machineId ? undefined : getConnectedAccountAuthentication(service, getConnectedServiceRegistrySnapshot(account.accountLifetime.scope)));
     const selection = async (service: Service) => {
         const known = declaration(service);
-        const authentication = known?.descriptor.authentication
-            ?? getConnectedAccountAuthentication(service, getConnectedServiceRegistrySnapshot(account.accountLifetime.scope));
+        const authentication = authenticationDeclaration(service);
         // A native declaration describes the draft; its Machine admits execution on submission.
         if (authentication && !authentication.account) return { declaration: known, selected: null };
         const admitted = await readPluginAccountAvailability(account.accountLifetime.scope)
@@ -90,8 +89,8 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
     };
     // This is the one placement policy for presentation and start. Once begun,
     // the addressed attempt record, rather than the current platform, routes work.
-    const modePlacement = async (service: Service, operation: 'authentication' | 'testConnection' = 'authentication') => {
-        const authentication = authenticationDeclaration(service);
+    const modePlacement = async (authentication: ReturnType<typeof authenticationDeclaration>,
+        operation: 'authentication' | 'testConnection' = 'authentication') => {
         const modes = authentication?.account ? authentication.modes : [];
         const browser = modes.length > 0 && await readRuntimeFetchHost(account.endpointUrl) === 'browser';
         const machineRequiredModeIds = modes.filter(mode => resolveConnectedAccountAuthenticationModeMachineRequirement(mode, browser, operation)).map(mode => mode.id);
@@ -104,11 +103,11 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
     };
     const readAccountAuthenticationModes = async (service: Service): Promise<UiConnectedAccountAuthenticationModes> => {
         try {
-            if (!declaration(service) && hasAccountArtifact(service)) {
+            if (!declaration(service) && projectedDeclaration(service)?.definition.authentication.account) {
                 const admitted = await readPluginAccountAvailability(account.accountLifetime.scope).ensureCurrentAccountExecution(service.pluginId);
                 if (admitted.kind === 'unavailable') return { status: 'unavailable', code: admitted.code };
             }
-            return await modePlacement(service);
+            return await modePlacement(authenticationDeclaration(service));
         } catch (error) { return { status: 'unavailable', code: unavailableFrom(error).code }; }
     };
     const nativeControl = (machineId: string, command: ConnectedAccountDaemonControlCommand) =>
@@ -133,7 +132,7 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
             && accountAuthenticationModes.status === 'available' && !accountAuthenticationModes.modeIds.length) {
             return { description: null, accountAuthenticationModes };
         }
-        if (machineId && (!known && !hasAccountArtifact(service)
+        if (machineId && (!known && !projectedDeclaration(service)?.definition.authentication.account
             || accountAuthenticationModes.status === 'available' && !accountAuthenticationModes.modeIds.length)) {
             if (accountAuthenticationModes.status === 'available' && accountAuthenticationModes.machineRequiredModeIds?.length) {
                 const requiresBrowser = Boolean(accountAuthenticationModes.browserRequiredModeIds?.length);
@@ -161,14 +160,15 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         try {
             if (command.operation === 'beginConnect' || command.operation === 'beginReconnect') {
                 const service = command.operation === 'beginConnect' ? command.service : command.account.service;
-                if (!hasAccountArtifact(service)) {
+                const authentication = authenticationDeclaration(service, machineId);
+                if (!authentication?.account) {
                     return machineId ? runConnectedAccountAuthenticationCommand({ serverId: account.serverId,
                         accountId: account.accountId, machineId, command, signal, requestId, assertCurrent: account.assertCurrent })
                         : unavailable('connected_account_authentication_mode_unavailable');
                 }
                 const modeId = command.operation === 'beginConnect' ? command.modeId
                     : (await persistence.accounts.readExact(command.account))?.authenticationModeId;
-                const placement = await modePlacement(service);
+                const placement = await modePlacement(authentication);
                 if (modeId && placement.machineRequiredModeIds?.includes(modeId)) {
                     if (machineId && placement.browserRequiredModeIds?.includes(modeId)) {
                         const support = readBrowserSignInMachineSupport(machineId);
@@ -199,11 +199,12 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         command: ConnectedAccountDaemonControlCommand): Promise<ConnectedAccountDaemonControlResponse> => {
         if (command.operation === 'testConnection') {
             const service = command.account.service;
-            if (!hasAccountArtifact(service)) return machineId ? nativeControl(machineId, command)
+            const authentication = authenticationDeclaration(service, machineId);
+            if (!authentication?.account) return machineId ? nativeControl(machineId, command)
                 : unavailable('connected_account_authentication_mode_unavailable');
             const saved = await persistence.accounts.readExact(command.account);
             if (!saved) return unavailable('connected_account_not_found');
-            const placement = await modePlacement(service, 'testConnection');
+            const placement = await modePlacement(authentication, 'testConnection');
             if (!saved.authenticationModeId || !placement.modeIds.includes(saved.authenticationModeId)) {
                 return machineId ? nativeControl(machineId, command)
                     : unavailable(placement.machineUnavailableCode ?? 'connected_account_authentication_mode_unavailable');
@@ -246,11 +247,12 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
                     return { status: 'configurationCommitted', ...basis, mode, configuration };
                 }
                 const service = requested.kind === 'account' ? requested.account.service : requested.service;
-                if (!hasAccountArtifact(service)) return machineId
+                const authentication = authenticationDeclaration(service, machineId);
+                if (!authentication?.account) return machineId
                     ? nativeControl(machineId, command) : unavailable('connected_account_configuration_target_unavailable');
                 const modeId = requested.kind === 'account'
                     ? (await persistence.accounts.readExact(requested.account))?.authenticationModeId : requested.modeId;
-                const placement = await modePlacement(service);
+                const placement = await modePlacement(authentication);
                 if (modeId && placement.machineRequiredModeIds?.includes(modeId)) return machineId
                     ? nativeControl(machineId, command) : unavailable('connected_account_configuration_target_unavailable');
                 const selected = await selection(service);

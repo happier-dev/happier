@@ -305,6 +305,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_provider_result_invalid':
         case 'connected_account_identity_unavailable':
             return t('connectedServices.errors.accountAuthenticationRejected');
+        case 'account_availability_not_loaded':
         case 'connected_account_authentication_unavailable':
             return t('connectedServices.errors.accountAuthenticationUnavailable');
         case 'connect_reconnect_provider_identity_mismatch':

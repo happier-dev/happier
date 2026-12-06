@@ -66,6 +66,12 @@ describe('connected-service settings errors', () => {
     expect(resolveConnectedServiceSettingsErrorMessage(error)).toBe(t(`connectedServices.errors.${copy}`));
     expect(resolveConnectedServiceSettingsErrorRecovery(error)).toBe(status === 'reconnectRequired' ? 'edit' : 'retry');
   });
+  it('lets the person retry while Account availability is loading', () => {
+    const error = { status: 'unavailable', code: 'account_availability_not_loaded' };
+    expect(resolveConnectedServiceSettingsErrorMessage(error)).toBe(t('connectedServices.errors.accountAuthenticationUnavailable'));
+    expect(readConnectedServiceSettingsErrorDetailsCode(error)).toBe(error.code);
+    expect(resolveConnectedServiceSettingsErrorRecovery(error)).toBe('retry');
+  });
   it.each([
     ['unauthorized', 'catalogSignInRequired'],
     ['forbidden', 'accountAccessUnavailable'],

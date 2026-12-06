@@ -6,7 +6,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { t } from '@/text';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { buildConnectedAccountListDescriptionCommand, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0, missingFiles: false }));
@@ -84,6 +84,16 @@ await prepareAuthenticationInventory(packaged, { manifest: boatManifest, target:
     projectPath: 'packages/plugins/machine-boat', entryPath: 'packages/plugins/machine-boat/src/manifest.ts',
     packageName: '@happier-dev/plugins-machine-boat' });
 const boatService = { pluginId: boatManifest.id, localId: boatDescriptor.id };
+const { PLUGIN_MANIFEST: vercelManifest } = await import('../../../../../../packages/plugins/machine-vercel/src/manifest');
+const vercelDescriptor = vercelManifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
+const vercelTarget = vercelDescriptor?.authentication.account;
+if (!vercelDescriptor || !vercelTarget) throw new Error('Actual Vercel Account artifact is missing');
+await prepareAuthenticationInventory(packaged, { manifest: vercelManifest, target: vercelTarget,
+    projectPath: 'packages/plugins/machine-vercel', entryPath: 'packages/plugins/machine-vercel/src/account.ts',
+    packageName: '@happier-dev/plugins-machine-vercel',
+    additionalArtifacts: [{ target: { artifactId: 'account-runtime', exportName: 'activateAccount' },
+        entryPath: 'packages/plugins/machine-vercel/src/manifest.ts' }] });
+const vercelService = { pluginId: vercelManifest.id, localId: vercelDescriptor.id };
 const railwayService = blockedManualInventories.find(provider => provider.name === 'Railway')!.service;
 
 const { Platform } = await import('react-native');
@@ -109,6 +119,7 @@ afterEach(async () => {
 async function restorePlacementAccount(input: Readonly<{
     service?: typeof service; modeId?: string; kind?: 'manual';
     machineId?: string; supportsAuthentication?: boolean; guestRole?: 'use' | 'manage';
+    deferAvailability?: boolean;
 }> = {}) {
     const selectedService = input.service ?? service;
     const modeId = input.modeId ?? 'oauth';
@@ -143,6 +154,11 @@ async function restorePlacementAccount(input: Readonly<{
                     outgoing.push(payload);
                     if (payload.method.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD)) {
                         const { ConnectedAccountDaemonControlResponseSchema } = await import('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1');
+                        if (selectedService === vercelService) return { ok: true, result: ConnectedAccountDaemonControlResponseSchema.parse({
+                            status: 'described', service: vercelService, descriptor: vercelDescriptor, accounts: [],
+                            occurrenceId: 'vercel-fixture-occurrence',
+                            sourceCustody: { kind: 'managed', immutableGenerationId: 'vercel-fixture-generation', installSource: 'archive' },
+                        }) };
                         const captured = await captureLazyActionAccountContext(serverId);
                         try {
                             const declared = (await import('@/sync/domains/connectedServices/accountDeclarations'))
@@ -203,15 +219,19 @@ async function restorePlacementAccount(input: Readonly<{
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing restored Account');
-    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
-        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-    const reader = readPluginAccountAvailability(lifetime.scope);
-    const projection = reader.readAccountUiProjection();
-    if (!projection) throw new Error('Missing Claude projection');
-    const { resolvePluginUiClientExecutablePlatform } = await import('@/sync/domains/plugins/ui/projection');
-    await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: resolvePluginUiClientExecutablePlatform(),
-        reader, accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() });
+    const publishAvailability = async () => {
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const reader = readPluginAccountAvailability(lifetime.scope);
+        const projection = reader.readAccountUiProjection();
+        if (!projection) throw new Error('Missing Account projection');
+        const { resolvePluginUiClientExecutablePlatform } = await import('@/sync/domains/plugins/ui/projection');
+        await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: resolvePluginUiClientExecutablePlatform(),
+            reader, accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() });
+    };
+    if (!input.deferAvailability) await publishAvailability();
     return { serverId, accountId, account, transactions, outgoing, vendorRequests: () => vendorRequests, machineReads: () => machineReads,
+        publishAvailability,
         makeContinuationUnavailable() { continuationUnavailable = true; },
         context: { surface: 'ui' as const, authority: 'present_user' as const, serverId, expectedAccountId: accountId } };
 }
@@ -260,6 +280,30 @@ it('keeps browser-allowed Claude setup-token local without reading a Machine pro
         expect(fixture.outgoing).toEqual([]);
         expect(fixture.machineReads()).toBe(0);
         expect([...fixture.transactions.values()].map(value => value.scope.machineId)).toEqual([undefined]);
+    } finally { captured.dispose(); }
+});
+
+it('preserves the Account readiness cause for Vercel paste-token after a successful Machine describe', async () => {
+    const machineId = 'vercel-fixture';
+    const fixture = await restorePlacementAccount({ service: vercelService, modeId: 'token', kind: 'manual',
+        machineId, supportsAuthentication: true, deferAvailability: true });
+    const captured = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        const host = createUiConnectedAccountAuthenticationHost(captured);
+        const command = { operation: 'beginConnect', service: vercelService, modeId: 'token' } as const;
+        expect(await host.describeService(vercelService, machineId)).toMatchObject({
+            description: { status: 'described', descriptor: { authentication: {
+                modes: expect.arrayContaining([expect.objectContaining({ id: 'token' })]),
+            } } },
+            accountAuthenticationModes: { status: 'available', modeIds: ['oauth', 'token'] },
+        });
+        expect(await host.authenticationCommand(undefined, command))
+            .toMatchObject({ status: 'unavailable', code: 'account_availability_not_loaded' });
+        expect(fixture.transactions.size).toBe(0);
+        await fixture.publishAvailability();
+        expect(await host.readAccountAuthenticationModes(vercelService)).toMatchObject({ status: 'available', modeIds: ['oauth', 'token'] });
+        expect(await host.authenticationCommand(undefined, command)).toMatchObject({ status: 'configurationRequired' });
+        expect(fixture.outgoing.map(value => value.method)).toEqual([`${machineId}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`]);
     } finally { captured.dispose(); }
 });
 
