@@ -4,6 +4,11 @@ const phases = (start, end) => ({ start, end });
 export const controlledIdleWindowMs = 300_000;
 const route = (path, readiness) => ({ path, readiness });
 
+const surfaceOpen = (metric, browser) => ({
+  browser: { definition: true, ...browser },
+  ade: { metric, ...phases('routeOpenStartMs', 'surfaceReadyMs') },
+});
+
 // Census and byte capture share the same browser window. Fixture collectors
 // supply observations through the census projection when the journey crosses
 // process boundaries or needs a provisioned resource.
@@ -57,6 +62,11 @@ export const journeys = Object.freeze({
   store: { browser: route('/plugins') },
   projects: { browser: route('/projects') },
   inbox: { browser: route('/inbox') },
+  'open-artifacts': surfaceOpen('open-artifacts'),
+  'open-saved-secrets': surfaceOpen('open-saved-secrets'),
+  'open-machine-guard': surfaceOpen('open-machine-guard', { fixtureOverride: true }),
+  'open-workspace-sync': surfaceOpen('open-workspace-sync', { fixtureOverride: true }),
+  'open-browser-surface': surfaceOpen('open-browser-surface', { fixtureOverride: true }),
   search: { browser: route('/search?q=message') },
   searchSeededSession: { browser: { definition: true, fixtureOverride: true } },
   newSession: { browser: route('/new') },

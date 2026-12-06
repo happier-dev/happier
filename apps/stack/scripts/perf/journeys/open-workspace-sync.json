@@ -1,0 +1,17 @@
+{
+  "id": "open-workspace-sync",
+  "intent": "Open Available on from the Project menu and wait for Workspace Sync in Details. Bind the URL-encoded Project workspace ref in a per-run copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_RESOURCE_ID'.includes('REPLACE_' + 'WITH_')) throw new Error('Bind the URL-encoded fixture resource ID before capture'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/projects/REPLACE_WITH_RESOURCE_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-shell-header.menu.trigger\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"project-shell-header.menu.trigger\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-shell-header.availableOn\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"project-shell-header.availableOn\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-details-workspace-info\"]"] }
+  ]
+}

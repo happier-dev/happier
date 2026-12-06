@@ -7,6 +7,54 @@ import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { runInNewContext } from 'node:vm';
 import { navigateToRestoreInput } from './perf.mjs';
 
+test('RU2 surface opens resolve through the suite CLI and replay measured ADE marks', async t => {
+  const temp = await createTempFixture(t, { prefix: 'perf-ru2-surfaces-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const flows = ['open-artifacts', 'open-saved-secrets', 'open-machine-guard', 'open-workspace-sync', 'open-browser-surface'];
+  const observations = temp.path('observations.json');
+  const samples = temp.path('samples.json');
+  await writeFile(observations, JSON.stringify({ fixture: 'small', flows: Object.fromEntries(flows.map(flow => [flow, {
+    requests: [], frames: [], windowMs: 42, readyMs: 20,
+  }])) }));
+  await writeFile(samples, JSON.stringify({ bed: 'small', host: 'qa', rev: 'a'.repeat(40), at: '2026-12-06T00:00:00.000Z',
+    flows: Object.fromEntries(flows.map(flow => [flow, [{ routeOpenStartMs: 50, surfaceReadyMs: 70 }]])),
+  }));
+  for (const flow of flows) {
+    const report = temp.path(`${flow}.json`);
+    const capture = await runNodeCapture([script, 'run', '--suite', 'bytes', '--flow', flow, '--observations', observations, '--samples', samples, '--out', report]);
+    assert.equal(capture.code, 0, capture.stderr);
+    const saved = JSON.parse(await readFile(report, 'utf8'));
+    assert.deepEqual(Object.keys(saved.flows), [flow]);
+    assert.equal(saved.flows[flow].status, 'ok');
+    assert.equal(saved.flows[flow].bytes.httpEncoded, 0);
+    assert.equal(saved.flows[flow].timing.readyMs, 20);
+    assert.equal(saved.flows[flow].ade?.p50, 20);
+  }
+});
+
+test('RU2 journey definitions open the intended surface and reject unbound fixtures', async () => {
+  const { readJourneyDefinition } = await import('./journeys/registry.mjs');
+  for (const [flow, path] of [
+    ['open-artifacts', '/artifacts?happier_hmr=0'],
+    ['open-saved-secrets', '/settings/connected-services/secrets?happier_hmr=0'],
+    ['open-machine-guard', '/machines/qa%2Ffixture?tab=guard&happier_hmr=0'],
+    ['open-workspace-sync', '/projects/qa%2Ffixture?happier_hmr=0'],
+    ['open-browser-surface', '/session/qa%2Ffixture?right=browser&happier_hmr=0'],
+  ]) {
+    const definition = await readJourneyDefinition(flow);
+    const open = definition.steps.find(step => step.op === 'open');
+    const readiness = definition.steps.at(-1);
+    assert.equal(open.path.replace('REPLACE_WITH_RESOURCE_ID', 'qa%2Ffixture'), path);
+    assert.equal(readiness.op, 'browser');
+    assert.equal(readiness.args[0], 'wait');
+    if (path.includes('qa%2Ffixture')) {
+      const guard = definition.prepare.find(step => step.op === 'browser' && step.args[0] === 'eval');
+      assert.throws(() => runInNewContext(guard.args[1]), /Bind the URL-encoded fixture resource ID/);
+      assert.equal(runInNewContext(guard.args[1].replace('REPLACE_WITH_RESOURCE_ID', 'qa%2Ffixture')), true);
+    }
+  }
+});
+
 test('cold restore waits for a clicked screen to leave before choosing its next control', async () => {
   // The browser/DOM is the external boundary: React navigation may commit after
   // the click command has returned. Keep the actual navigation loop/predicates.
