@@ -106,8 +106,7 @@ export function useUpdatesContentModel(options: Readonly<{
 
     const installables = React.useMemo(readUpdatableInstallables, []);
 
-    // Every machine's cached detect (offline ones keep their last-known rows); only online ones are asked
-    // by the always-mounted UpdateFactsBackgroundRuntime owner.
+    // The Updates surface refreshes online Machines. Offline Machines keep their last-known rows.
     const machineIds = React.useMemo(() => machines.map((machine) => machine.id), [machines]);
     // Only the open surface displays last-seen values. Canonical presence
     // summaries publish those timestamps only while a Machine is unreachable.

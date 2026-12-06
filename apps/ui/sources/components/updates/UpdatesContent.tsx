@@ -1,3 +1,6 @@
+import { UpdateFactsBackgroundRuntime } from '@/updates/UpdateFactsBackgroundRuntime';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -233,6 +236,8 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
     presentation: Presentation;
 }>) {
     const { model, presentation } = props;
+    const layoutPresented = useLayoutPresentationActive();
+    const screenFocused = useOptionalScreenIsFocused() !== false;
     const compact = presentation === 'popover';
     // Only one filled button is the primary: when "Update all" shows, row buttons are secondary.
     const secondaryActions = model.summary.actionableCount >= 2 && !model.batch;
@@ -246,6 +251,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
 
     return (
         <View style={[styles.content, compact ? styles.compactContent : null]} testID={`updates.content.${presentation}`}>
+            <UpdateFactsBackgroundRuntime enabled={layoutPresented && screenFocused} />
             {nothingToShow ? (
                 <View style={[styles.empty, compact ? styles.emptyCompact : null]}>
                     <EmptyState

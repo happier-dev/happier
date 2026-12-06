@@ -20,7 +20,6 @@ import { storage, useAllMachines } from '@/sync/domains/state/storage';
 import { CurrentSessionPresentationRuntime } from '@/components/sessions/presentation/CurrentSessionPresentationRuntime';
 import { RequesterMachineNoticeRuntime } from '@/components/machines/managed/RequesterMachineNoticeRuntime';
 import { ActionOperationRuntime } from '@/sync/domains/actionOperations/actionOperationRuntime';
-import { UpdateFactsBackgroundRuntime } from '@/updates/UpdateFactsBackgroundRuntime';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { useDesktopHomeResponder } from '@/desktop/window/appWindowRuntime';
 import { EntityDragRealmPreview } from './EntityDragRealmPreview';
@@ -97,7 +96,6 @@ export const AuthenticatedAppRuntimeMounts = React.memo(function AuthenticatedAp
         {props.isAuthenticated ? <EntityDragRealmPreview /> : null}
         {props.isAuthenticated && homeResponder ? <>
             <ClientActionReverseRuntime />
-            <UpdateFactsBackgroundRuntime enabled />
             {props.isDesktopShell ? <DesktopBrowserRecordingReverseCaptureRuntimeMount /> : null}
         </> : null}
     </>;

@@ -205,12 +205,16 @@ describe('Updates cold fleet capability demand', () => {
         const source = { sourceServerId: serverId, sourceAccountId: accountId };
         storage.getState().applyMachines(machines, true, source);
         const subscribe = vi.spyOn(activity, 'subscribeMachineActivity');
+        vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
         const screen = await renderScreen(<UpdateFactsBackgroundRuntime enabled={false} />);
         const classify = vi.spyOn(fleet, 'isMachineSelectableForFleet');
         try {
             expect(subscribe).not.toHaveBeenCalled();
             expect(boundary.rpc).not.toHaveBeenCalled();
             await screen.update(<UpdateFactsBackgroundRuntime enabled />);
+            expect(boundary.rpc).toHaveBeenCalledTimes(0);
+            await act(async () => finishLaunchCurtain());
             classify.mockClear();
             expect(pending.size).toBe(100);
             const sort = vi.spyOn(Array.prototype, 'sort');
@@ -238,6 +242,8 @@ describe('Updates cold fleet capability demand', () => {
             expect(machines.every(machine => pending.get(machine.id)?.aborted === false)).toBe(true);
             expect(boundary.rpc).toHaveBeenCalledTimes(101);
         } finally {
+            finishLaunchCurtain();
+            vi.unstubAllGlobals();
             classify.mockRestore();
             subscribe.mockRestore();
             reply.resolve({ protocolVersion: 1, results: {} });

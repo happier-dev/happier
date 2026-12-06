@@ -529,7 +529,7 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         if (realm === 'electron') {
             const { UpdateFactsBackgroundRuntime } = await import('@/updates/UpdateFactsBackgroundRuntime');
             const { DesktopBrowserRecordingReverseCaptureRuntime } = await import('@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime');
-            expect(screen.findAllByType(UpdateFactsBackgroundRuntime)).toHaveLength(1);
+            expect(screen.findAllByType(UpdateFactsBackgroundRuntime)).toHaveLength(0);
             expect(screen.findAllByType(DesktopBrowserRecordingReverseCaptureRuntime)).toHaveLength(1);
             expect(nativeCalls.some(call => call.command === 'desktop_app_window_responders')).toBe(false);
         }
