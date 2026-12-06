@@ -203,3 +203,119 @@ it('still reads fresh Home custody via /v1/machines/read-batch when the own cont
 
   expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
 });
+
+it.each([
+  {
+    label: 'mismatched installationId',
+    storeOverrides: { installationId: 'inst-stale' },
+    confirmInFlow: false,
+  },
+  {
+    label: 'foreign custodian',
+    storeOverrides: { custodianAccountId: 'account-foreign' },
+    confirmInFlow: false,
+  },
+  {
+    label: 'confirmation in flight',
+    storeOverrides: {},
+    confirmInFlow: true,
+  },
+  {
+    label: 'resourceMode !== accountMode',
+    storeOverrides: { resourceMode: 'e2ee' as const },
+    confirmInFlow: false,
+  },
+])('falls back to one /v1/machines/read-batch when PH-4B reuse is ineligible ($label)', async ({
+  label,
+  storeOverrides,
+  confirmInFlow,
+}) => {
+  const slug = label.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const homeId = `srv_provisioner_fallback_${slug.replace(/-/g, '_')}`;
+  const serverId = await homes.addHome({
+    name: `Provisioner fallback ${label}`,
+    serverUrl: `https://provisioner-fallback-${slug}.test`,
+    serverIdentityId: homeId,
+    accountId: 'account-owner',
+    currentAccount: true,
+    accountEncryptionMode: 'plain',
+  });
+  const scope = { serverId, accountId: 'account-owner' };
+  storage.getState().activateProfileScope(scope);
+  const controller = { machineId: `ctrl-${slug}`, installationId: 'inst-current' };
+
+  const listBoundary = await answerExternalActionAccountForHome(homes, serverId, {
+    machineId: controller.machineId,
+    installationId: controller.installationId,
+    actionId: 'machines.provisioners.list',
+    tokenEpoch: 0,
+    requesterInvocation: 'optional',
+    execute: () => ({ controller, provisioners: [] }),
+  });
+
+  const ownRow = {
+    ...createPlainMachineRowFixture({
+      id: controller.machineId,
+      custodianAccountId: scope.accountId,
+      machine: createMachineFixture({
+        id: controller.machineId,
+        active: true,
+        activeAt: Date.now(),
+        installationId: controller.installationId,
+        installationPublicKey: listBoundary.machine.installationPublicKey,
+        access: {
+          role: 'manage',
+          custodian: { accountId: scope.accountId, displayName: 'Owner' },
+          resourceMode: 'plain',
+          accessState: 'ready',
+        },
+      }),
+    }),
+    installationId: controller.installationId,
+    installationPublicKey: listBoundary.machine.installationPublicKey,
+  };
+  const storeResourceMode = storeOverrides.resourceMode ?? 'plain';
+  const storeCustodianId = storeOverrides.custodianAccountId ?? scope.accountId;
+  await publishMachineInventoryForTest(scope, [
+    createMachineFixture({
+      id: controller.machineId,
+      active: true,
+      activeAt: Date.now(),
+      storageMode: storeResourceMode,
+      installationId: storeOverrides.installationId ?? controller.installationId,
+      installationPublicKey: listBoundary.machine.installationPublicKey,
+      access: {
+        role: 'manage',
+        custodian: { accountId: storeCustodianId, displayName: storeCustodianId === scope.accountId ? 'Owner' : 'Foreign' },
+        resourceMode: storeResourceMode,
+        accessState: 'ready',
+      },
+    }),
+  ]);
+  homes.answer(serverId, 'POST /v1/machines/read-batch', {
+    select: async (body) => ({
+      body: await createMachineReadBatchResponseFixture(body, (id) => (id === ownRow.id ? ownRow : null)).json(),
+    }),
+  });
+
+  const account = await captureLazyActionAccountContext(serverId);
+  try {
+    const listed = await executeManagedMachineNativeAction({
+      account,
+      actionId: 'machines.provisioners.list',
+      input: { homeId, controller },
+      context: {
+        surface: 'ui',
+        authority: 'present_user',
+        actionRequestId: `req-fallback-${slug}`,
+        ...(confirmInFlow ? { runtimeAccountId: scope.accountId, serverIdentityId: homeId } : {}),
+      },
+      ...(confirmInFlow ? { confirmInFlow: true } : {}),
+    });
+    expect(listed.ok).toBe(true);
+  } finally {
+    account.dispose();
+  }
+
+  expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
+});

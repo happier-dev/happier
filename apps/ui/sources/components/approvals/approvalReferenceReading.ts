@@ -217,11 +217,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     const managedHomeId = reference.kind === 'managedMachine' ? reference.homeId ?? account.serverIdentityId : null;
     if (reference.kind === 'managedMachine' && managedHomeId && managedHomeId === account.serverIdentityId) {
         try {
-            account.assertCurrent();
-            const getAsksFirst = isActionApprovalRequiredInState({ settings: await account.readSettings() }, 'machines.managed.get', { surface: 'ui' });
-            account.assertCurrent();
-            // A name never issues a Get that asks first, including the Get this confirmation asks about.
-            const machine = getAsksFirst ? undefined : await readManagedMachineForConfirmation(account, managedHomeId, reference.id, signal);
+            const machine = await readManagedMachineForConfirmation(account, managedHomeId, reference.id, signal);
             if (machine && machine.id === reference.id && machine.homeId === managedHomeId) sources.managedMachine = machine;
         } catch {
             // A display reference may be unreadable; it never grants resource access.
@@ -233,6 +229,19 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     return resolveApprovalReferenceReading(reference, reference.id ?? '', account.serverId, sources);
 }
 
+/** A confirmation name never issues a Get that asks first, including the Get this confirmation asks about. */
+async function readConfirmationGetUnlessAskFirst<T>(
+    account: LazyActionAccountContext,
+    actionId: Parameters<typeof isActionApprovalRequiredInState>[1],
+    read: () => Promise<T | null | undefined>,
+): Promise<T | null> {
+    account.assertCurrent();
+    const getAsksFirst = isActionApprovalRequiredInState({ settings: await account.readSettings() }, actionId, { surface: 'ui' });
+    account.assertCurrent();
+    if (getAsksFirst) return null;
+    return (await read()) ?? null;
+}
+
 type MachineCatalogReference = Extract<ApprovalReference, { kind: 'machinePreset' | 'machinePool' }>;
 
 type TeamDomainReference = Extract<ApprovalReference, {
@@ -240,18 +249,20 @@ type TeamDomainReference = Extract<ApprovalReference, {
 }>;
 
 async function readManagedMachineForConfirmation(account: LazyActionAccountContext, homeId: string, managedId: string,
-    signal?: AbortSignal): Promise<ManagedMachineV1 | undefined> {
-    const read = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
-        { homeId, managedId }, { signal });
-    const { createManagedMachinePresetReadCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
-    const { openManagedMachineReadSnapshotsAtCustody } = await import('@/sync/ops/machines/machinePresetCollectionClient');
-    const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
-    try {
-        const [machine] = await openManagedMachineReadSnapshotsAtCustody([read], custody);
-        return machine;
-    } finally {
-        await custody?.dispose();
-    }
+    signal?: AbortSignal): Promise<ManagedMachineV1 | null> {
+    return readConfirmationGetUnlessAskFirst(account, 'machines.managed.get', async () => {
+        const read = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
+            { homeId, managedId }, { signal });
+        const { createManagedMachinePresetReadCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
+        const { openManagedMachineReadSnapshotsAtCustody } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+        const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
+        try {
+            const [machine] = await openManagedMachineReadSnapshotsAtCustody([read], custody);
+            return machine ?? null;
+        } finally {
+            await custody?.dispose();
+        }
+    });
 }
 
 function isTeamDomainReference(reference: ApprovalReference | undefined): reference is TeamDomainReference {
@@ -297,9 +308,11 @@ async function readTeamDomainReference(reference: TeamDomainReference, account: 
 type PrivateLabelReference = Extract<ApprovalReference, { kind: 'privateLabel' }>;
 
 async function readExactPoolForApproval(id: string, account: LazyActionAccountContext, signal?: AbortSignal) {
-    const view = await createMachinePoolActionClient({ request: account.request }).execute('machines.pools.get',
-        { poolId: id }, { serverId: account.serverId, signal });
-    return view.pool.id === id ? view : null;
+    return readConfirmationGetUnlessAskFirst(account, 'machines.pools.get', async () => {
+        const view = await createMachinePoolActionClient({ request: account.request }).execute('machines.pools.get',
+            { poolId: id }, { serverId: account.serverId, signal });
+        return view.pool.id === id ? view : null;
+    });
 }
 
 async function readApprovalPrivateLabel(reference: PrivateLabelReference, account: LazyActionAccountContext,
@@ -341,9 +354,10 @@ async function readMachineCatalogReferenceName(reference: MachineCatalogReferenc
         }
         const homeId = reference.homeId ?? account.serverIdentityId;
         if (!homeId || homeId !== account.serverIdentityId) return null;
-        const found = await createMachinePresetActionClient({ request: account.request }).execute('machines.presets.get',
-            { homeId, id: reference.id }, { signal });
-        if (found.kind !== 'found' || found.preset.id !== reference.id || found.preset.homeId !== homeId) return null;
+        const found = await readConfirmationGetUnlessAskFirst(account, 'machines.presets.get', () =>
+            createMachinePresetActionClient({ request: account.request }).execute('machines.presets.get',
+                { homeId, id: reference.id }, { signal }));
+        if (!found || found.kind !== 'found' || found.preset.id !== reference.id || found.preset.homeId !== homeId) return null;
         const { createManagedMachinePresetReadCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
         const { openStoredMachinePresetAtCustody } = await import('@/sync/ops/machines/machinePresetCollectionClient');
         const custody = createManagedMachinePresetReadCustodyV1({ account, signal });
