@@ -3,16 +3,16 @@ import { View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
 import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
-import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
 import { FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { parseDeployFlowScene, type DeployFlowSceneId } from '@/components/dev/deployments/DeployFlowSceneSpecimen';
-
-const DeployFlowSceneModal = retryableLazy(async () => ({
-  default: (await import('@/components/dev/deployments/DeployFlowSceneSpecimen')).DeployFlowSceneModal,
-}));
+import {
+  DeployFlowSceneModal,
+  parseDeployFlowScene,
+  useSetupSceneBoundary,
+  type DeployFlowSceneId,
+} from '@/components/dev/deployments/DeployFlowSceneSpecimen';
 
 /**
  * Dev-only real-owner specimen for the Deploy an app wizard inside `ModalCardFrame` (`kind: 'card'`,
@@ -23,6 +23,8 @@ export default function DeployWhereSpecimenDevScreen() {
   const { scene: rawScene } = useLocalSearchParams<{ scene?: string }>();
   const scene = parseDeployFlowScene(rawScene);
   const autoOpen = rawScene !== undefined;
+  // Install the f-d1 read boundary synchronously before Modal.show fires so POST /v1/machines/managed/actions/list never escapes.
+  useSetupSceneBoundary(isDevRouteEnabled() && scene === 'f-d1');
 
   const open = React.useCallback(() => {
     Modal.show({
@@ -56,9 +58,5 @@ export default function DeployWhereSpecimenDevScreen() {
 function DeployFlowSceneSheet(
   props: CustomModalInjectedProps & Readonly<{ scene: DeployFlowSceneId }>,
 ) {
-  return (
-    <React.Suspense fallback={null}>
-      <DeployFlowSceneModal {...props} />
-    </React.Suspense>
-  );
+  return <DeployFlowSceneModal {...props} />;
 }

@@ -60,6 +60,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { invalidateAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -109,6 +110,8 @@ const MACHINE_ID = 'machine-vps-ams';
 const INSTALLATION_ID = 'install-vps-ams';
 const SETUP_MACHINE_ID = 'machine-vps-1';
 const SETUP_INSTALLATION_ID = 'install-vps-1';
+const CARETAKER_MACHINE_ID = 'machine-maya-mbp';
+const CARETAKER_INSTALLATION_ID = 'install-maya-mbp';
 const COMMIT_SHA = 'b81e0d4a91f3c2e78b6a0415c9d2e8f1a7c3d5e2';
 const COMMIT_SUBJECT = 'fix(api): retry the Stripe webhook once';
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
@@ -925,7 +928,7 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
   );
 }
 
-function createSetupAlwaysOnPlanFixture(machineId: string) {
+function createSetupAlwaysOnPlanFixture() {
   return AccountPlanResponseV1Schema.parse({
     plan: null,
     limits: {
@@ -942,7 +945,7 @@ function createSetupAlwaysOnPlanFixture(machineId: string) {
     usage: {
       pinnedSessions: 0,
       artifactStorageBytes: 0,
-      managedServers: 1,
+      managedServers: 0,
       serverMonitors: 0,
     },
     supporter: { active: false, since: null, number: null, recurringSince: null },
@@ -955,15 +958,15 @@ function createSetupAlwaysOnPlanFixture(machineId: string) {
       supporter: null,
       portalUrl: null,
       alwaysOn: {
-        homeKind: 'self_hosted',
-        homeName: 'maya-mbp',
-        alwaysOn: { status: 'active', monthlyPriceCents: null, currency: null },
+        homeKind: 'cloud',
+        homeName: 'Happier Cloud',
+        alwaysOn: { status: 'available', monthlyPriceCents: 1200, currency: 'USD' },
         managedServers: {
-          active: 1,
+          active: 0,
           included: 1,
           addOnUnits: 0,
-          unitPriceCents: null,
-          enrolledMachines: [{ machineId, canControlPower: true }],
+          unitPriceCents: 400,
+          enrolledMachines: [],
         },
         serverMonitors: { active: 0, included: 0, addOnUnits: 0, addOnPackSize: 25, packPriceCents: null },
       },
@@ -996,8 +999,190 @@ function createSetupManagedMachineFixture(homeId: string, accountId: string, mac
   });
 }
 
-function SetupSceneModal(props: CustomModalInjectedProps) {
-  const phone = useDeviceType() === 'phone';
+type ActiveSetupBoundary = {
+  refCount: number;
+  serverId: string;
+  dispose: () => void;
+  ready: Promise<string>;
+};
+let activeSetupBoundary: ActiveSetupBoundary | null = null;
+
+function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | undefined, initialAccountId: string): {
+  ready: Promise<string>;
+  release: () => void;
+} {
+  if (activeSetupBoundary && activeSetupBoundary.serverId === serverId) {
+    activeSetupBoundary.refCount += 1;
+    const shared = activeSetupBoundary;
+    return {
+      ready: shared.ready,
+      release: () => {
+        shared.refCount -= 1;
+        if (shared.refCount <= 0 && activeSetupBoundary === shared) {
+          activeSetupBoundary = null;
+          shared.dispose();
+        }
+      },
+    };
+  }
+
+  let active = true;
+  const previousMachines = storage.getState().machines;
+  const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
+  const endpointUrl = serverUrl || 'https://specimen.happier.dev';
+  const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
+  const planBody = createSetupAlwaysOnPlanFixture();
+
+  let currentManagedMachine = createSetupManagedMachineFixture(homeId, initialAccountId, SETUP_MACHINE_ID);
+  let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
+
+  const disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    const url = new URL(rawUrl, endpointUrl);
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if (url.pathname.endsWith('/v1/account/plan') && method === 'GET') {
+      return new Response(JSON.stringify(planBody), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname.endsWith(managedListPath) && method === 'POST') {
+      return new Response(JSON.stringify({ machines: [currentManagedMachine] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (setupPlanBoundary) {
+      const handled = await setupPlanBoundary.handle(url, init);
+      if (handled) return handled;
+    }
+    return nextFetch(input, init);
+  });
+
+  // Invalidate any pre-existing empty fleet inventory cached by the app shell before this route mounted.
+  publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
+
+  const ready = (async (): Promise<string> => {
+    let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = undefined;
+    let nextAccountId = initialAccountId;
+    let resolvedHomeId = homeId;
+    let resolvedEndpointUrl = endpointUrl;
+    try {
+      const account = await captureLazyActionAccountContext(serverId);
+      try {
+        const enc = await account.resolveAccountEncryption();
+        encryption = enc.encryption;
+        nextAccountId = account.accountId || nextAccountId;
+        resolvedHomeId = account.serverIdentityId || resolvedHomeId;
+        resolvedEndpointUrl = account.endpointUrl || resolvedEndpointUrl;
+      } finally {
+        account.dispose();
+      }
+    } catch {
+      // Unauthenticated specimen mount: keep plaintext boundary.
+    }
+    if (!active) return nextAccountId;
+
+    currentManagedMachine = createSetupManagedMachineFixture(resolvedHomeId, nextAccountId, SETUP_MACHINE_ID);
+    setupPlanBoundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: resolvedEndpointUrl,
+      serverIdentityId: resolvedHomeId,
+      accountId: nextAccountId,
+      machineId: SETUP_MACHINE_ID,
+      installationId: SETUP_INSTALLATION_ID,
+      actionId: 'machines.setup.plan',
+      tokenEpoch: 0,
+      requesterInvocation: 'none',
+      ...(encryption ? { encryption } : {}),
+      execute: () => ({
+        targets: [
+          {
+            homeId: resolvedHomeId,
+            machineId: SETUP_MACHINE_ID,
+            plan: {
+              desiredRevision: 0,
+              sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
+              exclusions: [],
+              support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+            },
+          },
+        ],
+        review: {
+          machineId: SETUP_MACHINE_ID,
+          machines: [{ machineId: SETUP_MACHINE_ID, online: true }],
+        },
+      }),
+    });
+    if (!active) return nextAccountId;
+
+    const vpsMachine = createSpecimenMachine(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
+    const laptopMachine = createSpecimenMachine(true, CARETAKER_MACHINE_ID, CARETAKER_INSTALLATION_ID, 'maya-mbp');
+    await publishMachineInventoryForTest(
+      { serverId, accountId: nextAccountId },
+      [
+        createMachineFixture({
+          id: SETUP_MACHINE_ID,
+          installationId: SETUP_INSTALLATION_ID,
+          managedMachineRef: { homeId: resolvedHomeId, managedId: currentManagedMachine.id },
+          active: true,
+          activeAt: vpsMachine.activeAt,
+          metadata: {
+            ...createMachineMetadataFixture(),
+            host: 'vps-1',
+            displayName: 'vps-1',
+            platform: 'linux',
+          },
+        }),
+        createMachineFixture({
+          id: CARETAKER_MACHINE_ID,
+          installationId: CARETAKER_INSTALLATION_ID,
+          active: true,
+          activeAt: laptopMachine.activeAt,
+          metadata: {
+            ...createMachineMetadataFixture(),
+            host: 'maya-mbp',
+            displayName: 'maya-mbp',
+            platform: 'darwin',
+          },
+        }),
+      ],
+    );
+    publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
+    invalidateAccountPlan(serverId);
+    await refreshAccountPlan().catch(() => {});
+    return nextAccountId;
+  })();
+
+  const entry: ActiveSetupBoundary = {
+    refCount: 1,
+    serverId,
+    ready,
+    dispose: () => {
+      active = false;
+      disposeFetchOverlay();
+      publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
+      invalidateAccountPlan(serverId);
+      storage.setState({ machines: previousMachines });
+    },
+  };
+  activeSetupBoundary = entry;
+  return {
+    ready,
+    release: () => {
+      entry.refCount -= 1;
+      if (entry.refCount <= 0 && activeSetupBoundary === entry) {
+        activeSetupBoundary = null;
+        entry.dispose();
+      }
+    },
+  };
+}
+
+/**
+ * Installs the f-d1 specimen read boundary synchronously before Modal.show or child effects fire,
+ * so POST /v1/machines/managed/actions/list and GET /v1/account/plan never escape to the real network.
+ */
+export function useSetupSceneBoundary(enabled: boolean): Readonly<{ ready: boolean; accountId: string; serverId: string }> {
   const activeServer = useActiveServerSnapshot();
   const serverId = activeServer.serverId || SERVER_ID;
   const initialAccountId = React.useMemo(
@@ -1005,137 +1190,39 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [serverId],
   );
+  const [ready, setReady] = React.useState(false);
+  const [resolvedAccountId, setResolvedAccountId] = React.useState(initialAccountId);
+
+  React.useLayoutEffect(() => {
+    if (!enabled) {
+      setReady(false);
+      return;
+    }
+    let mounted = true;
+    setReady(false);
+    const lease = retainSetupSceneBoundary(serverId, activeServer.serverUrl, initialAccountId);
+    void lease.ready
+      .then((nextAccountId) => {
+        if (mounted) setResolvedAccountId(nextAccountId);
+      })
+      .finally(() => {
+        if (mounted) setReady(true);
+      });
+    return () => {
+      mounted = false;
+      lease.release();
+    };
+  }, [activeServer.serverUrl, enabled, initialAccountId, serverId]);
+
+  return { ready, accountId: resolvedAccountId, serverId };
+}
+
+function SetupSceneModal(props: CustomModalInjectedProps) {
+  const phone = useDeviceType() === 'phone';
   const { setChrome, onClose } = props;
   const [frame, setFrame] = React.useState<DeploymentDraftFrame | null>(null);
-  const [boundaryReady, setBoundaryReady] = React.useState(false);
-  const [resolvedAccountId, setResolvedAccountId] = React.useState(initialAccountId);
   const advancedRef = React.useRef(false);
-
-  // Install the specimen fetch overlay synchronously in useLayoutEffect BEFORE any child mounts or fires effects,
-  // and keep it active across profileScope updates until SetupSceneModal unmounts (DEPLOY-R6-ACCEPT-1206 fix 1).
-  React.useLayoutEffect(() => {
-    let active = true;
-    setBoundaryReady(false);
-    const previousMachines = storage.getState().machines;
-    const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
-    const endpointUrl = activeServer.serverUrl || 'https://specimen.happier.dev';
-    const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
-    const planBody = createSetupAlwaysOnPlanFixture(SETUP_MACHINE_ID);
-
-    let currentManagedMachine = createSetupManagedMachineFixture(homeId, initialAccountId, SETUP_MACHINE_ID);
-    let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
-
-    const disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
-      const rawUrl = input instanceof Request ? input.url : String(input);
-      const url = new URL(rawUrl, endpointUrl);
-      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      if (url.pathname.endsWith('/v1/account/plan') && method === 'GET') {
-        return new Response(JSON.stringify(planBody), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.pathname.endsWith(managedListPath) && method === 'POST') {
-        return new Response(JSON.stringify({ machines: [currentManagedMachine] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (setupPlanBoundary) {
-        const handled = await setupPlanBoundary.handle(url, init);
-        if (handled) return handled;
-      }
-      return nextFetch(input, init);
-    });
-
-    void (async () => {
-      try {
-        let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = undefined;
-        let nextAccountId = initialAccountId;
-        let resolvedHomeId = homeId;
-        let resolvedEndpointUrl = endpointUrl;
-        try {
-          const account = await captureLazyActionAccountContext(serverId);
-          try {
-            const enc = await account.resolveAccountEncryption();
-            encryption = enc.encryption;
-            nextAccountId = account.accountId || nextAccountId;
-            resolvedHomeId = account.serverIdentityId || resolvedHomeId;
-            resolvedEndpointUrl = account.endpointUrl || resolvedEndpointUrl;
-          } finally {
-            account.dispose();
-          }
-        } catch {
-          // Unauthenticated specimen mount: keep plaintext boundary.
-        }
-        if (!active) return;
-
-        currentManagedMachine = createSetupManagedMachineFixture(resolvedHomeId, nextAccountId, SETUP_MACHINE_ID);
-        setupPlanBoundary = await createExternalActionAccountHttpBoundary({
-          serverUrl: resolvedEndpointUrl,
-          serverIdentityId: resolvedHomeId,
-          accountId: nextAccountId,
-          machineId: SETUP_MACHINE_ID,
-          installationId: SETUP_INSTALLATION_ID,
-          actionId: 'machines.setup.plan',
-          tokenEpoch: 0,
-          requesterInvocation: 'none',
-          ...(encryption ? { encryption } : {}),
-          execute: () => ({
-            targets: [
-              {
-                homeId: resolvedHomeId,
-                machineId: SETUP_MACHINE_ID,
-                plan: {
-                  desiredRevision: 0,
-                  sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }],
-                  exclusions: [],
-                  support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
-                },
-              },
-            ],
-            review: {
-              machineId: SETUP_MACHINE_ID,
-              machines: [{ machineId: SETUP_MACHINE_ID, online: true }],
-            },
-          }),
-        });
-        if (!active) return;
-
-        const machine = createSpecimenMachine(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
-        await publishMachineInventoryForTest(
-          { serverId, accountId: nextAccountId },
-          [
-            createMachineFixture({
-              id: SETUP_MACHINE_ID,
-              installationId: SETUP_INSTALLATION_ID,
-              managedMachineRef: { homeId: resolvedHomeId, managedId: currentManagedMachine.id },
-              active: true,
-              activeAt: machine.activeAt,
-              metadata: {
-                ...createMachineMetadataFixture(),
-                host: 'vps-1',
-                displayName: 'vps-1',
-                platform: 'linux',
-              },
-            }),
-          ],
-        );
-        invalidateAccountPlan(serverId);
-        await refreshAccountPlan().catch(() => {});
-        if (active) setResolvedAccountId(nextAccountId);
-      } finally {
-        if (active) setBoundaryReady(true);
-      }
-    })();
-
-    return () => {
-      active = false;
-      disposeFetchOverlay();
-      invalidateAccountPlan(serverId);
-      storage.setState({ machines: previousMachines });
-    };
-  }, [activeServer.serverUrl, initialAccountId, serverId]);
+  const { ready: boundaryReady, accountId: resolvedAccountId, serverId } = useSetupSceneBoundary(true);
 
   const lifetime = React.useMemo<ServerAccountScopeLifetime>(
     () => ({

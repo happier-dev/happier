@@ -9,6 +9,7 @@ import {
     resolveManagedServerBilling,
     type AlwaysOnOffer,
     type LookedAfterByChoice,
+    type LookedAfterByMachine,
 } from '@happier-dev/plugin-ui/components';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -120,6 +121,8 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
 export function useAlwaysOnLookAfter(params: Readonly<{
     serverId: string | null;
     machine: AlwaysOnLookAfterMachine | null;
+    /** Optional list of the person's own machines that can look after `machine` (defaults to `[machine]`). */
+    caretakerMachines?: readonly LookedAfterByMachine[];
     disabled?: boolean;
     enabled?: boolean;
     testID: string;
@@ -132,7 +135,7 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const machine = offer.kind === 'unavailable' ? null : params.machine;
     const machineId = machine?.id ?? null;
     const enrolled = machineId !== null && isMachineLookedAfterByHome(offer, machineId);
-    const [choice, setChoice] = React.useState<Readonly<{ machineId: string; home: boolean }> | null>(null);
+    const [choice, setChoice] = React.useState<Readonly<{ machineId: string; home: boolean; caretakerMachineId?: string }> | null>(null);
     const [outcome, setOutcome] = React.useState<Readonly<{ machineId: string; line: string }> | null>(null);
     const byHome = choice && choice.machineId === machineId ? choice.home : enrolled;
     const changed = machineId !== null && byHome !== enrolled;
@@ -152,7 +155,11 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const onChange = React.useCallback((next: LookedAfterByChoice) => {
         if (machineId === null) return;
         setOutcome(null);
-        setChoice({ machineId, home: next.kind === 'home' });
+        setChoice({
+            machineId,
+            home: next.kind === 'home',
+            ...(next.kind === 'machine' ? { caretakerMachineId: next.machineId } : {}),
+        });
     }, [machineId]);
 
     const reset = React.useCallback(() => {
@@ -182,8 +189,22 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         return price ? t('alwaysOnLookAfter.addServer', { price }) : t('alwaysOnLookAfter.addServerNoPrice');
     }, [billing, waitsForPurchase]);
 
-    const value: LookedAfterByChoice = byHome || machineId === null ? { kind: 'home' } : { kind: 'machine', machineId };
-    const machines = React.useMemo(() => machine ? [{ id: machine.id, name: machine.name, online: machine.online }] : [], [machine]);
+    const machines = React.useMemo<readonly LookedAfterByMachine[]>(
+        () => {
+            if (params.caretakerMachines && params.caretakerMachines.length > 0) return params.caretakerMachines;
+            return machine ? [{ id: machine.id, name: machine.name, online: machine.online }] : [];
+        },
+        [machine, params.caretakerMachines],
+    );
+    const chosenCaretakerMachineId =
+        (choice && choice.machineId === machineId && choice.caretakerMachineId
+            && machines.some((candidate) => candidate.id === choice.caretakerMachineId)
+            ? choice.caretakerMachineId
+            : machines[0]?.id ?? machineId);
+    const value: LookedAfterByChoice =
+        byHome || chosenCaretakerMachineId === null
+            ? { kind: 'home' }
+            : { kind: 'machine', machineId: chosenCaretakerMachineId };
     const token = offer.kind === 'unavailable' || machine === null || !byHome || !provider ? null : (
         <CorePluginUiPresentationScope>
             <HomeTokenInformation testID={`${testID}.token`} offer={offer} providerName={provider.name} purpose="server"

@@ -80,10 +80,15 @@ describe('DeployFlowSceneSpecimen', () => {
         expect(text).toContain('Restarts');
       }, { timeout: 10_000 });
     });
-    // Overlay must intercept POST /v1/machines/managed/actions/list before any child effect escapes to network (R6 fix 1).
+    // Overlay must intercept POST /v1/machines/managed/actions/list before any child effect escapes to network (R6/R7 fix 1).
     expect(escapedManagedListCalls).toHaveLength(0);
     const { PluginMark } = await import('@/components/settings/plugins/PluginMark');
     expect(setup.findAllByType(PluginMark).some((node) => node.props.pluginId === 'happier.machine.hetzner')).toBe(true);
+    // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2).
+    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+    const lookedAfterField = setup.findByType(LookedAfterByField);
+    expect(lookedAfterField.props.value).toEqual({ kind: 'machine', machineId: 'machine-maya-mbp' });
+    expect(lookedAfterField.props.offer.homeName).toBe('Happier Cloud');
     expect(setChrome).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'card',
       header: 'question',
@@ -152,6 +157,9 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(partial.findByTestId('deploy-scene.partial')).not.toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.title')).toBeNull();
     expect(partial.findByTestId('deploy-scene.partial.footer')).toBeNull();
+    const partialLog = partial.findByTestId('deploy-scene.partial.log');
+    const partialLogStyle = [partialLog?.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+    expect(partialLogStyle.some((part) => part.gap === 0 && part.paddingVertical === 10 && part.paddingHorizontal === 20)).toBe(true);
     for (const index of [1, 2, 3]) {
       const logLine = partial.findByTestId(`deploy-scene.partial.log.error.${index}`);
       expect(logLine?.props.numberOfLines).toBe(1);

@@ -657,8 +657,22 @@ export const DeploymentEnvironmentDraft = React.memo(
     const lookedAfterMachine = React.useMemo(() => lookedAfterMachineId !== null && lookedAfterMachineName !== null
       ? { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline, provider: lookedAfterProvider } : null,
     [lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline, lookedAfterProvider]);
+    const caretakerMachines = React.useMemo(() => {
+      if (lookedAfterMachineId === null) return undefined;
+      const others = (allMachines ?? [])
+        .filter((entry) => entry.id !== lookedAfterMachineId && answers(entry))
+        .map((entry) => ({
+          id: entry.id,
+          name: getMachineDisplayName(entry, allMachines ?? []),
+          online: true,
+        }));
+      if (others.length === 0) return undefined;
+      return lookedAfterMachineName !== null
+        ? [...others, { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline }]
+        : others;
+    }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      enabled: homeOfferDemanded, testID: 'project-deployments.draft' });
+      caretakerMachines, enabled: homeOfferDemanded, testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;
@@ -2634,7 +2648,7 @@ const styles = StyleSheet.create((theme) => ({
   railpackBuildGroup: { gap: theme.space.s4 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s12, paddingVertical: 0 },
+  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s12, marginBottom: theme.space.s2, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
