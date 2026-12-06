@@ -72,9 +72,13 @@ describe('captured Home qualified Account presentation', () => {
             expect(rendered.getCurrent()).toMatchObject({ resolved: true,
                 presentationsByKey: { 'credential:0': { primaryLabel: 'Synced name' } } });
             reads.length = 0;
-            await act(async () => storage.getState().applyProfileForScope(scope, profile(owner, 'Pushed name')));
+            await act(async () => {
+                storage.getState().applyProfileForScope(scope, profile(owner, 'Pushed name'));
+            });
             expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('Pushed name');
-            await act(async () => publishHomeAccountChange(target.id, ['unrelated-row'], { accountSettingsAffects: false }));
+            await act(async () => {
+                publishHomeAccountChange(target.id, ['unrelated-row'], { accountSettingsAffects: false });
+            });
             await flushHookEffects();
             await rendered.unmount();
             const remountStart = performance.now();
@@ -163,7 +167,9 @@ describe('captured Home qualified Account presentation', () => {
                 hook = rendered;
             } else {
                 failCurrentnessRead = true;
-                await act(async () => publishHomeAccountChange(target.id));
+                await act(async () => {
+                    publishHomeAccountChange(target.id);
+                });
             }
 
             await vi.waitFor(async () => {
@@ -285,29 +291,41 @@ describe('captured Home qualified Account presentation', () => {
             const connectedChange = buildConnectedServicesAccountChangeV1(service);
             const connectedWake = { t: 'account-change' as const, changeKinds: ['account' as const], entityIds: [connectedChange.entityId] };
             for (const entityId of [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1, ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1]) {
-                await act(async () => publishHomeAccountChangeWake(target.id, {
-                    t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
-                }, 'socket'));
+                await act(async () => {
+                    publishHomeAccountChangeWake(target.id, {
+                        t: 'account-change', changeKinds: ['account'], entityIds: [entityId],
+                    }, 'socket');
+                });
                 await flushHookEffects();
             }
-            await act(async () => publishHomeAccountChangeWake(target.id, { t: 'account-settings-changed', settingsVersion: 2 }, 'socket'));
+            await act(async () => {
+                publishHomeAccountChangeWake(target.id, { t: 'account-settings-changed', settingsVersion: 2 }, 'socket');
+            });
             await flushHookEffects();
-            await act(async () => publishHomeAccountChangeWake('another-home', connectedWake, 'socket'));
+            await act(async () => {
+                publishHomeAccountChangeWake('another-home', connectedWake, 'socket');
+            });
             await flushHookEffects();
             expect(profileReads - initialProfileReads).toBe(0);
-            await act(async () => applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-                installationId: 'installation' }, target.id, 'original-profile-owner'));
+            await act(async () => {
+                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+                    installationId: 'installation' }, target.id, 'original-profile-owner');
+            });
             await flushHookEffects();
             expect(profileReads - initialProfileReads).toBe(0);
 
             displayName = 'Updated provider name';
-            await act(async () => publishHomeAccountChangeWake(target.id, connectedWake, 'socket'));
+            await act(async () => {
+                publishHomeAccountChangeWake(target.id, connectedWake, 'socket');
+            });
             await flushHookEffects({ cycles: 20 });
             expect(profileReads - initialProfileReads).toBe(1);
             expect(rendered.getCurrent().accounts[0]?.displayName).toBe('Updated provider name');
 
             delayProfileResponses = true;
-            await act(async () => publishHomeAccountChange(target.id));
+            await act(async () => {
+                publishHomeAccountChange(target.id);
+            });
             await flushHookEffects({ cycles: 20 });
             expect(profileReads - initialProfileReads).toBe(2);
             expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('Original Work');
@@ -316,7 +334,9 @@ describe('captured Home qualified Account presentation', () => {
             });
             await flushHookEffects({ cycles: 20 });
             expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('common.unavailable');
-            await act(async () => delayed.resolve(Response.json(profile('original-profile-owner', 'Late Original Work'))));
+            await act(async () => {
+                delayed.resolve(Response.json(profile('original-profile-owner', 'Late Original Work')));
+            });
             await flushHookEffects({ cycles: 20 });
             expect(rendered.getCurrent().presentationsByKey['credential:0']?.primaryLabel).toBe('common.unavailable');
             expect(JSON.stringify(rendered.getCurrent())).not.toContain('Late Original Work');
