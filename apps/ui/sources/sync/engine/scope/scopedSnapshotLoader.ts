@@ -52,6 +52,8 @@ export type ScopedSnapshotLoadContext = Readonly<{
      * its answer useful for continuity only; the queued read is authoritative.
      */
     isCurrent: () => boolean;
+    /** Whether a surface currently owns maintenance demand for this target. */
+    isObserved: () => boolean;
     /** Publishes a checked read before its retained cleanup, without late obsolete publication. */
     readWithMaintenance: <TProjection>(input: Readonly<{
         read: (publication: ScopedSnapshotReadPublication<TProjection>) => Promise<TProjection>;
@@ -264,6 +266,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                         const result = await Promise.resolve().then(async () => await readTarget(observed.get(target.key)?.target ?? target, {
                             signal: lifetime.signal,
                             isCurrent,
+                            isObserved: () => observed.has(target.key),
                             async readWithMaintenance({ read, publish, getPublication }) {
                                 let finishRead!: () => void;
                                 const ready = new Promise<void>(resolve => { finishRead = resolve; });

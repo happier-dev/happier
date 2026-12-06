@@ -977,6 +977,17 @@ it('discloses read catalogs under the connection admitted mode while pushed mode
     const context = await captureLazyActionAccountContext(serverId);
     try {
         await expect(context.resolveAccountMode()).resolves.toBe('plain');
+        // Each read captures its own Action context, as the catalog publisher
+        // does. The reader did not previously issue a request over its carrier.
+        const firstRead = reads;
+        for (let index = 0; index < 3; index++) {
+            const reader = await captureLazyActionAccountContext(serverId);
+            try {
+                await expect(readConnectedMetadataCatalogInContext(reader, undefined, undefined, false))
+                    .resolves.toMatchObject({ presentation: { status: 'ready' } });
+            } finally { reader.dispose(); }
+        }
+        expect.soft(reads - firstRead).toBe(0);
         const read = () => readConnectedMetadataCatalogInContext(context, undefined, undefined, false);
         await read();
         // Settled observation: repeated read-only disclosures cost no currentness read.

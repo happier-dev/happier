@@ -20,7 +20,7 @@ const loader = createScopedSnapshotLoader<Target>({
         beginConnectedMetadataCatalogLoad(scope);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedMetadataCatalogProjection>>>({
             read: publication => readConnectedMetadataCatalogProjection(scope, undefined, guard,
-                { ...publication, sourceCleanupPending: sourceCleanupPending.has(key) }),
+                { ...publication, mayMaintain: context.isObserved, sourceCleanupPending: sourceCleanupPending.has(key) }),
             publish: (projection, current) => {
                 if (projection.cleanup) {
                     if (projection.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
@@ -34,7 +34,9 @@ const loader = createScopedSnapshotLoader<Target>({
     },
     shouldLoadOnObserve: ({ scope }) => {
         const snapshot = getConnectedMetadataCatalog(scope);
-        return snapshot.presentation.status !== 'ready' || snapshot.acknowledgements.status !== 'ready';
+        const isCurrentRevision = (row: typeof snapshot.presentation | typeof snapshot.acknowledgements) =>
+            row.status === 'ready' || (row.status === 'partial' && typeof row.revision === 'number');
+        return !isCurrentRevision(snapshot.presentation) || !isCurrentRevision(snapshot.acknowledgements);
     },
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
@@ -62,6 +64,14 @@ export function observeConnectedMetadataCatalog(scope: ServerAccountScope): () =
 export function retainAcknowledgedConnectedMetadataCatalog(scope: ServerAccountScope): void {
     // The successful write supplies the row. Keep its change subscription without creating a reader.
     loader.retain(targetFor(scope)).release();
+}
+export async function readConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
+    const target = targetFor(scope);
+    const retention = loader.retain(target);
+    try {
+        await loader.readIfNeeded(target, signal);
+        return getConnectedMetadataCatalog(scope);
+    } finally { retention.release(); }
 }
 export function refreshConnectedMetadataCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
 export const loadConnectedMetadataCatalog = refreshConnectedMetadataCatalog;

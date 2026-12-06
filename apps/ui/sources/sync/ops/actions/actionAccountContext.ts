@@ -188,7 +188,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             credentials: embed.credentials, credentialAuthorityKind: 'api_token' as const, invocationSignal: signal,
             request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
-            resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, readSettings: unavailable, readRawSettings: unavailable,
+            resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, withAccountEncryptionReadRequest: unavailable,
+            readSettings: unavailable, readRawSettings: unavailable,
             readRawSettingsSnapshot: unavailable,
             readLaunchProfiles: unavailable, readLaunchProfileSnapshot: unavailable,
             mutateRawSettings: async (_mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>,
@@ -509,6 +510,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
             }
         };
+        const withAccountEncryptionReadRequest = <T>(operationSignal: AbortSignal | undefined,
+            read: (request: ServerFetch, signal: AbortSignal) => Promise<T>) =>
+            withAccountEncryptionRequest(operationSignal, false, read);
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
             async (modeRequest, modeSignal, transport) => {
                 const readMode = () => fetchAccountEncryptionMode(credentials,
@@ -1005,7 +1009,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             prepareRequest: requestAuthorization ? prepareRequest : undefined,
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
-            resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness,
+            resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness, withAccountEncryptionReadRequest,
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries

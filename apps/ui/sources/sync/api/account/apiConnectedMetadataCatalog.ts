@@ -99,9 +99,11 @@ async function readCatalogStorage(context: ConnectedMetadataAccountContext, usag
     }
     const storage = await resolveAccountStorageOpeningMaterial(context.credentials, {
         serverId: context.serverId,
-        readIdentity: () => fetchAccountEncryptionIdentity(context.credentials, {
-            request: context.request, readTransport: context.readTransport, signal, usage,
-        }),
+        readIdentity: () => usage === 'identity' && !context.prepareRequest
+            ? context.withAccountEncryptionReadRequest(signal, (request, readSignal) => fetchAccountEncryptionIdentity(context.credentials, {
+                request, readTransport: context.readTransport, signal: readSignal, usage,
+            }))
+            : fetchAccountEncryptionIdentity(context.credentials, { request: context.request, signal, usage }),
     });
     context.assertCurrent();
     return storage;
@@ -200,7 +202,7 @@ function writeAcknowledgements(context: ConnectedMetadataAccountContext, input: 
 }
 type Publication = Readonly<{ onReady?: (projection: ConnectedMetadataCatalogV1, isCurrent: () => boolean) => void; hasPendingCleanup?: () => boolean;
     /** This Account's previous read left its source or history cleanup pending. */
-    sourceCleanupPending?: boolean }>;
+    sourceCleanupPending?: boolean; mayMaintain?: () => boolean }>;
 export async function readConnectedMetadataCatalogInContext(context: ConnectedMetadataAccountContext, signal?: AbortSignal,
     publication?: Publication, maintenance = true): Promise<ConnectedMetadataCatalogV1> {
     return readConnectedMetadataCatalog(context, signal, publication, maintenance);
@@ -218,6 +220,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
         const readInitializationAuthority = () => initializationAuthority ??= readCatalogStorage(context, 'fresh-authority', signal);
         let disclosed: ConnectedMetadataCatalogV1 | undefined;
         const onReady = publication?.onReady;
+        const mayMaintain = publication?.mayMaintain;
         const publish = onReady ? async (catalog: ConnectedMetadataCatalogV1) => {
             await assertModeCurrentForDisclosure(context, mode, signal);
             onReady(catalog, context.accountLifetime.isCurrent);
@@ -227,12 +230,13 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
         readPresentationRow: () => apiReadConnectedPresentationRow(captured, signal),
         readAcknowledgementsRow: () => apiReadConnectedAcknowledgementsRow(captured, signal),
         hasPendingCleanup: publication?.hasPendingCleanup,
-        ...(publish ? {
-            onReadyBeforeCleanup: publish,
+        ...(publish ? { onReadyBeforeCleanup: publish } : {}),
+        ...(publish || mayMaintain ? {
             beforeMaintenance: async projection => {
+                if (mayMaintain && !mayMaintain()) return false;
                 if (isLaunchUsable()) return true;
                 const hasPendingCleanup = publication?.hasPendingCleanup?.();
-                if (projection) await publish(projection);
+                if (projection && publish) await publish(projection);
                 if (hasPendingCleanup) return false;
                 await whenLaunchUsable();
                 throwIfAborted(signal);

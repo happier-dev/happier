@@ -233,7 +233,10 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                                 import('@/sync/api/account/apiConnectedMetadataCatalog'), import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),
                                 import('@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1'),
                             ]);
-                            const catalog = await readConnectedMetadataCatalogInContext(account, signal, undefined, false);
+                            const catalog = account.prepareRequest || account.credentialAuthorityKind === 'api_token'
+                                ? await readConnectedMetadataCatalogInContext(account, signal, undefined, false)
+                                : await (await import('@/sync/engine/settings/connectedMetadataCatalogEngine'))
+                                    .readConnectedMetadataCatalogSnapshot(account.accountLifetime.scope, signal);
                             assertCurrent();
                             return isConnectedPresentationCatalogUsableV1(catalog.presentation) ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, input.source.ref) : undefined;
                         },

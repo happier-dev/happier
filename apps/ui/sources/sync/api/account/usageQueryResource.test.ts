@@ -8127,15 +8127,21 @@ describe('usage query captured Resource adapter', () => {
       await flushHookEffects({ cycles: 20 });
       catalog.resolve();
       const first = await reading;
-      console.info('PERF-PLANS shared Account reader', JSON.stringify({ sources: refs.length,
-        currentnessReads: home!.requests.filter(request => request.path === '/v1/account/encryption/currentness').length,
-        presentationReads: home!.requests.filter(request => request.path === '/v1/account/entity-rows/connected-metadata/presentation').length }));
       expect(first.results[0]?.quota?.map(row => row.current?.subscription?.enteredMonthlyPrice?.amount)).toEqual([17, 17]);
       const planValues = (result: ReturnType<typeof decodeUsageQueryResource>) => result.results[0]?.planInsights?.accounts.map(account => account.value);
       expect(planValues(first)).toEqual(refs.map(() => expect.objectContaining({ status: 'available', kind: 'api_equivalent', amountUsd: 34,
         priceMultiple: expect.objectContaining({ status: 'available', multiple: 2, priceKind: 'entered', priceAmount: 17,
           priceSource: 'user:you-entered:1', method: 'observed_api_equivalent_divided_by_period_price' }) })));
+      const metadataReads = () => ['presentation', 'acknowledgements'].map(kind =>
+        home!.requests.filter(request => request.path === `/v1/account/entity-rows/connected-metadata/${kind}`).length);
+      const initialReads = metadataReads();
+      const reentry = await readUiUsageQueryBatch(captured, input);
+      expect(reentry.results[0]?.quota?.map(row => row.current?.subscription?.enteredMonthlyPrice?.amount)).toEqual([17, 17]);
+      expect.soft(metadataReads()).toEqual(initialReads);
+
       enteredAmount = 29;
+      publishHomeAccountChange(captured.accountLifetime.scope.serverId, [CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1],
+        { changeKinds: ['account'], usageQueryAffects: true });
       const fresh = await readUiUsageQueryBatch(captured, input);
       expect(fresh.results[0]?.quota?.map(row => row.current?.subscription?.enteredMonthlyPrice?.amount)).toEqual([29, 29]);
       expect(planValues(fresh)).toEqual(refs.map(() => expect.objectContaining({ amountUsd: 34,
