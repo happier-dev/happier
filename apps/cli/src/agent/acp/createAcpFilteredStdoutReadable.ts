@@ -1,5 +1,56 @@
 import type { TransportHandler } from '@/agent/transport/TransportHandler';
+import { isPureJsonObjectOrArrayStdoutFilter } from '@/agent/transport/utils/jsonStdoutFilter';
 import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+
+const preparsedAcpFrames = new WeakMap<Uint8Array, unknown>();
+
+/**
+ * Consume a freshly-parsed JSON object/array frame attached to a `Uint8Array` emitted
+ * by `createAcpFilteredStdoutReadable`, so `createAcpNdJsonStream` avoids a redundant
+ * UTF-8 decode + `JSON.parse` pass. Consumed at most once to avoid retaining payloads.
+ */
+export function takePreparsedAcpFrame(chunk: Uint8Array): unknown | undefined {
+  const parsed = preparsedAcpFrames.get(chunk);
+  if (parsed !== undefined) preparsedAcpFrames.delete(chunk);
+  return parsed;
+}
+
+type MultilineJsonState = {
+  chunks: string[];
+  bytes: number;
+  range?: HolderReplayRange;
+  depth: number;
+  inString: boolean;
+  escaped: boolean;
+  unbalanced: boolean;
+};
+
+function advanceJsonContainerScan(
+  text: string,
+  state: Pick<MultilineJsonState, 'depth' | 'inString' | 'escaped' | 'unbalanced'>,
+): void {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (state.inString) {
+      if (state.escaped) {
+        state.escaped = false;
+      } else if (code === 0x5c /* \ */) {
+        state.escaped = true;
+      } else if (code === 0x22 /* " */) {
+        state.inString = false;
+      }
+      continue;
+    }
+    if (code === 0x22 /* " */) {
+      state.inString = true;
+    } else if (code === 0x7b /* { */ || code === 0x5b /* [ */) {
+      state.depth += 1;
+    } else if (code === 0x7d /* } */ || code === 0x5d /* ] */) {
+      state.depth -= 1;
+      if (state.depth < 0) state.unbalanced = true;
+    }
+  }
+}
 
 export type DroppedStdoutLine = {
   reason:
@@ -27,30 +78,44 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
 
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const isPureJsonFilter = isPureJsonObjectOrArrayStdoutFilter(params.transport.filterStdoutLine);
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const reader = params.readable.getReader();
       let pendingFragments: Uint8Array[] = [];
       let pendingRange: HolderReplayRange | undefined;
-      let multiline: { buf: string; bytes: number; range?: HolderReplayRange } | null = null;
+      let multiline: MultilineJsonState | null = null;
 
       const drop = (reason: DroppedStdoutLine['reason'], line: string) => {
         params.onDroppedLine?.({ reason, line });
       };
 
-      const enqueueLine = (line: string, range?: HolderReplayRange): void => {
+      const enqueueLine = (line: string, range?: HolderReplayRange, parsedObject?: unknown): void => {
         if (!line.trim()) {
           if (range) params.acceptDiscardedRange?.(range);
           return;
         }
-        const filtered = params.transport.filterStdoutLine?.(line);
-        if (filtered === null) {
-          drop('transport_filter_null', line);
-          if (range) params.acceptDiscardedRange?.(range);
-          return;
+        let filtered: string | null | undefined;
+        let preparsed = parsedObject;
+        if (parsedObject !== undefined && (isPureJsonFilter || !params.transport.filterStdoutLine)) {
+          filtered = line;
+        } else {
+          filtered = params.transport.filterStdoutLine?.(line);
+          if (filtered === null) {
+            drop('transport_filter_null', line);
+            if (range) params.acceptDiscardedRange?.(range);
+            return;
+          }
+          if (filtered !== undefined && filtered !== line) {
+            // A custom transport rewrote the line; downstream must parse the rewritten text.
+            preparsed = undefined;
+          }
         }
         const bytes = encoder.encode((filtered ?? line) + '\n');
+        if (preparsed !== undefined) {
+          preparsedAcpFrames.set(bytes, preparsed);
+        }
         controller.enqueue(range ? setHolderReplayRange(bytes, range) : bytes);
       };
 
@@ -61,7 +126,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         try {
           const parsed = JSON.parse(trimmed);
           if (typeof parsed !== 'object' || parsed === null) return false;
-          enqueueLine(JSON.stringify(parsed), range);
+          enqueueLine(JSON.stringify(parsed), range, parsed);
           return true;
         } catch {
           return false;
@@ -82,34 +147,53 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
 
       const handleLine = (line: string, range: HolderReplayRange | undefined) => {
         if (multiline) {
-          const nextBuf: string = multiline.buf.length > 0 ? `${multiline.buf}\n${line}` : line;
           const nextBytes: number = multiline.bytes + line.length + 1;
           if (nextBytes > maxMultilineBytes) {
-            drop('multiline_overflow', multiline.buf);
+            drop('multiline_overflow', multiline.chunks.join('\n'));
             if (multiline.range) params.acceptDiscardedRange?.(multiline.range);
             multiline = null;
             // Re-process current line normally (it may be a new JSON object or log output).
             enqueueLine(line, range);
             return;
           }
-          const joinedRange = joinHolderReplayRanges(multiline.range, range);
-          multiline = { buf: nextBuf, bytes: nextBytes, range: joinedRange };
-          if (tryFlushMultiline(multiline.buf, joinedRange)) multiline = null;
+          multiline.chunks.push(line);
+          multiline.bytes = nextBytes;
+          multiline.range = joinHolderReplayRanges(multiline.range, range);
+          advanceJsonContainerScan(line, multiline);
+          if (multiline.depth === 0 && !multiline.inString && !multiline.unbalanced) {
+            if (tryFlushMultiline(multiline.chunks.join('\n'), multiline.range)) multiline = null;
+          }
           return;
         }
 
         const trimmed = line.trim();
-        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-          try {
-            const parsed = JSON.parse(trimmed);
-            if (typeof parsed === 'object' && parsed !== null) {
-              enqueueLine(line, range);
-              return;
+        const startsObject = trimmed.startsWith('{');
+        const startsArray = !startsObject && trimmed.startsWith('[');
+        if (startsObject || startsArray) {
+          const couldBeComplete = (startsObject && trimmed.endsWith('}')) || (startsArray && trimmed.endsWith(']'));
+          if (couldBeComplete) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              if (typeof parsed === 'object' && parsed !== null) {
+                enqueueLine(line, range, parsed);
+                return;
+              }
+            } catch {
+              // Incomplete or malformed line: fall through to multiline accumulation.
             }
-          } catch {
-            multiline = { buf: line, bytes: line.length, range };
-            return;
           }
+          const nextState: MultilineJsonState = {
+            chunks: [line],
+            bytes: line.length,
+            range,
+            depth: 0,
+            inString: false,
+            escaped: false,
+            unbalanced: false,
+          };
+          advanceJsonContainerScan(line, nextState);
+          multiline = nextState;
+          return;
         }
 
         enqueueLine(line, range);
@@ -147,7 +231,8 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         const tail = last.text + decoder.decode();
         // The ACP stream accepts one final complete frame without a trailing LF.
         if (multiline) {
-          const candidate = tail.length > 0 ? `${multiline.buf}\n${tail}` : multiline.buf;
+          const joined = multiline.chunks.join('\n');
+          const candidate = tail.length > 0 ? `${joined}\n${tail}` : joined;
           const range = joinHolderReplayRanges(multiline.range, last.range);
           if (!tryFlushMultiline(candidate, range)) {
             // Let the canonical ACP stream distinguish protocol failure from diagnostics.

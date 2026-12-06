@@ -110,6 +110,11 @@ function fileWatcherEvents(emitter: EventEmitter, signal: AbortSignal): AsyncIte
     const change = (...event: unknown[]) => {
         if (finished) return;
         if (!waiting) {
+            // Coalesce consecutive duplicate file-write ('change') notifications while
+            // the consumer is busy; 'rename' and distinct filenames stay ordered.
+            if (last && event[0] === 'change' && last.event[0] === 'change' && last.event[1] === event[1]) {
+                return;
+            }
             const next: QueuedEvent = { event, next: null };
             if (last) last.next = next;
             else first = next;
@@ -176,10 +181,10 @@ function observeDirectory(directory: string, directoryVersion: string, targetNam
         };
         next.watcher.on('change', (eventType, filename) => {
             const name = typeof filename === 'string' && filename ? filename : null;
-            const dispatch = (all: boolean) => {
+            const dispatch = (all: boolean, directoryReplaced?: boolean) => {
                 const groups = all ? next.subscribers.values()
                     : [next.subscribers.get(name), next.subscribers.get(null)];
-                for (const group of groups) for (const events of group ?? []) events.emit('change', eventType, filename);
+                for (const group of groups) for (const events of group ?? []) events.emit('change', eventType, filename, directoryReplaced);
             };
             if (eventType !== 'rename' || name === null) {
                 dispatch(name === null);
@@ -189,8 +194,11 @@ function observeDirectory(directory: string, directoryVersion: string, targetNam
             // once at the shared attachment, rather than statting it once per
             // sibling transcript. Parent replacement still wakes every reader.
             void readVersion(directory).then(
-                current => dispatch(identity(current) !== next.identity),
-                () => dispatch(true),
+                current => {
+                    const replaced = identity(current) !== next.identity;
+                    dispatch(replaced, replaced);
+                },
+                () => dispatch(true, true),
             );
         });
         next.watcher.on('error', error => {
@@ -343,11 +351,21 @@ export function startFileWatcher(
                     if (abortController.signal.aborted) return;
                     // EventEmitter's untyped boundary is narrowed immediately.
                     const event: readonly unknown[] = rawEvent;
+                    const eventType = event[0];
                     const name = typeof event[1] === 'string' ? event[1] : '';
-                    if (!isDirectory && name && name !== targetName && event[0] !== 'rename') continue;
-                    const currentDirectoryVersion = await readVersion(watchedDirectory);
-                    if (abortController.signal.aborted) return;
-                    if (identity(currentDirectoryVersion) !== identity(directoryVersion)) {
+                    if (!isDirectory && name && name !== targetName && eventType !== 'rename') continue;
+                    // Named 'change' events reflect content writes inside the watched directory, not
+                    // directory replacement. Named 'rename' events already verified parent identity once
+                    // in observeDirectory (event[2]); only unnamed events or unverified renames stat here.
+                    let directoryReplaced = false;
+                    if (typeof event[2] === 'boolean') {
+                        directoryReplaced = event[2];
+                    } else if (eventType === 'rename' || !name) {
+                        const currentDirectoryVersion = await readVersion(watchedDirectory);
+                        if (abortController.signal.aborted) return;
+                        directoryReplaced = identity(currentDirectoryVersion) !== identity(directoryVersion);
+                    }
+                    if (directoryReplaced) {
                         reportUnavailable(new Error('File watcher directory replaced'));
                         await onFileChange(file);
                         reattachFromEvent = true;

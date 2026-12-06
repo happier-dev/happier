@@ -15,7 +15,7 @@ import type {
   ToolNameContext,
 } from './TransportHandler';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
-import { filterJsonObjectOrArrayLine } from './utils/jsonStdoutFilter';
+import { filterJsonObjectOrArrayLine, markPureJsonObjectOrArrayStdoutFilter } from './utils/jsonStdoutFilter';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { classifyProviderOutputFailure } from '@/agent/runtime/classifyProviderOutputFailure';
 
@@ -211,6 +211,8 @@ export class DefaultTransport implements TransportHandler {
   }
 
 }
+
+markPureJsonObjectOrArrayStdoutFilter(DefaultTransport.prototype.filterStdoutLine);
 
 /**
  * Singleton instance for convenience

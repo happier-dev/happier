@@ -325,55 +325,44 @@ export class JsonlFollower {
     }
 
     private async emitBufferedCompleteLines(): Promise<Readonly<{ rowsEmitted: number; hadError: boolean }>> {
-        const lines = this.buffer.split('\n');
-        const trailing = lines.pop() ?? '';
-        if (lines.length === 0) {
-            this.buffer = trailing;
+        let lineStart = 0;
+        let newlineIndex = this.buffer.indexOf('\n', lineStart);
+        if (newlineIndex === -1) {
             return { rowsEmitted: 0, hadError: false };
         }
 
         let rowsEmitted = 0;
         let hadError = false;
-        const remainingLines: string[] = [];
-        let capReached = false;
-        for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-            const line = lines[lineIndex] ?? '';
-            if (this.stopped) {
-                remainingLines.push(...lines.slice(lineIndex));
+        while (newlineIndex !== -1) {
+            if (this.stopped || rowsEmitted >= this.pollPolicy.maxDrainRowsPerTick) {
                 break;
             }
-            if (capReached) {
-                remainingLines.push(...lines.slice(lineIndex));
-                break;
-            }
-            if (rowsEmitted >= this.pollPolicy.maxDrainRowsPerTick) {
-                capReached = true;
-                remainingLines.push(...lines.slice(lineIndex));
-                break;
-            }
+            const nextStart = newlineIndex + 1;
             if (this.discardPartialRow) {
                 this.discardPartialRow = false;
+                lineStart = nextStart;
+                newlineIndex = this.buffer.indexOf('\n', lineStart);
                 continue;
             }
+            const line = this.buffer.slice(lineStart, newlineIndex);
             try {
                 this.lineCallbackDepth += 1;
                 await this.onLine(line);
                 rowsEmitted += 1;
+                lineStart = nextStart;
                 this.emitMetric({ type: 'row_emitted' });
             } catch (error) {
                 this.onError?.(error);
                 hadError = true;
-                remainingLines.push(...lines.slice(lineIndex));
                 break;
             } finally {
                 this.lineCallbackDepth -= 1;
             }
+            newlineIndex = this.buffer.indexOf('\n', lineStart);
         }
 
-        if (remainingLines.length > 0) {
-            this.buffer = `${remainingLines.join('\n')}\n${trailing}`;
-        } else {
-            this.buffer = trailing;
+        if (lineStart > 0) {
+            this.buffer = this.buffer.slice(lineStart);
         }
         return { rowsEmitted, hadError };
     }

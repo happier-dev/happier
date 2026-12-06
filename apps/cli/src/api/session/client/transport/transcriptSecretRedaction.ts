@@ -28,6 +28,55 @@ import { bindToHostedSessionScope, readHostedSessionScope } from '@/agent/runtim
 import { NativePermissionChoicesV1Schema, type NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 const processSecrets = new Map<string, number>();
+let processSecretsVersion = 0;
+const scopedSecretsVersion = new WeakMap<Map<string, number>, number>();
+
+type SecretMatcher = Readonly<{
+    regex: RegExp;
+    minLength: number;
+}>;
+
+type ScopedMatcherCacheEntry = Readonly<{
+    processVersion: number;
+    scopedVersion: number;
+    scopedSize: number;
+    matcher: SecretMatcher | null;
+}>;
+
+let cachedProcessOnlyVersion = -1;
+let cachedProcessOnlyMatcher: SecretMatcher | null = null;
+const scopedMatcherCache = new WeakMap<Map<string, number>, ScopedMatcherCacheEntry>();
+
+function bumpSecretStoreVersion(store: Map<string, number>): void {
+    if (store === processSecrets) {
+        processSecretsVersion += 1;
+    } else {
+        scopedSecretsVersion.set(store, (scopedSecretsVersion.get(store) ?? 0) + 1);
+    }
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function compileSecretMatcher(secrets: Iterable<string>): SecretMatcher | null {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    let minLength = Number.POSITIVE_INFINITY;
+    for (const secret of secrets) {
+        if (secret.length === 0 || seen.has(secret)) continue;
+        seen.add(secret);
+        unique.push(secret);
+        if (secret.length < minLength) minLength = secret.length;
+    }
+    if (unique.length === 0) return null;
+    unique.sort((left, right) => right.length - left.length);
+    return {
+        regex: new RegExp(unique.map(escapeRegExp).join('|'), 'g'),
+        minLength,
+    };
+}
+
 /**
  * A detached Execution Run (no Session) is hosted by the daemon, which serves several Accounts'
  * Runs. Its launch secrets belong to that Run the way a hosted Session's belong to that Session.
@@ -64,14 +113,19 @@ export function bindToTranscriptSecretScope<TArgs extends unknown[], TResult>(
 }
 
 function registerIn(store: Map<string, number>, secret: string): () => void {
-    store.set(secret, (store.get(secret) ?? 0) + 1);
+    const previous = store.get(secret) ?? 0;
+    store.set(secret, previous + 1);
+    if (previous === 0) bumpSecretStoreVersion(store);
     let released = false;
     return () => {
         if (released) return;
         released = true;
         const count = store.get(secret) ?? 0;
-        if (count <= 1) store.delete(secret);
-        else store.set(secret, count - 1);
+        if (count <= 1) {
+            if (store.delete(secret)) bumpSecretStoreVersion(store);
+        } else {
+            store.set(secret, count - 1);
+        }
     };
 }
 
@@ -100,55 +154,98 @@ export function registerTranscriptSecret(secret: string): () => void {
 export function registerSessionTranscriptSecret(secret: string): () => void {
     if (readHostedSessionScope()) return registerIn(readOwnScopeSecrets(true)!, secret);
     const run = executionRunSecrets.getStore();
-    if (run) run.set(secret, (run.get(secret) ?? 0) + 1);
+    if (run) {
+        const previous = run.get(secret) ?? 0;
+        run.set(secret, previous + 1);
+        if (previous === 0) bumpSecretStoreVersion(run);
+    }
     return () => {};
 }
 
-function redactString(value: string, secrets: readonly string[]): string {
-    let redacted = value;
-    for (const secret of secrets) {
-        if (redacted.includes(secret)) redacted = redacted.split(secret).join(TRANSCRIPT_SECRET_REDACTED);
-    }
-    return redacted;
+function redactString(value: string, matcher: SecretMatcher): string {
+    if (value.length < matcher.minLength) return value;
+    matcher.regex.lastIndex = 0;
+    return value.replace(matcher.regex, TRANSCRIPT_SECRET_REDACTED);
 }
 
 function mapArray(value: readonly unknown[], project: (entry: unknown) => unknown): readonly unknown[] {
-    let changed = false;
-    const next = value.map(entry => {
+    let next: unknown[] | null = null;
+    for (let index = 0; index < value.length; index += 1) {
+        const entry = value[index];
         const projected = project(entry);
-        changed ||= projected !== entry;
-        return projected;
-    });
-    return changed ? next : value;
+        if (next !== null) {
+            next[index] = projected;
+        } else if (projected !== entry) {
+            next = value.slice(0, index);
+            next.push(projected);
+        }
+    }
+    return next ?? value;
 }
 
-function mapRecord(
+function mapRecordValues(
     value: object,
-    project: (key: string, entry: unknown) => readonly [key: string, entry: unknown],
+    project: (key: string, entry: unknown) => unknown,
 ): unknown {
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) return value;
-    let changed = false;
-    const next = Object.entries(value).map(([key, entry]) => {
-        const [nextKey, nextEntry] = project(key, entry);
-        changed ||= nextKey !== key || nextEntry !== entry;
-        return [nextKey, nextEntry] as const;
-    });
-    return changed ? Object.fromEntries(next) : value;
+    const record = value as Record<string, unknown>;
+    let next: Record<string, unknown> | null = null;
+    for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        const entry = record[key];
+        const nextEntry = project(key, entry);
+        if (next !== null) {
+            next[key] = nextEntry;
+        } else if (nextEntry !== entry) {
+            next = {};
+            for (const priorKey in record) {
+                if (!Object.prototype.hasOwnProperty.call(record, priorKey)) continue;
+                if (priorKey === key) break;
+                next[priorKey] = record[priorKey];
+            }
+            next[key] = nextEntry;
+        }
+    }
+    return next ?? value;
 }
 
-function redactValue(value: unknown, secrets: readonly string[]): unknown {
-    if (typeof value === 'string') return redactString(value, secrets);
-    if (Array.isArray(value)) return mapArray(value, entry => redactValue(entry, secrets));
+function redactValue(value: unknown, matcher: SecretMatcher): unknown {
+    if (typeof value === 'string') return redactString(value, matcher);
+    if (Array.isArray(value)) return mapArray(value, entry => redactValue(entry, matcher));
     if (value === null || typeof value !== 'object') return value;
-    return mapRecord(value, (key, entry) => [key, redactValue(entry, secrets)]);
+    return mapRecordValues(value, (_key, entry) => redactValue(entry, matcher));
 }
 
-function readActiveSecrets(): readonly string[] | undefined {
+function readActiveSecretMatcher(): SecretMatcher | null {
     const scoped = readOwnScopeSecrets(false);
-    if (processSecrets.size === 0 && !scoped?.size) return undefined;
-    return [...new Set([...processSecrets.keys(), ...(scoped?.keys() ?? [])])]
-        .sort((left, right) => right.length - left.length);
+    if (!scoped || scoped.size === 0) {
+        if (processSecrets.size === 0) return null;
+        if (cachedProcessOnlyVersion === processSecretsVersion) return cachedProcessOnlyMatcher;
+        cachedProcessOnlyMatcher = compileSecretMatcher(processSecrets.keys());
+        cachedProcessOnlyVersion = processSecretsVersion;
+        return cachedProcessOnlyMatcher;
+    }
+    const scopedVersion = scopedSecretsVersion.get(scoped) ?? 0;
+    const cached = scopedMatcherCache.get(scoped);
+    if (
+        cached
+        && cached.processVersion === processSecretsVersion
+        && cached.scopedVersion === scopedVersion
+        && cached.scopedSize === scoped.size
+    ) {
+        return cached.matcher;
+    }
+    const matcher = compileSecretMatcher(
+        processSecrets.size === 0 ? scoped.keys() : [...processSecrets.keys(), ...scoped.keys()],
+    );
+    scopedMatcherCache.set(scoped, {
+        processVersion: processSecretsVersion,
+        scopedVersion,
+        scopedSize: scoped.size,
+        matcher,
+    });
+    return matcher;
 }
 
 type PermissionGrantFields = Readonly<{ allowedTools?: unknown; updatedPermissions?: unknown; execPolicyAmendment?: unknown }>;
@@ -159,12 +256,12 @@ function readExecPolicyCommand(amendment: unknown): readonly unknown[] | undefin
     return Array.isArray(command) ? command : undefined;
 }
 
-function redactPermissionGrantFields<T extends PermissionGrantFields>(record: T, secrets: readonly string[]): T {
+function redactPermissionGrantFields<T extends PermissionGrantFields>(record: T, matcher: SecretMatcher): T {
     const allowedTools = Array.isArray(record.allowedTools)
-        ? mapArray(record.allowedTools, tool => typeof tool === 'string' ? redactString(tool, secrets) : tool) : record.allowedTools;
-    const updatedPermissions = record.updatedPermissions === undefined ? undefined : redactValue(record.updatedPermissions, secrets);
+        ? mapArray(record.allowedTools, tool => typeof tool === 'string' ? redactString(tool, matcher) : tool) : record.allowedTools;
+    const updatedPermissions = record.updatedPermissions === undefined ? undefined : redactValue(record.updatedPermissions, matcher);
     const command = readExecPolicyCommand(record.execPolicyAmendment);
-    const maskedCommand = command && mapArray(command, part => typeof part === 'string' ? redactString(part, secrets) : part);
+    const maskedCommand = command && mapArray(command, part => typeof part === 'string' ? redactString(part, matcher) : part);
     if (allowedTools === record.allowedTools && updatedPermissions === record.updatedPermissions && maskedCommand === command) return record;
     return {
         ...record,
@@ -182,8 +279,8 @@ function redactPermissionGrantFields<T extends PermissionGrantFields>(record: T,
  * form. Delivery never reads it: the Agent receives its own offer's raw grant.
  */
 export function redactPermissionGrants<T extends PermissionGrantFields>(record: T): T {
-    const secrets = readActiveSecrets();
-    return secrets ? redactPermissionGrantFields(record, secrets) : record;
+    const matcher = readActiveSecretMatcher();
+    return matcher ? redactPermissionGrantFields(record, matcher) : record;
 }
 
 /** Whether a stored grant (see `redactPermissionGrants`) carries the mask, so it cannot be delivered as a grant. */
@@ -203,11 +300,11 @@ export function containsPermissionGrantMask(record: PermissionGrantFields): bool
  */
 export function redactAgentStatePermissionChoiceOffer(value: unknown): unknown {
     if (value == null) return value;
-    const secrets = readActiveSecrets();
-    if (!secrets) return value;
+    const matcher = readActiveSecretMatcher();
+    if (!matcher) return value;
     const offer = NativePermissionChoicesV1Schema.safeParse(value);
-    if (!offer.success) return redactValue(value, secrets);
-    const prose = (text: string) => redactString(text, secrets);
+    if (!offer.success) return redactValue(value, matcher);
+    const prose = (text: string) => redactString(text, matcher);
     const { origin, choices } = offer.data;
     return {
         ...offer.data,
@@ -217,7 +314,7 @@ export function redactAgentStatePermissionChoiceOffer(value: unknown): unknown {
             label: prose(choice.label),
             ...(choice.rulePreview !== undefined ? { rulePreview: prose(choice.rulePreview) } : {}),
             response: redactPermissionGrantFields(choice.response.reason !== undefined
-                ? { ...choice.response, reason: prose(choice.response.reason) } : choice.response, secrets),
+                ? { ...choice.response, reason: prose(choice.response.reason) } : choice.response, matcher),
         })),
     } satisfies NativePermissionChoicesV1;
 }
@@ -229,8 +326,8 @@ export function redactAgentStatePermissionChoiceOffer(value: unknown): unknown {
  * is parsed later. Unchanged content is returned as is. Without a registered secret this is a no-op.
  */
 export function redactTranscriptSecrets<T>(content: T): T {
-    const secrets = readActiveSecrets();
-    return secrets ? redactValue(content, secrets) as T : content;
+    const matcher = readActiveSecretMatcher();
+    return matcher ? redactValue(content, matcher) as T : content;
 }
 
 /**
@@ -238,8 +335,8 @@ export function redactTranscriptSecrets<T>(content: T): T {
  * references (ids, paths, refs its shape owner resolves against host data); key order is kept.
  */
 export function redactTranscriptSecretsExcept<T extends object>(record: T, references: readonly (keyof T & string)[]): T {
-    const secrets = readActiveSecrets();
-    if (!secrets) return record;
-    return mapRecord(record, (key, entry) => [key, (references as readonly string[]).includes(key)
-        ? entry : redactValue(entry, secrets)]) as T;
+    const matcher = readActiveSecretMatcher();
+    if (!matcher) return record;
+    return mapRecordValues(record, (key, entry) => ((references as readonly string[]).includes(key)
+        ? entry : redactValue(entry, matcher))) as T;
 }

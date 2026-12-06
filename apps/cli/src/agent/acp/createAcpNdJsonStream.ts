@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { takePreparsedAcpFrame } from './createAcpFilteredStdoutReadable';
 
 export class AcpNdJsonProtocolError extends Error {
   readonly code = 'acp_ndjson_protocol_error' as const;
@@ -57,15 +58,7 @@ export function createAcpNdJsonStream(
       }, settle => {
         try { controller.enqueue({ settleInOrder: settle }); } catch { settle(); }
       }) ?? null;
-      const enqueueLine = (line: string, range?: HolderReplayRange): void => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        let message: AnyMessage;
-        try {
-          message = JSON.parse(trimmed) as AnyMessage;
-        } catch (cause) {
-          throw new AcpNdJsonProtocolError({ cause });
-        }
+      const enqueueParsedMessage = (message: AnyMessage, range?: HolderReplayRange): void => {
         if (range) {
           setHolderReplayRange(message, range);
           const params = 'params' in message ? message.params : undefined;
@@ -76,6 +69,17 @@ export function createAcpNdJsonStream(
         const routed = adoption ? adoption.incoming(message as Record<string, unknown>) : message;
         if (routed) controller.enqueue((range ? setHolderReplayRange(routed, range) : routed) as AnyMessage);
       };
+      const enqueueLine = (line: string, range?: HolderReplayRange): void => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let message: AnyMessage;
+        try {
+          message = JSON.parse(trimmed) as AnyMessage;
+        } catch (cause) {
+          throw new AcpNdJsonProtocolError({ cause });
+        }
+        enqueueParsedMessage(message, range);
+      };
       let terminalError: unknown = null;
       try {
         // eslint-disable-next-line no-constant-condition
@@ -84,6 +88,14 @@ export function createAcpNdJsonStream(
           if (done) break;
           if (!value) continue;
           contentRange = joinHolderReplayRanges(contentRange, getHolderReplayRange(value));
+          if (!content) {
+            const preparsed = takePreparsedAcpFrame(value);
+            if (preparsed !== undefined) {
+              enqueueParsedMessage(preparsed as AnyMessage, contentRange);
+              contentRange = undefined;
+              continue;
+            }
+          }
           content += textDecoder.decode(value, { stream: true });
           const lines = content.split('\n');
           content = lines.pop() || '';
