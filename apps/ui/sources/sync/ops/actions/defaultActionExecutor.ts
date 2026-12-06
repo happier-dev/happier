@@ -939,6 +939,8 @@ function deferActionPort<T>(create: () => T): () => T {
   usageRecapRender?: Parameters<typeof createUiUsageActionPorts>[1];
   /** Existing Resource acquisition; the Action still owns input, policy and approval. */
   usageQueryRead?: import('@happier-dev/protocol/actions/executor/usageActions').UsageActionPorts['query'];
+  /** Local export document receiver bound to the mounted invocation. */
+  usageExportDocument?: import('@happier-dev/protocol/actions/executor/usageActions').UsageActionPorts['receiveExportDocument'];
   connectedServiceQuotaReadOptions?: Parameters<typeof createUiConnectedServiceAction>[1];
   projectWorkerAction?: NonNullable<ActionExecutorDeps['projectWorkerAction']>;
   /** Local keyholding-host delivery; never enters Action input, approval or result. */
@@ -1726,7 +1728,8 @@ function deferActionPort<T>(create: () => T): () => T {
     } finally { settlement?.dispose(); }
   };
   const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
-    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}) } : undefined);
+    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}),
+    ...(opts?.usageExportDocument ? { receiveExportDocument: opts.usageExportDocument } : {}) } : undefined);
   const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {
     const home = readRawHomeDomainAction();
     const usage = readUsageActions();

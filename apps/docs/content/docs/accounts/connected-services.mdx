@@ -932,8 +932,10 @@ supports [Public profiles](/accounts/public-profiles); they use the applied
 public edition and its consent rather than the private image's selections.
 
 For accounting data rather than an image, use the recap's summary, JSON or CSV
-export actions. They use the shown query and cost basis, keep unpriced amounts
-unavailable, and require a separate device Copy, Save or Share operation.
+export actions. They use the shown query and cost basis and keep unpriced amounts
+unavailable. The recap writes JSON and CSV downloads to local storage in chunks
+before handing them to the browser or device. A browser without file-backed
+storage supports downloads up to the browser's in-memory file limit.
 
 ### Older servers and reset-bound starts
 

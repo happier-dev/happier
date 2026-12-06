@@ -281,7 +281,7 @@ import { projectDeploymentTelemetryReadAdmissionV1 } from '../deployments/deploy
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { executeUsageAction, type UsageActionReadChild } from './executor/usageActions.js';
-import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_HISTORY_ACTION_IDS, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
+import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_HISTORY_ACTION_IDS, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1, USAGE_EXPORT_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { isPublicProfilePreparationActionIdV1 } from '../account/publicProfileActionIds.js';
 import { preparePublicProfileAction, executePublicProfileAction } from './executor/publicProfileActions.js';
 import { executeUsageCoachAction } from './executor/usageCoachActions.js';
@@ -9117,7 +9117,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // Only this invocation's host observer may stamp the annotation. An
       // arbitrary dependency/plugin result cannot assert a credential identity.
       const { operationCredentialUses: _untrustedAnnotation, ...unannotated } = result;
-      const output = settleActionOutput(actionId, carryActionFailureDiagnostic(unannotated, result), context?.actionRequestId ?? undefined);
+      // The mounted Usage receiver gets the document out of band. Wire callers still settle a v1 file result.
+      const localExportReceipt = actionId === USAGE_EXPORT_ACTION_ID_V1 && deps.usageActions?.receiveExportDocument
+        && result.ok && result.result === null ? z.null() : undefined;
+      const output = settleActionOutput(actionId, carryActionFailureDiagnostic(unannotated, result),
+        context?.actionRequestId ?? undefined, localExportReceipt);
       const settled = await (settlementContext?.actionAutomationAdmission?.settle(output, settlementContext) ?? output);
       return operationCredentialUses.length ? { ...settled, operationCredentialUses } : settled;
     } finally {

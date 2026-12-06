@@ -8,7 +8,7 @@ import { formatHappierDataValue, UsageRecapBody, type UsageRecapHighlight } from
 import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { UsageExportFieldSchema, UsageFileResultSchema, type UsageExportInput } from '@happier-dev/protocol/usage/usageExport';
+import { UsageExportFieldSchema, UsageFileResultSchema, type UsageExportDocument, type UsageExportInput } from '@happier-dev/protocol/usage/usageExport';
 import { composeUsageRecap } from '@happier-dev/protocol/usage/composeUsageRecap';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { Modal } from '@/modal';
@@ -24,7 +24,7 @@ import { qualifyUsageRecapTotal, readUsageRecapTotals, readUsageRecapViewStreak,
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getPreferredLanguage, t } from '@/text';
-import { deliverUsageTextDocument } from '../usageExportFile';
+import { deliverUsageExportDocument, deliverUsageTextDocument } from '../usageExportFile';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -89,7 +89,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     return field.success ? [field.data] : [];
   }), [props.slice.accounting]);
   const execution = useMountedActionExecution(props.serverId);
-  const exportFacts = async (format: UsageExportInput['format'], invocation: CurrentUiContextCommandInvocation,
+  const exportFacts = async (format: UsageExportInput['format'], invoke: typeof execution.execute,
     commandSignal?: AbortSignal): Promise<CurrentUiContextVoiceInvocationOutcome> => {
     if (!execution.isCurrent()) return { ok: false, code: 'stale_surface' };
     if (delivery.current !== null) return projectActionResultForCurrentUiCommand({
@@ -110,21 +110,30 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     setExporting(format);
     setExportNotice(null);
     try {
-      const executed = await invocation.execute(execution, USAGE_EXPORT_ACTION_ID_V1, {
+      const received: { document?: UsageExportDocument } = {};
+      const executed = await invoke(USAGE_EXPORT_ACTION_ID_V1, {
         query: shownQuery, format, fields: format === 'text' ? ['totals']
           : [...new Set([...exportFields, 'contributions' as const])],
-      }, { signal: cancellation.signal });
+      }, { signal: cancellation.signal, ...(format === 'text' ? {} : { executorOptions: {
+        usageExportDocument: document => { received.document = document; },
+      } }) });
       if (!executed.ok || isDeferredApprovalResult(executed)) return settle(executed);
       if (!isCurrent()) return refuse('cancelled');
-      const file = UsageFileResultSchema.parse(executed.result);
-      const content = new TextDecoder().decode(decodeBase64(file.base64));
-      if (format === 'text') {
-        const copied = await invocation.execute(execution, CLIPBOARD_ACTION_IDS[0], { text: content }, { signal: cancellation.signal });
-        if (!copied.ok || isDeferredApprovalResult(copied)) return settle(copied);
-        const receipt = ClipboardWriteResultSchema.safeParse(copied.result);
-        return receipt.success ? settle({ ...copied, result: receipt.data }) : refuse('invalid_action_output');
+      let fileDelivery;
+      if (received.document) {
+        fileDelivery = await deliverUsageExportDocument(received.document, isCurrent);
+      } else {
+        // Headless callers can supply the wire file envelope through their admitted child executor.
+        const file = UsageFileResultSchema.parse(executed.result);
+        const content = new TextDecoder().decode(decodeBase64(file.base64));
+        if (format === 'text') {
+          const copied = await invoke(CLIPBOARD_ACTION_IDS[0], { text: content }, { signal: cancellation.signal });
+          if (!copied.ok || isDeferredApprovalResult(copied)) return settle(copied);
+          const receipt = ClipboardWriteResultSchema.safeParse(copied.result);
+          return receipt.success ? settle({ ...copied, result: receipt.data }) : refuse('invalid_action_output');
+        }
+        fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, isCurrent });
       }
-      const fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, isCurrent });
       if (fileDelivery.kind === 'cancelled') return refuse('cancelled');
       if (fileDelivery.kind === 'delivered') return settle({ ok: true, result: fileDelivery });
       return settle({ ok: false, errorCode: fileDelivery.reason, error: fileDelivery.reason, details: fileDelivery });
@@ -135,14 +144,16 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       if (delivery.current === controller) { delivery.current = null; setExporting(null); }
     }
   };
+  const localExport = React.useRef<(format: UsageExportInput['format']) => void>(() => {});
+  localExport.current = format => { void exportFacts(format, execution.execute); };
   const busy = exporting !== null;
   const exportActions = React.useMemo((): (ItemAction & { format: UsageExportInput['format'] })[] => [
     { format: 'text', id: `${props.testID}.copySummary`, title: t('common.copyWithLabel', { label: t('usage.summary.title') }), icon: 'copy',
-      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:text'); } },
+      disabled: busy, onPress: () => localExport.current('text') },
     { format: 'json', id: `${props.testID}.json`, title: t('files.repositoryTree.actions.download'), icon: 'download',
-      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:json'); } },
+      disabled: busy, onPress: () => localExport.current('json') },
     { format: 'csv', id: `${props.testID}.csv`, title: t('usage.exportCsv'), icon: 'file-arrow-down',
-      disabled: busy, onPress: () => { void commandsRef.current?.invoke('export:csv'); } },
+      disabled: busy, onPress: () => localExport.current('csv') },
   ], [busy, props.testID]);
   // In a frame that lends its header, Share and Play stand in the header (lab urecap-M) and the exports join the
   // frame's own ⋯: a body never draws a second menu beside it. Unframed, all three stay inline.
@@ -299,7 +310,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     { key: 'story', title: t('usage.recap.play'), invoke: playStory },
     { key: 'exports', title: t('common.moreActions'), invoke: (input?: PluginUiJsonValueV1) => setExportsOpen(typeof input === 'boolean' ? input : !exportsOpen) },
     ...exportActions.map(action => ({ key: `export:${action.format}`, title: action.title,
-      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => exportFacts(action.format, invocation, context.signal) })),
+      invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) =>
+        exportFacts(action.format, (...args) => invocation.execute(execution, ...args), context.signal) })),
   ] : []);
   commandsRef.current = commands;
   if (!viewModel)
@@ -342,7 +354,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       title={t('common.moreActions')}
       overflowOnly
       overflowOpen={exportsOpen}
-      onOverflowOpenChange={open => { void commands.invoke('exports', open); }}
+      onOverflowOpenChange={setExportsOpen}
       overflowTriggerTestID={`${props.testID}.exports`}
       overflowTriggerAccessibilityLabel={t('common.moreActions')}
       actions={exportActions}

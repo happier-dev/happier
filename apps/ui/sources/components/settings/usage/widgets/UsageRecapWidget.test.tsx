@@ -3,7 +3,7 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import * as React from 'react';
 import { URL as NodeURL } from 'node:url';
 import { Blob as NodeBlob } from 'node:buffer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
 import { normalizeUsageQuery, getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
@@ -275,6 +275,42 @@ describe('Recap table/text controls through the admitted export Action', () => {
     await act(async () => { retireActiveServerAccountScopeLifetime(); finish(Response.json(accounting)); });
     await vi.waitFor(() => expect(screen.findByTestId('recap.copySummary')?.props.disabled).toBe(false));
     expect(clipboard).not.toHaveBeenCalled();
+  });
+
+  it('writes the visible JSON download in bounded chunks without admitting a shell command', async () => {
+    const details = { ...accounting, contributions: Array.from({ length: 240 }, (_, index) => ({
+      id: `export-${index}`, observedAtMs: 500, sessionId: 's1', turnId: 'turn', agentId: 'claude',
+      modelId: 'Mödel 🤖', machineId: 'pinned-machine', projectKey: 'opaque-project', workspaceId: 'workspace',
+      source: 'native' as const, tokens: accounting.totals.tokens, cost: accounting.totals.cost,
+    })) };
+    const screen = await mount(false, () => Response.json(details));
+    const chunks: Uint8Array[] = [];
+    const storageDescriptor = Object.getOwnPropertyDescriptor(navigator, 'storage');
+    onTestFinished(() => {
+      if (storageDescriptor) Object.defineProperty(navigator, 'storage', storageDescriptor);
+      else Reflect.deleteProperty(navigator, 'storage');
+    });
+    Object.defineProperty(navigator, 'storage', {
+      configurable: true, value: { getDirectory: async () => ({
+        getFileHandle: async () => ({
+          createWritable: async () => ({ write: async (bytes: Uint8Array) => { chunks.push(bytes.slice()); }, close: async () => {} }),
+          getFile: async () => new Blob(chunks as BlobPart[]),
+        }),
+        removeEntry: async () => {},
+      }) },
+    });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const beforeDownload = home!.requests.length;
+    await pressExport(screen, 'recap.json');
+    await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(home!.requests.slice(beforeDownload).filter(request => request.path === '/v1/automations/actions/index')
+      .map(request => request.path)).toEqual([]);
+    expect(chunks.length).toBeGreaterThan(1);
+    const current = repriceUsageAnalyticsResponse(details, bundledUsageModelPriceCatalog);
+    const expected = buildUsageFileResult({ query: shownQuery, format: 'json', fields: ['totals', 'breakdowns', 'contributions'] }, current, null);
+    expect(await new Blob(chunks as BlobPart[]).text()).toBe(new TextDecoder().decode(decodeBase64(expected.base64)));
   });
 
   it.each(['json', 'csv'] as const)('downloads the same %s Action bytes with explicit table fields', async format => {

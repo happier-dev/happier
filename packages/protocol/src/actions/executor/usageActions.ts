@@ -1,6 +1,6 @@
 import { normalizeUsageQuery, normalizeUsageQueryBatchInput, getUsageQueryKey, UsageQueryBatchInputSchema, type UsageQueryBatchInput } from '../../inputs/usageQuery.js';
 import { UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '../../usage/projectUsageQueryDelivery.js';
-import { UsageExportInputSchema, buildUsageFileResult } from '../../usage/usageExport.js';
+import { UsageExportInputSchema, buildUsageFileResult, prepareUsageExportDocument, type UsageExportDocument } from '../../usage/usageExport.js';
 import { hasApiTokenUsageAppCallsScopeV1, projectApiTokenUsageQueryV1 } from '../../auth/apiTokenGrant.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext } from './types.js';
@@ -49,6 +49,8 @@ export type UsageActionPorts = Readonly<{
   /** Consumes only bytes produced and validated by the same admitted invocation. */
   deliverRecap?(file: UsageRecapImageResult, intent: UsageRecapDeliveryInput['intent'], context: ActionExecutorContext): Promise<UsageRecapDeliveryOutcome>;
   readPublicProfile?(context: ActionExecutorContext): Promise<PublicProfileReadResultV1 | ActionExecuteFailure>;
+  /** Invocation-local recipient for authorized document bytes. It never travels in Action input or output. */
+  receiveExportDocument?(document: UsageExportDocument): void;
 }>;
 
 function bindUsageReadChild(readChild: UsageActionReadChild, environmentIds: readonly string[]): UsageActionReadChild {
@@ -209,7 +211,10 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     };
   }
   const asOfMs = accounting?.asOfMs ?? null;
-  return { ok: true, result: buildUsageFileResult({
-    ...request, query: { ...request.query, sources: slice.shownQuery.sources },
-  }, slice.accounting, asOfMs) };
+  const selectedRequest = { ...request, query: { ...request.query, sources: slice.shownQuery.sources } };
+  if (ports.receiveExportDocument) {
+    ports.receiveExportDocument(prepareUsageExportDocument(selectedRequest, slice.accounting, asOfMs));
+    return { ok: true, result: null };
+  }
+  return { ok: true, result: buildUsageFileResult(selectedRequest, slice.accounting, asOfMs) };
 }
