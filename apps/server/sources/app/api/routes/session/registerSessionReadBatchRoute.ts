@@ -74,6 +74,8 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             const messageResults = request.body.includeMessages ? await readComponent(() => readSessionMessagePages({
                 userId: request.userId, sessionIds: request.body.sessionIds, authentication, previewRequest: request,
                 latestMessageOnly: request.body.latestMessageOnly,
+                messageAfterSeqBySessionId: request.body.messageAfterSeqs === undefined ? undefined
+                    : new Map(request.body.sessionIds.map((id, index) => [id, request.body.messageAfterSeqs![index]!])),
             }, { tx, transcriptAccess })) : undefined;
             // Only admitted Account details yield private Follow rule facts.
             const admittedIds = details && !('status' in details) ? [...details].flatMap(([id, detail]) =>

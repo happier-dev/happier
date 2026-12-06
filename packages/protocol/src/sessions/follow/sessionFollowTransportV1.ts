@@ -276,6 +276,16 @@ export const SessionFollowObserveAccountSourceRoutesResponseV1Schema = lazyZodSc
 ]));
 export type SessionFollowObserveAccountSourceRoutesResponseV1 = z.infer<typeof SessionFollowObserveAccountSourceRoutesResponseV1Schema>;
 
+export const SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  sources: z.array(z.strictObject({ sourceSessionId: SessionIdZodSchema,
+    observation: SessionFollowObserveAccountSourceRoutesRequestV1Schema })).check(z.minLength(1)),
+}).check(z.refine(({ sources }) => new Set(sources.map(source => source.sourceSessionId)).size === sources.length,
+  { message: 'A batch admits one observation per source' })));
+export const SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  results: z.array(z.strictObject({ sourceSessionId: SessionIdZodSchema,
+    observation: SessionFollowObserveAccountSourceRoutesResponseV1Schema })),
+}));
+
 export const SessionFollowObserveSourceRoutesResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), v: z.literal(1), sourceSessionId: SessionIdZodSchema,
     routes: z.array(SessionFollowSessionPendingObservationV1Schema),

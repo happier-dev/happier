@@ -1,5 +1,6 @@
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionStateEvidenceSchema,
     type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { projectSessionUsageWorkEvidence, projectUsageSessionStateEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -129,11 +130,14 @@ export function createSessionReadBatchHttpBoundary(route: (request: ServedHomeRe
                 // component parser; it must not throw away sibling outcomes.
                 return { status: response.status, body: await response.json().catch(() => null) };
             };
-            const results = await Promise.all(input.sessionIds.map(async sessionId => {
+            const results = await Promise.all(input.sessionIds.map(async (sessionId, index) => {
                 const detail = input.includeSnapshot ? await read(`/v2/sessions/${encodeURIComponent(sessionId)}${input.accessProjectionVersion === 1 ? '?accessProjectionVersion=1' : ''}`) : undefined;
                 const admitted = !detail || detail.status === 200;
                 const turns = input.includeSnapshot && input.includeTurns !== false && admitted ? await read(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`) : undefined;
-                const messages = input.includeMessages && admitted ? await read(buildSessionMessagesPath({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'] })) : undefined;
+                const afterSeq = input.messageAfterSeqs?.[index];
+                const messages = input.includeMessages && admitted ? await read(buildSessionMessagesPath({ sessionId, scope: 'all',
+                    ...(afterSeq === undefined ? { roles: ['user', 'agent', 'event'] } as const
+                        : { afterSeq, limit: SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 }) })) : undefined;
                 return { sessionId, ...(detail ? { detail } : {}), ...(turns ? { turns } : {}), ...(messages ? { messages } : {}) };
             }));
             return Response.json({ results });

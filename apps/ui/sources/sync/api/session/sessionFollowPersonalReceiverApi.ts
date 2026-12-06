@@ -4,7 +4,10 @@ import { readOpenedSessionFollowOriginalV1, captureSemanticSessionFollowRuleSour
 import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, SessionFollowPersonalProgressResponseV1Schema,
     type SessionFollowPersonalProgressRequestV1, type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAccountSourceRoutesRequestV1Schema,
-    SessionFollowObserveAccountSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+    SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
+    type SessionFollowObserveAccountSourceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import type { SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -33,6 +36,8 @@ import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageCo
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
+import { readSessionBatchForAuthority, SessionPartsHttpError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { assertSessionFollowRulesScope, type AcquiredSessionFollowRulesSnapshot } from './sessionFollowRulesApi';
 import type { SessionFollowRuleWitnessV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -114,6 +119,98 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, input.lifetime.scope.serverId)) unavailable('scope-retired');
         const workspaceRefs = readProjectAccountWorkspaceRefs(state);
         const sessionProjectKeyResolver = createSessionProjectKeyResolverV1(workspaceRefs, workspaceRefResolutionContextV1());
+        const frontiers = new Map<string, number>();
+        const pageReads = createScopedBatchResolutionSingleFlight<SessionMessagesPageV1 | Error>();
+        let scalarMessages = false;
+        let scalarAdmissions = false;
+        const readMessagePage = async (sourceSessionId: string, afterSeq: number) => {
+            frontiers.set(sourceSessionId, afterSeq);
+            const pages = await pageReads.run('receiver-transcript', [sourceSessionId], async (ids, batchSignal) => {
+                check();
+                if (!scalarMessages) {
+                    try {
+                        const parts = await readSessionBatchForAuthority({ authority, sessionIds: ids,
+                            includeSnapshot: false, includeMessages: true,
+                            messageAfterSeqBySessionId: new Map(ids.map(id => [id, frontiers.get(id)!])), signal: batchSignal,
+                            assertCurrent: check });
+                        return new Map<string, SessionMessagesPageV1 | Error>(ids.map(id => {
+                            const page = parts.get(id)?.messages;
+                            const code = page?.status === 401 || page?.status === 403 ? 'forbidden' : 'source_unavailable';
+                            return [id, page?.status === 200 ? page.body : Object.assign(new Error(code), { code })];
+                        }));
+                    } catch (error) {
+                        const body = error instanceof SessionPartsHttpError ? error.body : null;
+                        // Older batch schemas reject this otherwise locally validated option as an unknown key.
+                        if (!(error instanceof SessionPartsHttpError && error.httpStatus === 400 && body && typeof body === 'object'
+                            && 'error' in body && body.error === 'invalid-params')) throw error;
+                        scalarMessages = true;
+                        console.warn('[session-follow] Home does not support batched transcript frontiers');
+                    }
+                }
+                const results = await Promise.allSettled(ids.map(sessionId => fetchSessionMessagesPage({
+                    sessionId, scope: 'all', afterSeq: frontiers.get(sessionId)!,
+                    limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1, signal: batchSignal,
+                    requestJson: async (path, requestSignal) => {
+                        const response = await authority.request(path, { signal: requestSignal });
+                        check();
+                        if (!response.ok) unavailable(response.status === 401 || response.status === 403 ? 'forbidden' : 'source_unavailable');
+                        return response.json();
+                    },
+                })));
+                return new Map(ids.map((id, index) => {
+                    const result = results[index]!;
+                    return [id, result.status === 'fulfilled' ? result.value : result.reason instanceof Error ? result.reason : new Error('source_unavailable')];
+                }));
+            }, { signal });
+            const page = pages.get(sourceSessionId);
+            if (page instanceof Error) throw page;
+            if (!page) unavailable('source_unavailable');
+            return page;
+        };
+        type PendingAdmission = Readonly<{
+            sourceSessionId: string;
+            observation: ReturnType<typeof SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse>;
+            apply(observation: SessionFollowObserveAccountSourceRoutesResponseV1 | undefined): Promise<boolean>;
+        }>;
+        const finalAdmissions: PendingAdmission[] = [];
+        const settleAdmissions = async (applications: Promise<boolean>[]) => {
+            const settled = await Promise.allSettled(applications);
+            const failure = settled.find(result => result.status === 'rejected');
+            if (failure?.status === 'rejected') throw failure.reason;
+            return settled.map(result => result.status === 'fulfilled' && result.value);
+        };
+        const admit = async (pending: readonly PendingAdmission[]) => {
+            check();
+            if (!scalarAdmissions) {
+                const response = await authority.request(SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.accountOccurrenceRoutes, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+                    body: JSON.stringify({ sources: pending.map(({ sourceSessionId, observation }) => ({ sourceSessionId, observation })) }),
+                });
+                check();
+                if (response.status !== 404) {
+                    if (!response.ok) return pending.map(() => false);
+                    const parsed = SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema.safeParse(await response.json());
+                    check();
+                    if (!parsed.success) return pending.map(() => false);
+                    const requested = new Set(pending.map(source => source.sourceSessionId));
+                    if (!parsed.data.results.every(row => requested.delete(row.sourceSessionId)) || requested.size) return pending.map(() => false);
+                    const observations = new Map(parsed.data.results.map(row => [row.sourceSessionId, row.observation]));
+                    return settleAdmissions(pending.map(source => source.apply(observations.get(source.sourceSessionId))));
+                }
+                scalarAdmissions = true;
+                console.warn('[session-follow] Home does not support batched original admission');
+            }
+            return settleAdmissions(pending.map(async source => {
+                const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.occurrenceRoutes.replace(':sourceSessionId', encodeURIComponent(source.sourceSessionId));
+                const response = await authority.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(source.observation), signal });
+                check();
+                if (!response.ok) return false;
+                const parsed = SessionFollowObserveAccountSourceRoutesResponseV1Schema.safeParse(await response.json());
+                check();
+                return source.apply(parsed.success ? parsed.data : undefined);
+            }));
+        };
         // Sources are independent: the server observes and records progress per source. Each source
         // keeps its own ordered prefix (an original is visited only after the ones before it).
         const evaluateSource = async (sourceSessionId: string): Promise<void> => {
@@ -142,7 +239,6 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                 includeSource: rules.some(rule => rule.definition.filter.source !== 'all'),
             });
             const queued: OriginalVisit[] = [];
-            const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.occurrenceRoutes.replace(':sourceSessionId', encodeURIComponent(sourceSessionId));
             const visit = ({ original, evidence, terminalSourceMessage }: OriginalVisit, originalCreatedAt: number) => {
                 check();
                 return input.onOccurrence({ sourceSessionId, production: 'source', original, evidence,
@@ -160,32 +256,35 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     originalCreatedAt,
                 });
             };
-            const flush = async () => {
-                if (!queued.length) return true;
+            const prepareAdmission = (): PendingAdmission | undefined => {
+                if (!queued.length) return undefined;
                 check();
                 const pending = queued.splice(0);
-                const request = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse({
+                const observation = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse({
                     v: 1, receiver: { kind: 'account' }, production: 'source',
                     originals: pending.map(({ original }) => 'sourceMessage' in original ? { sourceMessage: original.sourceMessage }
                         : 'sourceTurn' in original ? { sourceTurn: original.sourceTurn } : { sourceRequests: original.sourceRequests }),
                 });
-                const response = await authority.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(request), signal });
-                check();
-                if (!response.ok) return false;
-                const parsed = SessionFollowObserveAccountSourceRoutesResponseV1Schema.safeParse(await response.json());
-                check();
-                if (!parsed.success || !parsed.data.ok || parsed.data.sourceSessionId !== sourceSessionId
-                    || parsed.data.receiverEvaluation.ownerAccountId !== ownerAccountId
-                    || parsed.data.originals.length > pending.length) return false;
-                for (const [index, original] of parsed.data.originals.entries()) {
-                    if (!await visit(pending[index]!, original.originalCreatedAt)) return false;
-                }
-                return parsed.data.originals.length === pending.length;
+                return { sourceSessionId, observation, apply: async result => {
+                    if (!result?.ok || result.sourceSessionId !== sourceSessionId
+                        || result.receiverEvaluation.ownerAccountId !== ownerAccountId
+                        || result.originals.length > pending.length) return false;
+                    for (const [index, original] of result.originals.entries()) {
+                        if (!await visit(pending[index]!, original.originalCreatedAt)) return false;
+                    }
+                    return result.originals.length === pending.length;
+                } };
             };
-            const queue = (original: OriginalVisit) => {
+            const retainReadablePrefix = () => {
+                const admission = prepareAdmission();
+                if (admission) finalAdmissions.push(admission);
+            };
+            const queue = async (original: OriginalVisit) => {
                 queued.push(original);
-                return queued.length === SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1 ? flush() : true;
+                if (queued.length < SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1) return true;
+                const admission = prepareAdmission()!;
+                const [admitted] = await admit([admission]);
+                return admitted === true;
             };
             const afterStateVersion = Math.min(...rules.map(rule => rule.sources?.find(source => source.sourceSessionId === sourceSessionId)?.delivered.agentStateVersion ?? 0));
             let sourceAvailable = true;
@@ -232,16 +331,9 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             const terminal = new Map<string, OriginalVisit>();
             while (sourceAvailable && afterSeq < session.seq) {
                 check();
-                const page = await fetchSessionMessagesPage({ sessionId: sourceSessionId, scope: 'all', afterSeq,
-                    limit: SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1, signal, requestJson: async (path, requestSignal) => {
-                        check();
-                        const response = await authority.request(path, { signal: requestSignal });
-                        check();
-                        if (!response.ok) unavailable(response.status === 401 || response.status === 403 ? 'forbidden' : 'source_unavailable');
-                        return response.json();
-                    } }).catch(async (error: unknown) => {
+                const page = await readMessagePage(sourceSessionId, afterSeq).catch((error: unknown) => {
                     // A failed later page must not discard the readable prefix.
-                    await flush();
+                    retainReadablePrefix();
                     throw error;
                 });
                 check();
@@ -277,11 +369,24 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             if (sourceAvailable && afterSeq >= session.seq) for (const value of terminal.values()) {
                 if (!await queue(value)) break;
             }
-            await flush();
+            retainReadablePrefix();
         };
         // Every source settles before the traversal does; the first failure is still the caller's.
         const failure = (await Promise.allSettled(sessionIds.map(evaluateSource)))
             .find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+        let pending: PendingAdmission[] = [];
+        let budget = createServerHttpRequestBodyItemBudgetV1({ sources: [] });
+        for (const admission of finalAdmissions) {
+            const item = { sourceSessionId: admission.sourceSessionId, observation: admission.observation };
+            if (!budget.tryAdmit(item)) {
+                if (pending.length) await admit(pending);
+                pending = [];
+                budget = createServerHttpRequestBodyItemBudgetV1({ sources: [] });
+                if (!budget.tryAdmit(item)) unavailable('source_unavailable');
+            }
+            pending.push(admission);
+        }
+        if (pending.length) await admit(pending);
         if (failure) throw failure.reason;
     });
 }

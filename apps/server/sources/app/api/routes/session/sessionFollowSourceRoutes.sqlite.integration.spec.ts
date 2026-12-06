@@ -1203,6 +1203,16 @@ describe('Session Follow source routes', () => {
             expect(batch.statusCode, batch.body).toBe(200);
             expect.soft(batch.json().originals).toEqual([{ originalCreatedAt: publishedAt.getTime() },
                 { originalCreatedAt: publishedAt.getTime() }]);
+            const privateSource = await createSession(owner.id);
+            const observation = { v: 1, receiver: { kind: 'account' }, production: 'source',
+                originals: [publishedMessage, publishedTurn, ...hidden] };
+            const grouped = await app.inject({ method: 'POST', url: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.accountOccurrenceRoutes,
+                payload: { sources: [{ sourceSessionId: source.id, observation }, { sourceSessionId: privateSource.id, observation }] } });
+            expect(grouped.statusCode, grouped.body).toBe(200);
+            expect(grouped.json()).toEqual({ results: [
+                { sourceSessionId: source.id, observation: batch.json() },
+                { sourceSessionId: privateSource.id, observation: { ok: false, v: 1, error: 'forbidden' } },
+            ] });
             for (const occurrence of hidden) {
                 const result = await post({ receiver: { kind: 'account' }, production: 'source', originals: [occurrence] });
                 expect.soft(result.statusCode, result.body).toBe(403);

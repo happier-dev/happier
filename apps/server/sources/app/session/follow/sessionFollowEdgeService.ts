@@ -505,6 +505,9 @@ export function observeSessionFollowSourceRoutes(
     input: ObserveSourceRoutesInput<Exclude<SessionFollowObserveSourceRoutesRequestV1, AccountSourceRoutesRequest>>,
 ): Promise<SessionFollowObserveSourceRoutesResponseV1>;
 export function observeSessionFollowSourceRoutes(
+    input: ObserveSourceRoutesInput<AccountSourceRoutesRequest>,
+): Promise<SessionFollowObserveAccountSourceRoutesResponseV1>;
+export function observeSessionFollowSourceRoutes(
     input: ObserveSourceRoutesInput,
 ): Promise<SessionFollowObserveSourceRoutesResponseV1 | SessionFollowObserveAccountSourceRoutesResponseV1>;
 export async function observeSessionFollowSourceRoutes(

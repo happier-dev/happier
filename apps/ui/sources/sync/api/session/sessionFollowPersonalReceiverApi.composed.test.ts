@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { SessionFollowObserveAccountSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SessionFollowObserveAccountSourceRoutesRequestV1Schema, SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createPlainSessionByIdResponseFixture, createLockedEncryptedSessionByIdResponseFixture,
     createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -12,7 +12,14 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { standardCleanup } from '@/dev/testkit';
 
 const homes = createHomeGovernanceHarness();
-const boundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
+const sessionBatchBoundary = createSessionReadBatchFetchBoundary(homes.request);
+const transportRequests: { path: string; input: unknown }[] = [];
+const boundary = { ...homes, request: (...args: Parameters<typeof sessionBatchBoundary>) => {
+    const [target, init] = args;
+    transportRequests.push({ path: new URL(target instanceof Request ? target.url : String(target)).pathname,
+        input: init?.body ? JSON.parse(String(init.body)) : undefined });
+    return sessionBatchBoundary(...args);
+} };
 installHomeGovernanceBoundaries(boundary);
 installDisconnectedServerSocketBoundary();
 const { getStorage } = await import('@/sync/domains/state/storage');
@@ -22,7 +29,7 @@ const { readSessionFollowRuleInputs } = await import('./sessionFollowRulesApi');
 const { visitSessionFollowPersonalReceiverOriginals } = await import('./sessionFollowPersonalReceiverApi');
 const initial = getStorage().getState();
 let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(boundary); });
+beforeEach(async () => { transportRequests.length = 0; await homes.reset(); installHomeGovernanceBoundaries(boundary); });
 afterEach(async () => { await standardCleanup(); await restored?.dispose(); restored = undefined; getStorage().setState(initial, true); });
 
 async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false, connected = false } = {}) {
@@ -52,7 +59,7 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
     homes.answer(serverId, `/v1/sessions/${source.id}/messages`, { select: (_input, request) => {
         const url = new URL(request.url); pageRequests.push(url);
         const afterSeq = Number(url.searchParams.get('afterSeq'));
-        if (failNextPage && afterSeq > 0) return { status: 503, body: {} };
+        if (failNextPage && afterSeq > 0) return { status: 503, body: { error: 'session_read_unavailable' } };
         const messages = rows.filter(row => row.seq > afterSeq).slice(0, Number(url.searchParams.get('limit')));
         const throughSeq = messages.at(-1)?.seq ?? afterSeq;
         return { body: { messages, hasMore: throughSeq < source.seq, nextAfterSeq: throughSeq < source.seq ? throughSeq : null } };
@@ -141,7 +148,7 @@ it('admits only the new message when a shared transcript predates the active Fol
         if ('sourceMessage' in value.original) visited.push(value.original.sourceMessage.seq);
         return true;
     } });
-    const routes = homes.requests.filter(request => request.path.endsWith('/follows/occurrence-routes'));
+    const routes = homes.requests.filter(request => request.path === `/v2/sessions/${fixture.source.id}/follows/occurrence-routes`);
     expect(routes).toHaveLength(1);
     expect(routes[0]?.input).toMatchObject({ originals: [{ sourceMessage: { localId: `original-local-${fixture.source.seq}`, seq: fixture.source.seq } }] });
     expect(visited).toEqual([fixture.source.seq]);
@@ -178,7 +185,7 @@ it('retires receiver evaluation when the installed Account credential becomes a 
     expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules')).toHaveLength(privateReads);
 });
 
-it('observes independent followed sources concurrently while each source keeps its own order', async () => {
+it('batches independent followed sources while each source keeps its own ordered frontier', async () => {
     const fixture = await prepare();
     const other = createSessionFixture({ ...fixture.source, id: 'foreign-source-2', seq: 1 });
     const response = createPlainSessionByIdResponseFixture(other);
@@ -187,31 +194,31 @@ it('observes independent followed sources concurrently while each source keeps i
         id: 'other-original', localId: 'other-local', seq: 1, createdAt: 10, messageRole: 'agent',
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Other text' } } } },
     })], hasMore: false, nextAfterSeq: null } });
-    const events: string[] = [];
-    let releaseFirst!: () => void;
-    const secondObserved = new Promise<void>(resolve => { releaseFirst = resolve; });
-    // The first observe to arrive is held until the other source's observe arrives (or 300 ms pass).
-    const answer = (sourceId: string) => homes.answer(fixture.serverId,
-        `POST /v2/sessions/${sourceId}/follows/occurrence-routes`, { select: async input => {
-            const occurrence = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse(input);
-            events.push('request');
-            if (events.length === 1) await Promise.race([secondObserved, new Promise(resolve => setTimeout(resolve, 300))]);
-            else releaseFirst();
-            events.push('response');
-            return { body: { ok: true, v: 1, sourceSessionId: sourceId,
-                originals: occurrence.originals.map(original => ({
-                    originalCreatedAt: 'sourceMessage' in original ? original.sourceMessage.seq + 9 : 10,
-                })),
-                receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
-        } });
-    answer(fixture.source.id);
-    answer(other.id);
+    const received: string[][] = [];
+    const group = '/v2/sessions/follows/occurrence-routes';
+    homes.answer(fixture.serverId, `POST ${group}`, { select: input => {
+        const { sources } = SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema.parse(input);
+        received.push(sources.map(source => source.sourceSessionId));
+        return { body: { results: sources.map(({ sourceSessionId, observation }) => ({
+            sourceSessionId, observation: { ok: true, v: 1, sourceSessionId,
+                originals: observation.originals.map(original => ({ originalCreatedAt: 'sourceMessage' in original ? original.sourceMessage.seq + 9 : 10 })),
+                receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } },
+        })) } };
+    } });
     const visited: string[] = [];
     await visitSessionFollowPersonalReceiverOriginals({ ...fixture, sourceSessionIds: [fixture.source.id, other.id],
         onOccurrence: async value => { visited.push(value.sourceSessionId); return true; } });
-    // Both sources' observes are in flight together; sequential sources would answer the first before the second asks.
-    expect(events.slice(0, 2)).toEqual(['request', 'request']);
+    expect(received.map(ids => ids.sort())).toEqual([[fixture.source.id, other.id]]);
     expect(visited.sort()).toEqual([fixture.source.id, other.id]);
+    const transcriptBatches = transportRequests.filter(({ path, input }) => path === '/v2/sessions/read-batch'
+        && input && typeof input === 'object' && 'messageAfterSeqs' in input).map(({ input }) => input);
+    expect(transcriptBatches).toEqual([
+        expect.objectContaining({ sessionIds: [fixture.source.id, other.id], messageAfterSeqs: [0, 0] }),
+        expect.objectContaining({ sessionIds: [fixture.source.id], messageAfterSeqs: [SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1] }),
+    ]);
+    expect(transportRequests.filter(({ path }) => path.endsWith('/messages'))).toHaveLength(0);
+    expect(transportRequests.filter(({ path }) => path.endsWith('/follows/occurrence-routes'))).toHaveLength(1);
+    console.info('Follow physical count', transcriptBatches.length, 'transcript batch POSTs,', received.length, 'occurrence batch POST');
 });
 
 it('stops a source prefix when its current original admission is refused', async () => {
@@ -224,10 +231,10 @@ it('stops a source prefix when its current original admission is refused', async
     expect(onOccurrence).not.toHaveBeenCalled();
 });
 
-it('reads a foreign current request original through the canonical transcript request reader when recipient state is private', async () => {
+it('recovers a foreign current approval without treating historical questions as open', async () => {
     const fixture = await prepare();
     const source = createSessionFixture({ ...fixture.source, active: true, seq: 2, agentStateVersion: 3,
-        pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1, pendingRequestObservedAt: 20 });
+        pendingUserActionRequestCount: 0, pendingPermissionRequestCount: 1, pendingRequestObservedAt: 20 });
     const response = createPlainSessionByIdResponseFixture(source);
     expect(response.session.agentState).toBeNull();
     homes.answer(fixture.serverId, `/v2/sessions/${source.id}`, { body: { session: { ...response.session, ownerAccountId: 'bob' } } });
@@ -248,14 +255,13 @@ it('reads a foreign current request original through the canonical transcript re
     await visitSessionFollowPersonalReceiverOriginals({ ...fixture, sourceSessionIds: [source.id], onOccurrence: async value => {
         if ('sourceRequests' in value.original) {
             batches++;
-            expect(value.original.requestEvidence).toEqual(expect.arrayContaining([
-                expect.objectContaining({ requestId: 'question', evidence: expect.objectContaining({ event: { kind: 'needs_you', type: 'decision' } }) }),
+            expect(value.original.requestEvidence).toEqual([
                 expect.objectContaining({ requestId: 'approval', evidence: expect.objectContaining({ event: { kind: 'needs_you', type: 'approval' } }) }),
-            ]));
+            ]);
             requests.push(...value.original.sourceRequests.requests.map(request => request.requestId));
         }
         return true;
     } });
-    expect(requests.sort()).toEqual(['approval', 'question']);
+    expect(requests).toEqual(['approval']);
     expect(batches).toBe(1);
 });

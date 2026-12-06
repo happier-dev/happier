@@ -3,7 +3,8 @@ import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/foll
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema, SessionFollowPendingReceiversResponseV1Schema,
     SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema,
-    SessionFollowObserveAccountSourceRoutesResponseV1Schema,
+    SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema,
+    SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
     SessionFollowSourceOccurrenceRoutesRequestV1Schema, SessionFollowSourceOccurrenceRoutesResponseV1Schema,
     SessionFollowRunOccurrenceRoutesQueryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { z } from "zod/mini";
@@ -231,6 +232,27 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
             ? { ...result, targetMachineId: sourceTargetMachineId } : result;
         return response === null ? reply.code(204).send(null) : response.ok ? reply.send(response)
             : reply.code(response.error === 'source_unavailable' ? 409 : 403).send(response);
+    });
+
+    app.post(SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.accountOccurrenceRoutes, {
+        preHandler: [app.authenticate, requireFeature],
+        schema: {
+            body: SessionFollowObserveAccountSourceRoutesBatchRequestV1Schema,
+            response: { 200: SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
+                403: z.union([SessionFollowObserveSourceRoutesResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                404: z.strictObject({ error: z.literal('feature_unavailable') }) },
+        },
+    }, async (request, reply) => {
+        if (request.externalActionExecutionAuthorized === true || request.authTokenKind !== 'account') {
+            return reply.code(403).send({ ok: false, v: 1, error: 'forbidden' });
+        }
+        const authentication = readSessionAccessAuthenticationFromRequest(request);
+        const results = await Promise.all(request.body.sources.map(async ({ sourceSessionId, observation }) => ({
+            sourceSessionId, observation: await observeSessionFollowSourceRoutes({
+                accountId: request.userId, sourceSessionId, request: observation, authentication,
+            }),
+        })));
+        return reply.send({ results });
     });
 
     app.post(SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.occurrenceRoutes, {

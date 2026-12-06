@@ -877,7 +877,11 @@ to those rows. A Home that lacks the candidate query or can no longer prove its
 retained Changes coverage serves the ordinary readable corpus for catch-up.
 In current development source, a browser tab holds this private receiver open
 while a surface presents Follow results. Native and desktop hosts also admit
-background catch-up once launch is usable.
+background catch-up once launch is usable. Receiver catch-up reads ascending, all-role transcript
+pages through the Session batch owner, using an independent committed frontier for
+each source. Grouped original admission still authorizes each source and settles
+only its admitted ordered prefix. Older Homes keep their scalar reads and admission
+until their batch contracts are available.
 
 In current development source, a newly committed direct grant and an assignment by another
 Account publish a content-free `session-personal-event` to the named recipient. The shared

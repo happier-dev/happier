@@ -31,6 +31,7 @@ export type SessionPartsReadOptions = Readonly<{
     includeTurns?: boolean;
     includeMessages: boolean;
     latestMessageOnly?: true;
+    messageAfterSeqBySessionId?: ReadonlyMap<string, number>;
     initialTranscript?: 'main';
     accessProjectionVersion?: 1;
     signal?: AbortSignal;
@@ -54,9 +55,11 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
         if (params.signal?.aborted) throw params.signal.reason ?? Object.assign(new Error('Session batch cancelled'), { name: 'AbortError' });
     };
     assertCurrent();
+    const frontiers = params.messageAfterSeqBySessionId;
     const demand = SessionReadBatchRequestV1Schema.parse({ sessionIds: [], includeSnapshot: params.includeSnapshot,
         includeMessages: params.includeMessages, includeTurns: params.includeTurns,
         ...(params.latestMessageOnly && { latestMessageOnly: params.latestMessageOnly }),
+        ...(frontiers && { messageAfterSeqs: [] }),
         accessProjectionVersion: params.accessProjectionVersion, underSessionId: params.underSessionId });
     const includeTurns = demand.includeSnapshot && demand.includeTurns !== false;
     const emptyBody = { ...demand, includeTurns };
@@ -65,7 +68,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
     const scope = transport?.scope ?? transportKey;
     const path = params.initialTranscript === 'main' ? '/v2/sessions/read-batch?initialTranscript=main' : '/v2/sessions/read-batch';
     const reservation = sessionParts.reserve(JSON.stringify([transportKey ?? null, params.includeSnapshot, includeTurns, params.includeMessages,
-        params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null, params.latestMessageOnly ?? null]), { scope, signal: params.signal, fresh: params.fresh || !transport });
+        params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null, params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null]), { scope, signal: params.signal, fresh: params.fresh || !transport });
     return {
         release: reservation.release,
         async read(sessionIds: readonly string[]): Promise<ReadonlyMap<string, SessionReadPart>> {
@@ -77,18 +80,20 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                     const batches: string[][] = [];
                     let batch: string[] = [];
                     for (const id of ids) {
-                        if (!budget.tryAdmit(id)) {
+                        const item = frontiers ? [id, frontiers.get(id)] : id;
+                        if (!budget.tryAdmit(item)) {
                             if (!batch.length) throw new Error('Session id exceeds the HTTP request body limit');
                             batches.push(batch);
                             batch = [];
                             budget = createServerHttpRequestBodyItemBudgetV1(emptyBody);
-                            if (!budget.tryAdmit(id)) throw new Error('Session id exceeds the HTTP request body limit');
+                            if (!budget.tryAdmit(item)) throw new Error('Session id exceeds the HTTP request body limit');
                         }
                         batch.push(id);
                     }
                     if (batch.length) batches.push(batch);
                     for (const sessionIds of batches) {
-                        const input = SessionReadBatchRequestV1Schema.parse({ ...emptyBody, sessionIds });
+                        const input = SessionReadBatchRequestV1Schema.parse({ ...emptyBody, sessionIds,
+                            ...(frontiers && { messageAfterSeqs: sessionIds.map(id => frontiers.get(id)) }) });
                         const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal };
                         const consume = async (response: Response) => {
                             const payload: unknown = await response.json().catch(() => {

@@ -349,7 +349,8 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
         await flushHookEffects();
         expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules/personal-progress')).toHaveLength(0);
     }
-    const coldRoutes = homes.requests.filter(request => request.path.endsWith('/follows/occurrence-routes')).length;
+    const isScalarAdmission = ({ path }: { path: string }) => /^\/v2\/sessions\/[^/]+\/follows\/occurrence-routes$/.test(path);
+    const coldRoutes = homes.requests.filter(isScalarAdmission).length;
     const readsBefore = homes.requests.length;
     await act(async () => {
         for (let index = 0; index < 1_000; index++) publishHomeAccountChange(serverId, [`machine-${index}`], { changeKinds: ['machine'] });
@@ -360,7 +361,7 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
     expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules/personal-progress')).toHaveLength(represented ? 1 : 0);
     expect(homes.requests.filter(request => request.path.startsWith('/v1/sessions/own-source/messages'))).toHaveLength(0);
     if (!represented) {
-        const observed = () => homes.requests.filter(request => request.path.endsWith('/follows/occurrence-routes')).map(request => request.path);
+        const observed = () => homes.requests.filter(isScalarAdmission).map(request => request.path);
         const queries = () => homes.requests.filter(request => request.path === '/v2/sessions/query');
         const changesSince = (before: number) => observed().slice(before);
         const route = (id: string) => `/v2/sessions/${id}/follows/occurrence-routes`;

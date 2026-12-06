@@ -14,6 +14,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -417,8 +418,8 @@ describe('Session id-batched reads (SQLite integration)', () => {
                     headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
                     payload: { sessionIds: ids, includeSnapshot: true, includeTurns: false } });
                 expect(owned.statusCode).toBe(200);
-                expect(SessionReadBatchResponseV1Schema.parse(owned.json()).results.map(row => row.detail?.status)).toEqual([200, 200]);
                 expect(responseAdmissions.detail).toBe(0);
+                expect(SessionReadBatchResponseV1Schema.parse(owned.json()).results.map(row => row.detail?.status)).toEqual([200, 200]);
 
                 const refused = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
                     headers: { 'x-test-user-id': stranger.id, ...currentAccountStoredContentCompatibilityHeaders },
@@ -1183,6 +1184,15 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const ids = [plain.id, encrypted.id, denied.id, 'missing-session', corrupt.id, retained.id];
         await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const afterSeqs = [1, 0, 0, 0, 1, 1];
+            const forward = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
+                payload: { sessionIds: ids, includeSnapshot: false, includeMessages: true, messageAfterSeqs: afterSeqs } });
+            expect(forward.statusCode, forward.body).toBe(200);
+            const forwardResults = SessionReadBatchResponseV1Schema.parse(forward.json()).results;
+            for (const [index, result] of forwardResults.entries()) {
+                const scalar = await app.inject({ url: `/v1/sessions/${result.sessionId}/messages?scope=all&afterSeq=${afterSeqs[index]}&limit=${SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1}`, headers });
+                expect(result.messages).toEqual({ status: scalar.statusCode, body: scalar.json() });
+            }
             const measureInitial = async (sessionIds: string[]) => {
                 const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'POST',
                     url: '/v2/sessions/read-batch?initialTranscript=main', headers, payload: { sessionIds, accessProjectionVersion: 1 } }));

@@ -15,6 +15,8 @@ export type SessionReadBatchRequestV1 = {
   includeTurns?: boolean;
   includeMessages: boolean;
   latestMessageOnly?: true;
+  /** Positional forward frontier for each Session in a messages-only batch. */
+  messageAfterSeqs?: number[];
 };
 
 /** The application HTTP body limit owns request size; there is no competing id cap. */
@@ -27,12 +29,17 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
   includeTurns: z.optional(z.boolean()),
   includeMessages: z._default(z.boolean(), false),
   latestMessageOnly: z.optional(z.literal(true)),
+  messageAfterSeqs: z.optional(z.array(z.number().check(z.int(), z.minimum(0)))),
 }).check(z.refine(value => value.includeSnapshot || value.includeMessages, {
   message: 'At least one Session read part is required',
 })).check(z.refine(value => value.includeTurns !== true || value.includeSnapshot, {
   message: 'Session turns require a snapshot demand',
 })).check(z.refine(value => !value.latestMessageOnly || (value.includeMessages && !value.includeSnapshot), {
   message: 'Latest-message demand requires a messages-only batch',
+})).check(z.refine(value => value.messageAfterSeqs === undefined || (value.includeMessages && !value.includeSnapshot
+  && !value.latestMessageOnly && value.messageAfterSeqs.length === value.sessionIds.length
+  && new Set(value.sessionIds).size === value.sessionIds.length), {
+  message: 'Forward message demand requires one frontier per Session in a messages-only batch',
 })).check(z.refine(value => value.underSessionId === undefined
   || (value.includeSnapshot && value.includeTurns === false && !value.includeMessages), {
   message: 'Managed-subtree demand requires snapshot-only reads without turns',
