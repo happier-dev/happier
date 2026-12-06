@@ -8531,8 +8531,12 @@ The grant transaction rechecks the full binding's fingerprint under the Account
 and Session fence before atomically writing the grant and the envelope. A
 protected regrant supplies a fresh wrap because the tuple stores no binding
 revision. Exact Session demand opens OTHER with the Account's scoped X-Wing
-material. Native notification previews stay generic for OTHER. Activation
-follows the protected Session birth writer.
+material. iOS and Android pass Protocol-validated OTHER bodies and one
+recipient seed per batch to the native crypto worker, which uses libsodium
+1.0.22 X-Wing. The Web Worker uses the same Protocol envelope contract.
+Notification previews keep the generic OTHER presentation because their
+prepared context has the SELF purpose key and predecessor material.
+Activation follows the protected Session birth writer.
 
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF

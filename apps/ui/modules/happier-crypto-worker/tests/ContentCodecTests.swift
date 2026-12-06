@@ -2,6 +2,17 @@ import CryptoKit
 import Foundation
 
 @main struct ContentCodecTests {
+  static func fromHex(_ hex: String) -> Data {
+    var output = Data()
+    var index = hex.startIndex
+    while index < hex.endIndex {
+      let next = hex.index(index, offsetBy: 2)
+      output.append(UInt8(hex[index..<next], radix: 16)!)
+      index = next
+    }
+    return output
+  }
+
   static func main() throws {
     let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))) as! [String: Any]
     let key = fixture["keyBase64"] as! String
@@ -39,6 +50,31 @@ import Foundation
       precondition(HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch(
         [envelope.base64EncodedString()], material: ["selfWrappingKeyBase64": selfKey]
       )[0] == expected, "native SELF suite or fixed-length check failed")
+    }
+    let xWing = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]))) as! [String: Any]
+    let kemVectors = xWing["kem"] as! [[String: String]]
+    for vector in xWing["fixedEnvelopes"] as! [[String: Any]] {
+      let kem = kemVectors[vector["kemVector"] as! Int]
+      let body = fromHex(kem["ct"]! + (vector["secretbox"] as! String))
+      let expected = fromHex(vector["dataKey"] as! String).base64EncodedString()
+      let seed = fromHex(kem["seed"]!).base64EncodedString()
+      let wrongSeed = fromHex(kemVectors[1]["seed"]!).base64EncodedString()
+      let purpose = vector["purpose"] as! String
+      let encoded = body.base64EncodedString()
+      let rejected = [Data(body.dropLast()), body + Data([0]), Data([1]) + body]
+        .map { $0.base64EncodedString() }
+      let batch = HappierCryptoWorkerOtherDataKeyEnvelope.openBatch(
+        [encoded] + rejected, material: ["otherRecipientSeedBase64": seed, "otherPurpose": purpose]
+      )
+      precondition(batch == [expected, nil, nil, nil], "native OTHER fixed envelope vector failed")
+      for material in [
+        ["otherRecipientSeedBase64": wrongSeed, "otherPurpose": purpose],
+        ["otherRecipientSeedBase64": seed, "otherPurpose": "artifact"],
+      ] {
+        precondition(HappierCryptoWorkerOtherDataKeyEnvelope.openBatch(
+          [encoded], material: material
+        ) == [nil], "OTHER opened with the wrong recipient or purpose")
+      }
     }
     let keyBytes = Data(base64Encoded: key)!
     let nonceBytes = Data(repeating: 7, count: 12)

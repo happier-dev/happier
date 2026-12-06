@@ -33,6 +33,10 @@ class HappierCryptoWorkerModule : Module() {
       return@AsyncFunction HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(envelopes, material)
     }.runOnQueue(Queues.DEFAULT)
 
+    AsyncFunction("decryptOtherDataKeyEnvelopeV1Batch") { bodies: List<String>, material: Map<String, String> ->
+      return@AsyncFunction HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(bodies, material)
+    }.runOnQueue(Queues.DEFAULT)
+
     AsyncFunction("decryptSecretboxJsonBatch") { items: List<Map<String, String>> ->
       return@AsyncFunction HappierCryptoWorker.decryptSecretboxJsonBatch(items)
     }.runOnQueue(Queues.DEFAULT)

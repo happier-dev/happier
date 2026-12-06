@@ -171,6 +171,12 @@ function resolveCanonicalVariantConfig(appEnv) {
  * @type {import('expo/fingerprint').Config}
  */
 const config = {
+  // The wrapper version stays fixed while its native libsodium inputs can change.
+  extraSources: ['libsodiumRelease.mjs', 'libsodiumNativeBuild.mjs', 'libsodiumAppleXcframework.sh'].map(file => ({
+    type: 'file',
+    filePath: `../stack/scripts/utils/expo/${file}`,
+    reasons: ['happierLibsodiumNativeBuild'],
+  })),
   // EAS managed builds run `expo prebuild` during the build, which generates `android/` and `ios/`
   // directories on the worker. When using runtimeVersion({ policy: 'fingerprint' }), the runtime
   // version is validated both on the machine that schedules the build and again on the EAS worker.

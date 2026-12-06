@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createDeferred } from '@/dev/testkit';
 
 import { Encryption } from './encryption';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
+import { openOtherDataKeyEnvelopeBatch } from './nativeCryptoWorker/openOtherDataKeyEnvelopeBatch';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWorker/nativeCryptoWorkerRouting';
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
@@ -57,6 +61,43 @@ async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Arra
 }
 
 describe('Encryption native crypto worker routing default', () => {
+    it('sends an exact-demand shared Session open to the worker with each admitted recipient', async () => {
+        const currentRoot = new Uint8Array(32).fill(81);
+        const predecessorRoot = new Uint8Array(32).fill(82);
+        const dataKey = new Uint8Array(32).fill(83);
+        const currentSeed = deriveAccountXWingSeedV1(currentRoot);
+        const predecessorSeed = deriveAccountXWingSeedV1(predecessorRoot);
+        const { publicKey } = await createXWingDraft11Recipient(predecessorSeed);
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'other', purpose: 'session', dataKey, recipientPublicKey: publicKey,
+            kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(84),
+        }));
+        const encryption = Encryption.createForRotatedAccount({
+            readContentRoot: async () => currentRoot,
+            readHistory: { readContent: async () => ({ legacyContentKey: new Uint8Array(32),
+                predecessorContentRoots: [predecessorRoot] }) },
+        });
+        const worker = createFakeCryptoWorker();
+        const observed: string[] = [];
+        encryption.configureNativeCryptoWorker({ worker: { ...worker,
+            decryptDataKeyEnvelopeV1: async (request) => {
+                if (!request.other) return worker.decryptDataKeyEnvelopeV1(request);
+                observed.push(request.other.recipientSeedBase64);
+                const items = await openOtherDataKeyEnvelopeBatch(
+                    request.items.map(item => decodeEncryptedDataKeyEnvelopeV1Base64(item.envelopeBase64)),
+                    decodeBase64(request.other.recipientSeedBase64), request.other.purpose, request.signal);
+                return { status: 'ok', source: 'reference', items: items.map(item => item ? encodeBase64(item) : null) };
+            },
+        }, routing: { mode: 'require', minPayloadBytes: 0 } });
+        try {
+            await expect(encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'session', workClass: 'interactive' }))
+                .resolves.toEqual(dataKey);
+            expect(observed).toEqual([encodeBase64(currentSeed), encodeBase64(predecessorSeed)]);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it('sends one recipient key with a batch of distinct data-key envelopes', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(81));
         const worker = createFakeCryptoWorker();

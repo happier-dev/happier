@@ -15,6 +15,11 @@ internal class HappierCryptoWorkerNative private constructor() {
   ): Array<ByteArray?>
 
     @JvmStatic
+    external fun openOtherDataKeyEnvelopeV1Batch(
+      bodies: Array<ByteArray?>, recipientSeed: ByteArray, label: ByteArray,
+    ): Array<ByteArray?>
+
+    @JvmStatic
     external fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray?
   }
 }

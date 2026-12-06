@@ -248,6 +248,7 @@ export async function expoExec({
       await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
     }
     if (isAndroidRunCommand(args)) {
+      await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, platform: 'android', env: preparationEnv, quiet });
       await ensureReactNativeSkiaAndroidBinaries({
         runnerDir,
         projectDir: workspaceDepsDir,
@@ -325,6 +326,7 @@ export async function expoSpawn({
       await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
     }
     if (isAndroidRunCommand(args)) {
+      await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, platform: 'android', env: preparationEnv, quiet });
       await ensureReactNativeSkiaAndroidBinaries({
         runnerDir,
         projectDir: workspaceDepsDir,

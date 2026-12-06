@@ -91,6 +91,22 @@ internal object HappierCryptoWorker {
     }
   }
 
+  fun decryptOtherDataKeyEnvelopeV1Batch(bodies: List<String>, material: Map<String, String>): List<String?> {
+    val purpose = material["otherPurpose"] ?: return bodies.map { null }
+    val seed = HappierCryptoWorkerBase64.decode(material["otherRecipientSeedBase64"]) ?: return bodies.map { null }
+    val label = "happier:box-other:xwing-draft11:v1\u0000${purpose}\u0000".toByteArray(Charsets.UTF_8)
+    try {
+      val openings = HappierCryptoWorkerNative.openOtherDataKeyEnvelopeV1Batch(
+        bodies.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), seed, label,
+      )
+      return openings.map { opened ->
+        opened?.let {
+          try { Base64.encodeToString(it, Base64.NO_WRAP) } finally { it.fill(0) }
+        }
+      }
+    } finally { seed.fill(0) }
+  }
+
   fun decryptSecretboxJsonBatch(items: List<Map<String, String>>): List<String?> =
     items.map { item ->
       val ciphertext = HappierCryptoWorkerBase64.decode(item["ciphertextBase64"]) ?: return@map null

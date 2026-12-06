@@ -527,6 +527,7 @@ const baseExpoConfig = {
                 { buildIdentity: terminalNativeEvidenceBuildIdentity },
             ]] : []),
             require("./modules/happier-hardware-keyboard-shortcuts/app.plugin.js"),
+            "./plugins/withLibsodiumNativeBuild.js",
             require("./modules/happier-activity-notifications/app.plugin.js"),
             ...(androidReleaseShrinkerPlugin ? [androidReleaseShrinkerPlugin] : []),
             [

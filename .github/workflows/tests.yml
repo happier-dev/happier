@@ -4096,6 +4096,7 @@ jobs:
           test -d "$ANDROID_HOME"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          sdkmanager --install "ndk;27.1.12297006"
 
       - name: Setup Xcode (pin)
         if: ${{ matrix.platform == 'ios' }}
@@ -4132,9 +4133,22 @@ jobs:
       - name: Verify Android native shared content vectors and inflate ceiling
         if: ${{ matrix.platform == 'android' }}
         run: |
-          # The preceding Gradle build owns Java/Kotlin; JNI also needs host libsodium.
-          sudo apt-get update
-          sudo apt-get install --yes libsodium-dev
+          # JNI fixture runs on the runner. Use the same signed source as the Android build.
+          export HAPPIER_NATIVE_TEST_LIBSODIUM_ROOT="$RUNNER_TEMP/libsodium-host"
+          (
+            cd "$RUNNER_TEMP"
+            node --input-type=module -e '
+              import { writeFile } from "node:fs/promises";
+              const { readVerifiedLibsodiumSource } = await import(process.argv[1]);
+              await writeFile("libsodium.tar.gz", await readVerifiedLibsodiumSource());
+            ' "$GITHUB_WORKSPACE/apps/stack/scripts/utils/expo/libsodiumRelease.mjs"
+            mkdir verified-host-libsodium
+            tar -xzf libsodium.tar.gz --strip-components=1 -C verified-host-libsodium
+            cd verified-host-libsodium
+            ./configure --prefix="$HAPPIER_NATIVE_TEST_LIBSODIUM_ROOT" --disable-shared --enable-static --with-pic
+            make -j"$(nproc)"
+            make install
+          )
           node --test --test-name-pattern="Android worker opens shared content vectors" apps/ui/modules/happier-activity-notifications/tests/nativeAlertTurnIdentityJvm.test.mjs
 
       - name: Install iOS pods
@@ -4160,7 +4174,6 @@ jobs:
         if: ${{ matrix.platform == 'ios' }}
         run: |
           node -e 'if (process.platform !== "darwin") throw new Error("Required Swift native fixture check needs Darwin")'
-          brew install libsodium
           node --test apps/ui/modules/happier-crypto-worker/tests/contentCodec.swift.test.mjs
 
   ci_summary:

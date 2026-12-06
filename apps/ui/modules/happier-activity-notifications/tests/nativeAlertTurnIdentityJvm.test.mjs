@@ -608,7 +608,7 @@ class ComponentName(context: Context, type: Class<*>)
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
-      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if (it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) ByteArray(32) { 7 } else null }.toTypedArray(); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
+      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if (it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', `package com.google.firebase.messaging
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
@@ -742,12 +742,18 @@ test('Android worker opens shared content vectors and seals byte AES through rea
   assert.ok(toolchain, 'required Android native content gate needs existing Java/Kotlin toolchain on an equipped executor');
   const repo = dirname(dirname(dirname(dirname(moduleRoot))));
   const fixture = JSON.parse(readFileSync(join(repo, 'packages/protocol/src/crypto/fixtures/sessionMessageContentV1.json'), 'utf8'));
+  const xWing = JSON.parse(readFileSync(join(repo, 'packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json'), 'utf8'));
+  const otherRows = xWing.fixedEnvelopes.map(vector => {
+    const kem = xWing.kem[vector.kemVector];
+    return [kem.ct + vector.secretbox, kem.seed, xWing.kem[1].seed, vector.dataKey]
+      .map(hex => Buffer.from(hex, 'hex').toString('base64')).concat(vector.purpose);
+  }).map(vector => `listOf(${vector.map(value => JSON.stringify(value)).join(', ')})`).join(',\n');
   const crypto = join(dirname(moduleRoot), 'happier-crypto-worker/android/src/main');
-  const vendoredSodiumHeaders = join(repo, 'node_modules/@more-tech/react-native-libsodium/libsodium/build/libsodium-apple/macos/include');
-  const sodiumRoot = ['/usr/include', '/opt/homebrew/opt/libsodium/include', vendoredSodiumHeaders].find(path => existsSync(join(path, 'sodium.h')));
-  assert.ok(sodiumRoot, 'host libsodium headers are required for the real JNI fixture gate');
-  const sodiumLibrary = ['/opt/homebrew/opt/libsodium/lib/libsodium.a', '/usr/lib/x86_64-linux-gnu/libsodium.so.23', '/usr/lib/aarch64-linux-gnu/libsodium.so.23'].find(existsSync);
-  assert.ok(sodiumLibrary, 'existing host libsodium is required for the real JNI fixture gate');
+  const vendor = join(repo, 'node_modules/@more-tech/react-native-libsodium/libsodium/build/libsodium-apple/macos');
+  const sodium = [process.env.HAPPIER_NATIVE_TEST_LIBSODIUM_ROOT, vendor, '/opt/homebrew/opt/libsodium', '/usr/local/opt/libsodium']
+    .find(path => path && existsSync(join(path, 'include/sodium/crypto_kem_xwing.h'))
+      && existsSync(join(path, 'lib/libsodium.a')));
+  assert.ok(sodium, 'host libsodium with X-Wing headers and static library is required for the real JNI fixture gate');
   const settings = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
   const javaHome = settings.stderr.match(/java\.home\s*=\s*(.+)/)?.[1]?.trim();
   assert.ok(javaHome, 'existing JDK headers are required for the real JNI fixture gate');
@@ -757,7 +763,7 @@ test('Android worker opens shared content vectors and seals byte AES through rea
     execFileSync(process.platform === 'darwin' ? 'clang++' : 'g++', [
       process.platform === 'darwin' ? '-dynamiclib' : '-shared', '-fPIC', '-std=c++17',
       '-I', join(javaHome, 'include'), '-I', join(javaHome, 'include', process.platform === 'darwin' ? 'darwin' : 'linux'),
-      '-I', sodiumRoot, join(crypto, 'cpp/happier_crypto_worker.cpp'), sodiumLibrary, '-o', library,
+      '-I', join(sodium, 'include'), join(crypto, 'cpp/happier_crypto_worker.cpp'), join(sodium, 'lib/libsodium.a'), '-o', library,
     ], { stdio: 'pipe' });
     const rows = fixture.vectors.map(row => `Triple(${JSON.stringify(row.variant)}, ${JSON.stringify(row.ciphertextBase64)}, ${JSON.stringify(Buffer.from(row.serializedJson).toString('base64'))})`).join(',\n');
     const probe = join(work, 'ContentProbe.kt');
@@ -775,6 +781,19 @@ fun main(args: Array<String>) {
   check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key) == null)
   check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key, selfMaterial.getValue("selfWrappingKeyBase64")) ==
     "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=") { "notification facade failed to open the fixed SELF vector" }
+  for (row in listOf(${otherRows})) {
+    val (encoded, seed, wrongSeed, expected, purpose) = row
+    val body = Base64.getDecoder().decode(encoded)
+    val invalid = listOf(body.dropLast(1).toByteArray(), body + byteArrayOf(0), byteArrayOf(1) + body)
+      .map { Base64.getEncoder().encodeToString(it) }
+    val material = mapOf("otherRecipientSeedBase64" to seed, "otherPurpose" to purpose)
+    check(HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(listOf(encoded) + invalid, material) ==
+      listOf(expected, null, null, null)) { "native OTHER fixed envelope vector failed" }
+    for (wrong in listOf(mapOf("otherRecipientSeedBase64" to wrongSeed), mapOf("otherPurpose" to "artifact"))) {
+      check(HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(listOf(encoded), material + wrong) ==
+        listOf(null)) { "OTHER opened with the wrong recipient or purpose" }
+    }
+  }
   for ((variant, ciphertext, expected64) in listOf(${rows})) {
     val opened = if (variant == "dataKey") HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to ciphertext, "keyBase64" to key))).single()
       else HappierCryptoWorker.decryptSecretboxJsonBatch(listOf(mapOf("ciphertextBase64" to ciphertext, "keyBase64" to key))).single()

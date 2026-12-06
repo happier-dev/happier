@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMaterialUnavailable';
 import type { ScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
@@ -1084,16 +1083,13 @@ export class Encryption {
                     if (envelope[0] !== ENCRYPTED_DATA_KEY_LEGACY_TAG) continue;
                     opened[index] = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: history.legacyContentKey });
                 }
-                for (const root of history.predecessorContentRoots) {
+                for (const [historyIndex, root] of history.predecessorContentRoots.entries()) {
                     const remaining = pending.filter(({ index, envelope }) => !opened[index] && envelope[0] !== ENCRYPTED_DATA_KEY_LEGACY_TAG);
                     if (remaining.length === 0) break;
                     if (otherPurpose) {
-                        const seed = deriveAccountXWingSeedV1(root);
-                        try {
-                            const keys = await openOtherDataKeyEnvelopeBatch(remaining.map(({ envelope }) => envelope),
-                                seed, otherPurpose, cancellation.signal);
-                            remaining.forEach(({ index }, offset) => { opened[index] = keys[offset] ?? null; });
-                        } finally { seed.fill(0); }
+                        const keys = await this.runDataKeyEnvelopeBatch(remaining.map(({ index }) => encryptedValues[index]!),
+                            batchScope, otherPurpose, { root, index: historyIndex });
+                        remaining.forEach(({ index }, offset) => { opened[index] = keys[offset] ?? null; });
                     } else if (scopeInput.dataKeyPurpose) {
                         const wrappingKey = deriveDataKeySelfWrappingKeyV1(root, scopeInput.dataKeyPurpose);
                         try {
@@ -1167,20 +1163,17 @@ export class Encryption {
     }
 
     private async runDataKeyEnvelopeBatch(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput,
-        otherPurpose?: EncryptionScopeInput['dataKeyPurpose']): Promise<Array<Uint8Array | null>> {
+        otherPurpose?: EncryptionScopeInput['dataKeyPurpose'],
+        historicalRecipient?: Readonly<{ root: Uint8Array; index: number }>): Promise<Array<Uint8Array | null>> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.decryptDataKey',
             { items: encryptedValues.length },
             async () => {
-                // Only the Web Worker handles OTHER. Phones send exact OTHER demand through
-                // the same JS reference path and never dispatch it to the native batch.
-                const routing = normalizeNativeCryptoWorkerRouting(otherPurpose && Platform.OS !== 'web'
-                    ? { ...this.nativeCryptoWorkerRouting, mode: 'off' }
-                    : this.nativeCryptoWorkerRouting);
+                const routing = normalizeNativeCryptoWorkerRouting(this.nativeCryptoWorkerRouting);
                 const purpose = scopeInput.dataKeyPurpose;
                 const recipientSecretKeyOrSeed = this.contentKeyPair?.privateKey;
                 let rotatedRoot: Uint8Array | undefined;
-                if (this.loadRotatedContentRoot) {
+                if (this.loadRotatedContentRoot && !historicalRecipient) {
                     const tag = otherPurpose ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_SELF_TAG;
                     const size = 4 * Math.ceil(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[tag].bytes / 3);
                     if (!purpose || !encryptedValues.some(value => value.length === size
@@ -1194,7 +1187,8 @@ export class Encryption {
                 }
                 const selfWrappingKey = !otherPurpose && purpose
                     ? this.deriveFromContentRoot(root => deriveDataKeySelfWrappingKeyV1(root, purpose), rotatedRoot) : undefined;
-                const otherSeed = otherPurpose ? this.deriveFromContentRoot(deriveAccountXWingSeedV1, rotatedRoot) : undefined;
+                const otherSeed = otherPurpose ? this.deriveFromContentRoot(
+                    deriveAccountXWingSeedV1, historicalRecipient?.root ?? rotatedRoot) : undefined;
                 if (otherPurpose && !otherSeed) throw new PairingContentRelinkRequiredError();
                 // One asymmetric envelope open per item: on a cold start with a large account this is
                 // thousands of curve25519 scalar mults, so the pass releases the JS thread between
@@ -1257,7 +1251,8 @@ export class Encryption {
                                 owner: this,
                                 operation: NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
                                 scope,
-                                purpose: otherPurpose ? `other:${otherPurpose}` : purpose,
+                                // The signed recovery history fixes the predecessor order for this Account binding.
+                                purpose: otherPurpose ? `other:${otherPurpose}:${historicalRecipient?.index ?? 'current'}` : purpose,
                                 maxBatchSize: routing.maxBatchSize,
                                 items: nativeItems,
                                 telemetry: syncPerformanceTelemetry,

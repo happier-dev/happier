@@ -29,6 +29,7 @@ Pod::Spec.new do |s|
     'HappierCryptoWorkerBase64.swift',
     'HappierCryptoWorkerDataKeyEnvelope.swift',
     'HappierCryptoWorkerModule.swift',
+    'HappierCryptoWorkerOtherDataKeyEnvelope.swift',
     'HappierCryptoWorkerPassword.swift',
     'HappierCryptoWorkerSecretbox.swift',
     'HappierCryptoWorkerSessionCrypto.swift',

@@ -1,5 +1,7 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { parseSerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 
 import {
@@ -38,6 +40,10 @@ type HappierCryptoWorkerNativeModule = Readonly<{
     decryptDataKeyEnvelopeV1SharedMaterialBatch?: (
         envelopes: readonly string[],
         material: NativeCryptoWorkerDataKeyEnvelopeMaterial,
+    ) => Promise<readonly (string | null)[]>;
+    decryptOtherDataKeyEnvelopeV1Batch?: (
+        bodies: readonly string[],
+        material: Readonly<{ otherRecipientSeedBase64: string; otherPurpose: string }>,
     ) => Promise<readonly (string | null)[]>;
     decryptSecretboxJsonBatch?: (
         items: readonly NativeCryptoWorkerSecretboxJsonItem[],
@@ -188,7 +194,22 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                 return { status: 'cancelled', source: 'cancelled', items: [] };
             }
             const module = getNativeModule();
-            if (request.other || !module?.decryptDataKeyEnvelopeV1SharedMaterialBatch) {
+            if (request.other) {
+                if (!module?.decryptOtherDataKeyEnvelopeV1Batch) return unavailableResult(request);
+                const bodies = request.items.map(({ envelopeBase64 }) => {
+                    const bytes = decodeEncryptedDataKeyEnvelopeV1Base64(envelopeBase64);
+                    return bytes?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG ? encodeBase64(bytes.subarray(1)) : '';
+                });
+                return {
+                    status: 'ok',
+                    source: 'native',
+                    items: await module.decryptOtherDataKeyEnvelopeV1Batch(bodies, {
+                        otherRecipientSeedBase64: request.other.recipientSeedBase64,
+                        otherPurpose: request.other.purpose,
+                    }),
+                };
+            }
+            if (!module?.decryptDataKeyEnvelopeV1SharedMaterialBatch) {
                 return unavailableResult(request);
             }
             return {
