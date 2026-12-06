@@ -4,6 +4,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { TrackedSession } from '../types';
+import { isPidPlaceholderSessionId } from '../sessionRegistry';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';
@@ -60,9 +61,10 @@ type AdmittedTrackedSession = Readonly<{
 async function runAdmittedTrackedSession<T>(input: TrackedSessionRpcInput,
   run: (admitted: AdmittedTrackedSession) => Promise<T | null>): Promise<T | null> {
   const sessionId = input.tracked.happySessionId;
+  if (!sessionId || isPidPlaceholderSessionId(sessionId)) return null;
   const requester = input.requesterBootstrap;
   const stamp = input.tracked.requesterWorkAttributionV1;
-  if (!sessionId || !requester && (!input.custodianAccountId || stamp
+  if (!requester && (!input.custodianAccountId || stamp
     && (stamp.accountId !== input.custodianAccountId || stamp.serverId !== input.serverId
       || stamp.machineId !== input.machineId))) return null;
   const authorityCurrent = async (signal: AbortSignal | undefined) => !signal?.aborted && input.isTrackedCurrent()
@@ -101,7 +103,7 @@ function createTrackedSessionRpcCall(input: TrackedSessionRpcInput, admitted: Ad
 
 const resolveTrackedSessionTransport = async (input: TrackedSessionRpcInput, admitted: AdmittedTrackedSession) => {
   const transport = await resolveSessionTransportContext({ reason: 'session-control', credentials: admitted.credentials,
-    idOrPrefix: admitted.sessionId, ...(input.signal ? { signal: input.signal } : {}),
+    idOrPrefix: admitted.sessionId, exact: true, ...(input.signal ? { signal: input.signal } : {}),
     ...(input.usage ? { usage: input.usage } : {}) });
   return transport.ok && transport.sessionId === admitted.sessionId && await admitted.isCurrent() ? transport : null;
 };

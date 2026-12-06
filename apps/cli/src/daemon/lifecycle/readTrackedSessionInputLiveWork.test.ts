@@ -161,7 +161,8 @@ describe('requester-qualified live Session network observation', () => {
 
   const createIdleRunnerFixture = (pending: () => Readonly<{ pendingCount: number; pendingVersion: number }>) => {
     const sessionId = 'c9234567890123456789012345';
-    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(2), pid: 2, startedBy: 'daemon', happySessionId: sessionId };
+    const pid = 1234567;
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId };
     let metadata: Record<string, unknown> = { machineId: 'machine', path: '/project', flavor: 'codex', codexSessionId: 'native-session',
       runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } };
     let serverPending = { pendingCount: 0, pendingVersion: 1 };
@@ -169,9 +170,15 @@ describe('requester-qualified live Session network observation', () => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
+      const { pathname } = new URL(url);
+      if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') {
+        return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      }
+      if (pathname !== `/v2/sessions/${sessionId}`) return { status: 404, data: {} };
       return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(metadata),
         metadataLayoutVersion: 0, dataEncryptionKey: null, encryptionMode: 'plain', ...serverPending }) } };
     });
+    const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { sessions: [] } });
     const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: {
       waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
       getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
@@ -197,13 +204,22 @@ describe('requester-qualified live Session network observation', () => {
       },
     };
     const sessionReads = () => reads.mock.calls.filter(([url]) => String(url).endsWith(`/v2/sessions/${sessionId}`)).length;
-    return { input, sessionReads, failNextRpc: () => { failNextRpc = true; },
+    const sessionRequests = () => ({
+      get: reads.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path.startsWith('/v2/sessions')),
+      post: posts.mock.calls.map(([url]) => new URL(url).pathname),
+    });
+    return { input, sessionId, sessionReads, sessionRequests, failNextRpc: () => { failNextRpc = true; },
       setServerPending: (next: typeof serverPending) => { serverPending = next; },
       setMetadata: (next: Record<string, unknown>) => { metadata = next; } };
   };
 
-  it('observes idle runner activity without a Session read per observation and rebuilds once after an RPC failure', async () => {
+  it('skips provisional runner lookup, then reads the bound Session once and rebuilds once after an RPC failure', async () => {
     const fixture = createIdleRunnerFixture(() => ({ pendingCount: 0, pendingVersion: 1 }));
+    fixture.input.tracked.happySessionId = `PID-${fixture.input.tracked.pid}`;
+    expect(await readTrackedSessionInputLiveWork(fixture.input)).toEqual({ session: 'unknown', input: 'unknown' });
+    const provisionalRequests = fixture.sessionRequests();
+
+    fixture.input.tracked.happySessionId = fixture.sessionId;
     expect(await readTrackedSessionInputLiveWork(fixture.input)).toMatchObject({ session: 'settled', input: 'settled' });
     const afterFirst = fixture.sessionReads();
     expect(afterFirst).toBe(1);
@@ -218,6 +234,16 @@ describe('requester-qualified live Session network observation', () => {
     expect(fixture.sessionReads()).toBe(afterFirst + 1);
     for (let tick = 0; tick < 5; tick += 1) await readTrackedSessionInputLiveWork(fixture.input);
     expect(fixture.sessionReads()).toBe(afterFirst + 1);
+    expect(provisionalRequests).toEqual({ get: [], post: [] });
+  });
+
+  it('reads an unknown tracked Session id exactly once without searching by tag or prefix', async () => {
+    const fixture = createIdleRunnerFixture(() => ({ pendingCount: 0, pendingVersion: 1 }));
+    const missingSessionId = 'c000000000000000000000000';
+    fixture.input.tracked.happySessionId = missingSessionId;
+
+    expect(await readTrackedSessionInputLiveWork(fixture.input)).toEqual({ session: 'unknown', input: 'unknown' });
+    expect(fixture.sessionRequests()).toEqual({ get: [`/v2/sessions/${missingSessionId}`], post: [] });
   });
 
   it('refuses an idle stop when Pending committed just after the runner projection was last updated', async () => {
