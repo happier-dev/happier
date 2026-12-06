@@ -351,4 +351,32 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     expect(second[0]).toBeTruthy();
     expect(second[0]!.content).toEqual(payload2);
   });
+
+  it('caches decrypted messages using ciphertext-derived byte estimates without calling JSON.stringify', async () => {
+    const cache = new EncryptionCache();
+    const key = new Uint8Array(32).fill(11);
+    const encryptor = new AES256Encryption(key);
+    const sessionEnc = new SessionEncryption('s_no_stringify', encryptor, cache);
+    const payload = { role: 'agent', content: { type: 'text', text: 'x'.repeat(500) } };
+    const [encrypted] = await encryptor.encrypt([payload]);
+    const ciphertext = encodeBase64(encrypted, 'base64');
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const results = await sessionEnc.decryptMessages([{
+        id: 'm_fast_cache',
+        seq: 1,
+        localId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        content: { t: 'encrypted' as const, c: ciphertext },
+      } as any]);
+      expect(results[0]?.content).toEqual(payload);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(cache.getStats().messages).toBe(1);
+      expect(cache.getStats().messageBytes).toBeGreaterThanOrEqual(500);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

@@ -147,12 +147,20 @@ export class EncryptionCache {
     /**
      * Cache decrypted message
      */
-    setCachedMessage(messageId: string, data: DecryptedMessage, fingerprint: string, sessionId?: string | null): void {
+    setCachedMessage(
+        messageId: string,
+        data: DecryptedMessage,
+        fingerprint: string,
+        sessionId?: string | null,
+        estimatedBytes?: number,
+    ): void {
         const previous = this.messageCache.get(messageId);
         if (previous) {
             this.messageBytes -= previous.bytes;
         }
-        const bytes = estimateDecryptedMessageBytes(data);
+        const bytes = typeof estimatedBytes === 'number' && Number.isFinite(estimatedBytes) && estimatedBytes > 0
+            ? Math.trunc(estimatedBytes)
+            : estimateDecryptedMessageBytes(data);
         this.messageCache.delete(messageId);
         this.messageCache.set(messageId, {
             data,
@@ -292,10 +300,44 @@ function normalizeSessionCacheId(sessionId: string | null | undefined): string |
     return normalized || null;
 }
 
-function estimateDecryptedMessageBytes(message: DecryptedMessage): number {
-    try {
-        return JSON.stringify(message).length;
-    } catch {
-        return 1024;
+const MAX_ESTIMATE_DEPTH = 12;
+
+function estimateValueBytes(value: unknown, depth: number, seen: Set<object>): number {
+    if (value === null || value === undefined) return 4;
+    switch (typeof value) {
+        case 'string':
+            return value.length + 2;
+        case 'number':
+        case 'boolean':
+            return 4;
+        case 'bigint':
+            return 16;
+        case 'object': {
+            if (depth >= MAX_ESTIMATE_DEPTH) return 64;
+            if (seen.has(value)) return 4;
+            seen.add(value);
+            if (Array.isArray(value)) {
+                let sum = 2;
+                for (let i = 0; i < value.length; i += 1) {
+                    sum += 1 + estimateValueBytes(value[i], depth + 1, seen);
+                }
+                return sum;
+            }
+            if (ArrayBuffer.isView(value)) {
+                return value.byteLength;
+            }
+            let sum = 2;
+            for (const [key, entry] of Object.entries(value)) {
+                if (entry === undefined) continue;
+                sum += key.length + 3 + estimateValueBytes(entry, depth + 1, seen);
+            }
+            return sum;
+        }
+        default:
+            return 4;
     }
+}
+
+function estimateDecryptedMessageBytes(message: DecryptedMessage): number {
+    return Math.max(1, estimateValueBytes(message, 0, new Set()));
 }

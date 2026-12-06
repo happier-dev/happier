@@ -510,8 +510,10 @@ describe('app/_layout init resilience', () => {
         // The active Account's settings are known on this device and allow crash reports.
         (globalThis as { __HAPPIER_CRASH_REPORTS_OPTOUT__?: boolean }).__HAPPIER_CRASH_REPORTS_OPTOUT__ = false;
         await importRootLayout();
-        expect(sentryWrapMock).toHaveBeenCalledTimes(1);
-        expect(typeof sentryWrapMock.mock.calls[0]?.[0]).toBe('function');
+        await vi.waitFor(() => {
+            expect(sentryWrapMock).toHaveBeenCalledTimes(1);
+            expect(typeof sentryWrapMock.mock.calls[0]?.[0]).toBe('function');
+        });
     });
 
     it('does not wrap the root layout with Sentry.wrap when EXPO_PUBLIC_SENTRY_DSN is unset', async () => {

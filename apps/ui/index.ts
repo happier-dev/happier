@@ -28,7 +28,7 @@ declare const require: (id: string) => unknown;
 const desktopStartupRoute = prepareTauriMainStartupRoute();
 
 if (typeof window !== 'undefined') {
-    if (typeof document !== 'undefined' && (globalThis as { __DEV__?: boolean }).__DEV__ === true) {
+    if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
         installWebReactPerformanceMeasureCleanup();
     }
     try {
@@ -60,7 +60,7 @@ if (typeof window !== 'undefined') {
     }
 
     try {
-        if (typeof (window as unknown as { __TAURI__?: unknown }).__TAURI__ !== 'undefined' && (globalThis as unknown as { __DEV__?: boolean }).__DEV__) {
+        if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof (window as unknown as { __TAURI__?: unknown }).__TAURI__ !== 'undefined') {
             const mod = require('./sources/desktop/mcp/installTauriMcpWebviewDriverScripts');
             if (typeof mod === 'object' && mod !== null && 'installTauriMcpWebviewDriverScripts' in mod) {
                 const install = (mod as { installTauriMcpWebviewDriverScripts?: unknown }).installTauriMcpWebviewDriverScripts;

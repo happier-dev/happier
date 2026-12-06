@@ -2,13 +2,13 @@ export type { ConnectedServiceId, AgentToolsDelivery } from '@happier-dev/protoc
 import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { SessionNativeVendorResumeIdFieldV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import {
-    type PluginAgentSkillsCapabilityV2,
-    type PluginAgentToolsCapabilityV2,
-    type AgentSessionCompactionCapability,
-    type AgentToolsDelivery,
-    type ConnectedServicesProviderConfigSharingModeV1,
-    type ConnectedServicesProviderStateSharingModeV1,
+import type {
+    PluginAgentSkillsCapabilityV2,
+    PluginAgentToolsCapabilityV2,
+    AgentSessionCompactionCapability,
+    AgentToolsDelivery,
+    ConnectedServicesProviderConfigSharingModeV1,
+    ConnectedServicesProviderStateSharingModeV1,
 } from '@happier-dev/protocol';
 import {
     AGENT_IDS,

@@ -3,7 +3,8 @@ import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPrice, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';

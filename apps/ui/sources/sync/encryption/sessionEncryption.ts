@@ -248,7 +248,12 @@ export class SessionEncryption {
                     };
                     // Failed protected detail is retryable even when the message itself opened.
                     if (acceptedContent[i] === null || result.acceptedDelivery !== undefined) {
-                        this.cache.setCachedMessage(message.id, result, toDecrypt[i].fingerprint, this.sessionId);
+                        const estimatedBytes = Math.max(
+                            64,
+                            Math.ceil((message.content.c.length * 3) / 4)
+                                + (acceptedContent[i] ? Math.ceil((acceptedContent[i]!.length * 3) / 4) : 0),
+                        );
+                        this.cache.setCachedMessage(message.id, result, toDecrypt[i].fingerprint, this.sessionId, estimatedBytes);
                     }
                     results[index] = result;
                 } else {

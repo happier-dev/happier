@@ -1,5 +1,5 @@
-import {
-  type SystemTaskJsonValue,
+import type {
+  SystemTaskJsonValue,
 } from '@happier-dev/protocol';
 
 import { type InteractiveSystemTaskKind, buildPromptEventData } from './interactiveTaskKinds.js';

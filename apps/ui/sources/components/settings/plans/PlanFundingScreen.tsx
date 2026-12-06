@@ -2,10 +2,8 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import {
-  HAPPIER_CLOUD_PLANS_CATALOG_V1,
-  type AccountPlanResponseV1,
-} from '@happier-dev/protocol';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
 import {

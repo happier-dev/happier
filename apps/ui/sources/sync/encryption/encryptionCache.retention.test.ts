@@ -105,4 +105,26 @@ describe('EncryptionCache decrypted-message retention', () => {
         expect(cache.getCachedMessage('m_199', 'fp')).not.toBeNull();
         expect(cache.getCachedMessage('m_0', 'fp')).toBeNull();
     });
+
+    it('estimates cached message bytes without calling JSON.stringify and honors caller-supplied byteLength', () => {
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            const cache = new EncryptionCache({ maxMessageBytes: 1_000 });
+            const write = writeMessage(cache);
+            const payload = message('m_no_stringify', 'hello'.repeat(40));
+
+            write('m_no_stringify', payload, 'fp', 'session-a');
+            expect(stringifySpy).not.toHaveBeenCalled();
+            expect(cache.getStats().messageBytes).toBeGreaterThan(200);
+
+            cache.setCachedMessage('m_explicit_1', message('m_explicit_1', 'a'), 'fp1', 'session-a', 600);
+            cache.setCachedMessage('m_explicit_2', message('m_explicit_2', 'b'), 'fp2', 'session-a', 600);
+            expect(stringifySpy).not.toHaveBeenCalled();
+            expect(cache.getCachedMessage('m_explicit_1', 'fp1')).toBeNull();
+            expect(cache.getCachedMessage('m_explicit_2', 'fp2')).not.toBeNull();
+            expect(cache.getStats().messageBytes).toBe(600);
+        } finally {
+            stringifySpy.mockRestore();
+        }
+    });
 });

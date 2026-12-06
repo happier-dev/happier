@@ -2,7 +2,7 @@ import * as React from 'react';
 import {
   presentMachineAuthorityV1,
   type MachineAuthorityInputV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/machineAuthorityV1';
 
 import {
   MachineAdminPowerView,
