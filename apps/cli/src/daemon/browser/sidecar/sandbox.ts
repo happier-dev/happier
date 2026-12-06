@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 
 import { getBrowserChromiumArchiveDownloadInstallableAdapter } from '@/packagedRuntime/installables/sourceAdapters/browserChromium';
@@ -100,8 +100,9 @@ export async function installManagedChromiumSandbox(options: SandboxInstallOptio
 
 export async function executeManagedChromiumSandboxInstall(args: RuntimeActionExecuteArgs): Promise<unknown> {
     if (!args.context.authority) return { ok: false, errorCode: 'authority_required', error: 'authority_required' };
-    const parsed = getActionSpec('browser.sandbox.install').inputSchema.safeParse(args.input);
-    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    const spec = await loadActionSpecAsync('browser.sandbox.install');
+    const parsed = spec?.inputSchema.safeParse(args.input);
+    if (!parsed?.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     let machineId: string | undefined;
     try { machineId = (await readActiveMachineId()) ?? undefined; }
     catch { return { ok: false, errorCode: 'browser_machine_unavailable', error: 'browser_machine_unavailable' }; }

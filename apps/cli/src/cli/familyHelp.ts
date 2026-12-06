@@ -34,7 +34,14 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
     else console.log(pluginHelp);
     return true;
   }
-  if (actionRoute) {
+  const secondWord = controls[1];
+  const mayMatchExactAction = Boolean(
+    actionRoute
+    && (actionRoute.hasRootCommand
+      || !actionRoute.secondWords
+      || (secondWord !== undefined && !secondWord.startsWith('-') && actionRoute.secondWords.includes(secondWord))),
+  );
+  if (mayMatchExactAction) {
     const { printPublishedActionCliHelp } = await import('./actions/publishedHelp');
     if (await printPublishedActionCliHelp(args, { exactOnly: true })) return true;
   }

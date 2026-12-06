@@ -14,7 +14,7 @@ import {
     type AgentCliRuntimeDescriptor,
 } from '@happier-dev/cli-common/agents';
 
-import type { CommandContext } from '@/cli/commandRegistry';
+import { resolveAdmittedActionCliCommand, type CommandContext } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { configuration } from '@/configuration';
 import type { ResolvedContributionRegistry, ResolvedAgentContribution } from '@/plugins/projection/registry/types';
@@ -23,8 +23,7 @@ import { promptMultipleSelection } from '@/terminal/prompts/promptMultipleChoice
 import { cmd, createOutputBuilder, dim, errorFrame, kv, neutral, ok, renderHelpPage } from '@happier-dev/cli-common/output';
 import type { CapabilityId } from '@happier-dev/protocol';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { tryHandleAgentCliCommand, type AgentCliInstallOutcome } from '@/cli/actions/adapters/agentsArgv';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import type { AgentCliInstallOutcome } from '@/cli/actions/adapters/agentsArgv';
 import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 
 
@@ -278,8 +277,8 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
     }
     const argv = ['agents', ...args];
     const localPlan = (args[0] === 'install' || args[0] === 'update') && args.includes('--dry-run');
-    if (!localPlan && await tryHandleAgentCliCommand({ argv, ...options })) return;
-    const compiled = findCompiledActionCliCommand(argv, listCompiledActionCliCommands());
+    if (!localPlan && await (await import('@/cli/actions/adapters/agentsArgv')).tryHandleAgentCliCommand({ argv, ...options })) return;
+    const compiled = await resolveAdmittedActionCliCommand(argv);
     if (compiled && !args.includes('--dry-run')) {
         await runCompiledActionCliCommand({ command: compiled, argv, signal: options.signal, deps: options.actionExecutionDeps });
         return;
@@ -550,6 +549,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
                 : result.errorMessage);
         } else {
             const receipts: AgentCliInstallOutcome[] = [];
+            const { tryHandleAgentCliCommand } = await import('@/cli/actions/adapters/agentsArgv');
             for (const agentId of agentIds) {
                 await tryHandleAgentCliCommand({ argv: ['agents', 'install', agentId,
                     ...(flags.vendorConsent ? ['--allow-vendor-recipe'] : []),

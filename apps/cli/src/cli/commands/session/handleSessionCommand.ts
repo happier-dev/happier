@@ -1,12 +1,11 @@
 import { normalizeHelpSubcommand, isHelpToken, buildSessionTopLevelHelpLines, readCompiledSessionSubcommandHelp, readSessionSubcommandHelp } from './help';
 import { inferSessionKind, emitSessionHelp } from './shared/sessionHelpOutput';
 export { inferSessionKind, emitSessionHelp } from './shared/sessionHelpOutput';
-import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import { hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
-import { normalizeCliActionThrownError, projectCliActionFailure } from './shared/normalizeActionExecuteResult';
 import {
   SESSION_HELP_LINES,
   SESSION_NESTED_SUBCOMMAND_HELP_LINES,
@@ -57,7 +56,7 @@ export async function handleSessionCommand(
       return;
     }
 
-    const readCredentialsFn = deps?.readCredentialsFn ?? (async () => await readStoredCredentials());
+    const readCredentialsFn = deps?.readCredentialsFn ?? (async () => await (await import('@/persistence')).readStoredCredentials());
 
     // Root dispatch already resolves a migrated leaf before this handler runs.
     // Nested callers reach the same compiled owner here, so a migrated command
@@ -197,6 +196,7 @@ export async function handleSessionCommand(
     }
   } catch (error) {
     if (!structuredOutput) throw error;
+    const { normalizeCliActionThrownError, projectCliActionFailure } = await import('./shared/normalizeActionExecuteResult');
     const { failure, unexpected } = normalizeCliActionThrownError(error);
     await printJsonEnvelope(
       {

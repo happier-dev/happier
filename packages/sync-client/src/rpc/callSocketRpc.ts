@@ -8,8 +8,7 @@ import type { SessionTransferRoutingV1, SocketRpcRequestPayload, WorkspaceSyncSo
 import { socketRpcCodec, type SocketRpcContent } from './socketRpcCodec.js';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from './rpcDisposition.js';
 import { createSocketRpcAbortError, createSocketRpcRequestId, issueSocketRpcCallWithCancellation, raceSocketIoAckTimeout } from './socketRpcCancellation.js';
-import { ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -208,6 +207,20 @@ export async function emitWithAckCancellable<T, Event extends string = string>(p
     throw markRpcRequestDisposition(failure, issued ? 'outcomeUnknown' : 'notSent');
   }
 }
+/** Checks RPC governance first and loads at most one ActionSpec family on disconnect retry. */
+async function isReadOnlyMachineRpcMethodLazy(method: string): Promise<boolean> {
+  const { resolveMachineRpcGovernance } = await import('@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1');
+  const governance = resolveMachineRpcGovernance(method);
+  if (governance.rpcClassification !== 'action_spec_bound') {
+    return governance.readOnly === true;
+  }
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const spec = governance.actionSpecId ? await loadActionSpecAsync(governance.actionSpecId) : undefined;
+  if (spec) return spec.sideEffectClass === 'none' || spec.sideEffectClass === 'read';
+  const { isReadOnlyMachineRpcMethod } = await import('@happier-dev/protocol/actions/actionSpecs');
+  return isReadOnlyMachineRpcMethod(method);
+}
+
 export async function callSocketRpc<R>(params: Readonly<{
   socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
@@ -256,7 +269,8 @@ export async function callSocketRpc<R>(params: Readonly<{
     const workspaceSyncSourceWriterTargetRouting = params.workspaceSyncSourceWriterTargetRouting === undefined
       ? undefined : WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(params.workspaceSyncSourceWriterTargetRouting);
     const originalActionEnvelope = params.originalActionEnvelope === undefined
-      ? undefined : ExternalActionRequestEnvelopeSchema.parse(params.originalActionEnvelope);
+      ? undefined
+      : (await import('@happier-dev/protocol/actions/externalActionApi')).ExternalActionRequestEnvelopeSchema.parse(params.originalActionEnvelope);
     const workspaceSyncSourceExecution = params.workspaceSyncSourceExecution === undefined
       ? undefined : WorkspaceSyncSourceExecutionV1Schema.parse(params.workspaceSyncSourceExecution);
     const workspaceSyncSeedRouting = params.workspaceSyncSeedRouting === undefined
@@ -342,7 +356,8 @@ export async function callSocketRpc<R>(params: Readonly<{
     // A local socket loss interrupts a declared read, not a potentially applied
     // mutation. Preserve issued disposition; unavailable never means notSent.
     // A relay's uncertain ACK or a post-ACK decoding error is not this fact.
-    if (!acknowledged && error instanceof SocketRpcDisconnectedError && isReadOnlyMachineRpcMethod(params.method)) {
+    if (!acknowledged && error instanceof SocketRpcDisconnectedError
+      && await isReadOnlyMachineRpcMethodLazy(params.method)) {
       throw markRpcRequestDisposition(Object.assign(createRpcCallError({
         error: 'Socket disconnected before the read completed', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
       }), { cause: error }), 'outcomeUnknown');

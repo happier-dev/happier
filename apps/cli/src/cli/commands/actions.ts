@@ -1,10 +1,8 @@
-import { showHelp } from '../actions/discoveryHelp';
 import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -17,8 +15,7 @@ import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, wi
 import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
-import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOutcome, readFiniteActionOperationAddress } from '@/cli/actions/finiteOutcome';
-import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import {
@@ -281,7 +278,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     !subcommand
     || subcommand === 'help'
     || ACTION_CLI_HELP_FLAGS.includes(subcommand as typeof ACTION_CLI_HELP_FLAGS[number])
-  ) { showHelp(); return; }
+  ) { (await import('../actions/discoveryHelp')).showHelp(); return; }
   if (isDeploymentCiStepCommand(['actions', ...args])) {
     if (sessionMcp) throwActionFailure({ ok: false, errorCode: 'client_required',
       error: 'Generate a deployment CI step from a person CLI outside the Session.' });
@@ -309,8 +306,9 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     const executor = await deps.createExecutorFn({ credentials, ...fixedServer, serverIdentityId,
       readCredentials: () => deps.readCredentialsForServerIdFn(fixedServer.serverId), externalActionClient: true });
     const context = { ...actionContext(signal), serverId: fixedServer.serverId, serverIdentityId };
-    const [{ createCredentialedAccountArtifactStore }, { readDeploymentEnvironmentForHost }, { renderDeploymentGithubActionsStep }] = await Promise.all([
+    const [{ createCredentialedAccountArtifactStore }, { readDeploymentEnvironmentForHost }, { renderDeploymentGithubActionsStep }, { DeploymentEnvironmentGetResultV1Schema }] = await Promise.all([
       import('@/api/artifacts/accountArtifactStore'), import('@/deployments/readEnvironmentForHost'), import('@/cli/actions/deploymentCiStep'),
+      import('@happier-dev/protocol/deployments/deploymentActionsV1'),
     ]);
     const artifacts = createCredentialedAccountArtifactStore(credentials);
     const detail = await readDeploymentEnvironmentForHost({ environmentId, context }, {
@@ -344,6 +342,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
 
   // The invoked Action, its request identity and its input are resolved before
   // authentication so an argument defect never constructs an executor.
+  const { ExternalActionRequestIdV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
   if (!requestId || !ExternalActionRequestIdV1Schema.safeParse(requestId).success) {
     throw Object.assign(new Error('Invalid --request-id.'), { code: 'invalid_arguments' });
   }
@@ -704,7 +703,9 @@ export async function handleActionsCommand(
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);
       }
-      if (mapped.failure.errorCode === 'invalid_arguments' || mapped.failure.errorCode === 'unknown_subcommand') showHelp();
+      if (mapped.failure.errorCode === 'invalid_arguments' || mapped.failure.errorCode === 'unknown_subcommand') {
+        (await import('../actions/discoveryHelp')).showHelp();
+      }
       process.exitCode = exitCode;
     }
   }

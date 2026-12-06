@@ -9,11 +9,9 @@ import { sameStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
-import { createConnectedAccountDaemonClient } from '@/cli/commands/connect/connectedAccountDaemonClient';
-import { continueConnectedAccountAuthentication } from '@/cli/commands/connect';
-import { parseConnectArgs } from '@/cli/commands/connect/parseConnectArgs';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands, type CompiledActionCliCommand } from '../compiledCommands';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
+import type { CompiledActionCliCommand } from '../compileSingleCommand';
 import { readActionCliServerId } from '../actionServerTarget';
 import { composeActionCliInput, parseActionCliInput } from '../parseCommandInput';
 import { type ActionCliExecutionDeps, readTransportMachineId, runCompiledActionCliCommand, stripTransportTokens } from '../executeCommand';
@@ -40,9 +38,10 @@ function captureMcpAccountActionExecution(dependencies: Partial<ActionCliExecuti
 async function handleMcpServerAddCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
-  const commands = listCompiledActionCliCommands();
-  const command = findCompiledActionCliCommand(['mcp', 'servers', 'add'], commands);
-  const list = findCompiledActionCliCommand(['mcp', 'servers', 'list'], commands);
+  const [command, list] = await Promise.all([
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'add']),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
+  ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
   // 0.2 consumed the next --arg token literally, even when it looked like a flag.
   const argv: string[] = [];
@@ -84,7 +83,7 @@ async function handleMcpServerAddCliCommand(params: Readonly<{
     const refs = [...Object.values(input.entry.env), ...Object.values(input.entry.remote?.headers ?? {})]
       .filter(ref => ref.t === 'savedSecret');
     if (refs.length) {
-      const secrets = findCompiledActionCliCommand(['secrets', 'list'], commands);
+      const secrets = await resolveAdmittedActionCliCommand(['secrets', 'list']);
       if (!secrets) throw new Error('Saved Secret Action command is unavailable');
       let resolved = false;
       await runCompiledActionCliCommand({ command: secrets, argv: [...secrets.path, ...transport, ...(options.includes('--json') ? ['--json'] : [])], signal: params.signal,
@@ -109,9 +108,10 @@ async function handleMcpServerAddCliCommand(params: Readonly<{
 async function handleMcpFoundCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
-  const commands = listCompiledActionCliCommands();
-  const command = findCompiledActionCliCommand(params.argv, commands);
-  const list = findCompiledActionCliCommand(['mcp', 'servers', 'list'], commands);
+  const [command, list] = await Promise.all([
+    resolveAdmittedActionCliCommand(params.argv),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
+  ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
   const parsed = parseActionCliInput(command, stripTransportTokens(command, params.argv.slice(command.path.length)));
   const options = argvBeforeOptionTerminator(params.argv);
@@ -143,7 +143,7 @@ async function handleMcpFoundCliCommand(params: Readonly<{
 async function handleMcpServerListCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
-  const command = findCompiledActionCliCommand(['mcp', 'servers', 'list'], listCompiledActionCliCommands());
+  const command = await resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']);
   if (!command) throw new Error('MCP Action command is unavailable');
   // The 0.2 list accepted --dir but listed the Account catalog, independent of it.
   const argv: string[] = [];
@@ -162,17 +162,18 @@ async function handleMcpServerListCliCommand(params: Readonly<{
 async function handleMcpServerNamedCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
-  const commands = listCompiledActionCliCommands();
-  const list = findCompiledActionCliCommand(['mcp', 'servers', 'list'], commands);
-  const toolsList = findCompiledActionCliCommand(['mcp', 'servers', 'tools'], commands);
-  const toolsSet = findCompiledActionCliCommand(['mcp', 'servers', 'tools', 'set'], commands);
-  const duplicate = findCompiledActionCliCommand(['mcp', 'servers', 'duplicate'], commands);
+  const [list, toolsList, toolsSet, duplicate] = await Promise.all([
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'tools']),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'tools', 'set']),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'duplicate']),
+  ]);
   if (!list || !toolsList || !toolsSet || !duplicate) throw new Error('MCP Action command is unavailable');
   const isDuplicate = params.argv[2] === 'duplicate';
   const options = argvBeforeOptionTerminator(params.argv);
   const hasWholeInput = options.some(token => token === '--input-json' || token.startsWith('--input-json='));
   if (hasWholeInput && (params.argv[3] === 'list' || params.argv[3] === 'set')) {
-    const raw = findCompiledActionCliCommand(params.argv.slice(0, 4), commands);
+    const raw = await resolveAdmittedActionCliCommand(params.argv.slice(0, 4));
     if (!raw) throw new Error('MCP Action command is unavailable');
     await runCompiledActionCliCommand({ command: raw, argv: params.argv, signal: params.signal, deps: params.actionExecutionDeps });
     return true;
@@ -219,9 +220,10 @@ async function handleMcpServerNamedCliCommand(params: Readonly<{
 async function handleMcpServerTestCliCommand(params: Readonly<{
   argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
 }>): Promise<boolean> {
-  const commands = listCompiledActionCliCommands();
-  const command = findCompiledActionCliCommand(['mcp', 'servers', 'test'], commands);
-  const list = findCompiledActionCliCommand(['mcp', 'servers', 'list'], commands);
+  const [command, list] = await Promise.all([
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'test']),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
+  ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
   const options = argvBeforeOptionTerminator(params.argv);
   if (options.includes('--help') || options.includes('-h') || options.includes('--input-json')) {
@@ -281,8 +283,10 @@ export async function tryHandleMcpServerCliCommand(params: Readonly<{
   if (argv[0] === 'mcp' && argv[1] === 'servers' && argv[2] === 'test') return handleMcpServerTestCliCommand(params);
   if (argv[0] !== 'mcp' || argv[1] !== 'servers' || (argv[2] !== 'sign-in' && argv[2] !== 'sign-out')) return false;
   const path = argv.slice(0, 3);
-  const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
-  const list = findCompiledActionCliCommand(['mcp', 'servers', 'list'], listCompiledActionCliCommands());
+  const [command, list] = await Promise.all([
+    resolveAdmittedActionCliCommand(path),
+    resolveAdmittedActionCliCommand(['mcp', 'servers', 'list']),
+  ]);
   if (!command || !list) throw new Error('MCP Action command is unavailable');
   const options = argvBeforeOptionTerminator(argv);
   if (options.includes('--help') || options.includes('-h')) {
@@ -357,6 +361,11 @@ export async function tryHandleMcpServerCliCommand(params: Readonly<{
       if (options.includes('--json')) return false;
       const current = captured!;
       const started = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.signIn.start'].parse(payload);
+      const [{ createConnectedAccountDaemonClient }, { continueConnectedAccountAuthentication }, { parseConnectArgs }] = await Promise.all([
+        import('@/cli/commands/connect/connectedAccountDaemonClient'),
+        import('@/cli/commands/connect'),
+        import('@/cli/commands/connect/parseConnectArgs'),
+      ]);
       const client = createConnectedAccountDaemonClient({ credentials: current.params.credentials,
         serverId: current.homeId, serverHttpBaseUrl: current.homeUrl,
         machineId: started.machineId, actionExecutor: current.executor, signal: params.signal });

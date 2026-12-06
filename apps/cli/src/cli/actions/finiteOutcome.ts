@@ -1,12 +1,7 @@
-import { DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
-import { loadSignedRootActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
-import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
-import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
+import type { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { isApprovalRequestCreatedResult } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { SessionControlExitCode } from '@/cli/output/jsonEnvelope';
-import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { throwCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 
 /** Actions whose CLI invocation can wait for a finite settlement (`--wait`). */
 export function supportsFiniteActionOutcome(spec: ActionSpec | undefined): boolean {
@@ -22,13 +17,13 @@ export function finiteActionExitCode(code: string, unexpected = false): SessionC
   return unexpected ? 2 : 1;
 }
 
-function refuse(code: string, details: unknown, message: string): never {
-  throwCliActionFailure({ ok: false, errorCode: code, error: message, details });
-}
-
 /** Observe returned custody, never reconstruct a host from current placement. */
 export async function readFiniteActionOperationAddress(input: unknown, result: unknown): Promise<ReturnType<typeof ActionOperationAddressV1Schema.parse> | null> {
   if (!result || typeof result !== 'object' || !('operation' in result)) return null;
+  const [{ ActionOperationAddressV1Schema }, { isServerProfileHomeIdentity }] = await Promise.all([
+    import('@happier-dev/protocol/actions/specs/actionOperations'),
+    import('@/server/serverProfiles'),
+  ]);
   const address = ActionOperationAddressV1Schema.safeParse(result.operation);
   if (!address.success || 'actionOperationId' in result && result.actionOperationId !== address.data.operationId
     || input && typeof input === 'object' && 'serverId' in input
@@ -42,6 +37,20 @@ export async function readFiniteActionOutcome(params: Readonly<{
   input: unknown;
   result: unknown;
 }>): Promise<unknown> {
+  const [
+    { DeploymentReceiptResultV1Schema },
+    { loadSignedRootActionSpecAsync },
+    { ActionOperationGetV1ResponseSchema },
+    { throwCliActionFailure },
+  ] = await Promise.all([
+    import('@happier-dev/protocol/deployments/deploymentActionsV1'),
+    import('@happier-dev/protocol/actions/actionSpecsAsync'),
+    import('@happier-dev/protocol/actions/operations/v1'),
+    import('@/cli/commands/session/shared/normalizeActionExecuteResult'),
+  ]);
+  const refuse = (code: string, details: unknown, message: string): never => {
+    throwCliActionFailure({ ok: false, errorCode: code, error: message, details });
+  };
   let data = params.result;
   if (isApprovalRequestCreatedResult(data)) {
     refuse('approval_waiting', data, 'Action is waiting for approval. Open the approval in Happier.');
