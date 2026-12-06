@@ -57,10 +57,10 @@ test('API startup excludes both generated viewers and public profiles render on 
     assert.ok(path, `${symbol} must be available at its demand boundary`);
     return pathToFileURL(resolve(projectDir, path)).href;
   };
-  const shareOwner = await import(emitted('loadPublicShareViewerScript'));
+  const shareOwner = await import(emitted('loadPublicShareViewerAssets'));
   const profileOwner = await import(emitted('loadPublicProfileHtml'));
   const preparationStarted = performance.now();
-  await shareOwner.loadPublicShareViewerScript();
+  await shareOwner.loadPublicShareViewerAssets();
   t.diagnostic(JSON.stringify({ preparationAfterReadyMs: performance.now() - preparationStarted }));
   const measure = async (symbol, load, consume, prepared = true) => {
     const started = performance.now();
@@ -81,7 +81,8 @@ test('API startup excludes both generated viewers and public profiles render on 
       warmResponseMs: performance.now() - rendered, responseBytes: Buffer.byteLength(first) }));
     return first;
   };
-  const script = await measure('PUBLIC_SHARE_VIEWER_SCRIPT', shareOwner.loadPublicShareViewerScript, value => value);
+  const script = await measure('readPublicShareViewerAsset', shareOwner.loadPublicShareViewerAssets,
+    assets => assets.readPublicShareViewerAsset(assets.publicShareViewerEntryId));
   assert.ok(script.length > 1000);
   assert.ok(script.includes('public-share-viewer'));
   const html = await measure('renderPublicProfileHtml', profileOwner.loadPublicProfileHtml,
