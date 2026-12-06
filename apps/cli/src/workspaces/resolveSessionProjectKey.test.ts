@@ -9,7 +9,7 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
 
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse, createScmCapabilities } from '@happier-dev/protocol';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
@@ -147,6 +147,20 @@ it('shares the exact requester checkout lookup with plugin admission and withhol
   expect(requests.mock.calls[0]?.[0]).toBe('https://requester.example.test/v1/account/project-rows/list');
   current = false;
   await expect(lookup.readPlacement('/repo', async () => ({ kind: 'not_a_repository' }))).resolves.toBeUndefined();
+});
+
+it('uses the retained exact SCM root for birth from a subdirectory without a second Project read', async () => {
+  const requests = readRows();
+  const { lookup } = birthLookup();
+  await expect(lookup.readAssociation('/repo/child')).resolves.toEqual({ kind: 'none' });
+  await expect(lookup.readPlacement('/repo/child', async () => ({
+    kind: 'inspected',
+    location: {
+      backendId: 'git', mode: '.git', capabilities: createScmCapabilities(),
+      inspection: { rootPath: '/repo' }, checkoutDiscovery: [], checkoutProviderKinds: [],
+    },
+  }))).resolves.toEqual({ projectKey: 'project', workspaceId: 'checkout' });
+  expect(requests).toHaveBeenCalledTimes(1);
 });
 
 it('classifies a complete negative only for the exact workspace and authoritative no-SCM outcome', async () => {

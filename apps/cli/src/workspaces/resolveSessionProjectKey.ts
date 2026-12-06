@@ -94,16 +94,20 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
   let retained: Readonly<{ directory: string; read: Promise<Readonly<{
     association: SessionProjectKeyResolution;
     observation?: ProjectAccountRowsObservation;
+    homeId?: string;
   }>> }> | undefined;
   const read = (directory: string) => {
     if (retained?.directory === directory) return retained.read;
     const pending = (async () => {
       let observation: ProjectAccountRowsObservation | undefined;
-      const association = await resolveSessionProjectKey({ ...input, directory, metadata: { path: directory } }, async selection => {
-        observation = await readProjectAccountRowsObservation(selection);
+      let homeId: string | undefined;
+      const association = await resolveSessionProjectKey({ ...input, directory, metadata: { path: directory } }, async rowsInput => {
+        const { selection } = rowsInput;
+        homeId = 'kinds' in selection ? selection.serverId : undefined;
+        observation = await readProjectAccountRowsObservation(rowsInput);
         return observation.snapshot;
       });
-      return { association, observation };
+      return { association, observation, homeId };
     })();
     retained = { directory, read: pending };
     return pending;
@@ -125,24 +129,21 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
         || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)
         || input.serverId && !await isServerProfileHomeIdentity(scope.serverId, input.serverId)
         || !await operationContext.isCurrent(signal)) return undefined;
-      const { association, observation } = await observed;
+      const { association, observation, homeId } = await observed;
       if (!observation || association.kind === 'pending') return undefined;
       const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
       if (scm.kind === 'undetermined' || !await observation.isCurrent()) return undefined;
-      if (association.kind === 'none') return scm.kind === 'not_a_repository' ? { projectKey: null } : undefined;
-      const { projectKey, workspaceRef } = association;
-      if (scm.kind === 'inspected') {
-        const { inspection, repositoryIdentity } = scm.location;
-        if (resolveWorkspaceRefV1([workspaceRef], {
-          serverId: workspaceRef.serverId, machineId, rootPath: inspection.rootPath,
-        }).kind !== 'resolved') return undefined;
-        // The accepted checkout writer may still enrich this row. If that would
-        // change its Project, let registration publish the resulting tuple.
-        if (enrichWorkspaceRefV1(workspaceRef, { repositoryIdentity }, observation.snapshot.workspaceRefs).projectKey !== projectKey) {
-          return undefined;
-        }
-      }
-      return { projectKey, workspaceId: workspaceRef.id };
+      if (scm.kind === 'not_a_repository') return association.kind === 'none'
+        ? { projectKey: null } : { projectKey: association.projectKey, workspaceId: association.workspaceRef.id };
+      if (scm.kind !== 'inspected' || !homeId) return undefined;
+      const workspaceRefs = observation.snapshot.workspaceRefs;
+      const { inspection, repositoryIdentity } = scm.location;
+      const resolved = resolveWorkspaceRefV1(workspaceRefs, { serverId: homeId, machineId, rootPath: inspection.rootPath });
+      if (resolved.kind !== 'resolved' || (association.kind === 'resolved' && association.workspaceRef !== resolved.ref)) return undefined;
+      const { projectKey } = projectWorkspaceRefV1(resolved.ref);
+      // Registration owns any enrichment that would change the accepted Project.
+      if (enrichWorkspaceRefV1(resolved.ref, { repositoryIdentity }, workspaceRefs).projectKey !== projectKey) return undefined;
+      return { projectKey, workspaceId: resolved.ref.id };
     },
   };
 }
