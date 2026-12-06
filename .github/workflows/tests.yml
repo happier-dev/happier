@@ -1305,6 +1305,7 @@ jobs:
           filters: |
             ui_e2e:
               - 'apps/ui/**'
+              - 'apps/stack/scripts/perf/journeys/usage.mjs'
               - 'apps/bootstrap/**'
               - 'apps/server/**'
               - 'apps/cli/**'

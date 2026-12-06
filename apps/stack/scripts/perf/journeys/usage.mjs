@@ -22,10 +22,11 @@ function populated(witness, prefix) {
   return witness;
 }
 
-function valuesVisible(witnesses, layoutId) {
+/** Browser contract used by both the Usage performance journeys and the composed E2E. */
+export function usageViewReadyExpression(witnesses, layoutId) {
   const expected = witnesses.map(({ testId, text, within }) => [selector(testId), normalize(text), Boolean(within)]);
   const layout = layoutId ? JSON.stringify(layoutId) : 'null';
-  return browser('wait', '--fn', `(() => {
+  return `(() => {
     const layout = ${layout};
     if (layout && new URLSearchParams(location.search).get('layoutId') !== layout) return false;
     if (document.querySelector('[data-testid="usage-page.header.reading"], [data-testid="usage-page.header.failed"], [data-testid="usage-page.header.scopeRefused"]')) return false;
@@ -36,7 +37,11 @@ function valuesVisible(witnesses, layoutId) {
       [...document.querySelectorAll(selector)].some(element => within
         ? [...element.querySelectorAll('*')].some(child => matches(child, value))
         : matches(element, value)));
-  })()`);
+  })()`;
+}
+
+function valuesVisible(witnesses, layoutId) {
+  return browser('wait', '--fn', usageViewReadyExpression(witnesses, layoutId));
 }
 
 function viewReady(layout, witness) {
