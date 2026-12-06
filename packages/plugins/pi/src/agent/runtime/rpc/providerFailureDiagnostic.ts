@@ -4,12 +4,16 @@ import {
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PI_PROVIDER_ID } from '../../providerBinding.js';
 
 const PI_PROVIDER_TOKEN_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b/gu;
 const HAPPIER_BROKER_BRIDGE_RETRYABLE_STATUS_PATTERN =
   /\bhappier_broker_bridge_status_5\d\d\b/iu;
 const SAFE_PROVIDER_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const SAFE_PROVIDER_IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,255}$/u;
+const PI_RESPONSES_STATUS_PATTERN = new RegExp(
+  String.raw`^\s*(?:OpenAI|${PI_PROVIDER_ID}) API error \(([1-5]\d{2})\):`, 'u',
+);
 
 export type PiProviderFailureDiagnostic = Readonly<{
   classification: 'pi_provider_failure';
@@ -134,8 +138,8 @@ function parseProviderError(value: string): Readonly<Record<string, unknown>> | 
 }
 
 function readLeadingHttpStatus(value: string): number | null {
-  // Pi's Responses adapter wraps the SDK's HTTP status before emitting the native error.
-  const responses = /^\s*OpenAI API error \(([1-5]\d{2})\):/u.exec(value);
+  // Pi 1.x uses the configured provider ID for the HTTP status envelope.
+  const responses = PI_RESPONSES_STATUS_PATTERN.exec(value);
   const leading = responses ?? /^\s*(?:OAuth refresh failed for [^:\r\n]+:\s*)?([1-5]\d{2})\s*:?(?:\s|\{)/u.exec(value);
   return leading?.[1] ? Number(leading[1]) : null;
 }

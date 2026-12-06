@@ -60,6 +60,19 @@ describe('readPiProviderFailureDiagnostic', () => {
       failureCause: { failureReason: 'authentication_required', httpStatus: status },
     });
   });
+
+  it('retains the code-less direct Responses refusal emitted by managed Pi 1.8', () => {
+    const errorMessage = 'happier-provider API error (401): {"message":"Fixture authentication refused"}';
+    const record = {
+      type: 'message_end',
+      message: { role: 'assistant', provider: 'happier-provider', api: 'openai-responses',
+        stopReason: 'error', errorMessage },
+    };
+    expect(readPiProviderFailureDiagnostic(record)?.failureCause).toMatchObject({
+      phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+    });
+  });
+
   it.each([
     ['github-copilot', 403, 'Forbidden: 403 Forbidden. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).'],
     ['openai-codex', 401, 'Unauthorized'],
