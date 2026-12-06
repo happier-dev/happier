@@ -24,6 +24,7 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
             403: HomeGovernanceErrorV1Schema,
             404: HomeGovernanceErrorV1Schema,
             409: HomeGovernanceErrorV1Schema,
+            503: HomeGovernanceErrorV1Schema,
         } },
     }, async (request, reply) => {
         const meter = request.body.meter;

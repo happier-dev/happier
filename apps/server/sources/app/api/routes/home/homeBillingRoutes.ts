@@ -60,6 +60,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 403: HomeGovernanceErrorV1Schema,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
+                503: HomeGovernanceErrorV1Schema,
             },
         },
     }, async (request, reply) => {
@@ -124,6 +125,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 403: HomeGovernanceErrorV1Schema,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
+                503: HomeGovernanceErrorV1Schema,
             },
         },
     }, async (request, reply) => {
@@ -147,6 +149,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 403: HomeGovernanceErrorV1Schema,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
+                503: HomeGovernanceErrorV1Schema,
             },
         },
     }, async (request, reply) => {
@@ -313,6 +316,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 403: HomeGovernanceErrorV1Schema,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
+                503: HomeGovernanceErrorV1Schema,
             },
         },
     }, async (request, reply) => {
@@ -376,6 +380,6 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             ...(request.body.limit !== undefined ? { limit: request.body.limit } : {}),
         }));
         if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
-        return await reply.send(outcome.result);
+        return await reply.send({ ...outcome.result, items: [...outcome.result.items] });
     });
 }
