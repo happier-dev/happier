@@ -572,7 +572,12 @@ and `machineEnrollmentVariants` (SSH, hosted, external provider and managed
 wake). Each flow's `steps` name the window to capture.
 
 Derive ceilings with the census `--write-budgets` on at least two comparable
-runs. Use `--budgets FILE` with the suite to check the measured fixture.
+runs. Register fixture-scoped ceilings with the journey. The suite selects the
+registered budget by `--fixture` or the saved capture's fixture. Usage has cut 91
+budgets for `small` and `large`. The synthetic weighted pool uses
+`usage-synthetic-weighted-small` and covers only `borrowedPoolQuota`. The
+standalone census uses the same lookup for saved and live captures. Use
+`--budgets FILE` to check a separately calibrated capture.
 Use exact Home/daemon/session-host measurements as post-commit inputs and
 named-cut browser measurements for UI regressions. Deploy the registrations
 through the existing rolling worker below. A registration can select a
@@ -822,8 +827,9 @@ Use the verifier state directory (`HAPPIER_COMMIT_TYPECHECK_DIR` when set)
 and atomically publish a uniquely named JSON file into `census/inbox/`.
 Set `base` and `head` to the corresponding saved census objects with
 `revision` (the full loaded commit SHA) and `fixture` (the shared fixture ID)
-added to each. Set `budgets` to the calibrated census budgets with the same
-ID in `bed`. The two captures and budgets must contain the same flow names.
+added to each. Set `journeys` to the names of the registered budgets, or
+`budgets` to separately calibrated budgets with the same ID in `bed`. The two
+captures and budgets must contain the same flow names.
 Confirm the loaded runtime and record its proof before publishing the pair.
 
 The commit hook kicks the census separately from compiler work. For a fixture

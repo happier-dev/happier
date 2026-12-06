@@ -43,6 +43,15 @@ test('rolling census judges landed ranges newest first independently of the type
   await put('b-newer', { base: capture(first, 80), head: capture(newest, 100) });
   await put('c-wrong-fixture', { base: capture(first, 80), head: capture(newest, 100, 'other') });
   await put('d-reversed', { base: capture(newest, 80), head: capture(first, 100) });
+  const usageExport = (revision, bytes) => ({
+    revision, fixture: 'small',
+    flows: { usageExport: { status: 'ok', requests: 1, routes: { 'GET /v1/automations/actions/index': 1 },
+      bytes: { httpEncoded: bytes, httpDecoded: 17 },
+      routeBytes: { 'GET /v1/automations/actions/index': { encoded: bytes, decoded: 17 } } } },
+  });
+  await writeFile(join(inbox, 'e-registered-usage.json'), JSON.stringify({
+    base: usageExport(first, 65), head: usageExport(newest, 66), journeys: ['usageExport'],
+  }));
   const run = (mode = '--rolling-census') => spawnSync(process.execPath, [verifier, mode], {
     cwd: repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, encoding: 'utf8',
   });
@@ -58,8 +67,13 @@ test('rolling census judges landed ranges newest first independently of the type
   assert.equal((await readResult('b-newer')).status, 'RED');
   assert.equal((await readResult('c-wrong-fixture')).status, 'INCOMPLETE');
   assert.equal((await readResult('d-reversed')).status, 'INCOMPLETE');
+  const usage = await readResult('e-registered-usage');
+  assert.equal(usage.status, 'RED', usage.lines.join('\n'));
+  assert.ok(usage.lines.some(line => line.includes('usageExport bytes:httpEncoded: 66 > 65')));
   assert.equal(run().stdout, '');
-  assert.deepEqual((await readdir(results)).sort(), ['a-older.json', 'b-newer.json', 'c-wrong-fixture.json', 'd-reversed.json']);
+  assert.deepEqual((await readdir(results)).sort(), [
+    'a-older.json', 'b-newer.json', 'c-wrong-fixture.json', 'd-reversed.json', 'e-registered-usage.json',
+  ]);
 
   const updates = watch(results, { signal: AbortSignal.timeout(10_000) });
   const published = (async () => {

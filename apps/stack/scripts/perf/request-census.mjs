@@ -14,7 +14,7 @@ import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
-import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition } from './journeys/registry.mjs';
+import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition, registeredBudgets } from './journeys/registry.mjs';
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
@@ -584,6 +584,31 @@ const evaluate = async (cdp, expression) => (await cdp.send('Runtime.evaluate', 
 const visibleElement = testId => `[...document.querySelectorAll('[data-testid="${testId}"]')].find(e => e.getClientRects().length > 0)`;
 const visible = testId => `!!(${visibleElement(testId)})`;
 
+// A second animation frame gives qualifying content a paint opportunity.
+const paintMark = (predicate, maxMs) => `new Promise(resolve => {
+  let visibleInPreviousFrame = false;
+  const timer = setTimeout(() => resolve(null), ${maxMs});
+  const deadline = performance.now() + ${maxMs};
+  function frame() {
+    if (performance.now() >= deadline) return;
+    const visible = Boolean(${predicate});
+    if (visible && visibleInPreviousFrame) {
+      clearTimeout(timer);
+      resolve(performance.now());
+      return;
+    }
+    visibleInPreviousFrame = visible;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})`;
+
+async function waitForPaint(cdp, expression, maxMs) {
+  const response = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true },
+    { timeout: maxMs + 30000 });
+  return response.result?.value ?? null;
+}
+
 async function waitFor(cdp, expression, maxMs) {
   const t0 = Date.now();
   while (Date.now() - t0 < maxMs) { if (await evaluate(cdp, expression).catch(() => false)) return Date.now() - t0; await delay(250); }
@@ -936,29 +961,36 @@ async function main() {
   else if (options.observations) {
     // Fixture collectors can supply local evidence from multiple processes in a
     // common clock. Only the normal census projection is written.
-    const { flows } = JSON.parse(await readFile(options.observations, 'utf8'));
-    run = { flows: Object.fromEntries(Object.entries(flows).map(([flow, capture]) => [
+    const { fixture, flows } = JSON.parse(await readFile(options.observations, 'utf8'));
+    run = { fixture, flows: Object.fromEntries(Object.entries(flows).map(([flow, capture]) => [
       flow, projectCensusObservation(flow, capture, options.requests === true),
     ])) };
-    if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
   } else {
     if (!options.cdp || !options.ui || !options.server) throw new Error('--cdp, --ui and --server are required (or --input=run.json or --observations=capture.json)');
     if (options.flows !== undefined && (typeof options.flows !== 'string' || options.flows.split(',').some(flow => !browserJourneyNames.includes(flow)))) {
       throw new Error(`--flows must name a subset of: ${browserJourneyNames.join(', ')}`);
     }
     run = await runLive(options);
-    if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
   }
+  if (options.fixture !== undefined) {
+    if (typeof options.fixture !== 'string' || (run.fixture != null && run.fixture !== options.fixture)) {
+      throw new Error('Capture fixture identities must match');
+    }
+    run.fixture = options.fixture;
+  }
+  const budgets = options.budgets ? JSON.parse(await readFile(options.budgets, 'utf8'))
+    : registeredBudgets(run.fixture ?? null, Object.keys(run.flows), { allowUnbudgeted: true });
+  if (options.out && !options.input) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
   console.log(formatCensusTable(run));
   console.log(formatBytesTable(run));
   const attribution = formatAttributionTable(run);
   if (attribution) console.log(attribution);
   const details = formatRequestDetailsTable(run);
   if (details) console.log(details);
-  if (!options.budgets) {
+  if (!options.budgets && !Object.keys(budgets.flows).length) {
     return options.flows && Object.values(run.flows).some(flow => flow.status !== 'ok') ? 1 : 0;
   }
-  const result = checkCensusBudgets(run, JSON.parse(await readFile(options.budgets, 'utf8')));
+  const result = checkCensusBudgets(run, budgets);
   for (const row of result.failures) console.log(formatCensusBudgetBreach(row, commitRange));
   for (const flow of result.notRun) console.log(`NOT RUN ${flow}`);
   if (result.decreases.length) console.log(`${result.decreases.length} metric(s) below budget; lower the budget once the decrease is confirmed`);

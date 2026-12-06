@@ -46,14 +46,21 @@ function endpointOrigins(base, head, { flow, metric }) {
   return ` | origin: ${detail.slice(0, 3).join(', ') || 'unattributed'}`;
 }
 
+function censusBudgets({ budgets, journeys }, fixture) {
+  if (journeys === undefined) return budgets;
+  if (budgets !== undefined) throw new Error('Choose registered journey budgets or a measured fixture budget');
+  return registeredBudgets(fixture, journeys);
+}
+
 function judge(pair, history) {
-  const { base, head, budgets } = pair;
+  const { base, head } = pair;
   const range = `${base.revision}..${head.revision}`;
   if (!history.has(base.revision) || !history.has(head.revision) ||
       history.get(base.revision) <= history.get(head.revision)) {
     throw new Error('Expected exact landed commits in first-parent order BASE..HEAD');
   }
-  if (typeof base.fixture !== 'string' || !base.fixture || base.fixture !== head.fixture || base.fixture !== budgets.bed) {
+  const budgets = censusBudgets(pair, base.fixture);
+  if (typeof base.fixture !== 'string' || !base.fixture || base.fixture !== head.fixture || base.fixture !== budgets?.bed) {
     throw new Error('Expected matching capture and budget fixture IDs');
   }
   const flows = Object.keys(budgets.flows ?? {}).sort();
@@ -143,14 +150,11 @@ export async function rollingRequestCensus({ git, state, reportRed = () => {} })
       visited.add(registration);
       const fixture = registration.slice(0, -'.json'.length);
       const headName = `replay-${fixture}-${head}.json`;
-      let config, revisionsToReplay;
+      let config, budgets, revisionsToReplay;
       try {
         config = JSON.parse(await readFile(join(fixtures, registration), 'utf8'));
-        if (config.journeys !== undefined) {
-          if (config.budgets !== undefined) throw new Error('Choose registered journey budgets or a measured fixture budget');
-          config.budgets = registeredBudgets(fixture, config.journeys);
-        }
-        const { base, budgets, replayAfter } = config;
+        const { base, replayAfter } = config;
+        budgets = censusBudgets(config, fixture);
         if (!history.has(base?.revision) || base.fixture !== fixture || budgets?.bed !== fixture ||
             !Object.keys(budgets.flows ?? {}).length || !checkCensusBudgets(base, budgets).ok) {
           throw new Error('Expected a calibrated, landed baseline for the registered fixture');
@@ -167,7 +171,7 @@ export async function rollingRequestCensus({ git, state, reportRed = () => {} })
         }
         continue;
       }
-      const { base, budgets, replay } = config;
+      const { base, replay } = config;
       for (const revision of revisionsToReplay) {
         const name = `replay-${fixture}-${revision}.json`;
         if (revision === base.revision || completed.has(name) || names.includes(name)) continue;

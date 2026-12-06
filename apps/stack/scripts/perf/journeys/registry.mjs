@@ -222,15 +222,25 @@ export const journeys = Object.freeze({
   resume: { browser: { operation: 'resume' } },
 });
 
-export function registeredBudgets(fixture, names) {
-  if (!Array.isArray(names) || !names.length || new Set(names).size !== names.length) {
+export function registeredBudgets(fixture, names, { allowUnbudgeted = false } = {}) {
+  if (!Array.isArray(names) || (!allowUnbudgeted && !names.length) || new Set(names).size !== names.length) {
     throw new Error('Select distinct journeys for a registered budget');
   }
-  return { bed: fixture, flows: Object.fromEntries(names.map(name => {
-    const budget = Object.hasOwn(journeys, name) ? journeys[name].budget : undefined;
-    if (!budget) throw new Error('No registered journey budget for ' + name);
-    return [name, budget];
-  })) };
+  const entries = [];
+  for (const name of names) {
+    const journey = Object.hasOwn(journeys, name) ? journeys[name] : undefined;
+    if (journey?.fixtureBudgets) {
+      if (!Object.hasOwn(journey.fixtureBudgets, fixture)) {
+        throw new Error(`Journey ${name} requires a measured fixture: ${Object.keys(journey.fixtureBudgets).join(', ')}`);
+      }
+      entries.push([name, journey.fixtureBudgets[fixture]]);
+    } else if (journey?.budget) {
+      entries.push([name, journey.budget]);
+    } else if (!allowUnbudgeted) {
+      throw new Error('No registered journey budget for ' + name);
+    }
+  }
+  return { bed: fixture, flows: Object.fromEntries(entries) };
 }
 
 export const browserJourneyNames = Object.keys(journeys).filter(name => journeys[name].browser);

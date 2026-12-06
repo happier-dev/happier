@@ -120,39 +120,44 @@ export async function runSuite(args, cwd = process.cwd()) {
       || Object.hasOwn(samplesCapture?.flows ?? {}, name);
   });
   if (!names.length) throw new Error('The input has no matching registered journeys');
+  const requireCensus = suite !== 'ademark' && !(suite === 'timing' && !observation && !cdp);
+  const configured = values.budgets ? await load(resolve(cwd, values.budgets))
+    : requireCensus ? registeredBudgets(fixture, names, { allowUnbudgeted: true }) : null;
+  if (configured && configured.bed !== fixture) throw new Error('Named fixture must match the measured budget');
   const liveNames = cdp ? names.filter(name => journeys[name].browser) : [];
   const live = liveNames.length ? await runLive({ ...values, flows: liveNames.join(','), requests: true }) : null;
   const run = { version: 1, suite, platform, fixture, revision: rev, at: new Date().toISOString(), flows: {} };
-  const requireCensus = suite !== 'ademark' && !(suite === 'timing' && !observation && !cdp);
   const requireAde = suite === 'ademark';
   let incomplete = false;
   for (const name of names) {
     const input = observation?.flows?.[name];
-    const row = live?.flows[name] ?? (Array.isArray(input?.requests) && Array.isArray(input?.frames)
+    const { adeSample, ...browserRow } = live?.flows[name] ?? {};
+    const row = live?.flows[name] ? browserRow : (Array.isArray(input?.requests) && Array.isArray(input?.frames)
       ? projectCensusObservation(name, input) : null);
     const ade = journeys[name].ade;
-    const markSamples = samplesCapture?.flows?.[name];
+    const externalMarks = samplesCapture?.flows?.[name];
+    const capturedMarks = adeSample && fixture && rev ? { at: run.at, bed: fixture, rev } : null;
+    const markSamples = externalMarks ?? (capturedMarks ? [adeSample] : null);
     const marks = ade && Array.isArray(markSamples) && markSamples.length
-      ? summarizeAdemark({ ...samplesCapture, metric: ade.metric, samples: markSamples }, markSamples.length) : null;
+      ? summarizeAdemark({ ...(externalMarks ? samplesCapture : capturedMarks),
+        metric: ade.metric, samples: markSamples }, markSamples.length) : null;
     if (journeys[name].fixture && fixture !== journeys[name].fixture && input) {
       throw new Error('Journey ' + name + ' requires fixture ' + journeys[name].fixture);
     }
     const status = (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks)
       ? row?.status === 'failed' ? 'failed' : 'not-run' : 'ok';
     run.flows[name] = { ...row, status, timing: timingRow(live?.flows[name] ?? input ?? {}), ade: marks };
-    if (markSamples && marks) run.flows[name].ade.samples = markSamples.map(sample => ({
-      [ade.start]: sample[ade.start], [ade.end]: sample[ade.end],
-    }));
+    if (markSamples && marks) {
+      run.flows[name].ade.samples = markSamples.map(sample => ({ [ade.start]: sample[ade.start], [ade.end]: sample[ade.end] }));
+      if (!externalMarks) run.flows[name].ade.source = 'browser-paint';
+    }
     incomplete ||= status !== 'ok';
   }
   const runs = resolve(cwd, '.happier/qa/perf/suites');
   if (values.compare) {
     run.comparison = compareSuite(run, await loadComparison(values.compare, runs, cwd));
   }
-  const budgeted = names.filter(name => journeys[name].budget);
-  if (values.budgets || (budgeted.length && requireCensus)) {
-    const configured = values.budgets ? await load(resolve(cwd, values.budgets)) : registeredBudgets(fixture, budgeted);
-    if (configured.bed !== fixture) throw new Error('Named fixture must match the measured budget');
+  if (configured && (values.budgets || Object.keys(configured.flows).length)) {
     const flows = Object.fromEntries(names.filter(name => Object.hasOwn(configured.flows, name))
       .map(name => [name, configured.flows[name]]));
     const result = checkCensusBudgets(run, { ...configured, flows });

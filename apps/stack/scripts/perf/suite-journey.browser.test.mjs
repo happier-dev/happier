@@ -80,9 +80,13 @@ test('perf run counts the registered journey action and excludes preparation', a
   }));
   const downloadReport = fixture.path('download-report.json');
   const exported = await runSuite(['--suite', 'requests,bytes', '--flow', 'usageExport', '--journey', definition,
+    '--fixture', 'small', '--revision', 'a'.repeat(40),
     '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--max-ms', '5000', '--out', downloadReport]);
-  const capture = JSON.parse(await readFile(downloadReport, 'utf8')).flows.usageExport;
+  const download = JSON.parse(await readFile(downloadReport, 'utf8'));
+  const capture = download.flows.usageExport;
   assert.equal(exported, 0, capture.reason);
   assert.deepEqual(JSON.parse(await readFile(fixture.path('usage.json'), 'utf8')), { v: 1 });
   assert.equal(capture.requests, 0);
+  assert.equal(download.budgets.ok, true);
+  assert.ok(capture.ade.samples[0].usageDataReadyMs > capture.ade.samples[0].usageActionStartMs);
 });

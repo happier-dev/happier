@@ -1,10 +1,44 @@
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { buildUsageJourney } from './usage.mjs';
 import { runBrowserJourneyStep } from './browser-steps.mjs';
 
 const witness = (testId, text) => ({ testId, text });
+
+test('the Usage export budget rejects a new route, excess requests and excess bytes', async t => {
+  const tmp = await createTempFixture(t, { prefix: 'perf-usage-budget-' });
+  const perf = fileURLToPath(new URL('../perf.mjs', import.meta.url));
+  const census = fileURLToPath(new URL('../request-census.mjs', import.meta.url));
+  const fixture = 'small';
+  const flow = 'usageExport';
+  const request = (encodedBytes, pathname = '/v1/automations/actions/index') => ({
+    method: 'GET', url: 'https://home.test' + pathname, encodedBytes, decodedBytes: 8,
+  });
+  const cases = [
+    { name: 'count', requests: [request(1), request(1)], metrics: ['requests', 'routes:GET /v1/automations/actions/index'] },
+    { name: 'within', requests: [request(65)], metrics: [] },
+    { name: 'new-route', requests: [request(1, '/v1/unexpected')], metrics: ['routes:GET /v1/unexpected'] },
+    { name: 'bytes', requests: [request(66)], metrics: ['bytes:httpEncoded', 'routeBytes:GET /v1/automations/actions/index:encoded'] },
+  ];
+  for (const { name, requests, metrics } of cases) {
+    const observations = tmp.path(name + '-observations.json');
+    const output = tmp.path(name + '-suite.json');
+    await writeFile(observations, JSON.stringify({ fixture, flows: { [flow]: { requests, frames: [] } } }));
+    const result = await runNodeCapture([perf, 'run', '--suite', 'requests,bytes', '--flow', flow,
+      '--observations', observations, '--out', output]);
+    assert.equal(result.code, metrics.length ? 1 : 0, name + ': ' + result.stderr);
+    const run = JSON.parse(await readFile(output, 'utf8'));
+    assert.equal(run.budgets?.ok, !metrics.length, name);
+    for (const metric of metrics) assert.ok(run.budgets.failures.some(failure => failure.metric === metric), metric);
+    const saved = await runNodeCapture([census, '--input=' + output]);
+    assert.equal(saved.code, metrics.length ? 1 : 0, name + ': ' + saved.stderr);
+  }
+});
 const ready = (steps, elements) => runInNewContext(steps.at(-1).args[2], {
   document: { querySelectorAll: selector => elements.filter(node => selector === `[data-testid="${node.testId}"]`), querySelector: () => null },
   location: new URL('http://127.0.0.1/settings/usage?layoutId=plans'),
