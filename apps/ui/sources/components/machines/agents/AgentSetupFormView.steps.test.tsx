@@ -61,6 +61,7 @@ function pi(
     executionScope?: 'machine' | 'member';
     installAvailable?: boolean;
     connectedServices?: Parameters<typeof projectMachineAgent>[0]['connectedServices'];
+    dependency?: Readonly<{ key: string; title: string; installed: boolean }>;
   }>,
 ) {
   const facts = MachineAgentInventoryItemSchema.parse({
@@ -82,7 +83,9 @@ function pi(
       guideUrl: input.guideUrl ?? null,
       ...(input.executionScope ? { executionScope: input.executionScope } : {}),
     },
-    dependencies: [],
+    dependencies: input.dependency
+      ? [{ key: input.dependency.key, installed: input.dependency.installed, version: null }]
+      : [],
   });
   return projectMachineAgent({
     agentId: 'pi',
@@ -91,6 +94,7 @@ function pi(
     checking: input.checking ?? false,
     stale: false,
     connectedServices: input.connectedServices ?? [],
+    ...(input.dependency ? { dependencyTitlesByKey: { [input.dependency.key]: input.dependency.title } } : {}),
     job: input.job ?? null,
     installedCheckedAt: 100,
   });
@@ -330,6 +334,27 @@ describe('agent setup steps', () => {
     ]);
     expect(signIn.screen.findByTestId('setup.openTerminal')).not.toBeNull();
     await signIn.screen.unmount();
+  });
+
+  it('names each dependency step by what it downloads, in the plan and while the job runs', async () => {
+    const dependency = { key: 'dep.pi.acp-server', title: 'Pi ACP server' };
+    const download = t('machineAgents.stepDownload', { what: dependency.title });
+
+    const planned = await stepsOf(pi({ dependency: { ...dependency, installed: false } }));
+    try {
+      expect(planned.steps).toHaveLength(4);
+      expect(planned.screen.getTextContent()).toContain(download);
+    } finally { await planned.screen.unmount(); }
+
+    // The inventory already lists it installed; the daemon job still reports the step by its declared title.
+    const running = await stepsOf(pi({
+      dependency: { ...dependency, installed: true },
+      job: job([step(cliStep, 'Pi', 'done'), step(dependency.key, dependency.title, 'running')]),
+    }));
+    try {
+      expect(running.steps).toHaveLength(4);
+      expect(running.screen.getTextContent()).toContain(download);
+    } finally { await running.screen.unmount(); }
   });
 
   it('labels a cancelled install step without showing an error', async () => {

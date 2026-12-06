@@ -9492,6 +9492,7 @@ const de: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `Außerdem wird ${what} geladen, das Sitzungen ausführen.`,
     installThenSignIn: 'Danach meldest du dich an.',
     installAgent: ({ agent }) => `${agent} installieren`,
+    stepDownload: ({ what }) => `${what} herunterladen`,
     installMyself: 'Ich installiere es selbst',
     manualLead: ({ agent, machine }) => `Happier kann ${agent} nicht für dich installieren. Installiere es mit der Anleitung auf ${machine} und prüfe dann erneut.`,
     checkAgain: 'Erneut prüfen',

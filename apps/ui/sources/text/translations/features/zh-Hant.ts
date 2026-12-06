@@ -9375,6 +9375,7 @@ const zhHant: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `還會下載工作階段所需的 ${what}。`,
     installThenSignIn: '接著登入。',
     installAgent: ({ agent }) => `安裝 ${agent}`,
+    stepDownload: ({ what }) => `下載 ${what}`,
     installMyself: '我自己安裝',
     manualLead: ({ agent, machine }) => `Happier 無法替你安裝 ${agent}。請依指南在 ${machine} 上安裝，然後再檢查一次。`,
     checkAgain: '再次檢查',

@@ -9435,6 +9435,7 @@ const ja: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `セッションで使う ${what} もダウンロードします。`,
     installThenSignIn: 'その後サインインします。',
     installAgent: ({ agent }) => `${agent} をインストール`,
+    stepDownload: ({ what }) => `${what} をダウンロード`,
     installMyself: '自分でインストールする',
     manualLead: ({ agent, machine }) => `Happier は ${agent} をインストールできません。ガイドに従って ${machine} にインストールし、もう一度確認してください。`,
     checkAgain: 'もう一度確認',

@@ -9375,6 +9375,7 @@ const zhHans: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `还会下载会话所需的 ${what}。`,
     installThenSignIn: '然后登录。',
     installAgent: ({ agent }) => `安装 ${agent}`,
+    stepDownload: ({ what }) => `下载 ${what}`,
     installMyself: '我自己安装',
     manualLead: ({ agent, machine }) => `Happier 无法替你安装 ${agent}。请按指南在 ${machine} 上安装，然后再检查一次。`,
     checkAgain: '再次检查',

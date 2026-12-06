@@ -135,10 +135,12 @@ function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState): SetupStep
     const row = (key: string, title: string, state: SetupStepState, detail?: string | null): SetupStep => ({
         key, title, state, ...(detail ? { detail } : {}),
     });
+    // Both sources carry the part's declared title (a noun); the step names what it does with it.
+    const download = (what: string) => t('machineAgents.stepDownload', { what });
     const dependencyRows = plannedDependencies.length > 0
-        ? plannedDependencies.map((dependency) => row(dependency.key, dependency.title,
+        ? plannedDependencies.map((dependency) => row(dependency.key, download(dependency.title),
             succeeded ? 'done' : aggregateState(dependencySteps, cancelledStepId), bytesDetail(dependencySteps.find((step) => step.state === 'running'))))
-        : dependencySteps.map((step) => row(step.stepId, step.label, succeeded ? 'done' : stepState(step, cancelledStepId), bytesDetail(step)));
+        : dependencySteps.map((step) => row(step.stepId, download(step.label), succeeded ? 'done' : stepState(step, cancelledStepId), bytesDetail(step)));
     return [
         row('agent', t('machineAgents.installAgent', { agent: agent.title }), succeeded ? 'done' : stepState(cliStep, cancelledStepId), bytesDetail(cliStep)),
         ...dependencyRows,

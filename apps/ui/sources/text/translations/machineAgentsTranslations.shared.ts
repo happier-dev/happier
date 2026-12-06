@@ -45,6 +45,7 @@ export type MachineAgentsTranslation = Readonly<{
     installAlsoDownloads: (params: Readonly<{ what: string }>) => string;
     installThenSignIn: string;
     installAgent: (params: Readonly<{ agent: string }>) => string;
+    stepDownload: (params: Readonly<{ what: string }>) => string;
     installMyself: string;
     manualLead: (params: Readonly<{ agent: string; machine: string }>) => string;
     checkAgain: string;
@@ -181,6 +182,7 @@ export const en: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `It also downloads ${what} that sessions run.`,
     installThenSignIn: 'Then you sign in.',
     installAgent: ({ agent }) => `Install ${agent}`,
+    stepDownload: ({ what }) => `Download ${what}`,
     installMyself: 'I’ll install it myself',
     manualLead: ({ agent, machine }) => `Happier can’t install ${agent} for you. Install it on ${machine} with its setup guide, then check again.`,
     checkAgain: 'Check again',

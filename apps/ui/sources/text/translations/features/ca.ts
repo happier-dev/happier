@@ -9481,6 +9481,7 @@ const ca: MachineAgentsTranslation = {
     installAlsoDownloads: ({ what }) => `També baixa ${what}, que fan servir les sessions.`,
     installThenSignIn: 'Després inicies sessió.',
     installAgent: ({ agent }) => `Instal·la ${agent}`,
+    stepDownload: ({ what }) => `Baixa ${what}`,
     installMyself: 'L’instal·laré jo',
     manualLead: ({ agent, machine }) => `Happier no pot instal·lar ${agent} per tu. Instal·la’l a ${machine} amb la guia i torna a comprovar.`,
     checkAgain: 'Torna a comprovar',
