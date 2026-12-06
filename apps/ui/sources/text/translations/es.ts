@@ -9095,6 +9095,8 @@ settingsSession: {
         layoutFooter:
           "Elige entre una transcripción lineal y el agrupamiento por turnos.",
         layoutPickerTitle: "Diseño de transcripción",
+        hideSuggestedRepliesTitle: "Ocultar respuestas sugeridas al responder",
+        hideSuggestedRepliesSubtitle: "Quita los botones de respuesta de un agente cuando envías un mensaje después. Desactívalo para mantenerlos todos visibles.",
         messageTimestampsTitle: "Mostrar hora y fecha debajo de los mensajes",
         messageTimestampsSubtitle:
           "Muestra la marca de tiempo de cada mensaje de usuario y asistente debajo del mensaje.",
@@ -9106,8 +9108,6 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Muestra marcas de tiempo con las acciones del mensaje en web y mantenlas visibles en móvil.",
           alwaysTitle: "Siempre visible",
-        hideSuggestedRepliesTitle: "Ocultar respuestas sugeridas al responder",
-        hideSuggestedRepliesSubtitle: "Quita los botones de respuesta de un agente cuando envías un mensaje después. Desactívalo para mantenerlos todos visibles.",
           alwaysSubtitle: "Muestra siempre marcas de tiempo debajo de los mensajes de la transcripción.",
           neverTitle: "Nunca",
           neverSubtitle: "Oculta marcas de tiempo debajo de los mensajes de la transcripción.",

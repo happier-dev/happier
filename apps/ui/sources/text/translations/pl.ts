@@ -9094,6 +9094,8 @@ settingsSession: {
         layoutFooter:
           "Wybierz między prostym transkryptem liniowym a grupowaniem na tury.",
         layoutPickerTitle: "Układ transkryptu",
+        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
+        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
         messageTimestampsTitle: "Pokazuj godzinę i datę pod wiadomościami",
         messageTimestampsSubtitle:
           "Wyświetlaj znacznik czasu każdej wiadomości użytkownika i asystenta pod wiadomością.",
@@ -9105,8 +9107,6 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Pokazuj znaczniki czasu z akcjami wiadomości w webie i zawsze pokazuj je na telefonie.",
           alwaysTitle: "Zawsze widoczne",
-        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
-        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
           alwaysSubtitle: "Zawsze pokazuj znaczniki czasu pod wiadomościami transkryptu.",
           neverTitle: "Nigdy",
           neverSubtitle: "Ukrywaj znaczniki czasu pod wiadomościami transkryptu.",

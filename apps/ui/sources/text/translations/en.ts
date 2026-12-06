@@ -8663,6 +8663,8 @@ settingsSession: {
             layoutTitle: 'Layout',
             layoutFooter: 'Choose between a simple linear transcript and turn grouping.',
             layoutPickerTitle: 'Transcript layout',
+            hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
+            hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
             messageTimestampsTitle: 'Show time and date below messages',
             messageTimestampsSubtitle: 'Display each user and assistant message timestamp under the message.',
             messageTimestamps: {
@@ -8674,8 +8676,6 @@ settingsSession: {
                 alwaysSubtitle: 'Always show timestamps under transcript messages.',
                 neverTitle: 'Never',
                 neverSubtitle: 'Hide timestamps under transcript messages.',
-            hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
-            hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
             },
             messageActions: {
             groupTitle: 'Message actions',

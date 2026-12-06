@@ -8636,6 +8636,8 @@ settingsSession: {
               layoutTitle: 'Disseny',
               layoutFooter: 'Tria entre una transcripció lineal i l’agrupació per torns.',
               layoutPickerTitle: 'Disseny de transcripció',
+              hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
+              hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
               messageTimestampsTitle: 'Mostra hora i data sota els missatges',
               messageTimestampsSubtitle: 'Mostra la marca temporal de cada missatge d’usuari i assistent sota el missatge.',
               messageTimestamps: {
@@ -8647,8 +8649,6 @@ settingsSession: {
                   alwaysSubtitle: 'Mostra sempre marques temporals sota els missatges de la transcripcio.',
                   neverTitle: 'Mai',
                   neverSubtitle: 'Amaga les marques temporals sota els missatges de la transcripcio.',
-              hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
-              hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
               },
               messageActions: {
             groupTitle: 'Accions de missatge',

@@ -8619,6 +8619,8 @@ settingsSession: {
             layoutTitle: 'Mise en page',
             layoutFooter: 'Choisis entre un transcript linéaire simple et un groupement par tours.',
             layoutPickerTitle: 'Mise en page du transcript',
+            hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
+            hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
             messageTimestampsTitle: 'Afficher l’heure et la date sous les messages',
             messageTimestampsSubtitle: 'Affiche l’horodatage de chaque message utilisateur et assistant sous le message.',
             messageTimestamps: {
@@ -8630,8 +8632,6 @@ settingsSession: {
                 alwaysSubtitle: 'Affiche toujours les horodatages sous les messages du transcript.',
                 neverTitle: 'Jamais',
                 neverSubtitle: 'Masque les horodatages sous les messages du transcript.',
-            hideSuggestedRepliesTitle: "Masquer les réponses suggérées après votre réponse",
-            hideSuggestedRepliesSubtitle: "Retire les boutons de réponse d’un agent dès que vous envoyez un message après. Désactivez pour tous les garder visibles.",
             },
             messageActions: {
             groupTitle: 'Actions de message',

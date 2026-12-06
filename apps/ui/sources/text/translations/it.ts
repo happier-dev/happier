@@ -9428,6 +9428,8 @@ settingsSession: {
         layoutFooter:
           "Scegli tra una trascrizione lineare e il raggruppamento per turni.",
         layoutPickerTitle: "Layout trascrizione",
+        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
+        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
         messageTimestampsTitle: "Mostra ora e data sotto i messaggi",
         messageTimestampsSubtitle:
           "Mostra sotto ogni messaggio utente e assistente la relativa marca temporale.",
@@ -9439,8 +9441,6 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Mostra le marche temporali con le azioni del messaggio sul web e mantienile visibili su mobile.",
           alwaysTitle: "Sempre visibile",
-        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
-        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
           alwaysSubtitle: "Mostra sempre le marche temporali sotto i messaggi della trascrizione.",
           neverTitle: "Mai",
           neverSubtitle: "Nascondi le marche temporali sotto i messaggi della trascrizione.",

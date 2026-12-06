@@ -7801,6 +7801,8 @@ settingsSession: {
             layoutTitle: '版面',
             layoutFooter: '在簡單線性逐字稿與回合分組之間選擇。',
             layoutPickerTitle: '逐字稿版面',
+            hideSuggestedRepliesTitle: "回覆後隱藏建議回覆",
+            hideSuggestedRepliesSubtitle: "在代理訊息之後傳送訊息時，移除其回覆按鈕。關閉後將保留所有按鈕。",
             messageTimestampsTitle: '在訊息下方顯示時間和日期',
             messageTimestampsSubtitle: '在每則使用者與助理訊息下方顯示時間戳記。',
             messageTimestamps: {
@@ -7812,8 +7814,6 @@ settingsSession: {
                 alwaysSubtitle: '永遠在逐字稿訊息下方顯示時間戳記。',
                 neverTitle: '永不',
                 neverSubtitle: '隱藏逐字稿訊息下方的時間戳記。',
-            hideSuggestedRepliesTitle: "回覆後隱藏建議回覆",
-            hideSuggestedRepliesSubtitle: "在代理訊息之後傳送訊息時，移除其回覆按鈕。關閉後將保留所有按鈕。",
             },
             messageActions: {
               groupTitle: '訊息操作',

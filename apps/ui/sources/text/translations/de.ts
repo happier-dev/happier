@@ -8632,6 +8632,8 @@ settingsSession: {
             layoutTitle: 'Layout',
             layoutFooter: 'Wähl zwischen einem einfachen linearen Transkript und einer Gruppierung nach Turns.',
             layoutPickerTitle: 'Transkript-Layout',
+            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
+            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             messageTimestampsTitle: 'Uhrzeit und Datum unter Nachrichten zeigen',
             messageTimestampsSubtitle: 'Den Zeitstempel jeder Nutzer- und Assistenznachricht unter der Nachricht anzeigen.',
             messageTimestamps: {
@@ -8643,8 +8645,6 @@ settingsSession: {
                 alwaysSubtitle: 'Zeitstempel immer unter den Transkript-Nachrichten zeigen.',
                 neverTitle: 'Nie',
                 neverSubtitle: 'Zeitstempel unter den Transkript-Nachrichten ausblenden.',
-            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
-            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             },
             messageActions: {
             groupTitle: 'Nachrichtenaktionen',
