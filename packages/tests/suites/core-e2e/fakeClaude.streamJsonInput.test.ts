@@ -90,7 +90,7 @@ describe('fake Claude CLI fixture', () => {
     }
   });
 
-  it('correlates permission hook callbacks with the emitted tool use', async () => {
+  it('correlates native permission requests with the emitted tool use', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-permission-'));
     try {
       const logPath = join(dir, 'fake-claude.jsonl');
@@ -98,13 +98,8 @@ describe('fake Claude CLI fixture', () => {
       const input = [
         JSON.stringify({
           type: 'control_request',
-          request_id: 'initialize-permission-hooks',
-          request: {
-            subtype: 'initialize',
-            hooks: {
-              PermissionRequest: [{ matcher: '', hookCallbackIds: ['permission-hook-1'] }],
-            },
-          },
+          request_id: 'initialize',
+          request: { subtype: 'initialize' },
         }),
         JSON.stringify({
           type: 'message',
@@ -129,15 +124,13 @@ describe('fake Claude CLI fixture', () => {
       const rows = parseJsonLines(res.stdout);
       const assistant = rows.find((row) => row?.type === 'assistant');
       const toolUse = assistant?.message?.content?.find((item: any) => item?.type === 'tool_use');
-      const controlRequest = rows.find((row) => row?.type === 'control_request' && row?.request?.subtype === 'hook_callback');
+      const controlRequest = rows.find((row) => row?.type === 'control_request');
 
       expect(toolUse?.id).toBeTruthy();
-      expect(controlRequest?.request?.callback_id).toBe('permission-hook-1');
-      expect(controlRequest?.request?.tool_use_id).toBe(toolUse.id);
-      expect(controlRequest?.request?.input).toMatchObject({
-        hook_event_name: 'PermissionRequest',
+      expect(controlRequest?.request).toEqual({
+        subtype: 'can_use_tool',
         tool_name: 'Write',
-        tool_input: toolUse.input,
+        input: toolUse.input,
         tool_use_id: toolUse.id,
       });
     } finally {

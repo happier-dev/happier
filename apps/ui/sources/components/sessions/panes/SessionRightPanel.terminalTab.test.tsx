@@ -1,14 +1,15 @@
 import * as React from 'react';
 import renderer from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { primeServerFeaturesForTests } from '@/hooks/server/serverFeaturesTestUtils';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-let terminalFeatureEnabled = false;
-let terminalFeatureEnabledForServerId: string | null = null;
 let embeddedTerminalDockLocation: 'sidebar' | 'details' | 'bottom' = 'sidebar';
 
 const openRightSpy = vi.fn();
@@ -19,12 +20,12 @@ let scopeState: any = {
 };
 
 installSessionDetailsPanelCommonModuleMocks({
-    storage: async () => ({
-        useLocalSetting: (key: string) => {
-            if (key === 'embeddedTerminalDockLocation') return embeddedTerminalDockLocation;
-            return null;
-        },
-    }),
+    storage: async () => {
+        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+        return createStorageModuleStub({
+            useLocalSetting: (key: string) => key === 'embeddedTerminalDockLocation' ? embeddedTerminalDockLocation : null,
+        });
+    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({
@@ -54,14 +55,6 @@ vi.mock('@/utils/platform/deferOnWeb', () => ({
     deferOnWeb: (fn: any) => fn(),
 }));
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string, scope?: { serverId?: string | null }) => {
-        if (featureId !== 'terminal.embeddedPty') return false;
-        if (!terminalFeatureEnabled) return false;
-        return terminalFeatureEnabledForServerId == null || scope?.serverId === terminalFeatureEnabledForServerId;
-    },
-}));
-
 vi.mock('@/utils/platform/responsive', () => ({
     useDeviceType: () => 'tablet',
 }));
@@ -89,14 +82,23 @@ vi.mock('@/components/sessions/panes/terminal/SessionRightPanelTerminalView', ()
 }));
 
 describe('SessionRightPanel (terminal tab)', () => {
-    beforeEach(() => {
-        terminalFeatureEnabled = false;
-        terminalFeatureEnabledForServerId = null;
+    let enabledServerId: string;
+    let disabledServerId: string;
+
+    beforeEach(async () => {
         embeddedTerminalDockLocation = 'sidebar';
         scopeState = { right: { isOpen: true, activeTabId: 'git', tabState: {} } };
         openRightSpy.mockClear();
         setRightTabSpy.mockClear();
         vi.clearAllMocks();
+        enabledServerId = await primeServerFeaturesForTests('https://server-b', { terminalEmbeddedPtyEnabled: true });
+        disabledServerId = await primeServerFeaturesForTests('https://server-a');
+    });
+
+    afterEach(() => {
+        standardCleanup();
+        resetServerFeaturesClientForTests();
+        vi.unstubAllGlobals();
     });
 
     async function renderPanel(serverId?: string) {
@@ -108,26 +110,23 @@ describe('SessionRightPanel (terminal tab)', () => {
     }
 
     it('shows the terminal tab only when the feature is enabled', async () => {
-        terminalFeatureEnabled = false;
-        const initial = await renderPanel();
+        const initial = await renderPanel(disabledServerId);
         expect(initial.tree.findAll((node) => node.props?.testID === 'session-rightpanel-tab:terminal')).toHaveLength(0);
 
-        terminalFeatureEnabled = true;
         embeddedTerminalDockLocation = 'bottom';
-        const dockedElsewhere = await renderPanel();
+        const dockedElsewhere = await renderPanel(enabledServerId);
         expect(dockedElsewhere.tree.findAll((node) => node.props?.testID === 'session-rightpanel-tab:terminal')).toHaveLength(0);
 
         embeddedTerminalDockLocation = 'sidebar';
-        const enabled = await renderPanel();
+        const enabled = await renderPanel(enabledServerId);
         expect(enabled.tree.findAll((node) => node.props?.testID === 'session-rightpanel-tab:terminal')).toHaveLength(1);
     });
 
     it('uses the viewed session server scope when deciding terminal-tab availability', async () => {
-        terminalFeatureEnabled = true;
-        terminalFeatureEnabledForServerId = 'server-b';
-
-        const enabled = await renderPanel('server-b');
+        const enabled = await renderPanel(enabledServerId);
+        const disabled = await renderPanel(disabledServerId);
 
         expect(enabled.tree.findAll((node) => node.props?.testID === 'session-rightpanel-tab:terminal')).toHaveLength(1);
+        expect(disabled.tree.findAll((node) => node.props?.testID === 'session-rightpanel-tab:terminal')).toHaveLength(0);
     });
 });
