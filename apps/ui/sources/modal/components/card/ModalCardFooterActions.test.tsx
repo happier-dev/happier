@@ -114,6 +114,36 @@ describe('ModalCardFooterActions', () => {
     await screen.unmount();
   });
 
+  // UISYS-SHEET-MATERIAL-1206 (FINAL-ACCEPT-B S4): the footer owns its actions' height. A sheet's outlined secondary and
+  // its primary stand at the one control height (deploy-flow-final `.btn`, 32) even when the sheet asks for `small`
+  // (28); a phone sheet keeps its 44.
+  it('stands every footer action at the footer height, whatever size a sheet asks for', async () => {
+    const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const pill = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) => {
+      const found = screen.findByTestId(testID)!.findAll(node => flattenTestStyle(node.props?.style).minHeight !== undefined);
+      return flattenTestStyle(found[0]!.props.style);
+    };
+    const footer = <ModalCardFooterActions>
+      <RoundButton testID="secondary" size="small" display="secondary" title="Open environment" onPress={() => {}} />
+      <RoundButton testID="primary" size="small" title="Done" onPress={() => {}} />
+    </ModalCardFooterActions>;
+    const wide = await renderScreen(footer);
+    expect(wide.getTextContent()).toContain('Open environment');
+    expect(pill(wide, 'secondary').minHeight).toBe(HAPPIER_PAGE_METRICS.controlHeightPx);
+    expect(pill(wide, 'primary').minHeight).toBe(HAPPIER_PAGE_METRICS.controlHeightPx);
+    expect(pill(wide, 'secondary').borderColor).not.toBe('transparent');
+    expect(pill(wide, 'primary').borderColor).toBe('transparent');
+    await wide.unmount();
+    const { RoundButtonSizeScope } = await import('@/components/ui/buttons/RoundButton');
+    const phone = await renderScreen(<SheetDismissProvider isBottomSheet onDismiss={() => {}}>
+      <RoundButtonSizeScope size="sheet">{footer}</RoundButtonSizeScope>
+    </SheetDismissProvider>);
+    expect(pill(phone, 'secondary').minHeight).toBe(44);
+    expect(pill(phone, 'primary').minHeight).toBe(44);
+    await phone.unmount();
+  });
+
   it('settles the lead before paint when the loaded account widens the primary', async () => {
     const { Text, View } = await import('react-native');
     const { act } = await import('react');

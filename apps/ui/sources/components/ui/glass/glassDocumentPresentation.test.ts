@@ -29,8 +29,10 @@ describe('live document material boundary', () => {
             hasNativeBackdrop: false, tintsWithoutBlur: false, panel: false,
         } }).background).toEqual(solid);
     });
-    it('uses the dark page paint for floating coats at the existing menu and panel opacity', () => {
-        // Owner 2026-12-03: dark glass coats match the page, without the fixed-point lift.
+    it('coats dark menus with the page and dark panels with their floating paint, each at its existing opacity', () => {
+        // Owner 2026-12-03: dark menu and popover coats match the page, without the fixed-point lift. Owner 2026-12-06
+        // amends it for panels only (flow sheets, dialogs): they stand one step above the card on the floating paint
+        // (deploy-flow-final: 41 on a 22 page), its fixed point on the web, the paint itself natively.
         const settings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
         const input = { solid: fixedThemePaint(darkTheme.colors.edge.floatingFill), page: tokenThemePaint(darkTheme, 'surface.base'),
             ink: tokenThemePaint(darkTheme, 'text.primary'), dark: true };
@@ -42,7 +44,9 @@ describe('live document material boundary', () => {
                     enabled: true, shellHeld: false, capability: web ? 'webBlur' : 'blur', material,
                     inheritsTranslucentMaterial: false, hasNativeBackdrop: !web, tintsWithoutBlur: false, panel,
                 } });
-                expect(result.tint).toEqual(input.page);
+                if (!panel) expect(result.tint).toEqual(input.page);
+                else if (web) expect(result.tint.color).not.toBe(input.page.color);
+                else expect(result.tint).toEqual(input.solid);
                 if (web && panel) expect(Number(/ ([\d.]+)%/.exec(result.background.color)?.[1])).toBeCloseTo(58.6);
                 if (!web && panel) expect(Color(result.coat!.color).alpha()).toBeCloseTo(0.586);
             }

@@ -138,7 +138,7 @@ function FlowSheet(
         <ModalCardFooterActions note={chrome.note} cancel={props.cancelOnly ? { onPress: onClose } : undefined}>
           {!props.cancelOnly && step === 'result' ? (
             <RoundButton
-              display="inverted"
+              display="secondary"
               title="Open environment"
               onPress={onClose}
             />

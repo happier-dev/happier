@@ -806,7 +806,9 @@ describe('web glass material', () => {
             standardCleanup();
         }
     });
-    it('gives dark core and plugin panels the page coat at Subtle while menus keep their hair of tint', async () => {
+    // Owner 2026-12-06 amends 12-03 for panels only: a dark flow sheet or dialog lands on its floating paint over the plain
+    // page (deploy-flow-final: 41 on a 22 page), while menus and popovers keep the page coat.
+    it('lands dark core and plugin panels on the floating paint at Subtle while menus keep the page at their hair of tint', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');
         const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -832,14 +834,18 @@ describe('web glass material', () => {
             await paint(<HappierSurface materialRole="floating" floatingRole="panel" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
         ]) {
             expect(panel.opacity).toBeGreaterThanOrEqual(0.5);
-            expect(panel.coat).toEqual(page);
+            renderGlassOver({ filter: panel.filter, coat: panel.coat!, opacity: panel.opacity!, backdrop: page })
+                .forEach((value, channel) => expect(Math.abs(value - rgb(darkTheme.colors.edge.floatingFill)[channel]!)).toBeLessThanOrEqual(1));
         }
         // Menus and popovers keep Subtle's hair, raised only as far as the fixed point needs; never a heavy mix.
         for (const menu of [
             await paint(<GlassSurface surfaceGroup="floating"><DraftInput /></GlassSurface>),
             await paint(<FloatingOverlay scrollEnabled={false}><DraftInput /></FloatingOverlay>),
             await paint(<HappierSurface materialRole="floating" renderMaterialSurface={renderThemeMaterialSurface}><DraftInput /></HappierSurface>),
-        ]) expect(menu.opacity === null || menu.opacity <= 0.07).toBe(true);
+        ]) {
+            expect(menu.opacity === null || menu.opacity <= 0.07).toBe(true);
+            if (menu.coat) expect(menu.coat).toEqual(page);
+        }
     });
     it('keeps a light sheet hairline at least as distinct on a glass dialog as on its page, with the same dark sheet paint', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');

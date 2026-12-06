@@ -67,6 +67,23 @@ describe('ItemList', () => {
         expect(await gutter(24)).toBe(24);
         expect(await gutter()).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
     });
+    // DEPLOY-R5-ACCEPT fix 5: a flow sheet is its content's height. The page's 80 px run-out under the last row made
+    // f-c1 768 tall (lab 689), so it capped at the window bound and scrolled; the footer's own 24 follows the body.
+    it('ends a flow sheet list at its last row and any other card list one sheet inset under it', async () => {
+        const { ItemList } = await import('./ItemList');
+        const { ContainedPageScopeProvider } = await import('./listPresentation');
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const bottom = async (gutterPx?: number) => {
+            const screen = await renderScreen(<ContainedPageScopeProvider gutterPx={gutterPx}>
+                <ItemList><React.Fragment /></ItemList>
+            </ContainedPageScopeProvider>);
+            const frame = readSurfaceStyleProperty(screen.findByTestId('page-frame')!.props.style, 'paddingBottom');
+            const scroll = readSurfaceStyleProperty(screen.findByType('ScrollView').props.contentContainerStyle, 'paddingBottom');
+            return Number(frame ?? 0) + Number(scroll ?? 0);
+        };
+        expect(await bottom(24)).toBe(0);
+        expect(await bottom()).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    });
     it('keeps a side of its own beside a collection list, and only there', async () => {
         const { ItemList } = await import('./ItemList');
         const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');

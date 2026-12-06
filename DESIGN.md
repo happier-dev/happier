@@ -440,7 +440,9 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   light menu read as a mid-grey wash (about #7f7f7f over black); behind the veil it reads near white (about
   #d9d9d9) while the plain page still lands exactly on the floating paint, and what lies under the menu
   shows only as a faint soft shape. The veil is the coat itself, never a separate backing layer. A
-  customized preset, blur or tint applies as set. Dark floating glass keeps its hair and coats. This light
+  customized preset, blur or tint applies as set. Dark floating glass keeps its hair and coats: a dark menu or
+  popover coats with the page colour itself (owner 2026-12-03), and a dark panel keeps the coat that lands it on the
+  floating paint, one step above the card (owner 2026-12-06, amending 12-03 for panels only). This light
   recipe is our own: the references we compared keep light surfaces opaque and draw glass only in dark.
   A native panel coat is the role's own surface paint, never the ink. Native Liquid Glass stays untinted,
   as in 0.2 (a tint darkens it, an opaque one makes it a flat disc), and native glass has no backdrop tone,

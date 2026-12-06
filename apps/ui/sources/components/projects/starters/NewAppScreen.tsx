@@ -1304,11 +1304,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                 statusTestID="newApp.footerStatus"
               >
                 {autoSecondary?.map((action) => (
-                  <RoundButton key={action.testID} testID={action.testID} size="small" display="inverted"
+                  <RoundButton key={action.testID} testID={action.testID} display="inverted"
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
                 ))}
                 {deploySecondary ? (
-                  <RoundButton testID={deploySecondary.testID} size="small" display="inverted" title={deploySecondary.title}
+                  <RoundButton testID={deploySecondary.testID} display="secondary" title={deploySecondary.title}
                     onPress={() => deploySecondaryRef.current?.press()} />
                 ) : null}
                 {primary ? (

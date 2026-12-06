@@ -25,9 +25,11 @@ export function glassSurfacePlaneBackdropStyle(settings: GlassMaterialSettings, 
 }
 
 /**
- * The coat colour of a glass surface. Dark named floating glass uses the page colour on every
- * renderer (owner 2026-12-03); the backdrop map still supplies its opacity and tone. Other web glass
- * takes the fixed-point coat, so over the plain page it equals its solid paint.
+ * The coat colour of a glass surface. Dark named menus and popovers use the page colour on every
+ * renderer (owner 2026-12-03); the backdrop map still supplies its opacity and tone. Dark panels (flow
+ * sheets, dialogs) stand on their floating paint, one step above the card (owner 2026-12-06, amending
+ * 12-03 for panels only). Other web glass, panels included, takes the fixed-point coat, so over the
+ * plain page it equals its solid paint; native panels coat with that paint at the panel coat.
  * Custom and solid retain their authored color.
  */
 export function glassSurfaceTintColor(input: Readonly<{ color: string; ink: string; controlFill?: string; dark: boolean; settings: GlassMaterialSettings; group: GlassSurfaceGroup; environment?: GlassMaterialEnvironment; page?: string; panel?: GlassFloatingCoat }>): string {
@@ -47,7 +49,8 @@ function resolveGlassTintPaint(input: Readonly<{ solid: ThemePaint; ink: ThemePa
         const page = parseThemeColor(input.page.color);
         if (color === null || page === null) return input.solid;
     }
-    if (input.dark && input.group === 'floating' && readGlassPreset(input.settings) !== 'custom'
+    const panel = input.panel === true || input.panel === 'livePicturePanel';
+    if (input.dark && input.group === 'floating' && !panel && readGlassPreset(input.settings) !== 'custom'
         && resolveGlassSurfaceMaterial(input.settings, input.group, input.environment).material.opacity < 1) {
         return input.page ?? input.solid;
     }

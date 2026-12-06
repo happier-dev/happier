@@ -58,6 +58,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     containedBottom: {
         paddingBottom: HAPPIER_PAGE_METRICS.sheetInsetPx,
     },
+    // A flow sheet's footer stands its own 24 under the last row (deploy-flow-final), so the list ends at that row and
+    // the sheet is its content's height.
+    flowBottom: {
+        paddingBottom: 0,
+    },
 }));
 
 function setForwardedRef<T>(ref: React.ForwardedRef<T>, value: T | null) {
@@ -143,7 +148,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
     };
     const listContent = presentation === 'page' ? (
         <PageFrame column={pageColumn} content="sections" testID="page-frame"
-            style={[fill ? styles.fill : null, page.contained && containedGutterPx === null ? styles.containedBottom : null]}>
+            style={[fill ? styles.fill : null, page.contained ? (containedGutterPx === null ? styles.containedBottom : styles.flowBottom) : null]}>
             <RoundButtonSizeScope size="normal">{children}</RoundButtonSizeScope>
         </PageFrame>
     ) : children;

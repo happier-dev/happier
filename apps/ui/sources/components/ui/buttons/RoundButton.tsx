@@ -43,6 +43,8 @@ const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
     presentation: 'contextual' | 'uniform';
     hitReach?: HappierHitReach;
+    /** The group's height wins over a member's own `size` (a flow footer's actions stand at one height). */
+    fixed?: boolean;
 }>>({ size: 'large', presentation: 'contextual' });
 
 export function RoundButtonSizeScope(props: Readonly<{
@@ -54,13 +56,19 @@ export function RoundButtonSizeScope(props: Readonly<{
      * to the row's gaps (`{ top: 0, bottom: 0 }`). A nested scope keeps the enclosing group's bound.
      */
     hitReach?: HappierHitReach;
+    /**
+     * The group owns its members' height: a member's own `size` and a nested scope's size yield to it (a flow sheet's
+     * footer actions stand at the one control height, deploy-flow-final `.btn`). A phone footer's `sheet` still wins.
+     */
+    fixed?: boolean;
     children: React.ReactNode;
 }>) {
     const enclosing = React.useContext(RoundButtonDefaultSizeContext);
     const hitReach = props.hitReach ?? enclosing.hitReach;
     // A phone footer owns its drawn touch height, including inside a consumer's nested default scope.
-    const size = enclosing.size === 'sheet' ? enclosing.size : props.size;
-    const value = React.useMemo(() => ({ size, presentation: props.presentation ?? 'contextual', hitReach }), [size, props.presentation, hitReach]);
+    const size = enclosing.size === 'sheet' || enclosing.fixed === true ? enclosing.size : props.size;
+    const fixed = enclosing.fixed === true || props.fixed === true;
+    const value = React.useMemo(() => ({ size, presentation: props.presentation ?? 'contextual', hitReach, fixed }), [size, props.presentation, hitReach, fixed]);
     return <RoundButtonDefaultSizeContext.Provider value={value}>{props.children}</RoundButtonDefaultSizeContext.Provider>;
 }
 /**
@@ -347,7 +355,7 @@ export const RoundButton = React.memo((props: {
     // A caller fill (for example a destructive tone) belongs to the pill that moves,
     // not to the static layout box behind it.
     const callerBackgroundColor = readSurfaceStyleProperty(props.style, 'backgroundColor');
-    const resolvedSize = scopedSizing.size === 'sheet' ? 'sheet' : props.size ?? scopedSizing.size;
+    const resolvedSize = scopedSizing.size === 'sheet' || scopedSizing.fixed === true ? scopedSizing.size : props.size ?? scopedSizing.size;
     const size = sizes[resolvedSize];
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
     // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit

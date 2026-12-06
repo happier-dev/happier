@@ -3,7 +3,7 @@ import { HappierModalCardFooterActions, resolveHappierModalCardFooterNoteLines, 
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -50,6 +50,12 @@ export function ModalCardFooterActions(props: Readonly<{
         {...(flowBack.testID === undefined ? {} : { testID: flowBack.testID })}
         {...(flowBack.disabled === undefined ? {} : { disabled: flowBack.disabled })} />
     : null;
+  const cancel = props.cancel
+    ? <FooterActionHeight><RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /></FooterActionHeight>
+    : null;
+  // One element per action, so a phone sheet still counts and orders them (primary on top of a pair).
+  const actions = React.Children.toArray([back, props.children])
+    .map((action, index) => <FooterActionHeight key={React.isValidElement(action) && action.key !== null ? action.key : index}>{action}</FooterActionHeight>);
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
@@ -87,18 +93,24 @@ export function ModalCardFooterActions(props: Readonly<{
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-      cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}
+      cancel={cancel}
       {...(wideLead && leadFit.stacked ? { note: leadSlot } : {})}>
-      {back}
-      {props.children}
+      {actions}
     </HappierModalCardFooterActions>
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-    cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}
+    cancel={cancel}
     note={leadSlot ?? status ?? noteAction ?? note}>
-    {back}
-    {props.children}
+    {actions}
   </HappierModalCardFooterActions>;
+}
+
+/**
+ * Every footer action stands at the footer's one control height (32 wide, a phone sheet's 44 from the frame's scope),
+ * whatever size a sheet asks for (deploy-flow-final `.btn`); the lead beside them keeps its own.
+ */
+function FooterActionHeight(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+  return <RoundButtonSizeScope size="normal" presentation="uniform" fixed>{props.children}</RoundButtonSizeScope>;
 }
 
 /**

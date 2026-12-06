@@ -241,7 +241,8 @@ their heavy coat over a `brightness(.65)` tone in dark. Panels pass `floatingRol
 (`ModalCardFrame` for dialogs and phone sheets; `FloatingOverlay role="panel"` for large anchored panels such as
 Add widget, the widget flows, Workflow run inputs and Board settings; menus keep the default `menu` role and its
 hair, owner 2026-10-16): the protocol tint anchors give panel coats .55/.7/.85 at 0/50/100
-(default .586). Under the default glass every light floating surface, menus included, takes the .85 coat
+(default .586); a dark menu's coat is the page colour itself (owner 2026-12-03), while a dark panel keeps the solved
+coat below (owner 2026-12-06). Under the default glass every light floating surface, menus included, takes the .85 coat
 (`resolveGlassPanelCoatOpacity`; owner 2026-11-22, light glass veil), so its k is at most .15. Each coat is painted
 as a fixed `color-mix` coat with k ≤ 1 − α and the coat solved so a plain page lands on
 `edge.floatingFill`. The light translucent panel publishes the section tint and strong hairline
