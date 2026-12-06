@@ -64,7 +64,9 @@ describe('admitted client Action Session children', () => {
   it('settles a mounted Team Usage read under the Session requester and refuses a different Team member', async () => {
     const query = { resourceId: 'resource-1', startMs: 1, endMs: 2, granularity: 'day', costMode: 'auto' };
     const view = { ...parent, runtimeAccountId: 'account-b', expectedAccountId: 'account-b',
-      actionRequestId: 'usage-command' };
+      actionRequestId: 'usage-command',
+      actionRequestAttributionV1: { ...attribution, requestRef: 'team-turn',
+        requester: { serverId: 'home', accountId: 'account-b' } } };
     const leafCalls: ActionExecutorContext[] = [];
     let foreign: UiActionDispatchResultV1 | undefined;
     let teamRead: UiActionDispatchResultV1 | undefined;

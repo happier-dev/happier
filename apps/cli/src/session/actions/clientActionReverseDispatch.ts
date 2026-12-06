@@ -29,7 +29,7 @@ import { isVoiceConversationActionId } from '@happier-dev/protocol/actions/voice
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -52,6 +52,11 @@ export function createClientActionReverseDispatcher(
 ): (request: ClientActionReverseRequest) => Promise<ActionExecuteResult> {
   return async ({ actionId, input, context, executeChild, admittedHostReviewedChildren }) => {
     const principalAccountId = readActionPrincipalAccountId(context);
+    const currentUiContextAction = actionId === 'ui.current_context.read' || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
+    if (currentUiContextAction && !voiceRun && context.actionCaller?.kind === 'session'
+      && (!principalAccountId || context.actionRequestAttributionV1?.requester?.accountId !== principalAccountId)) {
+      return { ok: false, errorCode: 'client_not_available', error: 'client_not_available' };
+    }
     const requestedClientId: unknown = input && typeof input === 'object' ? Reflect.get(input, 'clientId') : undefined;
     const clientId = typeof requestedClientId === 'string' ? requestedClientId : undefined;
     const machineTransportUnavailable = (errorCode = 'machine_transport_unavailable') => ({
@@ -147,8 +152,7 @@ export function createClientActionReverseDispatcher(
       && typeof Reflect.get(input, 'sessionId') === 'string'
       ? mountedWorkReadClientRpcMethod(actionId, Reflect.get(input, 'sessionId'))
       : actionId === 'inbox.get' ? mountedWorkReadClientRpcMethod(actionId)
-      : actionId === 'ui.current_context.read' || actionId === 'ui.current_context.command.invoke'
-        || actionId === 'account.home_continuation.invoke'
+      : currentUiContextAction || actionId === 'account.home_continuation.invoke'
         ? currentUiContextReadClientRpcMethod()
       : address?.success ? workflowDraftClientRpcMethod(address.data)
       : !clientId && !originInput && !workflowViewAction && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod(targetSessionId)

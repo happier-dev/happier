@@ -1,4 +1,8 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import tweetnacl from 'tweetnacl';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
@@ -15,7 +19,7 @@ import { uiBrowserAutomationDispatchMethod, UiBrowserAutomationDispatchRequestV1
 import { BrowserDiagnosticsEvalResultV1Schema } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { WidgetInstanceActionInputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 
 function executor(client: ClientActionMachineRpc | null) {
@@ -540,30 +544,181 @@ describe('client Action reverse delivery', () => {
       .toMatchObject({ ok: false, errorCode: 'unavailable', details: { reason: 'client_unavailable', recovery: { kind: 'connect_client' } } });
   });
 
-  it('keeps current UI context global when a Session-originated Agent carries its default Session', async () => {
-    const method = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.read`;
-    const delivered: string[] = [];
-    const dispatch = createClientActionReverseDispatcher(() => ({
-      hasConnectedClientRpcHandler: actual => actual === method,
-      callConnectedClientRpc: async (actual, payload, options) => {
-        delivered.push(actual);
-        expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({
-          actionId: 'ui.current_context.read', context: {
-            surface: 'agent', defaultSessionId: 'invoking-session',
-          },
-        });
-        expect(options.answeringClient).toEqual({ requireSingle: true });
-        options.onIssued();
-        return { ok: true, result: { v: 1, execution: { ok: true, result: {
-          navigation: { area: 'settings', screen: 'usage' }, commands: [],
-        } } } };
-      },
-    }));
+  describe.each([
+    { actionId: 'ui.current_context.read', input: {}, result: {
+      navigation: { area: 'settings', screen: 'usage' }, commands: [],
+    } },
+    { actionId: 'ui.current_context.command.invoke', input: { commandId: 'current-ui:usage:period' },
+      result: { value: null, commandTitle: 'Last 30 days' } },
+  ] as const)('requester of $actionId', ({ actionId, input, result }) => {
+    const sessionId = 'shared-session';
+    const actionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+      runtimeAccountId: 'alice', defaultSessionId: sessionId, actionCaller } as const;
+    const attribution = (accountId: string | null) => ActionRequestAttributionV1Schema.parse({
+      requestRef: 'admitted-turn', requester: accountId === null ? null : { serverId: 'home', accountId },
+      persona: { serverId: 'home', sessionId }, origin: null,
+    });
+    const refusal = { ok: false, errorCode: 'client_not_available' };
+    const screenMethod = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.read`;
+    const voiceRun = { runId: 'voice-run', sessionId, occurrenceId: 'occurrence', turnId: 'turn', actionRequestId: 'effect' };
 
-    await expect(dispatch({ actionId: 'ui.current_context.read', input: {}, context: {
-      surface: 'agent', defaultSessionId: 'invoking-session',
-    } })).resolves.toMatchObject({ ok: true, result: { commands: [] } });
-    expect(delivered).toEqual([method]);
+    function answeringApp({ voice = false }: { voice?: boolean } = {}) {
+      const deliveries: string[] = [];
+      const method = voice ? voiceRunActionClientRpcMethod(voiceRun.runId) : screenMethod;
+      const client: ClientActionMachineRpc = {
+        hasConnectedClientRpcHandler: actual => actual === method,
+        callConnectedClientRpc: async (actual, payload, options) => {
+          deliveries.push(actual);
+          expect(actual).toBe(method);
+          expect(options.principalAccountId).toBe('alice');
+          if (voice) expect(VoiceRunActionDispatchRequestV1Schema.parse(payload)).toMatchObject({ actionId, input, voiceRun });
+          else {
+            expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({ actionId, input });
+            expect(options.answeringClient).toEqual({ requireSingle: true });
+          }
+          options.onIssued();
+          return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+        },
+      };
+      return { deliveries, client };
+    }
+
+    it('reaches the principal’s App for her own turn', async () => {
+      const app = answeringApp();
+      await expect(executor(app.client).execute(actionId, input, { ...context,
+        actionRequestAttributionV1: attribution('alice') })).resolves.toEqual({ ok: true, result });
+      expect(app.deliveries).toEqual([screenMethod]);
+    });
+
+    it.each([
+      ['another Account', attribution('bob')],
+      ['a null requester', attribution(null)],
+      ['no attribution', undefined],
+    ] as const)('refuses a Session turn with %s before App delivery', async (_label, actionRequestAttributionV1) => {
+      const app = answeringApp();
+      const execution = await executor(app.client).execute(actionId, input, { ...context, actionRequestAttributionV1 });
+      expect({ execution, deliveries: app.deliveries }).toMatchObject({ execution: refusal, deliveries: [] });
+    });
+
+    it('refuses absent requester attribution even when there is no principal Account', async () => {
+      const app = answeringApp();
+      const dispatch = createClientActionReverseDispatcher(() => app.client);
+      const execution = await dispatch({ actionId, input, context: { ...context, runtimeAccountId: undefined } });
+      expect({ execution, deliveries: app.deliveries }).toMatchObject({ execution: refusal, deliveries: [] });
+    });
+
+    it('refuses the ordinary child of a turn requested by another Account', async () => {
+      const app = answeringApp();
+      const nativeChoices = NativePermissionChoicesV1Schema.parse({
+        requirementId: 'permission', source: 'test-provider',
+        choices: [{ id: 'answer', label: 'Answer', decision: 'approved', scope: 'once', response: { approved: true },
+          followUp: { actionId, input } }],
+      });
+      const actionExecutor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        clientActionExecute: createClientActionReverseDispatcher(() => app.client),
+        sessionStatusGet: async () => ({
+          pendingRequests: [{ requestId: 'permission', kind: 'permission', tool: 'test-tool', nativeChoices }],
+        }),
+        sessionPermissionRespond: async () => ({ ok: true }),
+      });
+      const execution = await actionExecutor.execute('session.permission.respond', {
+        sessionId, requestId: 'permission', nativeChoice: { requirementId: 'permission', choiceId: 'answer' },
+      }, { ...context, bypassApprovals: true, actionRequestAttributionV1: attribution('bob') });
+      expect({ execution, deliveries: app.deliveries }).toMatchObject({
+        execution: { ...refusal, details: { answered: true, followUp: { actionId, input } } }, deliveries: [],
+      });
+    });
+
+    if (actionId === 'ui.current_context.read') {
+      it('refuses another Account’s read after the requester approves its replay', async () => {
+        const { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } =
+          await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+        const app = answeringApp();
+        const dispatch = createClientActionReverseDispatcher(() => app.client);
+        const replayContexts: ActionExecutorContext[] = [];
+        const artifactId = 'approve-screen-read';
+        const requestId = 'screen-read';
+        const serverIdentityId = 'stable-home';
+        const target = { kind: 'machine', machineId: 'alice-machine' } as const;
+        const source = { machineId: target.machineId, installationId: 'installation' };
+        const actionRequestAttributionV1 = attribution('bob');
+        const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-source', binding: {
+          serverIdentityId, accountId: 'alice', custodianAccountId: 'alice', ...source, actionId, requestId, target,
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+          sessionActionOrigin: { v: 1, caller: actionCaller, sourceTurnId: 'bob-turn', callerPermissionMode: 'yolo',
+            requestId, causalPermissionAuthority, actionRequestAttributionV1 },
+          sessionActionSource: source,
+        } });
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+        let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+        const actionExecutor = createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          clientActionExecute: request => {
+            replayContexts.push(request.context);
+            return dispatch(request);
+          },
+          readActionsSettings: () => ActionsSettingsV1Schema.parse({
+            v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+          }),
+          approvalsCreate: async ({ request }) => {
+            stored = ApprovalRequestV2Schema.parse(request);
+            return { artifactId };
+          },
+          approvalsGet: async () => stored,
+          approvalsUpdate: async ({ request }) => {
+            if (!stored) throw new Error('Missing approval');
+            const transition = decideApprovalRequestTransition(stored, request);
+            if (!transition.ok) return transition;
+            stored = ApprovalRequestV2Schema.parse(request);
+            return { ok: true };
+          },
+          isApprovalExecutionOriginCurrent: async () => true,
+          prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
+        });
+        const opened = await actionExecutor.execute(actionId, input, { ...context, serverIdentityId, actionRequestId: requestId,
+          callerPermissionMode: 'yolo', causalPermissionAuthority,
+          sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'bob-turn', via: 'action' },
+          actionRequestAttributionV1, externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+          signExternalActionApprovalInput: ({ authorization, ...args }) => signExternalActionApprovalInputV1({
+            ...args, authorizationToken: authorization.token, privateKey: key.secretKey,
+          }),
+        });
+        expect(opened).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        expect(stored).toMatchObject({ approval: { flow: 'deferred' }, requesterConfirmation: { requesterAccountId: 'bob' },
+          executionOriginV1: { caller: actionCaller, actionRequestAttributionV1 } });
+        expect(app.deliveries).toEqual([]);
+
+        const decision = await actionExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+          surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: 'home', serverIdentityId, runtimeAccountId: 'alice',
+          requesterApprovalDecision: { sessionId, actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' },
+            isCurrent: async () => true },
+        });
+        expect(replayContexts, JSON.stringify(decision)).toMatchObject([{
+          actionCaller, actionRequestAttributionV1,
+        }]);
+        expect(stored).toMatchObject({ status: 'failed', decision: { kind: 'approve', decidingAccountId: 'bob' }, execution: refusal });
+        expect(app.deliveries).toEqual([]);
+      });
+    }
+
+    it('delivers an admitted Voice Run through its own App frontdoor', async () => {
+      const app = answeringApp({ voice: true });
+      const dispatch = createClientActionReverseDispatcher(() => app.client, voiceRun);
+      await expect(dispatch({ actionId, input, context })).resolves.toEqual({ ok: true, result });
+      expect(app.deliveries).toEqual([voiceRunActionClientRpcMethod(voiceRun.runId)]);
+    });
+
+    it('delivers a direct person request without turn attribution', async () => {
+      const app = answeringApp();
+      await expect(executor(app.client).execute(actionId, input, { ...context, surface: 'cli',
+        authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toEqual({ ok: true, result });
+      expect(app.deliveries).toEqual([screenMethod]);
+    });
   });
   it.each([
     { actionId: 'ui.prompts.picker.open', input: {} },
