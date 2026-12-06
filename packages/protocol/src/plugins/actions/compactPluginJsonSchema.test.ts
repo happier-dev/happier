@@ -68,6 +68,12 @@ describe('compactPluginJsonSchemaV2 and $ref-aware inputSchemaTraversal', () => 
 
     const cyclicRoot: PluginJsonSchemaV2 = { $ref: '#/definitions/recursive', definitions: schema.definitions };
     expect(resolveDeclaredInputLeaves(cyclicRoot, 'next.label')?.[0]?.type).toBe('string');
+
+    // Callers using Array.prototype.flatMap(expandDeclaredInputAlternatives) pass
+    // (schema, index, array); traversal must ignore non-schema/non-Set extra args.
+    const flatMapped = (leaves ?? []).flatMap(expandDeclaredInputAlternatives as unknown as (s: PluginJsonSchemaV2, i: number, a: readonly PluginJsonSchemaV2[]) => readonly PluginJsonSchemaV2[]);
+    expect(flatMapped).toHaveLength(2);
+    expect(flatMapped.every(arm => arm.type === 'string')).toBe(true);
   });
 
   it('preserves existing definitions and protects existing $ref target paths during compaction', () => {

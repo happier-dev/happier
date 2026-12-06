@@ -40,11 +40,19 @@ function dereferenceSchemaNode(
  */
 export function expandDeclaredInputAlternatives(
   schema: PluginJsonSchemaV2,
-  root: PluginJsonSchemaV2 = schema,
-  visited: Set<PluginJsonSchemaV2> = new Set(),
+  rootOrVisited?: PluginJsonSchemaV2 | Set<PluginJsonSchemaV2>,
+  visited?: Set<PluginJsonSchemaV2>,
 ): readonly PluginJsonSchemaV2[] {
+  const root = rootOrVisited && typeof rootOrVisited === 'object' && !(rootOrVisited instanceof Set)
+    ? rootOrVisited
+    : schema;
+  const activeVisited = visited instanceof Set
+    ? visited
+    : rootOrVisited instanceof Set
+      ? rootOrVisited
+      : new Set<PluginJsonSchemaV2>();
   const resolved = dereferenceSchemaNode(schema, root);
-  if (visited.has(resolved)) return [resolved];
+  if (activeVisited.has(resolved)) return [resolved];
   const alternatives = resolved.oneOf ?? resolved.anyOf;
   if (
     !alternatives
@@ -52,7 +60,7 @@ export function expandDeclaredInputAlternatives(
     || resolved.type !== undefined
     || resolved.properties !== undefined
   ) return [resolved];
-  const nextVisited = new Set(visited);
+  const nextVisited = new Set(activeVisited);
   nextVisited.add(resolved);
   return alternatives.flatMap(alternative => expandDeclaredInputAlternatives(alternative, root, nextVisited));
 }
