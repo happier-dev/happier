@@ -5405,6 +5405,14 @@ Timing is a writer-supplied selection hint, not an authorization or publication 
 the existing access and envelope owners remain authoritative. This development
 privacy change requires the requested independent security review before release.
 
+`SessionUsageLimitWait` stores one row per Session waiting on a provider usage
+limit: `armed` (whether an automatic resume is scheduled), `intentRevision` and
+`dueAtMs` (when the resume is due). Like the timing bounds above, these are
+non-content scheduling facts the server may see in plain and E2EE Accounts, so
+the daemon can recover owned Session work without scanning Account content. They
+carry no message, prompt or model text, supply no key and don't open any
+encrypted document.
+
 ### 0.2 legacy-secret Account recovery
 
 Some 0.2 E2EE Accounts have a signing public-key anchor but no signed Account
