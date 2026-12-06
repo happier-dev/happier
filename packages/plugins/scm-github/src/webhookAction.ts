@@ -55,7 +55,7 @@ export async function inspectGithubWebhookCommentPermission(
   const [{ createGithubApiClient }, { readCommenterRepositoryWriteAccess }, { assertGithubChannelClientMatchesConfig }] = await Promise.all([
     import('./observations/githubApiClient.js'), import('./observations/githubIssueCommentPermission.js'), import('./githubChannelActions.js'),
   ]);
-  const { repository } = parseGithubChannelProviderConfig(connection.providerConfig);
+  const config = parseGithubChannelProviderConfig(connection.providerConfig);
   const client = await createGithubApiClient(context, connection.credentialRef);
   assertGithubChannelClientMatchesConfig(client, config);
   return { repositoryWriteAccess: await readCommenterRepositoryWriteAccess(client, config.repository, actor) };

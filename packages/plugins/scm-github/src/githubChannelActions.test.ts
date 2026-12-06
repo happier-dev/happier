@@ -17,6 +17,8 @@ import {
   testGithubChannelConnection,
 } from './githubChannelActions.js';
 import { createGithubApiClient } from './observations/githubApiClient.js';
+import { GITHUB_WEBHOOK_ACTION_ID } from './observations/githubProviderContracts.js';
+import { inspectGithubWebhookCommentPermission } from './webhookAction.js';
 
 const GITHUB_ACCOUNT: ConnectedAccountRef = Object.freeze({
   service: Object.freeze({ pluginId: 'happier.scm.forge.github', localId: 'github-account' }),
@@ -186,6 +188,41 @@ function coreContext(
 }
 
 describe('GitHub Channel Actions', () => {
+  it('reads PR commenter permission using the webhook connection’s App credential', async () => {
+    const connection = {
+      ...githubChannelConnectionInput(),
+      enabled: true,
+      deletionState: 'none' as const,
+      authorityEpoch: 5,
+      requiresFullSharedMessageContent: true,
+      providerConfig: {
+        ...GITHUB_CHANNEL_PROVIDER_CONFIG,
+        githubAppInstallationId: '606',
+        integrationPrincipal: { id: '99', label: 'acme[bot]' },
+      },
+    };
+    const context = coreContext({
+      connectedAccounts: { materialize: async () => ({
+        kind: 'httpHeaders',
+        headers: { Authorization: 'Bearer fixture-installation-token' },
+        facts: { githubInstallationId: '606', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
+      }) },
+      http: { request: async request => {
+        expect(new URL(request.url).pathname).toBe('/repos/acme/widgets/collaborators/octocat/permission');
+        return jsonResponse({ permission: 'write', user: { id: 123, login: 'octocat' } });
+      } },
+    });
+    await expect(inspectGithubWebhookCommentPermission({ connection, actor: { id: '123', label: 'octocat' } }, {
+      ...context,
+      caller: {
+        kind: 'plugin', pluginId: context.plugin.id,
+        contribution: { id: GITHUB_WEBHOOK_ACTION_ID, qualifiedId: `${context.plugin.id}/actions/${GITHUB_WEBHOOK_ACTION_ID}` },
+        occurrenceId: 'github-pr-comment-delivery',
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'github-app-generation', installSource: 'npm' },
+      },
+    })).resolves.toEqual({ repositoryWriteAccess: true });
+  });
+
   it('uses the materialized App bot for setup and refuses a different repository', async () => {
     const materialize = async () => ({
       kind: 'httpHeaders' as const,
