@@ -174,6 +174,7 @@ export function createOwnServerStartFirstRoutesForHost(host: Readonly<{
 export function createOwnServerDomainNative(host: Readonly<{
     credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
     installedCredentials?: StoredCredentials;
+    readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     runtime?: Pick<OwnServerDeploymentRuntime, 'prepareDomainCaddy'>;
     captureNativeSetup?(): DomainNativeSetupForHost;
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
@@ -320,7 +321,9 @@ export function createOwnServerDomainNative(host: Readonly<{
                 : await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
                     ? ApiClient.getRequesterMachine(host.machineId, { authorization: context.externalActionExecutionAuthorization, signal,
                         effectActionId: job.actionId })
-                    : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
+                    : host.readMachine
+                        ? host.readMachine(host.machineId, { signal })
+                        : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
             const privateNetworks = admittedPrivateNetworks ?? machine?.daemonState?.reachability?.privateNetworks ?? [];
             const observed = service?.readNativeContainers?.()
                 ?? (job.kind !== 'domainDns' && !withoutWorkload && nativeService

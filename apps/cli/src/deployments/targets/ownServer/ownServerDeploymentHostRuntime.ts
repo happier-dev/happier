@@ -86,6 +86,7 @@ export type OwnServerDeploymentRuntimeHostInput = Readonly<{
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
+    readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     acquireServiceExportForward?: (input: Readonly<{
         targetMachineId: string;

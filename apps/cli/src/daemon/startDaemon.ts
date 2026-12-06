@@ -4728,6 +4728,7 @@ export async function startDaemon(
             return lease;
           };
           const host = { credentials, serverId: homeId, serverHttpBaseUrl: readDaemonHomeServerHttpBaseUrl(), machineId,
+            readMachine: (id: string, options?: Readonly<{ signal?: AbortSignal }>) => api.getMachine(id, options),
             ensureServiceObservations: async (scope: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnvironmentServiceRecoveryScope | undefined) => {
               if (!apiMachineForSessions) throw new Error('Machine service recovery is unavailable');
               await apiMachineForSessions.ensureEnvironmentServices(scope);
@@ -4740,7 +4741,6 @@ export async function startDaemon(
             import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime'),
           ]);
           const dependencies = createDaemonDeploymentActionDeps({ ...host,
-            readMachine: (id, options) => api.getMachine(id, options),
             runtime: createOwnServerDeploymentRuntimeForHost(host) });
           return await dependencies.resolveServiceExportBinding(binding, signal ?? homeTransportCancellation.signal);
         },

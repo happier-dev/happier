@@ -704,7 +704,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 open: id => open(id, request.context),
             });
         },
-        settlePrivateWorkloadFirewall: createPrivateServicePublicationSettlementForHost(host),
+        settlePrivateWorkloadFirewall: createPrivateServicePublicationSettlementForHost({ ...host,
+            readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal) }),
         async enrollMemberRoutes(request, input) {
             const result = await domainActions.reconcileMembership({ environmentId: request.input.environmentId,
                 targetLinkId: input.link.id, deploymentId: request.receipt.deploymentId,
@@ -1440,7 +1441,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                 contentBodyVersion: created.revision.bodyVersion };
         } });
-    const domainNative = createOwnServerDomainNative({ ...host, open, readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readReceipt });
+    const domainNative = createOwnServerDomainNative({ ...host,
+        readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal),
+        open, readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readReceipt });
     const deploymentChild = createDaemonDeploymentChildExecutor(targetHost, { target, open, storage, assertCurrent, domainNative,
         async prepareEnvironmentRead(request) {
             const metadata = await readEnvironmentMetadata(request);
@@ -1761,7 +1764,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 environment, installationId: input.installationId, request, context,
                 signal: context.signal ?? new AbortController().signal, operationId: context.operationAcceptance!.operationId });
         } });
-    const deploymentBackupConfigure = createDeploymentBackupConfigureForHost({ ...host, artifacts, assertCurrent,
+    const deploymentBackupConfigure = createDeploymentBackupConfigureForHost({ ...host,
+        readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal),
+        artifacts, assertCurrent,
         resolveRequestHeaders: headers,
         readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
         async resolveCreationDefaults(environment, explicit, context) {

@@ -33,6 +33,7 @@ type Host = Pick<ConfigureHost, 'serverId' | 'readEnvironment' | 'resolveCreatio
     credentials: StoredCredentials;
     serverHttpBaseUrl: string;
     machineId: string;
+    readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     artifacts: ReturnType<typeof createCredentialedAccountArtifactStore>;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     acquirePluginRuntimeRegistryLease?: ConfigureHost['acquirePluginRuntimeRegistryLease'];
@@ -71,7 +72,9 @@ export function createDeploymentBackupConfigureForHost(host: Host) {
                         const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => context.externalActionExecutionAuthorization
                             ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization,
                                 signal: context.signal, effectActionId: DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 })
-                            : ApiClient.create(credentials).then(api => api.getMachine(machineId, { signal: context.signal })));
+                            : host.readMachine && credentials.token === host.credentials.token
+                                ? host.readMachine(machineId, { signal: context.signal })
+                                : ApiClient.create(credentials).then(api => api.getMachine(machineId, { signal: context.signal })));
                         return machine?.installationId ? { installationId: machine.installationId,
                             networks: machine.daemonState?.reachability?.privateNetworks ?? [] } : null;
                     },

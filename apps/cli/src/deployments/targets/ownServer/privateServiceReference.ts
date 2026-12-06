@@ -32,7 +32,7 @@ export type PrivateServiceReferenceHostInput = Readonly<{
     source: Extract<ResolveInput, { kind: 'reference' }>;
     environment: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>;
     readEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
-    host: Pick<OwnServerDeploymentRuntimeHostInput, 'credentials' | 'machineId' | 'serverHttpBaseUrl' | 'serverId' | 'acquireServiceExportForward' | 'ensureServiceObservations'>;
+    host: Pick<OwnServerDeploymentRuntimeHostInput, 'credentials' | 'machineId' | 'serverHttpBaseUrl' | 'serverId' | 'acquireServiceExportForward' | 'ensureServiceObservations' | 'readMachine'>;
     context: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0]['context'];
     actionId: string; signal: AbortSignal;
     owner: OwnServerDeploymentRuntimeAcquisition['projectManagedServices'];
@@ -148,7 +148,9 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
         if (cached) return cached;
         const pending = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => authorization
             ? ApiClient.getRequesterMachine(machineId, { authorization, signal, effectActionId: input.actionId })
-            : (await getApi()).getMachine(machineId, { signal }));
+            : host.readMachine
+                ? host.readMachine(machineId, { signal })
+                : (await getApi()).getMachine(machineId, { signal }));
         machineMemo?.set(key, pending);
         return pending;
     };

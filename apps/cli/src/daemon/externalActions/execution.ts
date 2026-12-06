@@ -716,6 +716,7 @@ resolveServerFeaturesSnapshot?: () =>
             ? await apiMachineForSessions.resolveDeploymentSourceRequesterIdentity(context)
             : { kind: 'unknown', reason: 'requester_authority_unavailable' },
           serverId: deploymentHomeId, serverHttpBaseUrl: params.serverBaseUrl, machineId: params.machineId,
+          ...(params.readMachine ? { readMachine: params.readMachine } : {}),
           acquirePluginRuntimeRegistryLease: acquireDaemonPluginRuntimeRegistryLease,
           assertInstalledCurrent: async () => {
             shutdownCancellationDomains.daemonWorkSignal.throwIfAborted();

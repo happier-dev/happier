@@ -12,13 +12,16 @@ const unavailable = (code: string): never => { throw createActionExecuteFailureE
 export function createPrivateServicePublicationSettlementForHost(host: Pick<OwnServerDeploymentTargetHostInput,
     'credentials' | 'serverHttpBaseUrl' | 'machineId'> & Readonly<{
         captureNativeSetup?(): DomainNativeSetupForHost;
+        readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     }>): NonNullable<OwnServerDeploymentTargetHostInput['settlePrivateWorkloadFirewall']> {
     return async (request, input) => {
         const exported = input.environment.content.ownServer?.serviceExports ?? [];
         const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => request.context.externalActionExecutionAuthorization
             ? ApiClient.getRequesterMachine(host.machineId, { authorization: request.context.externalActionExecutionAuthorization,
                 signal: input.signal, effectActionId: request.actionId })
-            : ApiClient.create(host.credentials).then(api => api.getMachine(host.machineId, { signal: input.signal })));
+            : host.readMachine
+                ? host.readMachine(host.machineId, { signal: input.signal })
+                : ApiClient.create(host.credentials).then(api => api.getMachine(host.machineId, { signal: input.signal })));
         const privateNetworks = machine?.daemonState?.reachability?.privateNetworks ?? [];
         const privateWorkloadBindings = privateServicePublicationBindings({ environmentId: input.environment.environment.id,
             exports: exported, services: input.render.review.services, privateNetworks });
