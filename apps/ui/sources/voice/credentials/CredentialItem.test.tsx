@@ -228,8 +228,8 @@ async function render(options: Partial<React.ComponentProps<typeof VoiceCredenti
     contribution={contribution} credentialSlotId="api-key" credentialSourcePurpose="voice.client-auth"
     credentialSourceDeclaration={credentialSourceDeclaration} disclosePlainStorage={true} {...options}
     onChanged={() => { options.onChanged?.(); credentialChanged.resolve(); }} /></React.Profiler></ModalProvider></InjectedAuthProvider>, {
-    // Test Renderer has no native layout engine; keep the real Popover measurable and interactive.
-    createNodeMock: element => element.props.testID === 'credential' ? {
+    // The dropdown measures its non-collapsible wrapper, whose child owns the credential test ID.
+    createNodeMock: element => (element.props.testID === 'credential' || element.props.collapsable === false) ? {
       measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 100, 320, 48),
     } : null,
   });
