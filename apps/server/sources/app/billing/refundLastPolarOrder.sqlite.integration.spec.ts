@@ -122,4 +122,19 @@ describe("refund last verified Polar order", () => {
         expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "provider_rejected", providerStatus: 422 });
         expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
     });
+
+    it("preserves a definite provider preflight refusal without recording a refund attempt", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const orderId = randomUUID();
+        await db.billingRevenueEntry.create({ data: {
+            id: `polar:order:${orderId}`, accountId: account.id, provider: "polar", kind: "order", externalId: orderId,
+            grossCents: 500, netCents: 500, currency: "usd", occurredAt: new Date("2026-12-03T00:00:00Z"),
+        } });
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
+            async () => Response.json({ detail: "Missing scope" }, { status: 403 }));
+        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({
+            status: "refused", reason: "provider_rejected", providerStatus: 403,
+        });
+        expect(await db.simpleCache.count({ where: { key: `billing.polar-refund-attempt.v1:${orderId}` } })).toBe(0);
+    });
 });

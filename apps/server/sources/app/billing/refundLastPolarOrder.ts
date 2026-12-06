@@ -31,7 +31,10 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
         [providerOrder, refunds] = await Promise.all([
             deps.polar.getOrder(order.externalId), deps.polar.listRefundsForOrder(order.externalId),
         ]);
-    } catch {
+    } catch (error) {
+        if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
+            return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
+        }
         return { status: "refused", reason: "provider_unavailable" };
     }
     if (providerOrder.id !== order.externalId || providerOrder.metadata?.reference_id !== accountId
