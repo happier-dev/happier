@@ -580,6 +580,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     callWorkspaceSeedExport?: CallWorkspaceSyncSeedExport;
     /** The actual installed target admission owner, never a count-derived projection. */
     readProjectWorkerDependencies?: (workspaceRefId: string, relationshipId?: string) => readonly ProjectWorkerDependencyV1[];
+    readTrackedSessionDirectories?: () => Iterable<string>;
     openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
     createRequesterMachineCarrierTunnel?: (request: Readonly<{ credentials: StoredCredentials; accountId: string }>) => WorkspaceSyncMachineTunnelOpen | undefined;
     privateCheckout?: PrivateProjectCheckoutOpenRuntime;
@@ -839,6 +840,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     assertConflictResolutionAuthorized,
     assertTargetReplacementAuthorized,
     assertCommittedCopyRemovalAuthorized,
+    readTrackedSessionDirectories: input.readTrackedSessionDirectories,
     readCommittedCopyDependencies: async (actionInput) => {
       if (!actionInput.removeTargetCopy || !input.readProjectWorkerDependencies) {
         throw compositionError('workspace_sync_dependencies_unavailable', 'Worker dependency owner is unavailable');

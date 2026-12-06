@@ -697,7 +697,9 @@ not create an agent Session and still needs integrated and live validation.
 Before retiring a worker copy, dispose of the actual work that depends on it;
 retirement reports queued commands, preparation, processes, Services or Sync
 dependencies rather than silently canceling them. Leaving the files and removing
-them are separate choices. If the relationship was retired but file removal is
+them are separate choices. In 0.3 development, if a Session is running in the
+copy or one of its subdirectories, stop that Session before removing the files.
+If the relationship was retired but file removal is
 uncertain, inspect the current relationship and copy before trying again. An
 uncertain result is not proof that the files were removed or that retirement was
 rolled back. Service placement-save plus Move remains a separate integration

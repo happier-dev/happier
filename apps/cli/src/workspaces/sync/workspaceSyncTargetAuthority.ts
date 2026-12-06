@@ -18,6 +18,7 @@ import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/action
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
+import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedDevcontainerChildProjectionCurrentV1, deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
@@ -314,6 +315,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   /** Installed Project owner; the current retirement keeps its original operation. */
   resolveProjectRuntime?(context: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
   readCommittedCopyDependencies?(actionInput: ProjectWorkerCopyRetireInputV1): Promise<readonly ProjectWorkerDependencyV1[]>;
+  readTrackedSessionDirectories?(): Iterable<string>;
   callMachineRpc(input: Readonly<{
     machineId: string;
     method: string;
@@ -1265,6 +1267,12 @@ export function createWorkspaceSyncTargetAuthority(
     const workspace = resolveWorkspaceRef(snapshot, removal.workspaceRefId, localServerId);
     if (!isLocalWorkspace(workspace)) {
       throw authorityError('workspace_sync_target_mismatch', 'Committed copy removal must run at its target machine');
+    }
+    for (const directory of dependencies.readTrackedSessionDirectories?.() ?? []) {
+      if (isCanonicalAbsolutePathInsideRoot(workspace.rootPath, directory)) {
+        // Session occupancy is local to this Machine. Do not expose the Session or its path.
+        throw Object.assign(authorityError('workspace_sync_relationship_in_use', 'Workspace copy has dependent work'), { dependencies: [] });
+      }
     }
     return {
       relationship,

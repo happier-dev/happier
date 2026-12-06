@@ -1804,7 +1804,9 @@ describe('committed-copy retirement at the target authority', () => {
       ...relationship, provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'workspace-alpha', targetWorkspaceRefId: 'workspace-beta' },
     })) };
     const expectedRelationship = { ...current.relationships[0]!, enabled: true };
+    const trackedSessionDirectories = new Set([join(fixture, 'copy-neighbour')]);
     const harness = createAuthorityHarness({ getProjectSnapshot: () => current,
+      readTrackedSessionDirectories: () => trackedSessionDirectories,
       materializeRemoteSeed: false,
       assertCommittedCopyRemovalAuthorized: async (receiptId) => {
         // Persisted Action-Artifact authorization is the genuine external boundary here.
@@ -1824,7 +1826,16 @@ describe('committed-copy retirement at the target authority', () => {
       await harness.authority.inspectCommittedCopyHere(request);
       await expect(harness.authority.removeCommittedCopyHere(request)).rejects.toMatchObject({ code: 'workspace_root_in_use' });
       await expect(readFile(join(target, 'copy.txt'), 'utf8')).resolves.toBe('copy');
+      const sessionDirectory = join(target, 'nested');
+      await mkdir(sessionDirectory);
+      trackedSessionDirectories.add(sessionDirectory);
+      await expect(harness.authority.inspectCommittedCopyHere(request))
+        .rejects.toMatchObject({ code: 'workspace_sync_relationship_in_use', dependencies: [] });
       current = snapshot(source, target, { includeRelationship: false });
+      await expect(harness.authority.removeCommittedCopyHere(request))
+        .rejects.toMatchObject({ code: 'workspace_sync_relationship_in_use', dependencies: [] });
+      await expect(readFile(join(target, 'copy.txt'), 'utf8')).resolves.toBe('copy');
+      trackedSessionDirectories.delete(sessionDirectory);
       await harness.authority.removeCommittedCopyHere(request);
       await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(stat(source)).resolves.toBeDefined();
@@ -1860,6 +1871,7 @@ function createAuthorityHarness(options: Readonly<{
   assertTargetReplacementAuthorized?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['assertTargetReplacementAuthorized']>;
   assertCommittedCopyRemovalAuthorized?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['assertCommittedCopyRemovalAuthorized']>;
   readCommittedCopyDependencies?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['readCommittedCopyDependencies']>;
+  readTrackedSessionDirectories?: () => Iterable<string>;
   discoverConflictRecovery?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['discoverConflictRecovery']>;
   recoverConflictEntry?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['recoverConflictEntry']>;
   resolveLocalResolutionEndpoint?: NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['resolveLocalResolutionEndpoint']>;
@@ -1889,6 +1901,7 @@ function createAuthorityHarness(options: Readonly<{
     assertTargetReplacementAuthorized: options.assertTargetReplacementAuthorized ?? (async () => undefined),
     ...(options.assertCommittedCopyRemovalAuthorized ? { assertCommittedCopyRemovalAuthorized: options.assertCommittedCopyRemovalAuthorized } : {}),
     readCommittedCopyDependencies: options.readCommittedCopyDependencies ?? (async (input) => admission.dependencies({ workspaceRefId: input.removeTargetCopy?.workspaceRefId })),
+    ...(options.readTrackedSessionDirectories ? { readTrackedSessionDirectories: options.readTrackedSessionDirectories } : {}),
     resolutionMaterialDirectory: resolutionDirectory,
     ...(options.discoverConflictRecovery ? { discoverConflictRecovery: options.discoverConflictRecovery } : {}),
     ...(options.recoverConflictEntry ? { recoverConflictEntry: options.recoverConflictEntry } : {}),

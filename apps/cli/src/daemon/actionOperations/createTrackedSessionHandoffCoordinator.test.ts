@@ -52,6 +52,8 @@ import { verifyMachineInstallationProof, MachineInstallationProofV1Schema,
   MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
@@ -116,6 +118,47 @@ function createSandboxHandoffTarget(activeServerDir: string) {
 }
 
 describe('createTrackedSessionHandoffCoordinator', () => {
+  it('lets the source start again after Home refuses target preparation before admitting effects', async () => {
+    await withTempDir('handoff-admission-refusal-', async activeServerDir => {
+      const sessionId = `c${'d'.repeat(24)}`;
+      handoffSourceHttpBoundary(sessionId);
+      const failureCause = { phase: 'rpc.admission.machine', errorCode: 'custodian_only', errorClass: 'Error', httpStatus: 403 } as const;
+      const refusal = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false };
+      const callMachine = async ({ machineId, method }: MachineCallInput) => {
+        expect(machineId).toBe('target');
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return transferCapability;
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) throw createRpcCallError(refusal);
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3) return { ok: false, errorCode: 'not_found' };
+        throw new Error(`Unexpected Machine method ${method}`);
+      };
+      const source = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+        authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'token', encryption: null }), callMachine,
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+          bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+      });
+      registerMachineSessionHandoffRpcHandlers({
+        rpcHandlerManager: source, localMachineId: 'source', runtimeConfig: { activeServerDir },
+        coordinateSessionHandoff: coordinate, loadSessionMetadata: async () => ({ machineId: 'source', path: '/source' }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } } } },
+          capabilities: {},
+        }) }),
+        stopSessionForHandoff: async () => 'stopped',
+        exportSessionBundle: async () => ({
+          targetPath: '/target', agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' },
+        }),
+      });
+      const invoke = (actionRequestId: string) => source.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, {
+        sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer', workspaceAction: { kind: 'none' },
+      }, { localActionContext: { actionRequestId } });
+      const first = await invoke('first-handoff').catch((error: unknown) => error);
+      await expect(invoke('retry-handoff')).resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false, failureCause });
+      expect(first).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false, failureCause });
+    });
+  });
+
   it.each(['source', 'target'])('receives writer-driven progress and completion from target %s without polling', async targetMachineId => {
     await withTempDir('handoff-local-status-owner-', async activeServerDir => {
       const sessionId = `c${'d'.repeat(24)}`;

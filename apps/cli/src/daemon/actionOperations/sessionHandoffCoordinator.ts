@@ -437,7 +437,11 @@ export async function coordinateTrackedSessionHandoff(
       : {}),
     ...(started.data.handoffMetadataV2 ? { handoffMetadataV2: started.data.handoffMetadataV2 } : {}),
     ...(workspaceSyncAction ? { workspaceAction: workspaceSyncAction } : {}),
-  }, input.signal);
+  }, input.signal).catch((error: unknown) => {
+    const refusal = readThrownFailure(error, 'session_handoff_prepare_failed');
+    if (refusal.effectAttempted === false) return refusal;
+    throw error;
+  });
   publishTargetStatusProgress(input.publishOwnerUpdate, preparedRaw);
   const prepareFailure = readFailure(preparedRaw, 'session_handoff_prepare_failed');
   if (prepareFailure && !isPrepareObservationPending(prepareFailure.errorCode)) {

@@ -1190,6 +1190,8 @@ export async function startDaemon(
     };
 
     const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
+    const readTrackedSessionDirectory = (tracked: TrackedSession) =>
+      tracked.runnerAgentInvocationContext?.cwd ?? tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path;
     let releaseAcpCatalogHydrationObserver: (() => void) | undefined;
     let storageModelPacks: DaemonPublicVoiceModelPackRuntime | null = null;
     let storageRecordings: BrowserRecordingDaemonRuntime | null = null;
@@ -3548,7 +3550,7 @@ export async function startDaemon(
             },
           }));
         const readTrackedSessions = () => [...trackedSessionsByKey.values()].flatMap(tracked => {
-          const cwd = tracked.runnerAgentInvocationContext?.cwd ?? tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path;
+          const cwd = readTrackedSessionDirectory(tracked);
           if (!tracked.happySessionId || !cwd) return [];
           const agentId = resolveTrackedSessionRuntimeAgentId(tracked);
           const nativeSessionId = (agentId && resolveVendorResumeIdFromSessionMetadata(agentId, tracked.happySessionMetadataFromLocalWebhook))
@@ -4548,6 +4550,12 @@ export async function startDaemon(
               },
               readProjectWorkerDependencies: (workspaceRefId, relationshipId) => admission.dependencies({ workspaceRefId,
                 ...(relationshipId ? { relationshipId } : {}) }),
+              readTrackedSessionDirectories: function* () {
+                for (const tracked of trackedSessionsByKey.values()) {
+                  const directory = readTrackedSessionDirectory(tracked);
+                  if (directory) yield directory;
+                }
+              },
               onReadinessPublished,
               onStatusPublished,
               ...(openMachineCarrierTunnel ? { openMachineCarrierTunnel } : {}),

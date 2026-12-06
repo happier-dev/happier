@@ -722,6 +722,10 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         signal,
       ),
       abort: async ({ machineId, ...request }) => {
+        // Signed handoffs settle through their bound continuation above.
+        if (!root && machineId === source.sourceMachineId && hostInput.settleSource) {
+          return await hostInput.settleSource('abort', request);
+        }
         return await rpc(machineId, RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3, request);
       },
       publishOwnerUpdate: hostInput.publishOwnerUpdate,
