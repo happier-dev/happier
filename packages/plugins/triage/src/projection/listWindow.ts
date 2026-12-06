@@ -1,3 +1,4 @@
+import { projectTriageRowPreview, sameTriagePreviewAddressV1, type TriageListPreviewMemberV1 } from './listWindowPreview.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { TriageListInvocationErrorV1 } from '../actions/listEntriesProtocol.js';
 import type { TriageListPinnedEntriesResultV1 } from '../actions/userMarksProtocol.js';
@@ -166,6 +167,8 @@ export type TriageListRowV1 = Readonly<{
 export type TriageListWindowV1 = Readonly<{
     v: 1;
     rows: readonly TriageListRowV1[];
+    /** Mounted preview demand uses admitted rows that can match a local text query. */
+    previewMembers?: readonly TriageListPreviewMemberV1[];
     lanes: readonly TriageListLaneV1[];
     /**
      * Type and Scope identities observed before this lens applies search or
@@ -583,6 +586,7 @@ export function foldTriageListWindow(input: Readonly<{
     lens: TriageListLensV1;
     assembledAtMs: number;
     baseline?: TriageListFoldBaselineV1;
+    includePreviewMembers?: boolean;
     /** Owner diagnostic: one semantic row derivation, independent of global lens/order traversal. */
     onRowProjected?: (entryRef: TriageEntryRefV1) => void;
 }>): TriageListWindowV1 {
@@ -612,7 +616,13 @@ export function foldTriageListWindow(input: Readonly<{
     const rows: TriageListRowV1[] = [];
     const notReadyReasonCounts = input.lens.filters.ready === true
         ? { blocker_not_terminal: 0, blocker_unreadable: 0 } : undefined;
-    const matchesLens = createTriageListLensMatcherV1(input.lens, notReadyReasonCounts);
+    const previewMembers: TriageListPreviewMemberV1[] | undefined = input.includePreviewMembers ? [] : undefined;
+    const previousWindow = baseline?.window;
+    const matchesLens = createTriageListLensMatcherV1(
+        previewMembers === undefined ? input.lens : { ...input.lens, query: '' },
+        notReadyReasonCounts,
+    );
+    const searchTerms = previewMembers === undefined ? undefined : parseTriageSearchQuery(input.lens.query);
     for (const [key, { entryRef, observations: answers }] of grouped) {
         // One connection answering for one entry several times in a pass is one
         // connection's answer, unioned. It happens here, before anything reads
@@ -637,7 +647,7 @@ export function foldTriageListWindow(input: Readonly<{
                 && active.has(observation.sourceInstanceId) !== previousActive.has(observation.sourceInstanceId)));
         let row = previous?.row;
         let searchText = previous?.searchText;
-        if (row === undefined || row.observations !== observations || selectionChanged) {
+        if (row === undefined || searchText === undefined || row.observations !== observations || selectionChanged) {
             input.onRowProjected?.(entryRef);
             const attention = retainTriageProjectionValue(row?.attention, deriveDisplayedAttention(observations));
             const content = retainTriageProjectionValue(row?.content, contentObservation(observations));
@@ -658,7 +668,18 @@ export function foldTriageListWindow(input: Readonly<{
         }
         unfilteredRows.push(row);
         if ((row.content === null || triageTaskCompletionMatchesWindowV1(row.content.outcome.snapshot, input.lens.tasks?.completedSinceMs))
-            && matchesLens(row, searchText)) rows.push(row);
+            && matchesLens(row, searchText)) {
+            if (previewMembers !== undefined) {
+                const preview = projectTriageRowPreview(row);
+                if (preview !== undefined) {
+                    const previousMember = previousWindow?.previewMembers?.[previewMembers.length];
+                    previewMembers.push(previousMember?.entryRef === row.entryRef
+                        && sameTriagePreviewAddressV1(previousMember.address, preview) ? previousMember
+                        : { entryRef: row.entryRef, address: { key: preview.key, repository: preview.repository } });
+                }
+            }
+            if (searchTerms === undefined || triageEntryMatchesSearch(searchText, searchTerms)) rows.push(row);
+        }
     }
 
     // Ordering has one owner, and it is not this assembler: `rankCorpusWindow`
@@ -687,7 +708,6 @@ export function foldTriageListWindow(input: Readonly<{
     const complete = censusComplete
         && bounded.length === ordered.length;
 
-    const previousWindow = baseline?.window;
     const previousCensus = previousWindow?.facetCensus;
     const previousTypes = new Map(previousCensus?.types.map(value => [typeFilterKey(value), value]));
     const previousScopes = new Map(previousCensus?.scopes.map(value => [triageScopeFilterKeyV1(value), value]));
@@ -738,6 +758,8 @@ export function foldTriageListWindow(input: Readonly<{
 
     // The producer knows which rows, order and coverage changed. It never serializes a rebuilt window.
     const retainedRows = retainTriageProjectionArray(previousWindow?.rows, bounded);
+    const retainedPreviewMembers = previewMembers === undefined ? undefined
+        : retainTriageProjectionArray(previousWindow?.previewMembers, previewMembers);
     const previousLanes = new Map(previousWindow?.lanes.map(lane => [lane.sourceInstanceId, lane]));
     const retainedLanes = retainTriageProjectionArray(previousWindow?.lanes,
         input.lanes.map(lane => retainTriageProjectionValue(previousLanes.get(lane.sourceInstanceId), lane)));
@@ -746,11 +768,13 @@ export function foldTriageListWindow(input: Readonly<{
         previousWindow?.notReadyReasonCounts, notReadyReasonCounts === undefined ? undefined : Object.freeze(notReadyReasonCounts),
     );
     const next = previousWindow != null && retainedRows === previousWindow.rows
+        && retainedPreviewMembers === previousWindow.previewMembers
         && retainedLanes === previousWindow.lanes && facetCensus === previousWindow.facetCensus
         && retainedNotReadyReasonCounts === previousWindow.notReadyReasonCounts
         && coverage === previousWindow.coverage ? previousWindow : Object.freeze({
         v: 1,
         rows: retainedRows,
+        ...(retainedPreviewMembers === undefined ? {} : { previewMembers: retainedPreviewMembers }),
         lanes: retainedLanes,
         facetCensus,
         ...(retainedNotReadyReasonCounts === undefined ? {} : { notReadyReasonCounts: retainedNotReadyReasonCounts }),

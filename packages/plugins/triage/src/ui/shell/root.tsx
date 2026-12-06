@@ -5,7 +5,7 @@ import { createTriageListPublicationV1 } from '../list/publication.js';
 import { assignTriageTaskStatusGroup } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
-import { TriageListPreviewBadges } from '../list/previewBadges.js';
+import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/previewBadges.js';
 import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -748,6 +748,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const [exactPinReads, setExactPinReads] = React.useState<ReadonlyMap<string, TriageListRowV1>>(NO_EXACT_PIN_READS);
   const staleCompletedAtMs = listedStale ? window.snapshot.completedAtMs : undefined;
   const pinsByEntry = React.useMemo(() => indexTriagePinsByEntry(marks.pins), [marks.pins]);
+  const readPinnedRows = React.useCallback(() => [
+    ...exactPinReads.values(),
+    ...marks.pins.flatMap(pin => {
+      const retained = window.readOwner?.getRow(triageEntryRowKey(pin.entryRef));
+      return retained == null ? [] : [retained];
+    }),
+  ], [exactPinReads, marks.pins, window.readOwner]);
+  const workflowSubjectOf = React.useCallback((entryRef: TriageEntryRefV1) =>
+    projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entryRef.source), entryRef.kindId), [readSourceDescriptor]);
   const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) =>
     planTriageListItemsV1({
           rows,
@@ -755,16 +764,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             const pin = pinsByEntry.get(triageEntryRowKey(row.entryRef));
             return pin === undefined ? [] : [pin];
           }) : marks.pins,
-          readRows: incremental ? [] : [
-            ...exactPinReads.values(),
-            ...marks.pins.flatMap(pin => {
-              const retained = window.readOwner?.getRow(triageEntryRowKey(pin.entryRef));
-              return retained == null ? [] : [retained];
-            }),
-          ],
+          readRows: incremental ? [] : readPinnedRows(),
           lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
           locale: surfaceContext.locale,
-          workflowSubjectOf: (entryRef) => projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entryRef.source), entryRef.kindId),
+          workflowSubjectOf,
           agentStatesOf: (key) => sessionActivity.agentStates.get(key) ?? [],
           // One freshness owner, stated per row. `text` is the reader's own catalog for the words this plugin
           // authors; the window's `stale` claim is the same one the page's freshness line reads.
@@ -780,10 +783,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, exactPinReads, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, window.readOwner, windowLens.filters, windowLens.query, windowLens.sort]
+    [completedSinceMs, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
+  const previewMembers = listedWindow?.previewMembers;
+  const previewDemand = React.useMemo(() => listsItems && taskAudience === undefined
+    ? planTriageListPreviewDemand(previewMembers ?? [], {
+      pins: marks.pins, readRows: readPinnedRows(), workflowSubjectOf,
+    }, windowLens.filters)
+    : [], [listsItems, marks.pins, readPinnedRows, previewMembers, taskAudience, windowLens.filters, workflowSubjectOf]);
   /**
    * A suggestion every entry of a group shares ("Mentioned" on each of 52) is said once, beside the group's own
    * line, instead of as the same chip on every row; a group whose reasons differ keeps them on the rows.
@@ -2947,7 +2956,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       <TriageEntryPublicationContext.Provider value={entryPublication}>
       <TriageHeaderPublicationContext.Provider value={readPublishedHeader}>
       <TriageListRowEnvironmentContext.Provider value={rowEnvironment}>
-      <TriageListPreviewBadges items={items} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
+      <TriageListPreviewBadges demand={previewDemand} serverId={taskAudience === undefined ? surfaceContext.accountScope?.serverId ?? null : null}>
         <Collection<TriageListItemV1>
           resizeKey="triage"
           model={collection}

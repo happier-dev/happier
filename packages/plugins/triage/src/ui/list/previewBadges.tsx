@@ -9,18 +9,28 @@ import {
 import { PullRequestPreviewSection, type PluginTranslate, type PullRequestPreviewChild } from '@happier-dev/plugin-ui';
 import { useLivePluginResourceProjection, type PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 
-import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
-import type { TriageListItemV1 } from './sections.js';
+import type { TriageListPreviewAddressV1, TriageListPreviewMemberV1, TriageListRowPreviewV1 } from '../../projection/listWindowPreview.js';
+import { planTriageListItemsV1 } from './sections.js';
+import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
-type PreviewKey = NonNullable<TriageListDisplayRowV1['preview']>;
+type PreviewKey = TriageListRowPreviewV1;
 type Repository = PreviewKey['repository'];
-const repositoryKey = ({ kind, deployment, repository }: Repository) => JSON.stringify([kind, deployment, repository]);
 
-/** Only address changes invalidate the page's read demand. Head changes update their own row. */
-export function sameTriagePreviewAddressV1(left?: PreviewKey, right?: PreviewKey): boolean {
-  return left?.key === right?.key && (left === undefined || right !== undefined
-    && repositoryKey(left.repository) === repositoryKey(right.repository));
+export function planTriageListPreviewDemand(
+  members: readonly TriageListPreviewMemberV1[],
+  pinPlan: Pick<Parameters<typeof planTriageListItemsV1>[0], 'pins' | 'readRows' | 'workflowSubjectOf'>,
+  filters: NonNullable<Parameters<typeof planTriageListItemsV1>[0]['lens']>['filters'],
+): readonly TriageListPreviewAddressV1[] {
+  const keys = members.flatMap(({ entryRef, address }) => TRIAGE_PR_VIEW_INVENTORY_V1.includesKind(entryRef) ? [address] : []);
+  if (pinPlan.pins.length > 0) {
+    const pins = planTriageListItemsV1({ ...pinPlan, rows: [], lens: { query: '', filters } });
+    for (const { row } of pins) {
+      if (row.preview !== undefined) keys.push(row.preview);
+    }
+  }
+  return keys;
 }
+const repositoryKey = ({ kind, deployment, repository }: Repository) => JSON.stringify([kind, deployment, repository]);
 
 type Query = Readonly<{ hostRead: 'deployments.environments.list'; input: ReturnType<typeof buildDeploymentPreviewEnvironmentQueryV1> }>;
 const QueryContext = React.createContext<ReadonlyMap<string, Query> | null>(null);
@@ -86,8 +96,8 @@ function PreviewRepositoryDemand({ query }: Readonly<{ query: Query }>) {
   return null;
 }
 
-export function TriageListPreviewBadges({ items, serverId, children }: React.PropsWithChildren<Readonly<{
-  items: readonly TriageListItemV1[];
+export function TriageListPreviewBadges({ demand, serverId, children }: React.PropsWithChildren<Readonly<{
+  demand: readonly TriageListPreviewAddressV1[];
   serverId: string | null;
 }>>) {
   const previousRef = React.useRef<Readonly<{
@@ -101,27 +111,26 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
       return null;
     }
     const repositories = new Map<string, { repository: Repository; ids: Set<string> }>();
-    for (const { row: { preview } } of items) {
-      if (preview === undefined) continue;
+    for (const preview of demand) {
       const key = repositoryKey(preview.repository);
       const group = repositories.get(key);
       if (group) group.ids.add(preview.key);
       else repositories.set(key, { repository: preview.repository, ids: new Set([preview.key]) });
     }
     const previous = previousRef.current;
-    const isCovered = (key: string, ids: ReadonlySet<string>): boolean => {
+    const matchesPrevious = (key: string, ids: ReadonlySet<string>): boolean => {
       if (previous === null || previous.serverId !== serverId) return false;
       const prevIds = previous.idsByRepo.get(key);
-      if (prevIds === undefined) return false;
+      if (prevIds === undefined || prevIds.size !== ids.size) return false;
       for (const id of ids) {
         if (!prevIds.has(id)) return false;
       }
       return true;
     };
-    if (previous !== null && previous.serverId === serverId) {
+    if (previous !== null && previous.serverId === serverId && previous.queries.size === repositories.size) {
       let allCovered = true;
       for (const [key, { ids }] of repositories) {
-        if (!isCovered(key, ids)) {
+        if (!matchesPrevious(key, ids)) {
           allCovered = false;
           break;
         }
@@ -132,7 +141,7 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
     const idsByRepo = new Map<string, ReadonlySet<string>>();
     const next = new Map<string, Query>();
     for (const [key, { repository, ids }] of entries) {
-      if (isCovered(key, ids)) {
+      if (matchesPrevious(key, ids)) {
         idsByRepo.set(key, previous!.idsByRepo.get(key)!);
         next.set(key, previous!.queries.get(key)!);
       } else {
@@ -146,7 +155,7 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
     }
     previousRef.current = { serverId, idsByRepo, queries: next };
     return next;
-  }, [items, serverId]);
+  }, [demand, serverId]);
   return (
     <QueryContext.Provider value={queries}>
       {queries === null ? null : [...queries].map(([key, query]) => <PreviewRepositoryDemand key={key} query={query} />)}

@@ -669,7 +669,8 @@ export function createTriageListWindowStore(deps: Readonly<{
                     || previousWindow.rows.length !== nextWindow.rows.length
                     || previousWindow.rows.some((row, index) => triageEntryRowKey(row.entryRef)
                         !== triageEntryRowKey(nextWindow.rows[index]!.entryRef));
-            const metadataChanged = !sameTriageListWindowSnapshot(snapshot, { ...next, window: snapshot.window });
+            const metadataChanged = previousWindow?.previewMembers !== nextWindow?.previewMembers
+                || !sameTriageListWindowSnapshot(snapshot, { ...next, window: snapshot.window });
             snapshot = next;
             const changedRows = [...changedRowKeys].flatMap(key => {
                 const row = foldBaseline.entries.get(key)?.row;
@@ -730,6 +731,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         return foldTriageListWindow({
             // A one-off reader shares admitted rows, but does not replace the mounted lens's window baseline.
             baseline: retainWindow ? foldBaseline : { ...foldBaseline },
+            includePreviewMembers: retainWindow && projectionLens.tasks === undefined,
             onRowProjected: entryRef => {
                 if (retainWindow) changedRowKeys.add(triageEntryRowKey(entryRef));
                 deps.onRowProjected?.(entryRef);

@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { createHash } from 'node:crypto';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, type CollectionAnatomy } from '@happier-dev/plugin-ui';
@@ -26,6 +29,7 @@ import { useTriageListAnatomyV1 } from '../ui/list/rows.js';
 import { planTriageListItemsV1, type TriageListItemV1 } from '../ui/list/sections.js';
 import { indexTriageListItems, resolveEffectiveConfiguredSourcesV1, TriageListShell } from '../ui/shell/root.js';
 import { createTriageEphemeralSharedScopeFixture } from '../ui/window/ephemeralSharedScope.test-support.js';
+import { refreshTriageListWindow } from '../ui/window/mountedWindow.js';
 import * as windowState from '../ui/shell/windowState.js';
 import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1, TriageListEntriesResultV1Schema } from '../actions/listEntriesProtocol.js';
 
@@ -241,7 +245,7 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         expect(fourth[0]?.task?.statusLabel).toBe('In Review');
     });
 
-    it('R2-12: TriageListPreviewBadges retains Query/Map context identity when items array changes with identical preview set', async () => {
+    it('R2-12: TriageListPreviewBadges retains Query/Map context identity when the demand array changes with an identical preview set', async () => {
         const previewItem = makeItem('17', true);
         const itemsRef: { current: readonly TriageListItemV1[] } = { current: [previewItem] };
         const stableText = (key: string, fallback?: string) => fallback ?? key;
@@ -256,7 +260,7 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         });
 
         const probe = defineUiSurface(() => (
-            <TriageListPreviewBadges items={itemsRef.current} serverId="srv-1">
+            <TriageListPreviewBadges demand={itemsRef.current.map(item => item.row.preview!)} serverId="srv-1">
                 <MemoBadge />
             </TriageListPreviewBadges>
         ));
@@ -440,110 +444,25 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         }
     });
 
-    it('Cut 89b: TriageListPreviewBadges issues 0 extra deployments.environments.list queries when narrowing or clearing search over the retained window', async () => {
-        const makePreviewItem = (entryId: string): TriageListItemV1 => {
-            const base = makeItem(entryId, true);
-            return {
-                ...base,
-                row: {
-                    ...base.row,
-                    preview: {
-                        key: entryId,
-                        headSha: 'a'.repeat(40),
-                        repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
-                    },
-                },
-            };
-        };
-        const pr17 = makePreviewItem('17');
-        const pr18 = makePreviewItem('18');
-        const pr19 = makePreviewItem('19');
-        const pr20 = makePreviewItem('20');
-        const itemsRef: { current: readonly TriageListItemV1[] } = { current: [pr17, pr18, pr19] };
-        const stableText = (key: string, fallback?: string) => fallback ?? key;
-        const previewReads: unknown[] = [];
-        let badgeRenders = 0;
-
-        const MemoBadge = React.memo(function MemoBadge() {
-            return (
-                <React.Profiler id="preview-badge-narrow" onRender={() => { badgeRenders += 1; }}>
-                    <TriageListPreviewBadge preview={pr17.row.preview!} text={stableText} />
-                </React.Profiler>
-            );
-        });
-
-        const probe = defineUiSurface(() => (
-            <TriageListPreviewBadges items={itemsRef.current} serverId="srv-1">
-                <MemoBadge />
-            </TriageListPreviewBadges>
-        ));
-
-        const emptyBytes = new TextEncoder().encode(JSON.stringify({ items: [] }));
-        const emptyDigest = `sha256:${'0'.repeat(64)}`;
-        const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
-        let fixture!: PluginUiTestkit;
-        await act(async () => {
-            fixture = await createPluginUiTestkit({
-                identity: { instanceId: 'cut89b-previews', mountNonce: 'cut89b-previews-1' },
-                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-                surface: probe,
-                surfaceContext: createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } }),
-                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope }),
-                handlers: {
-                    replacePageLocation: ({ subPath }) => subPath,
-                    readResource: ({ resource }) => {
-                        if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'deployments.environments.list') {
-                            previewReads.push(resource.input);
-                        }
-                        return { contentType: 'application/json', bytes: emptyBytes, digest: emptyDigest };
-                    },
-                    watchResource: async () => ({ digest: emptyDigest }),
-                },
-            });
-        });
-        mounted.push(fixture);
-        await vi.waitFor(() => {
-            expect(previewReads).toHaveLength(1);
-        });
-        const rendersAfterMount = badgeRenders;
-
-        // Narrowing search to a subset [17, 18] must fire 0 extra deployments.environments.list queries.
-        itemsRef.current = [pr17, pr18];
-        await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } })); });
-        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-        expect(previewReads).toHaveLength(1);
-        expect(badgeRenders).toBe(rendersAfterMount);
-
-        // Narrowing further to [17] and then [] (no matches) must fire 0 extra queries.
-        itemsRef.current = [pr17];
-        await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } })); });
-        itemsRef.current = [];
-        await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } })); });
-        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-        expect(previewReads).toHaveLength(1);
-
-        // Clearing search back to [17, 18, 19] must still fire 0 extra queries.
-        itemsRef.current = [pr17, pr18, pr19];
-        await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } })); });
-        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-        expect(previewReads).toHaveLength(1);
-        expect(badgeRenders).toBe(rendersAfterMount);
-
-        // Only a genuinely new PR ID (20) not covered by the retained query set triggers a new query.
-        itemsRef.current = [pr17, pr18, pr19, pr20];
-        await act(async () => { await fixture.updateSurface(createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'srv-1' } })); });
-        await vi.waitFor(() => {
-            expect(previewReads).toHaveLength(2);
-        });
-    });
-
-    it('Cut 89b: typing in TriageListShell search wraps lens filtering in React.startTransition and issues 0 extra session/preview calls', async () => {
+    it('TriageListShell holds preview watches through search and releases withdrawn membership', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
-        const pr1 = testkitEntryRef({ entryId: '17' });
-        const pr2 = testkitEntryRef({ entryId: '18' });
+        const headSha = 'a'.repeat(40);
+        const initial = ['Alpha feature', 'Beta bugfix', 'Gamma feature', 'Delta fix'].map((title, index) => ({
+            entryRef: testkitEntryRef({ entryId: String(17 + index), collisionScope: `example/repo-${index}` }),
+            title,
+        }));
+        const pr1 = initial[0]!.entryRef;
+        let entries = initial;
+        let servingSha = 'b'.repeat(40);
         const sessionLinkCalls: unknown[] = [];
         const previewCalls: unknown[] = [];
-        const emptyBytes = new TextEncoder().encode(JSON.stringify({ items: [] }));
+        const previewWatches: AbortSignal[] = [];
+
+        function previewResponse(items: readonly unknown[]) {
+            const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+            return { contentType: 'application/json', bytes, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
+        }
+        const empty = previewResponse([]);
         const shellSurface = defineUiSurface(() => <TriageListShell subPath="/" />);
         let fixture!: PluginUiTestkit;
         await act(async () => {
@@ -561,10 +480,24 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
                     readResource: ({ resource }) => {
                         if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'deployments.environments.list') {
                             previewCalls.push(resource.input);
+                            if (resource.input.previewRepository?.repository === pr1.collisionScope) {
+                                return previewResponse([{
+                                    environment: createDeploymentEnvironmentHeaderV1({ purpose: 'preview', previewTemplateEnvironmentId: 'template',
+                                        previewTargetLinkId: 'template-link', previewRepositoryId: 'repository', previewPullRequestId: pr1.entryId }),
+                                    runtimeTargetLink: createDeploymentTargetLinkHeaderV1(),
+                                    currentDeployment: { ...createDeploymentReceiptHeaderV1(), source: { kind: 'repository', sha: servingSha } },
+                                    liveAddress: 'https://preview.example.test',
+                                }]);
+                            }
                         }
-                        return { contentType: 'application/json', bytes: emptyBytes, digest: 'sha256:empty' };
+                        return empty;
                     },
-                    watchResource: async () => ({ digest: 'sha256:empty' }),
+                    watchResource: ({ resource, signal }) => {
+                        if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'deployments.environments.list') {
+                            previewWatches.push(signal);
+                        }
+                        return { digest: empty.digest };
+                    },
                     executeAction: async ({ action, input }) => {
                         if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) {
                             return TriageListEntriesResultV1Schema.parse({
@@ -580,46 +513,27 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
                                     v: 1,
                                     coverage: 'complete',
                                     assembledAtMs: Date.now(),
-                                    rows: [
-                                        {
-                                            entryRef: pr1,
-                                            lane: '1-open',
-                                            sortAtMs: Date.now(),
-                                            presence: { kind: 'present', observedAtMs: Date.now() },
-                                            selected: { kind: 'selected', sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, reason: 'onlyPresent' },
-                                            observation: {
-                                                sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
-                                                observedAtMs: Date.now(),
-                                                outcome: {
-                                                    kind: 'present',
-                                                    locator: testkitLocator(),
-                                                    snapshot: testkitSnapshot({ title: 'Alpha feature' }),
-                                                    viewer: testkitViewer(),
-                                                },
+                                    rows: entries.map(({ entryRef, title }, index) => ({
+                                        entryRef,
+                                        lane: '1-open',
+                                        sortAtMs: Date.now() - index * 1000,
+                                        presence: { kind: 'present', observedAtMs: Date.now() },
+                                        selected: { kind: 'selected', sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, reason: 'onlyPresent' },
+                                        observation: {
+                                            sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+                                            observedAtMs: Date.now(),
+                                            outcome: {
+                                                kind: 'present',
+                                                locator: testkitLocator(),
+                                                snapshot: testkitSnapshot({ title, previewKey: entryRef.entryId,
+                                                    reviewRevision: { baseSha: 'b'.repeat(40), headSha, nativeRevision: headSha } }),
+                                                repository: { kind: 'github', deployment: 'https://github.com', repository: entryRef.collisionScope },
+                                                viewer: testkitViewer(),
                                             },
-                                            otherObservations: [],
-                                            observedByCount: 1,
                                         },
-                                        {
-                                            entryRef: pr2,
-                                            lane: '1-open',
-                                            sortAtMs: Date.now() - 1000,
-                                            presence: { kind: 'present', observedAtMs: Date.now() },
-                                            selected: { kind: 'selected', sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, reason: 'onlyPresent' },
-                                            observation: {
-                                                sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
-                                                observedAtMs: Date.now(),
-                                                outcome: {
-                                                    kind: 'present',
-                                                    locator: testkitLocator(),
-                                                    snapshot: testkitSnapshot({ title: 'Beta bugfix' }),
-                                                    viewer: testkitViewer(),
-                                                },
-                                            },
-                                            otherObservations: [],
-                                            observedByCount: 1,
-                                        },
-                                    ],
+                                        otherObservations: [],
+                                        observedByCount: 1,
+                                    })),
                                     lanes: [{
                                         sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
                                         source: pr1.source,
@@ -666,22 +580,52 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         await expect(fixture.getByText('Alpha feature')).resolves.toBeDefined();
         await expect(fixture.getByText('Beta bugfix')).resolves.toBeDefined();
 
+        await expect(fixture.getByText('Preview behind')).resolves.toBeDefined();
+        await vi.waitFor(() => expect(previewWatches).toHaveLength(4));
+
         const baselineSessionCalls = sessionLinkCalls.length;
         const baselinePreviewCalls = previewCalls.length;
         expect(baselineSessionCalls).toBeGreaterThan(0);
 
         const searchInput = document.querySelector<HTMLInputElement>('input[aria-label="Search PRs & Issues"]');
         expect(searchInput).not.toBeNull();
-        for (const query of ['A', 'Al', 'Alp', 'Alph', 'Alpha']) {
+        async function search(query: string) {
             await act(async () => {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(searchInput, query);
                 searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
             });
-            await act(async () => { await Promise.resolve(); });
         }
-        expect(sessionLinkCalls).toHaveLength(baselineSessionCalls);
-        expect(previewCalls).toHaveLength(baselinePreviewCalls);
+        for (const query of ['A', 'Al', 'Alp', 'Alph', 'Alpha', 'No matching PR']) await search(query);
+        await expect(fixture.queryByText('Alpha feature')).resolves.toBeUndefined();
+        await search('Alpha');
         await expect(fixture.getByText('Alpha feature')).resolves.toBeDefined();
         await expect(fixture.queryByText('Beta bugfix')).resolves.toBeUndefined();
+        await search('');
+        await expect(fixture.getByText('Beta bugfix')).resolves.toBeDefined();
+        expect(sessionLinkCalls).toHaveLength(baselineSessionCalls);
+        expect(previewCalls).toHaveLength(baselinePreviewCalls);
+        expect(previewWatches).toHaveLength(4);
+        expect(previewWatches.filter(signal => signal.aborted)).toHaveLength(0);
+
+        const refresh = () => act(async () => { await refreshTriageListWindow('manual', fixture.context.hostApi, scope); });
+        entries = [];
+        await refresh();
+        await expect(fixture.queryByText('Alpha feature')).resolves.toBeUndefined();
+        await vi.waitFor(() => expect(previewWatches.filter(signal => signal.aborted)).toHaveLength(4));
+        expect(previewWatches).toHaveLength(4);
+
+        entries = [{ entryRef: testkitEntryRef({ entryId: '21', collisionScope: 'example/new' }), title: 'New repository' }];
+        await refresh();
+        await expect(fixture.getByText('New repository')).resolves.toBeDefined();
+        await vi.waitFor(() => expect(previewWatches).toHaveLength(5));
+        expect(previewWatches[4]!.aborted).toBe(false);
+
+        servingSha = headSha;
+        entries = [...entries, initial[0]!];
+        await refresh();
+        await expect(fixture.getByText('Alpha feature')).resolves.toBeDefined();
+        await expect(fixture.getByText('Preview ready')).resolves.toBeDefined();
+        expect(previewWatches).toHaveLength(6);
+        expect(previewWatches[4]!.aborted).toBe(false);
     });
 });
