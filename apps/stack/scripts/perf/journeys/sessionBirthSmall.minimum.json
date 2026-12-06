@@ -1,5 +1,5 @@
 {
-  "basis": "12 Sessions / 2 Machines. Existing enrolled Machine, one short first input and fake first reply. Budgets cover only the selected Machine and newborn Session. Body targets reserve small envelopes and the initial transcript.",
+  "basis": "12 Sessions / 2 Machines. Existing enrolled Machine, one short first input and fake first reply. Budgets cover only the selected Machine and newborn Session. Body targets reserve small envelopes and the initial transcript. On a settled daemon, the budget for unrelated Memory transcript reads and completed legacy migration reads is zero.",
   "operations": [
     {
       "id": "launch",

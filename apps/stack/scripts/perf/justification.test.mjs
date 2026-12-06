@@ -25,6 +25,22 @@ test('perf run fails an unjustified request and prints excess before request tab
   assert.equal(report.flows.workflowCreate.justification.failures.length, 1);
 });
 
+test('the populated Session birth journey budgets zero unrelated transcript and legacy migration reads', async () => {
+  const { journeys } = await import('./journeys/registry.mjs');
+  const { checkJustifications } = await import('./justification.mjs');
+  const flow = { status: 'ok', requests: 0, requestDetails: [] };
+  const run = { flows: { sessionBirthPopulated: flow } };
+  assert.equal(checkJustifications(run, journeys).failed, false);
+  const routes = ['GET /v1/sessions/:id/messages', 'GET /v1/kv/session-legacy-state%3Av1', 'GET /v1/session-legacy-state'];
+  flow.requestDetails = routes.map((endpoint, index) => ({
+    order: index + 1, process: 'daemon', endpoint, requestBytes: 0, responseBodyWireBytes: 128, sqlStatements: 0,
+  }));
+  flow.requests = flow.requestDetails.length;
+  assert.equal(checkJustifications(run, journeys).failed, true);
+  assert.deepEqual(flow.justification.failures.filter(failure => failure.kind === 'http')
+    .map(failure => [failure.endpoint, failure.excess]), routes.map(endpoint => [endpoint, 1]));
+});
+
 test('registered minimums reject overlapping entries and distinguish SQL overages from missing fingerprints', async () => {
   const { journeys } = await import('./journeys/registry.mjs');
   const { checkJustifications, compileJustification } = await import('./justification.mjs');
