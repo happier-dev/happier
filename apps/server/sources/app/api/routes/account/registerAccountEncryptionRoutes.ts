@@ -15,6 +15,7 @@ import { inTx } from "@/storage/inTx";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountPqEnrollmentMutationRequestV1Schema, AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
@@ -232,6 +233,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             const body = request.body;
             try {
                 if ("operation" in body) {
+                    if (!pqcWriterActivationEnabled) return reply.code(404).send({ error: "not_found" });
                     await getOrCreateServerIdentityId();
                     const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
                     return result.status === "conflict"

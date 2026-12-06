@@ -1,3 +1,5 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -10,6 +12,7 @@ export function scheduleCreatedAccountPqEnrollment(
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
 ): void {
+    if (!pqcWriterActivationEnabled) return;
     fireAndForget(whenLaunchUsable().then(async () => {
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();

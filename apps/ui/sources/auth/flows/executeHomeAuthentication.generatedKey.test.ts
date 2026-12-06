@@ -11,6 +11,13 @@ import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
+import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
+
+const writerSelection = vi.hoisted(() => ({ enabled: true }));
+// Select the deployment's source control. The launch scheduler and enrollment remain real.
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
 
 installTokenStorageWebPlatformMocks();
 const browserStorage = await vi.hoisted(async () => {
@@ -261,6 +268,21 @@ describe('generated-key provisioning on a Plain Home', () => {
     } finally {
       releaseLaunchHold();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not acquire an enrollment transport while the coordinated writers are held', async () => {
+    writerSelection.enabled = false;
+    try {
+      const acquireTransport = vi.fn(async () => ({ transport: {}, close: async () => {} }));
+      scheduleCreatedAccountPqEnrollment({
+        canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+      }, e2eeBearerFor(newAccountId), acquireTransport);
+      finishLaunchCurtain();
+      await vi.dynamicImportSettled();
+      expect(acquireTransport).not.toHaveBeenCalled();
+    } finally {
+      writerSelection.enabled = true;
     }
   });
 });

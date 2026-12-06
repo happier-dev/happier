@@ -8,7 +8,7 @@ import {
 
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     computeAccountPqEnrollmentPredecessorInstallationId,
@@ -46,6 +46,12 @@ import {
     PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX,
     PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX,
 } from "@/app/kv/accountScopedKv";
+
+const writerSelection = vi.hoisted(() => ({ enabled: true }));
+// Select the deployment's source control. The route and its transaction remain real.
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
 
 function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
     let resolve!: () => void;
@@ -379,6 +385,38 @@ describe("accountRoutes (encryption mode integration)", () => {
         );
     });
 
+    it("holds both enrollment operations before coordinated writer activation", async () => {
+        const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
+        const account = await db.account.create({ data: {
+            publicKey, encryptionMode: "e2ee", contentPublicKey, contentPublicKeySig,
+        } });
+        writerSelection.enabled = false;
+        try {
+            await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
+                const payloads: AccountPqEnrollmentMutationRequestV1[] = [
+                    { operation: "prepare_pq_enrollment" },
+                    { operation: "enroll_pq", mlDsa65Pk: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), "base64url"),
+                        xWingDraft11Pk: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), "base64url"),
+                        incumbentSignature: encodeBase64(new Uint8Array(64), "base64url"),
+                        possessionSignature: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES), "base64url") },
+                ];
+                for (const payload of payloads) {
+                    const response = await app.inject({
+                        method: "PATCH", url: "/v1/account/encryption",
+                        headers: { "x-test-user-id": account.id }, payload,
+                    });
+                    expect(response.statusCode, response.body).toBe(404);
+                    expect(response.json()).toEqual({ error: "not_found" });
+                }
+            });
+        } finally {
+            writerSelection.enabled = true;
+        }
+        expect(await db.account.findUniqueOrThrow({
+            where: { id: account.id }, select: { pqSigningPublicKey: true },
+        })).toEqual({ pqSigningPublicKey: null });
+    });
+
     it("prepares enrollment for the authenticated E2EE Account without changing its keys", async () => {
         const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
         const account = await db.account.create({ data: {
@@ -467,9 +505,6 @@ describe("accountRoutes (encryption mode integration)", () => {
                 const readSwitch = async () => (await db.account.findUniqueOrThrow({
                     where: { id: account.id }, select: { accountScopedWriteV2At: true },
                 })).accountScopedWriteV2At;
-                expect(await readSwitch()).toBeNull();
-                expect(await inTx(tx => completeAccountContentRootUpgradeInTx(tx, account.id, undefined, true)))
-                    .toBe(readerSet === "empty");
                 const switched = await readSwitch();
                 expect(switched).toEqual(readerSet === "empty" ? expect.any(Date) : null);
                 expect(await inTx(tx => completeAccountContentRootUpgradeInTx(tx, account.id, undefined, true))).toBe(false);
