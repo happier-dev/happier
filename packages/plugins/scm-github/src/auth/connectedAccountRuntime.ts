@@ -17,7 +17,7 @@ import { confirmGithubIdentity, diagnostic, githubPortableAuthentication } from 
 
 type GithubConnectedAccountReadContext = Parameters<PluginConnectedAccountRuntime['status']>[0];
 
-const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize'] = async (request, context, options) => {
+const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize'] = async (request, context, options): Promise<ConnectedAccountMaterialization> => {
   if (request.kind !== 'httpHeaders' || request.origin !== GITHUB_API_ORIGIN) {
     throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope', message: 'GitHub App credentials require the GitHub API origin.' });
   }

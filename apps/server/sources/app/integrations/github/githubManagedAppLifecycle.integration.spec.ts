@@ -23,6 +23,7 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1, GitHubChannelRepositoryCredentialResponseV1Schema, ManagedGitHubAppsListOutputV1Schema } from "@happier-dev/protocol/identity/githubApps";
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -215,7 +216,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const requestId = randomUUID();
         const target = { kind: 'machine' as const, machineId };
         const action = { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate };
-        const input = operation === 'channel' ? { action, input: {} } : {};
+        const input: JsonValue = operation === 'channel' ? { action, input: {} } : {};
         const authorization = await auth.mintExternalActionExecutionAuthorization({
             serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
             machineId, admittedMachineRole: admission.role, requestId, target,
