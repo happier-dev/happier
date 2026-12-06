@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { log, logger } from '@/utils/logging/log';
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 
+import type { SqlTelemetryAccumulator } from '@/utils/sqlTelemetry';
+
 const context = new AsyncLocalStorage<Readonly<{
     requestId?: string;
     sessionId?: string;
@@ -11,7 +13,17 @@ const context = new AsyncLocalStorage<Readonly<{
     parentSpanId?: number;
     attempt?: WebLatencyTransactionAttempt;
     driverStatements?: true;
+    sqlTelemetry?: SqlTelemetryAccumulator;
 }>>();
+
+export function runWithWebLatencySqlTelemetry<T>(sqlTelemetry: SqlTelemetryAccumulator, run: () => T): T {
+    const parent = context.getStore();
+    return context.run({ sequence: { next: 0 }, ...parent, sqlTelemetry }, run);
+}
+
+export function readWebLatencySqlTelemetry(): SqlTelemetryAccumulator | undefined {
+    return context.getStore()?.sqlTelemetry;
+}
 
 type WebLatencyPhaseDetails = Readonly<{
     rowCount?: number;

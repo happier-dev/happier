@@ -12,6 +12,8 @@ import type pg from "pg";
 import type { DbProvider } from "@/config/databaseProvider";
 import type { DatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverMetrics";
 
+import { isSqlTelemetryEnabled, recordSqlPhysicalStatement } from "@/utils/sqlTelemetry";
+
 import { parseSqliteDatabaseUrl, SqliteDriverAdapterFactory } from "./sqliteDriverAdapter";
 
 /**
@@ -125,7 +127,9 @@ export type PostgresDriverTrace = Readonly<{
  * options: after `$disconnect()` the adapter builds its next pool from those options, so every
  * later pool keeps the observer (a listener on one pool instance would stop seeing statements).
  */
-function createObservedPostgresClient(Client: typeof pg.Client, onDriverStatement: DriverStatementObserver): typeof pg.Client {
+function createObservedPostgresClient(
+    Client: typeof pg.Client, onDriverStatement: DriverStatementObserver | undefined, sqlTelemetry: boolean,
+): typeof pg.Client {
     return class ObservedPostgresClient extends Client {
         constructor(config?: string | pg.ClientConfig) {
             super(config);
@@ -136,8 +140,11 @@ function createObservedPostgresClient(Client: typeof pg.Client, onDriverStatemen
                 const [config, values] = args;
                 const text = typeof config === "string" ? config : (config as { text?: unknown } | null)?.text;
                 if (typeof text === "string") {
-                    const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
-                    onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
+                    if (sqlTelemetry) recordSqlPhysicalStatement();
+                    if (onDriverStatement) {
+                        const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
+                        onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
+                    }
                 }
                 return query(...args);
             };
@@ -175,6 +182,7 @@ function deferNetworkDriver(
 function createPostgresAdapter(
     databaseUrl: string,
     { onDriverStatement, postgresApplicationName, postgresTrace }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName" | "postgresTrace">,
+    sqlTelemetry: boolean,
 ): PrismaDriverAdapter {
     const url = new URL(databaseUrl);
     const schema = url.searchParams.get("schema") ?? undefined;
@@ -195,7 +203,8 @@ function createPostgresAdapter(
             connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
             ...(ssl !== undefined ? { ssl } : {}),
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
-            ...(onDriverStatement ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement) } : {}),
+            ...(onDriverStatement || sqlTelemetry
+                ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry) } : {}),
         });
         if (postgresTrace) {
             const connect = pool.connect.bind(pool);
@@ -224,7 +233,20 @@ function createPostgresAdapter(
     };
 }
 
-function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {
+function observeMysqlStatements(client: {
+    query: (...args: never[]) => unknown;
+    execute: (...args: never[]) => unknown;
+}): void {
+    for (const method of ["query", "execute"] as const) {
+        const run = client[method].bind(client);
+        client[method] = (...args) => {
+            recordSqlPhysicalStatement();
+            return run(...args);
+        };
+    }
+}
+
+function createMysqlAdapter(databaseUrl: string, sqlTelemetry: boolean): PrismaDriverAdapter {
     const url = new URL(databaseUrl);
     const connectionLimit = readPositiveNumber(url, "connection_limit") ?? resolveDefaultConnectionLimit();
     const poolTimeoutSeconds = readPositiveNumber(url, "pool_timeout") ?? RUST_ENGINE_DEFAULT_POOL_TIMEOUT_SECONDS;
@@ -242,6 +264,17 @@ function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {
             import("mariadb"),
         ]);
         const pool = createPool(driverUrl.toString());
+        if (sqlTelemetry) {
+            // Adapter-mariadb dispatches autocommit SQL through the pool and
+            // transaction SQL (including BEGIN/COMMIT/ROLLBACK) on a connection.
+            observeMysqlStatements(pool);
+            const connect = pool.getConnection.bind(pool);
+            pool.getConnection = async () => {
+                const connection = await connect();
+                observeMysqlStatements(connection);
+                return connection;
+            };
+        }
         return {
             factory: new PrismaMariaDb(pool, { disposeExternalPool: true }),
             poolStats: () => ({
@@ -266,13 +299,18 @@ export function createPrismaDriverAdapter(
     databaseUrl: string,
     options: PrismaDriverAdapterOptions,
 ): PrismaDriverAdapter {
-    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(databaseUrl, options);
+    const sqlTelemetry = isSqlTelemetryEnabled();
+    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(databaseUrl, options, sqlTelemetry);
     if (options.onDriverStatement) throw new Error(`Driver statement observation is not implemented for ${provider}`);
-    if (provider === "mysql") return createMysqlAdapter(databaseUrl);
+    if (provider === "mysql") return createMysqlAdapter(databaseUrl, sqlTelemetry);
+    const existingObserver = options.onSqliteStatementAttempt;
+    const onSqliteStatementAttempt = sqlTelemetry
+        ? (existingObserver ? () => { existingObserver(); recordSqlPhysicalStatement(); } : recordSqlPhysicalStatement)
+        : existingObserver;
     const factory = new SqliteDriverAdapterFactory({
         ...parseSqliteDatabaseUrl(databaseUrl),
         busyTimeoutMs: options.sqliteBusyTimeoutMs,
-        onSqliteStatementAttempt: options.onSqliteStatementAttempt,
+        onSqliteStatementAttempt,
     });
     return { factory, poolStats: () => factory.poolStats() };
 }

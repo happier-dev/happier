@@ -15,6 +15,8 @@ import { createWebLatencyTransactionAttempt, readWebLatencyRequestId, settleWebL
     timeWebLatencyPhase, type WebLatencyTransactionAttempt } from '@/utils/webLatencyTrace';
 import { flushAccountChangesInTx } from '@/app/changes/markAccountChanged';
 
+import { isSqlTelemetryEnabled, recordSqlTransaction } from "@/utils/sqlTelemetry";
+
 export type Tx = TransactionClient;
 const transactionResultSymbol = Symbol('transaction-result');
 /** Explicit projection of values that are allocated by terminal publication. */
@@ -361,6 +363,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
     let attemptTrace: WebLatencyTransactionAttempt | undefined;
     let wrapped = async (tx: Tx, timeoutMs: number, acquisitionDeadlineAtMs: number, fence?: (tx: Tx) => Promise<void>, trace?: WebLatencyTransactionAttempt) => {
         const attemptStartedAtMs = Date.now();
+        if (isSqlTelemetryEnabled()) recordSqlTransaction();
         if (trace) trace.nativeCallbackStartedAtMs = attemptStartedAtMs;
         signal?.throwIfAborted();
         if (deadlineAtMs !== undefined && attemptStartedAtMs >= deadlineAtMs) {

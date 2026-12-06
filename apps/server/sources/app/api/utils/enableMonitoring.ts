@@ -19,20 +19,46 @@ import {
 import { isShutdown } from "@/utils/process/shutdown";
 import { recordWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
 
+import { log } from "@/utils/logging/log";
+import {
+    formatSqlTelemetryHeader,
+    formatSqlTelemetryN1Header,
+    isSqlTelemetryEnabled,
+    readSqlTelemetrySummary,
+    withSqlTelemetryScope,
+} from "@/utils/sqlTelemetry";
+
 type EnableMonitoringOptions = Readonly<{
     env?: MonitoringReadinessEnv;
     databaseReadinessProbe?: DatabaseReadinessProbe;
 }>;
 
 export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions = {}) {
+    const sqlTelemetryEnabled = isSqlTelemetryEnabled();
+    const startRequestTrace = sqlTelemetryEnabled
+        ? (requestId: string, done: () => void) => withWebLatencyTrace(requestId, () => withSqlTelemetryScope(done))
+        : withWebLatencyTrace;
+
     // Add metrics hooks
     app.addHook('onRequest', (request, reply, done) => {
         request.startTime = Date.now();
         trackRuntimeHttpRequest(reply.raw, request.routeOptions?.url || 'unmatched', request.startTime);
         // Continue Fastify inside the diagnostic scope so authentication and DB
         // reads share it too. Caller headers and query values never supply ids.
-        withWebLatencyTrace(request.id, done);
+        startRequestTrace(request.id, done);
     });
+
+    if (sqlTelemetryEnabled) {
+        app.addHook('onSend', async (_request, reply, payload) => {
+            const summary = readSqlTelemetrySummary();
+            if (summary) {
+                reply.header('x-happier-sql-stats', formatSqlTelemetryHeader(summary));
+                if (summary.n1.length) reply.header('x-happier-sql-n1', formatSqlTelemetryN1Header(summary));
+                try { log({ level: 'trace', module: 'sql-telemetry', ...summary }, '[sql-telemetry]'); } catch { /* Preserve the HTTP response if logging fails. */ }
+            }
+            return payload;
+        });
+    }
 
     app.addHook('onResponse', async (request, reply) => {
         const duration = (Date.now() - (request.startTime || Date.now())) / 1000;
