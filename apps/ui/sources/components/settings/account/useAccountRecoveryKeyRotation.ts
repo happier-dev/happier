@@ -67,7 +67,7 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
                 const candidate = await prepareAccountRecoveryKeyRotation({
                     request, currentBackup: backup, password, homeId, homeOrigin, accountId: lifetime.scope.accountId,
                 });
-                if (!isCurrent()) return;
+                if (!isCurrent()) return false;
                 Modal.show({
                     component: SecretKeyBackupModal,
                     props: {

@@ -66,18 +66,18 @@ describe('RecoveryKeyUnlockModal', () => {
         const request = await passwordService(new Uint8Array(32).fill(29));
         // Observe the real return value to verify the caller erases its local secret buffer.
         const recover = vi.spyOn(recovery, 'recoverPasswordEnvelopeSecret');
-        const observed: number[][] = [];
+        const observed: Array<Uint8Array | string> = [];
         const screen = await renderScreen(<RecoveryKeyUnlockModal
             email="person@example.test"
             request={request}
-            onUnlocked={(value) => { observed.push(Array.from(value)); }}
+            onUnlocked={(value) => { observed.push(typeof value === 'string' ? value : value.slice()); }}
             onClose={vi.fn()}
         />);
 
         await act(async () => screen.findByTestId('recovery-key-unlock-password')?.props.onChangeText('right password value'));
         await screen.pressByTestIdAsync('recovery-key-unlock-submit');
 
-        await vi.waitFor(async () => { await act(async () => {}); expect(observed[0]).toEqual(new Array(32).fill(29)); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(observed[0]).toEqual(new Uint8Array(32).fill(29)); });
         expect(await recover.mock.results[0]!.value).toEqual(new Uint8Array(32));
         expect(screen.findByTestId('recovery-key-unlock-password')?.props.value).toBe('');
     });
