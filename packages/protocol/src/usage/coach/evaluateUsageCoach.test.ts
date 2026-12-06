@@ -282,12 +282,16 @@ describe('evidence-bound usage coach', () => {
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }] };
         expect(result({ accounting }, 'outside_usage')).toMatchObject({ status: 'finding', finding: {
             summaryCode: 'outside_happier_usage_observed', measurements: [{ metric: 'outside_tokens', value: 100, unit: 'tokens' }] } });
+        let partsReads = 0;
+        let otherReads = 0;
         const mixed = result({ accounting: { ...accounting, contributions: [
-            { ...accounting.contributions[0]!, id: 'parts', tokens: { ...tokens, total: null } },
+            { ...accounting.contributions[0]!, id: 'parts', get tokens() { partsReads++; return { ...tokens, total: null }; } },
             { ...accounting.contributions[0]!, id: 'aggregate', tokens: { ...tokens, total: 10, measured: { total: 60, fromParts: true } } },
             { ...accounting.contributions[0]!, id: 'zero', tokens: { ...tokens, total: 0 } },
             { ...accounting.contributions[0]!, id: 'unknown', tokens: { input: null, output: null, reasoning: null,
                 cacheRead: null, cacheWrite: null, total: null } },
+            { ...accounting.contributions[0]!, id: 'happier', sourceContext: { path: 'native', execution: 'happier' },
+                get tokens() { otherReads++; return tokens; } },
         ] } }, 'outside_usage');
         expect(mixed).toMatchObject({ status: 'finding', finding: {
             measurements: [{ metric: 'outside_tokens', value: 160, unit: 'tokens' }],
@@ -295,6 +299,7 @@ describe('evidence-bound usage coach', () => {
                 { evidenceId: 'aggregate', value: 60 }, { evidenceId: 'parts', value: 100 }, { evidenceId: 'zero', value: 0 },
             ] }],
         } });
+        expect([partsReads, otherReads]).toEqual([1, 0]);
         expect(result({ accounting: { ...accounting, coverage: undefined } }, 'outside_usage').status).toBe('insufficient_evidence');
         const readExecution = (execution: 'happier' | 'outside' | 'unknown') => result({ accounting: { ...accounting,
             contributions: [{ ...accounting.contributions[0]!, sourceContext: { path: 'native', execution } }] } }, 'outside_usage');
@@ -302,6 +307,15 @@ describe('evidence-bound usage coach', () => {
         expect(readExecution('unknown').status).toBe('insufficient_evidence');
         expect(result({ accounting: { ...accounting, contributions: [{ ...accounting.contributions[0]!,
             sourceContext: undefined }] } }, 'outside_usage').status).toBe('insufficient_evidence');
+
+        const evaluate = (input: typeof accounting) => evaluateUsageCoach({ ...base, accounting: input }, bundledUsageModelPriceCatalog);
+        const finding = (result: ReturnType<typeof evaluate>) => result.findings.find(row => row.detectorId === 'outside_usage')!;
+        const initial = finding(evaluate(accounting));
+        const stored = JSON.stringify({ suppressions: [{ kind: 'dismissed', evidenceKey: initial.evidenceKey }] });
+        const reloaded: typeof accounting = JSON.parse(JSON.stringify(accounting));
+        expect(finding(applyUsageCoachPreferences(evaluate(reloaded), JSON.parse(stored), 1_000)).state.dismissed).toBe(true);
+        const replacement = { ...reloaded, contributions: [{ ...reloaded.contributions[0]!, id: 'replacement' }] };
+        expect(finding(applyUsageCoachPreferences(evaluate(replacement), JSON.parse(stored), 1_000)).state.dismissed).toBe(false);
     });
     it('never proves a negative from partial detail or includes facts outside the requested period', () => {
         expect(result({ detail: { coverage: 'partial', compactions: [] } }, 'compaction_storms').status).toBe('insufficient_evidence');

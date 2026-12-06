@@ -10,7 +10,6 @@ import { UsageRequestAttributionSchema, type UsageAnalyticsContribution } from '
 import { readUsagePageCostProjectionBasis } from '../usageCostFacts.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { selectUsageWorkPermissions } from '../usageWorkIntervals.js';
-import { summarizeUsageExecutionSources } from '../usageSourceSummary.js';
 import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
 import { hasMeasuredUsageTokenCategories, type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
 import { UsageCoachPreferencesV1Schema, type UsageCoachPreferencesV1 } from '../../account/settings/usageCoachPreferencesV1.js';
@@ -731,22 +730,28 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             case 'outside_usage': {
                 const accounting = input.accounting;
                 if (!accounting?.contributions || !accounting.coverage) return insufficient(id, capability);
-                const rows = [...new Map(accounting.contributions.filter(row => inPeriod(row.observedAtMs))
-                    .map(row => [row.id, row])).values()];
-                const summary = summarizeUsageExecutionSources(rows);
-                const outside = summary.groups.find(group => group.execution === 'outside')?.contributions ?? [];
-                const measuredOutside = outside.flatMap(row => {
+                const rows = new Map<string, UsageAnalyticsContribution>();
+                for (const row of accounting.contributions) if (inPeriod(row.observedAtMs)) rows.set(row.id, row);
+                const evidence: UsageCoachFinding['evidence'] = [];
+                const points: NonNullable<UsageCoachFinding['evidenceSeries']>[number]['points'] = [];
+                let allInHappier = true;
+                let outsideTokens = 0;
+                for (const row of rows.values()) {
+                    const execution = row.sourceContext?.execution;
+                    if (execution !== 'happier') allInHappier = false;
+                    if (execution !== 'outside') continue;
+                    evidence.push({ kind: 'accounting', id: row.id, observedAtMs: row.observedAtMs });
                     const { total } = resolveUsageMeasuredTokens(row.tokens);
-                    return total === null ? [] : [{ row, total }];
-                });
-                if (outside.length) return finding(id, capability, 'outside_happier_usage_observed',
-                    outside.map(row => ({ kind: 'accounting', id: row.id, observedAtMs: row.observedAtMs })),
-                    measuredOutside.length ? [{ metric: 'outside_tokens', value: measuredOutside.reduce((sum, entry) => sum + entry.total, 0), unit: 'tokens' }] : [], accounting.coverage.status,
-                    undefined, 'informational', measuredOutside.length ? { evidenceSeries: [series('outside_tokens', 'tokens', measuredOutside.map(({ row, total }) => ({ evidenceId: row.id,
-                        observedAtMs: row.observedAtMs, value: total })))] } : {});
+                    if (total === null) continue;
+                    outsideTokens += total;
+                    points.push({ evidenceId: row.id, observedAtMs: row.observedAtMs, value: total });
+                }
+                if (evidence.length) return finding(id, capability, 'outside_happier_usage_observed', evidence,
+                    points.length ? [{ metric: 'outside_tokens', value: outsideTokens, unit: 'tokens' }] : [], accounting.coverage.status,
+                    undefined, 'informational', points.length ? { evidenceSeries: [series('outside_tokens', 'tokens', points)] } : {});
                 return negative(id, capability, accounting.coverage.status === 'complete' && accounting.coverage.range.complete
                     && accounting.coverage.range.startMs === input.period.startMs && accounting.coverage.range.endMs === input.period.endMs
-                    && summary.coverage === 'complete');
+                    && allInHappier);
             }
             default: return insufficient(id, capability);
         }
