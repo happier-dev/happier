@@ -1256,3 +1256,39 @@ it('shows the borrowed rows and the selector’s next account only on Plans', as
   const elsewhere = await renderPooledLimits(borrowed, 390, 'overview');
   expect(elsewhere.screen.findHostByTestId('capacity.nextAccount')).toBeNull();
 });
+
+it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reported" once when every account reported none, with no track and no per-cell copy (%s, C93-1, C93-10)', async (size, width) => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const quota = ['studio', 'research'].map((accountId) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [], planLabel: null, accountLabel: accountId },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size, footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  // One cause, said once on the line above the accounts; each cell stays its account.
+  expect(screen.getTextContent().split(t('usage.board.plans.cellNoAllowance'))).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.accountsLine')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.studio')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.research')).not.toBeNull();
+  // Nothing to meter draws nothing: no empty track (it reads as 0% left) and no room held for one.
+  expect(screen.findHostByTestId('capacity.pooled.track')).toBeNull();
+  expect(screen.findHostByTestId('capacity.cell.studio.meterRoom')).toBeNull();
+  // A screen reader on one cell still hears its state.
+  expect(screen.findHostByTestId('capacity.cell.studio')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+});
