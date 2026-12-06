@@ -49,6 +49,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -65,6 +66,8 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@/app/api/socket/externalActionDispatcher';
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { auth } from '@/app/auth/auth';
+import { createAccountSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { registerMachineTerminalRpcHandlers } from '../../../../cli/src/api/machine/rpcHandlers.terminal';
 import { createTerminalPtySessionManager } from '../../../../cli/src/terminal/pty/sessions';
@@ -87,6 +90,8 @@ import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
+import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncEntryExpectationV1, WorkspaceSyncRelationshipCreateRpcRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1, ProjectAccountRelationshipGraphV1Schema,
@@ -435,7 +440,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         { foreignSource: false, previewOnly: true, scenario: 'uses requester custody for preview on an owned SOURCE without a retained capture' },
         { foreignSource: true, previewOnly: true, scenario: 'uses requester custody for preview instead of sending a share holder down a custodian-only route' },
         { foreignSource: true, previewOnly: false, conflictInspect: true, scenario: 'admits retained Sync conflict Inspect for the Manage share holder through real Home' },
-    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect }) => {
+        { foreignSource: false, previewOnly: false, currentRequester: 'remove-files', scenario: 'retires a fresh Manage-grant copy with files using current requester custody after the Worker Session stops' },
+        { foreignSource: false, previewOnly: false, currentRequester: 'keep-files', scenario: 'retires a fresh Manage-grant copy keeping files using current requester custody' },
+    ])('$scenario', async ({ foreignSource, previewOnly, conflictInspect, currentRequester }) => {
         await db.machine.deleteMany({ where: { id: { in: ['machine', 'target-parent'] } } });
         await db.account.deleteMany({ where: { id: { in: ['requester', 'member-a'] } } });
         const requester = await db.account.create({ data: { id: 'member-a', publicKey: null, encryptionMode: 'plain' } });
@@ -448,6 +455,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         machinesRoutes(app);
         registerProjectAccountRowRoutes(app);
+        if (currentRequester) registerAccountEncryptionRoutes(app);
+        if (currentRequester === 'remove-files') registerProjectTrustRoutes(app);
         let projectRowsAtHome = false;
         let actionDaemon: ReturnType<typeof createAuthenticatedFakeSocket> | undefined;
         const actionIo = createSocketRoomDiscoveryHarness(async room => actionDaemon && (room === actionDaemon.id
@@ -472,15 +481,33 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         }));
         const installedToken = await createAccountTokenForTests(foreignSource ? custodian.id : requester.id,
             { kind: 'terminal', authority: 'account_automation' });
+        const creationSignIn = currentRequester ? await inTx(tx => createAccountSignInInTx(tx, {
+            accountId: requester.id, kind: 'account', method: 'key_challenge',
+        })) : undefined;
+        const creationToken = creationSignIn ? await auth.createToken(requester.id, undefined, {
+            kind: 'account', authority: 'present_user', signIn: { existing: creationSignIn },
+        }) : requesterToken;
+        const targetSessionDirectories = new Set<string>();
         const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo: syncSocketIo,
             installedCredentials: { token: installedToken, encryption: null },
-            requesterCredentials: { token: requesterToken, encryption: null },
+            requesterCredentials: { token: creationToken, encryption: null },
             sourceCustodianAccountId: foreignSource ? custodian.id : requester.id, targetCustodianAccountId: targetCustodian.id,
             remoteTarget: true, workerCleanCopy: !conflictInspect, remoteSeed: true,
+            withRetainedCopyRemoval: currentRequester === 'remove-files',
+            readTargetSessionDirectories: () => targetSessionDirectories,
+            readHomeGet: async (url, config) => {
+                const path = new URL(url).pathname;
+                if (!currentRequester || !projectRowsAtHome || path !== '/v1/account/encryption') return undefined;
+                const bearer = config?.headers?.Authorization;
+                const response = await app.inject({ method: 'GET', url: path,
+                    headers: typeof bearer === 'string' ? { authorization: bearer } : {} });
+                homeVerifications.push({ path, status: response.statusCode });
+                return { status: response.statusCode, data: response.json() };
+            },
             prepareActiveServerDirectory: async activeServerDir => {
                 if (activeServerDir.includes('/target-parent/')) targetMaterializationDirectory = join(activeServerDir, 'workspace-sync', 'materialization');
             },
-            forwardHomeRpc: async function forwardHomeRpc(payload, receive, authenticatedToken) {
+            forwardHomeRpc: async function forwardHomeRpc(payload, receive, authenticatedToken, continuation) {
                 if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string') {
                     throw new Error('Missing physical Machine RPC');
                 }
@@ -524,11 +551,32 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     authTokenKind: 'account', authAuthority: 'present_user',
                     accountStoredContentCompatibility: compatibility,
                 } }), { handshake: { auth: { token: callerToken } } });
+                let disconnectContinuation: (() => void) | undefined;
+                if (continuation && 'continuation' in payload && payload.continuation === true) {
+                    caller.emit.mockImplementation((event: string, frame: unknown) => continuation.deliver('source', event, frame));
+                    const selectRoom = io.to.bind(io);
+                    Object.assign(io, { to: (room: string) => ({
+                        ...selectRoom(room),
+                        emit: (event: string, frame: unknown) => {
+                            if (room === caller.id) continuation.deliver('source', event, frame);
+                            else if (room === daemon.id) continuation.deliver('target', event, frame);
+                        },
+                    }) });
+                    registerSocketRpcHandlers({ userId: destination.accountId, socket: daemon as unknown as Socket, io });
+                    disconnectContinuation = continuation.bind((peer, frame) => {
+                        const socket = peer === 'source' ? caller : daemon;
+                        socket.handlers.get(SOCKET_RPC_EVENTS.CONTINUATION)?.(frame);
+                    });
+                }
                 registerSocketRpcHandlers({ userId: actor.id, socket: caller as unknown as Socket, io });
                 const callback = vi.fn();
-                await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, payload, callback);
-                const result: unknown = callback.mock.calls[0]?.[0];
-                return result;
+                try {
+                    await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, payload, callback);
+                    const result: unknown = callback.mock.calls[0]?.[0];
+                    return result;
+                } finally {
+                    disconnectContinuation?.();
+                }
             },
             readHomePost: async (url, body, config) => {
                 const path = new URL(url).pathname;
@@ -539,7 +587,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                         : bearer === `Bearer ${requesterToken}` || (!foreignSource && bearer === `Bearer ${installedToken}`) ? 'requester' : 'other');
                 }
                 if (!path.endsWith('/admission/verify') && !path.startsWith('/v1/actions/')
-                    && !(projectRowsAtHome && path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))) return undefined;
+                    && !(projectRowsAtHome && path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))
+                    && !(currentRequester === 'remove-files' && path.startsWith(`${PROJECT_TRUST_ROUTE_V1}/`))) return undefined;
                 const headers = path.endsWith('/admission/verify')
                     ? { authorization: `Bearer ${path.includes('/target-parent/') ? targetCustodianToken : foreignSource ? custodianToken : requesterToken}` }
                     : Object.fromEntries(Object.entries(config?.headers ?? {})
@@ -611,7 +660,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const request = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(setup.request);
         const prepared = await setup.prepareInvocation(request);
         const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workspace.sync.relationship.create'),
-            headers: { authorization: `Bearer ${requesterToken}` }, payload: { v: 1, machineId: source.id, envelope: prepared.envelope } });
+            headers: { authorization: `Bearer ${creationToken}` }, payload: { v: 1, machineId: source.id, envelope: prepared.envelope } });
         expect(issued.statusCode, issued.body).toBe(200);
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
         const admitted = await setup.prepareInvocation(request, { envelope: prepared.envelope, authorization });
@@ -740,6 +789,84 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect([...new Set(previewRowReaders)]).toEqual(['requester']);
             return;
         }
+        const seedRows = async (token: string, rows: readonly ProjectAccountRowV1[]) => {
+            const unique = [...new Map(rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row])).values()];
+            if (!unique.some(row => row.key.kind === 'relationship-graph')) unique.push({ key: { kind: 'relationship-graph' },
+                revision: 0, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } } } });
+            const response = await app.inject({ method: 'POST', url: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`,
+                headers: { authorization: `Bearer ${token}` }, payload: {
+                    topologyChange: true, expectedRefs: [], mutations: unique.map(row => ({
+                        key: row.key, expectedRevision: 'absent', content: row.content,
+                    })),
+                } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ status: 'updated' });
+        };
+        const readRows = async (token: string) => {
+            const response = await app.inject({ method: 'POST', url: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
+                headers: { authorization: `Bearer ${token}` }, payload: {} });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        if (currentRequester) {
+            if (!creationSignIn) throw new Error('Missing copy creation sign-in');
+            expect(await inTx(tx => revokeAccountSignInInTx(tx, requester.id, creationSignIn))).toBe(true);
+            await seedRows(requesterToken, setup.rows);
+            await seedRows(custodianToken, setup.targetAccountRows);
+            projectRowsAtHome = true;
+            const before = await readRows(requesterToken);
+            const targetRowsBefore = await readRows(custodianToken);
+            const retire = async (removeTargetCopy?: { workspaceRefId: string; rootFingerprint: string }) => {
+                const payload = { workspace: preview.workspace, machineId: source.id,
+                    expectedRelationship: preview.expectedRelationship, ...(removeTargetCopy ? { removeTargetCopy } : {}) };
+                const actionId = 'projects.worker.copy.retire';
+                const requestId = randomUUID();
+                const executionTarget = { kind: 'machine', machineId: source.id } as const;
+                return dispatchOriginalAccountAction({
+                    actionId, input: payload, requestId, credentials: requesterCredentials,
+                    target: executionTarget, serverHttpBaseUrl: setup.installed.serverHttpBaseUrl,
+                    serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
+                    invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
+                        presentUserConfirmation: { actionId, requestId, target: executionTarget, accountId: requester.id,
+                            serverId: setup.installed.homeServerIdentityId, inputDigest: computeActionInputApprovalDigestV1(actionId, payload) } },
+                    onRequesterSessionCredentialDisclosure: () => true,
+                });
+            };
+            if (currentRequester === 'remove-files') {
+                targetSessionDirectories.add(setup.targetPath);
+                const observed = await executePreviewViaMcp();
+                expect(observed, JSON.stringify(homeVerifications.slice(-8))).toMatchObject({ ok: true, preview: {
+                    targetMachineId: target.id, workspaceRefId: setup.targetRef.id,
+                } });
+                // The raw RPC has no Action custody to replace the revoked creation sign-in.
+                await expect(inspect(preview)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_token',
+                    failureCause: { phase: 'project_rows.read', errorCode: 'invalid_token', httpStatus: 401 } });
+                const result = ProjectWorkerCopyInspectResultV1Schema.parse(observed);
+                if (!result.ok) throw new Error('Missing fresh copy preview');
+                const removeTargetCopy = { workspaceRefId: setup.targetRef.id, rootFingerprint: result.preview.rootFingerprint };
+                const active = await retire(removeTargetCopy);
+                expect(active, JSON.stringify({ active, home: homeVerifications.slice(-8) })).toMatchObject({
+                    ok: false, errorCode: 'workspace_sync_relationship_in_use', details: { dependencies: [] },
+                });
+                expect(await readRows(requesterToken)).toEqual(before);
+                expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+                targetSessionDirectories.clear();
+                expect(await retire(removeTargetCopy)).toMatchObject({ ok: true, result: { status: 'retired' } });
+                await expect(filesystem.stat(setup.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            } else {
+                const result = await retire();
+                expect(result, JSON.stringify({ result, home: homeVerifications.slice(-8) })).toMatchObject({ ok: true,
+                    result: { status: 'retired' } });
+                expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+            }
+            expect(await readRows(requesterToken)).toMatchObject({ status: 'listed', rows: expect.arrayContaining([
+                expect.objectContaining({ key: { kind: 'relationship-graph' }, content: {
+                    t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } },
+                } }),
+            ]) });
+            expect(await readRows(custodianToken)).toEqual(targetRowsBefore);
+            return;
+        }
         const result = await executePreviewViaMcp();
         recordPreviewRows = false;
         expect(result).toMatchObject({ ok: true, preview: { targetMachineId: target.id, workspaceRefId: setup.targetRef.id } });
@@ -794,27 +921,8 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         // Move the committed rows across the genuine storage boundary. From
         // here every Project row read/mutation uses Home's real authenticator
         // and disposable SQLite store, including the signed approval replay.
-        const seedRows = async (token: string, rows: readonly ProjectAccountRowV1[]) => {
-            const unique = [...new Map(rows.map(row => [buildProjectAccountRowPhysicalKeyV1(row.key), row])).values()];
-            if (!unique.some(row => row.key.kind === 'relationship-graph')) unique.push({ key: { kind: 'relationship-graph' },
-                revision: 0, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } } } });
-            const response = await app.inject({ method: 'POST', url: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`,
-                headers: { authorization: `Bearer ${token}` }, payload: {
-                    topologyChange: true, expectedRefs: [], mutations: unique.map(row => ({
-                        key: row.key, expectedRevision: 'absent', content: row.content,
-                    })),
-                } });
-            expect(response.statusCode).toBe(200);
-            expect(response.json()).toMatchObject({ status: 'updated' });
-        };
         await seedRows(requesterToken, setup.rows);
         await seedRows(custodianToken, [...(foreignSource ? setup.custodianRows : []), ...setup.targetAccountRows]);
-        const readRows = async (token: string) => {
-            const response = await app.inject({ method: 'POST', url: `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
-                headers: { authorization: `Bearer ${token}` }, payload: {} });
-            expect(response.statusCode).toBe(200);
-            return response.json();
-        };
         const foreignRowsBeforeRetirement: unknown = await readRows(custodianToken);
         projectRowsAtHome = true;
         const inspected = ProjectWorkerCopyInspectResultV1Schema.parse(result);

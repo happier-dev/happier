@@ -213,6 +213,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   sourceMachineId?: string;
   sourcePath?: string;
   targetPath?: string;
+  readTargetSessionDirectories?: () => Iterable<string>;
+  resolveSourceProjectRuntime?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['resolveProjectRuntime'];
   privateCheckout?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['privateCheckout'];
   agentIsolation?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['agentIsolation'];
   withScmRuntime?: boolean;
@@ -761,6 +763,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     };
     const openFixtureTunnel = createFixtureTunnel(unavailableCarrier);
     const productionInput = { happyHomeDir: join(root, machineId),
+      ...(targetMachine ? { readTrackedSessionDirectories: options.readTargetSessionDirectories } : {}),
+      ...(machineId === sourceRef.machineId ? { resolveProjectRuntime: options.resolveSourceProjectRuntime } : {}),
       readProjectWorkerDependencies: (workspaceRefId: string, relationshipId?: string) =>
         workerAdmission.dependencies({ workspaceRefId, relationshipId }),
       activeServerDir: join(root, machineId, 'servers', localProfileId), activeServerId: localProfileId, localMachineId: machineId,

@@ -622,9 +622,22 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const refreshInstalledProjectRows = (signal?: AbortSignal) => refreshRows({
     credentials: input.credentials, serverId: localProfileId, publication: 'installed', ...(signal ? { signal } : {}),
   });
-  const refreshPrivateRows = async (capture: WorkspaceSyncPrivateExecution, signal?: AbortSignal) => {
-    const snapshot = await refreshRows({ credentials: capture.credentials,
-      sessionCustody: capture.accountRowsCustody, serverId: semanticServerId, ...(signal ? { signal } : {}) });
+  const readRequesterProjectRowsAuthority = (context?: RpcHandlerContext) => {
+    const authorization = context?.callerInputAuthorization;
+    const requester = readRequesterAccountActionContext(authorization);
+    const accountId = context?.machineAdmission?.actorAccountId;
+    if (!requester || !accountId) return null;
+    if (authorization?.binding.accountId !== accountId) {
+      throw compositionError('project_requester_authority_unavailable', 'Requester Account admission changed');
+    }
+    return { credentials: requester.credentials, serverId: semanticServerId,
+      sessionCustody: { serverId: semanticServerId, accountId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+        isCurrent: requester.isCustodyCurrent ?? requester.isCurrent } };
+  };
+  const refreshPrivateRows = async (capture: WorkspaceSyncPrivateExecution, signal?: AbortSignal, context?: RpcHandlerContext) => {
+    const authority = readRequesterProjectRowsAuthority(context) ?? { credentials: capture.credentials,
+      sessionCustody: capture.accountRowsCustody, serverId: semanticServerId };
+    const snapshot = await refreshRows({ ...authority, ...(signal ? { signal } : {}) });
     await capture.replaceSnapshot?.(snapshot);
     return capture.getSnapshot?.() ?? snapshot;
   };
@@ -2119,6 +2132,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const { retained, requesterRows, retirementContext } = options;
     const capture = retained?.execution;
     const requester = capture ?? requesterRows;
+    // The retained copy owns native custody and the private projection. A new
+    // retirement uses its admitted requester for live Account row operations.
+    const retirementRows = capture ? readRequesterProjectRowsAuthority(retirementContext) : null;
     const readSnapshot = capture
       ? async (signal?: AbortSignal) => {
           signal?.throwIfAborted();
@@ -2130,9 +2146,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         ? (signal?: AbortSignal) => refreshRows({ credentials: requesterRows.credentials,
           sessionCustody: requesterRows.accountRowsCustody, serverId: semanticServerId, ...(signal ? { signal } : {}) })
         : refreshInstalledProjectRows;
-    const baseMutate = createProjectAccountSnapshotMutation(requester
+    const baseMutate = createProjectAccountSnapshotMutation(retirementRows ?? (requester
       ? { credentials: requester.credentials, sessionCustody: requester.accountRowsCustody, serverId: semanticServerId }
-      : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' });
+      : { credentials: input.credentials, serverId: localProfileId, publication: 'installed' }));
     const releaseTarget = async (
       relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
       holder: RetainedWorkspaceSyncPrivateExecution | undefined = retained, requesterTarget?: WorkspaceSyncRequesterTarget,
@@ -2177,7 +2193,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             return result;
           }
         : baseMutate,
-      readRelationshipDependencies: relationshipDependencyReader(requester?.credentials ?? input.credentials, retirementContext),
+      readRelationshipDependencies: relationshipDependencyReader(retirementRows?.credentials ?? requester?.credentials ?? input.credentials, retirementContext),
       removeCommittedRelationshipTarget: (relationship, approval, retire, signal) =>
         removeCommittedCopy(relationship, approval, retire, signal, retirementContext),
       ensureRelationship: async (relationship, signal, preparation) => {
@@ -3223,16 +3239,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       ? current : await refreshInstalledProjectRows(context.signal);
   };
   const readRequesterProjectSnapshot = async (context?: RpcHandlerContext, signal = context?.signal) => {
-    const requester = readRequesterAccountActionContext(context?.callerInputAuthorization);
-    const accountId = context?.machineAdmission?.actorAccountId;
-    if (!requester || !accountId) return null;
-    if (context?.callerInputAuthorization?.binding.accountId !== accountId) {
-      throw compositionError('project_requester_authority_unavailable', 'Requester Account admission changed');
-    }
-    return refreshRows({ credentials: requester.credentials,
-      sessionCustody: { serverId: semanticServerId, accountId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-        isCurrent: requester.isCustodyCurrent ?? requester.isCurrent },
-      serverId: semanticServerId, signal });
+    const authority = readRequesterProjectRowsAuthority(context);
+    return authority ? await refreshRows({ ...authority, signal }) : null;
   };
   /** Handoff TARGET capture for a requester without Manage (owner ruling 2026-11-15). The
    * capture is the Project Open/requester-create capture owner, keyed by the handoff's
@@ -3609,7 +3617,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const owned = retained.filter(value => requesterOwnsPrivateExecution(value.execution, context));
       // Read the requester projection once at ingress. No controller method may
       // fall back to the installed Account when this requester has no capture.
-      const snapshot = owned[0] ? await refreshPrivateRows(owned[0].execution, context?.signal)
+      const snapshot = owned[0] ? await refreshPrivateRows(owned[0].execution, context?.signal, context)
         : await readRequesterProjectSnapshot(context);
       const installedIds = new Set(accountId === readAccountIdFromToken(input.credentials.token) ? []
         : factories.getProjectSnapshot()?.relationships.map(value => value.relationshipId) ?? []);
@@ -3830,7 +3838,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           ...(retained ? { requesterAccountId: retained.execution.accountRowsCustody.accountId } : {}),
           machineId: input.localMachineId, credentials: input.credentials, isCurrent: input.isCurrent };
         await assertCurrentWorkspaceCopyPreview(current);
-        const snapshot = retained ? await refreshPrivateRows(retained.execution, signal) : await refreshInstalledProjectRows(signal);
+        const snapshot = retained ? await refreshPrivateRows(retained.execution, signal, context) : await refreshInstalledProjectRows(signal);
         return await targetAuthority.previewCommittedCopyAtTarget({ ...request, ...(signal ? { signal } : {}) }, context, snapshot);
       }
       await targetAuthority.inspectCommittedCopyHere({ ...request, ...(signal ? { signal } : {}) }, context);

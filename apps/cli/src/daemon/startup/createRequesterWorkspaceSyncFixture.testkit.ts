@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { ApiClient } from '@/api/api';
+import type { Socket } from 'socket.io-client';
+import { createInstalledProjectFiniteRuntime } from './createInstalledProjectFiniteRuntime';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createDaemonMachineBootstrapRuntime } from './createDaemonMachineBootstrapRuntime';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../machine/bootstrapMachineSyncRuntime';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext, requiresPortableSessionSpawnServerIdentity } from '@/daemon/externalActions/execution';
@@ -22,7 +25,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { requesterWorkspaceSyncTargetInstallationFiles } from './requesterWorkspaceSyncFilesystem.testkit';
 import { join } from 'node:path';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { expect, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -41,7 +44,7 @@ import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAutho
   ExternalActionDaemonDispatchRequestSchema, ExternalActionMachineBootstrapV1Schema, parseExternalActionDaemonDispatchResult,
   bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, type ExternalActionRequestEnvelope,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionExecutionAuthorizationRequestV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
   MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -115,7 +118,14 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   requesterCredentials?: StoredCredentials;
   socketIo: Parameters<typeof composeBindChildSourcePhaseTestRuntime>[0]['socketIo'];
   readHomePost?: Parameters<typeof composeBindChildSourcePhaseTestRuntime>[0]['readAdditionalHttpPostResponse'];
-  forwardHomeRpc?: (payload: unknown, receive: (packet: RpcRequest) => Promise<unknown>, authenticatedToken?: string) => Promise<unknown>;
+  readHomeGet?: Parameters<typeof composeBindChildSourcePhaseTestRuntime>[0]['readAdditionalHttpResponse'];
+  readTargetSessionDirectories?: () => Iterable<string>;
+  withRetainedCopyRemoval?: boolean;
+  forwardHomeRpc?: (payload: unknown, receive: (packet: RpcRequest) => Promise<unknown>, authenticatedToken?: string,
+    continuation?: Readonly<{
+      bind: (forward: (peer: 'source' | 'target', frame: unknown) => void) => () => void;
+      deliver: (peer: 'source' | 'target', event: string, frame: unknown) => void;
+    }>) => Promise<unknown>;
   readTargetRpcResponse?: (payload: Readonly<{ method: string; params: unknown }>) => unknown;
   afterTargetRpcResponse?: (payload: Readonly<{ method: string; params: unknown }>) => void;
   remoteTarget?: boolean;
@@ -166,10 +176,14 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     },
   };
   let workspaceSyncService: ApiMachineClientLifecycleDependencies['workspaceSync'];
+  let projectFiniteRuntime: ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime'];
   // The Session an Agent asks from in `executeRelationshipAction(..., { askedBy: 'session_agent' })`.
   const agentSessionId = 'agent-session';
   const installed = await createInstalledFilesystemMachineFixture({ agentIsolation, credentials: installedCredentials,
     accountId: sourceCustodianAccountId,
+    ...(options.withRetainedCopyRemoval ? {
+      createProjectFiniteRuntime: (ports, ingress) => projectFiniteRuntime?.(ports, ingress) ?? Promise.resolve(null),
+    } : {}),
     // The SOURCE owner's published policy: a running daemon's admission reads it.
     ...(options.isolationOff ? { metadata: { host: 'source-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/source',
       happyHomeDir: '/home/source/.happier', agentIsolation: { enabled: false } } } : {}),
@@ -284,6 +298,11 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetKeys = tweetnacl.sign.keyPair();
   const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
     publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
+  const targetInstallationPath = join(installed.directory, 'target-installation.json');
+  if (options.remoteTarget) await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
+  const withTargetInstallation = <T>(run: () => T): T => requesterWorkspaceSyncTargetInstallationFiles.run({
+    path: configuration.installationIdentityFile, backingPath: targetInstallationPath,
+  }, run);
   const machineBootstrap = (target: boolean) => ExternalActionMachineBootstrapV1Schema.parse({
     id: target ? 'target-parent' : installed.machineId, active: true, kind: 'persistent',
     revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
@@ -319,8 +338,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       const receiver = sourceRpc;
       if (!receiver || !sourceContext) throw new Error('Installed SOURCE receiver is unavailable');
       if (options.forwardHomeRpc) return options.forwardHomeRpc(payload, packet =>
-        requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-          identity: JSON.stringify(installed.installation) }, () => receiver.handleRequest(packet, undefined, 'authenticated_home_socket')));
+        requesterWorkspaceSyncTargetInstallationFiles.exit(() => receiver.handleRequest(packet, undefined, 'authenticated_home_socket')));
       // Match real Home (registerSocketRpcHandlers.ts): consume carrierPublicKey on
       // the wire hop and forward only the receiver projection to SOURCE.
       const forwardedSeedRouting = { v: routing.v, sourceWriterTarget: routing.sourceWriterTarget, target: routing.target };
@@ -329,8 +347,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         callerInputAuthorization: signed.authorization, machineAdmission: sourceContext.machineAdmission,
         callerAuthority: sourceContext.callerAuthority, sessionActionOrigin: sourceContext.sessionActionOrigin,
         callerInputConstraints: sourceContext.callerInputConstraints };
-      const result = await requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-        identity: JSON.stringify(installed.installation) }, () => receiver.handleRequest(received));
+      const result = await requesterWorkspaceSyncTargetInstallationFiles.exit(() => receiver.handleRequest(received));
       return { ok: true, result };
     } }));
   const homeActionRequests: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>[] = [];
@@ -368,7 +385,16 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       workspaceSyncSourceWriterTargetRouting: routing })).toBe(true);
     return execution.authorization;
   };
-  Reflect.set(installed.machine, 'socket', createApiSessionSocketStub({ connected: true,
+  let sendContinuationFrame: ((peer: 'source' | 'target', frame: unknown) => void) | undefined;
+  const targetContinuationSocket = options.withRetainedCopyRemoval ? createApiSessionSocketStub({ connected: true,
+    emit: (event, [frame]) => {
+      if (event === SOCKET_RPC_EVENTS.CONTINUATION) sendContinuationFrame?.('target', frame);
+    },
+  }) : undefined;
+  const sourceSocket = createApiSessionSocketStub({ connected: true,
+    emit: (event, [frame]) => {
+      if (event === SOCKET_RPC_EVENTS.CONTINUATION) sendContinuationFrame?.('source', frame);
+    },
     emitWithAck: async (event, payload) => {
       if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
         expect(MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse(payload).machineId).toBe(installed.machineId);
@@ -380,8 +406,18 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (!receiver || !payload || typeof payload !== 'object' || !('method' in payload)
         || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Missing physical target receiver');
       if (options.forwardHomeRpc) return options.forwardHomeRpc(payload, packet =>
-        requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-          identity: JSON.stringify(receiverInstallation) }, () => receiver.handleRequest(packet, undefined, 'authenticated_home_socket')));
+        options.remoteTarget
+          ? withTargetInstallation(() => receiver.handleRequest(packet, undefined, 'authenticated_home_socket'))
+          : receiver.handleRequest(packet, undefined, 'authenticated_home_socket'), undefined, targetContinuationSocket ? {
+        bind: forward => {
+          sendContinuationFrame = forward;
+          return () => { sendContinuationFrame = undefined; };
+        },
+        deliver: (peer, event, frame) => {
+          if (peer === 'target') withTargetInstallation(() => targetContinuationSocket.trigger(event, frame));
+          else requesterWorkspaceSyncTargetInstallationFiles.exit(() => sourceSocket.trigger(event, frame));
+        },
+      } : undefined);
       const routing = 'workspaceSyncSourceWriterTargetRouting' in payload
         ? WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(payload.workspaceSyncSourceWriterTargetRouting) : undefined;
       const sourceContext = routing?.source.sourceContext;
@@ -417,13 +453,16 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       } });
       const response = options.readTargetRpcResponse?.({ method: payload.method, params: payload.params });
       if (response !== undefined) return { ok: true, result: response };
-      const result = await requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-        identity: JSON.stringify(receiverInstallation) }, () => receiver.handleRequest(incoming, undefined, 'authenticated_home_socket'));
+      const receive = () => receiver.handleRequest(incoming, undefined, 'authenticated_home_socket');
+      const result = await (options.remoteTarget ? withTargetInstallation(receive) : receive());
       options.afterTargetRpcResponse?.({ method: payload.method, params: payload.params });
       return { ok: true, result };
-    } }));
-  const sourceSocket = Reflect.get(installed.machine, 'socket');
+    } });
+  Reflect.set(installed.machine, 'socket', sourceSocket);
   const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, withScmRuntime: true, projectRowsFromHttp: true,
+    ...(options.withRetainedCopyRemoval ? {
+      resolveSourceProjectRuntime: context => installed.machine.resolveProjectFiniteRuntime(context),
+    } : {}),
     ...(options.allowRelationshipControls || options.isolateInstalledProjectRows ? { isolateInstalledProjectRows: true } : {}),
     ...(options.gitReplica ? { gitWorktreeSeed: true } : {}),
     ...(options.nativeCarrierHome ? { nativeCarrierHome: options.nativeCarrierHome } : {}),
@@ -432,6 +471,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     credentials: installed.bootstrap.credentials, sourceMachineId: installed.machineId, sourcePath, targetPath,
     sourceAccountIncludesTargetRefs: sourceCustodianAccountId === 'member-a',
     ...(options.remoteTarget ? { separateTargetParent: true, targetCredentials,
+      readTargetSessionDirectories: options.readTargetSessionDirectories,
       ...(options.remoteSeed ? { remoteSeed: true } : {}),
       ...(targetMachine ? { callWorkspaceSeedExport: async (descriptor, context) => {
         try {
@@ -485,8 +525,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (!target) return undefined;
       const isTarget = target === targetRpc;
       if (options.forwardHomeRpc) return options.forwardHomeRpc(payload, packet => isTarget
-        ? requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-          identity: JSON.stringify(targetInstallation) }, () => target.handleRequest(packet, undefined, 'authenticated_home_socket'))
+        ? withTargetInstallation(() => target.handleRequest(packet, undefined, 'authenticated_home_socket'))
         : target.handleRequest(packet, undefined, 'authenticated_home_socket'), token);
       const response = isTarget ? options.readTargetRpcResponse?.({ method: payload.method, params: payload.params }) : undefined;
       if (response !== undefined) return { ok: true, result: response };
@@ -494,12 +533,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         machineAdmission: options.readRawMachineAdmission ? await options.readRawMachineAdmission({ machineId: isTarget ? 'target-parent' : installed.machineId, method: payload.method, params: payload.params, token }) : { actorAccountId: 'member-a', custodianAccountId: isTarget ? targetCustodianAccountId : sourceCustodianAccountId,
           machineId: isTarget ? 'target-parent' : installed.machineId, installationId: isTarget ? targetInstallation.installationId : installed.installation.installationId,
           role: isTarget ? 'manage' : role, encryptionMode: isTarget ? targetResourceMode : sourceResourceMode }, callerAuthority: 'present_user' };
-      const result = isTarget ? await requesterWorkspaceSyncTargetInstallationFiles.run({ path: configuration.installationIdentityFile,
-        identity: JSON.stringify(targetInstallation) }, () => target.handleRequest(request)) : await target.handleRequest(request);
+      const result = isTarget ? await withTargetInstallation(() => target.handleRequest(request)) : await target.handleRequest(request);
       if (isTarget) options.afterTargetRpcResponse?.({ method: payload.method, params: payload.params });
       return { ok: true, result };
     },
     readAdditionalHttpResponse: async (url, config) => {
+      const home = await options.readHomeGet?.(url, config);
+      if (home) return home;
       // Real Home answers: an Account with no Action automations, and the
       // asking Agent Session's detail that approval replay re-reads.
       if (new URL(url).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200,
@@ -723,6 +763,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       }, source);
       } });
     registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: targetRpc, service: fixture.targetParent.workspaceSync });
+    if (targetContinuationSocket) targetRpc.onSocketConnect(targetContinuationSocket as unknown as Socket);
   }
   if (options.gitReplica !== 'missing') await mkdir(targetPath);
   const targetRef = options.workerCleanCopy ? materializeWorkspaceRefForMachineRoot([fixture.sourceRef], {
@@ -845,6 +886,25 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: installed.rpcHandlerManager, service: fixture.parent.workspaceSync });
   sourceRpc = rpc;
   workspaceSyncService = fixture.parent.workspaceSync;
+  if (options.withRetainedCopyRemoval) {
+    const admission = fixture.workerAdmissions.get(installed.machineId);
+    const prepareBetween = fixture.parent.handoffAdapter.prepareBetween;
+    if (!admission || !prepareBetween) throw new Error('Missing installed Project worker runtime');
+    projectFiniteRuntime = createInstalledProjectFiniteRuntime({
+      api: await ApiClient.create(installed.bootstrap.credentials),
+      credentials: installed.bootstrap.credentials,
+      externalActionAccountId: sourceCustodianAccountId,
+      finiteServerId: installed.serverId,
+      finiteServerHttpBaseUrl: installed.serverHttpBaseUrl,
+      registeredMachineId: installed.machineId,
+      admission,
+      nativeIo: createProjectNativeIo(),
+      successHomeDir: installed.directory,
+      isCurrent: async () => installed.isHomeCurrent(),
+      prepareBetween,
+      resolveCurrentMachineExecutionOriginContext: async () => null,
+    });
+  }
   await fixture.registerSeedExport(installed.rpcHandlerManager);
   await fixture.registerSeedExport(rpc);
   const installTerminalSignIn = async () => {
