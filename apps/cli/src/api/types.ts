@@ -360,11 +360,19 @@ export type SessionCreationOutcome = Readonly<{
   organizationPlacement: SessionOrganizationPlacementV1;
 }>;
 
+export type OpenedSessionBirth = Readonly<{
+  metadata: unknown;
+  ownerMetadata: SessionOwnerMetadataV1 | null;
+  agentState: unknown;
+  crypto: Pick<Extract<Session, { encryptionMode: 'e2ee' }>, 'encryptionKey' | 'encryptionVariant'>;
+}>;
+
 export type SessionCreateOrLoadResult = Session & Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
   launchWitness?: Readonly<{
     accountEncryptionMode: 'plain' | 'e2ee';
     rawSession: import('@happier-dev/protocol/sessions/control/contract').V2SessionByIdResponse['session'];
+    openedBirth?: OpenedSessionBirth;
   }>;
   machineAccessBindingCommittedFor?: string;
 }>;

@@ -988,7 +988,12 @@ export class ApiClient {
           agentState,
           agentStateVersion: raw.agentStateVersion,
           ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
-          ...(launchWitness ? { launchWitness } : {}),
+          ...(launchWitness ? {
+            launchWitness: {
+              ...launchWitness,
+              openedBirth: { metadata: decodedMetadata, ownerMetadata, agentState, crypto: responseEncryptionContext },
+            },
+          } : {}),
           ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}),
         };
       } catch (error) {

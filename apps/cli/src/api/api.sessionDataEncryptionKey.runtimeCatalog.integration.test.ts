@@ -11,6 +11,7 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId,
   writeStoredCredentialsForServerId } from '@/persistence';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { ApiClient } from './api';
 import {
   encodeBase64,
@@ -190,6 +191,39 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       await rm(testHome.directory, { recursive: true, force: true });
       testHome.directory = '';
     }
+  });
+
+  it('attaches from the exact opened birth even when the daemon still holds its predecessor credential', async () => {
+    const currentSecret = new Uint8Array(32).fill(17);
+    const current = { token: 'token-test', encryption: { type: 'legacy' as const, secret: currentSecret } };
+    const incumbent = { ...current, encryption: { ...current.encryption, secret: new Uint8Array(32).fill(10) } };
+    const api = await ApiClient.create(current);
+    mockPost.mockImplementationOnce(async (_path: string, body: {
+      sharedMetadata: { ciphertext: string }; ownerMetadata: unknown; agentState: string; dataEncryptionKey: string;
+    }) => ({ data: {
+      created: true,
+      organizationPlacement: { folderId: null, tagIds: [] },
+      launchWitness: { v: 1, accountEncryptionMode: 'e2ee', acceptedTeamCredentialBinding: null,
+        projectKey: 'admitted-project', pendingExecutionRunIds: [] },
+      session: {
+        id: 'allocated-by-home', seq: 1, active: false, activeAt: 0, metadata: body.sharedMetadata.ciphertext,
+        share: null,
+        ownerMetadata: body.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 1,
+        agentState: body.agentState, agentStateVersion: 1, dataEncryptionKey: body.dataEncryptionKey,
+        encryptionMode: 'e2ee', createdAt: 1, updatedAt: 1,
+      },
+    } }));
+
+    await expect(commitDaemonLaunchSession({
+      api, credentials: incumbent, accountSettings: {}, directory: '/exact-birth',
+      options: { directory: '/exact-birth' },
+    })).resolves.toMatchObject({
+      ok: true, session: { sessionId: 'allocated-by-home', created: true, attachPayload: {
+        encryptionMode: 'e2ee', snapshot: { metadataLayoutVersion: 1, metadataVersion: 1,
+          agentState: { controlledByUser: false }, agentStateVersion: 1, projectKey: 'admitted-project' },
+      } },
+    });
+    expect(mockPost).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])('preserves birth outcome when the exact Machine is pending (earlier response loss: %s)', async (lostResponse) => {
