@@ -74,10 +74,13 @@ export function UsageDailyQuotaHistory(props: Readonly<{
       coordinateFormatter={value => formatUsageCalendarDate(value, 0, undefined, language)}
       valuesLabel={`${title}: ${t('usage.board.charts.showValues')}`} valuesCollapseLabel={t('usage.board.charts.hideValues')}
       // How days and windows are counted is read with a day's values, not as a sentence above the chart.
-      renderBucket={(bucket, visual) => <ChartDatum datum={{ keyboard: false, label: title,
-        value: describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
+      renderBucket={(bucket, visual, _select, renderControl) => {
+        const value = describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
           formatCoordinate: value => formatUsageCalendarDate(value, 0, undefined, language), formatValue,
-        }), subtitle: t('usage.board.plans.dailyHistorySummary') }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
+        });
+        return <ChartDatum datum={{ label: title, value, subtitle: t('usage.board.plans.dailyHistorySummary') }}
+          renderTrigger={interaction => renderControl({ interaction, accessibilityLabel: `${title} · ${value}` })}>{visual}</ChartDatum>;
+      }}
       showReadout={false} showAxis showScaleValues showLegend />
   </View>;
 }

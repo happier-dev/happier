@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { HappierText } from '../../text/Text.js';
+import { ChartInteractionProvider } from '../../data/ChartDatum.js';
 import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { UsageDailyChart } from './UsageDailyChart.js';
 import { UsageRhythmChart, type UsageRhythmChartProps } from './UsageRhythmChart.js';
@@ -24,6 +25,28 @@ const rhythm: UsageRhythmChartProps = {
 };
 
 describe('Original shared Usage forms', () => {
+  it.each([[430, 'punchcard'], [320, 'hours']])('moves through exact rhythm values with a single tab stop at width %s (%s)', (width, chart) => {
+    const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, _id, renderTrigger) =>
+      renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })
+      ?? <button tabIndex={datum.keyboard === false ? -1 : 0} aria-label={`${datum.label}: ${datum.value}`}>{visual}</button>}>
+      <UsageRhythmChart {...rhythm} calendar={undefined} width={width} />
+    </ChartInteractionProvider>);
+    try {
+      const buttons = mount.container.querySelector(`[data-testid="rhythm.${chart}"]`)!
+        .querySelectorAll<HTMLElement>('[role="button"], button');
+      const [monday, tuesday] = buttons;
+      act(() => monday!.focus());
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      press('ArrowRight');
+      expect(document.activeElement).toBe(tuesday);
+      expect(tuesday?.getAttribute('aria-label')).toContain('Tuesday');
+      expect([...buttons].filter(button => button.tabIndex === 0)).toEqual([tuesday]);
+      press('ArrowRight');
+      expect(document.activeElement).toBe(tuesday);
+      press('Home');
+      expect(document.activeElement).toBe(monday);
+    } finally { mount.unmount(); }
+  });
   it.each([320, 430])('offers one exact-values path for every visible rhythm mark at width %s', width => {
     const mount = mountThroughReactNativeWeb(<UsageRhythmChart {...rhythm} width={width} />);
     try {

@@ -9,6 +9,7 @@ import type { HappierFocusable, HappierLayoutChangeEvent } from '../portableType
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { formatHappierDataValue } from './dataModel.js';
+import { resolveChartColumnKey, type ChartDatumControl } from './ChartDatum.js';
 
 export type HappierGridAxis = Readonly<{ id: string; label: string }>;
 export type HappierGridCell = Readonly<{
@@ -35,7 +36,8 @@ export type HeatmapProps = Readonly<{
   /** Decorative tessellations defer exact accessibility to their owner's legend. */
   decorative?: boolean;
   onSelect?: (cellId: string) => void;
-  renderCell?: (cell: HappierGridCell, visual: ReactNode, select: () => void) => ReactNode;
+  /** Tooltip hosts can render the grid's own focusable control as their trigger. */
+  renderCell?: (cell: HappierGridCell, visual: ReactNode, select: () => void, renderControl: ChartDatumControl) => ReactNode;
   renderFrame?: (frame: HappierGridFrame) => ReactNode;
   testID?: string;
 }>;
@@ -126,6 +128,15 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   // A full fixed-cell grid on a native screen scrolls sideways itself when the caller supplies no frame.
   const ownsOverflow = (platform === 'ios' || platform === 'android') && !strip && !dots && !props.renderCell && !props.decorative;
   const positions = new Map(props.cells.map((cell) => [`${cell.row}\u0000${cell.column}`, cell]));
+  const firstCell = () => {
+    for (const outer of rowMajor ? props.rows : props.columns) {
+      for (const inner of rowMajor ? props.columns : props.rows) {
+        const cell = positions.get(rowMajor ? `${outer.id}\u0000${inner.id}` : `${inner.id}\u0000${outer.id}`);
+        if (cell) return cell.id;
+      }
+    }
+  };
+  const tabStop = selectedId === null || !selected ? firstCell() : selectedId;
   const maximum = Math.max(1, ...props.cells.map((cell) => cell.value !== null && Number.isFinite(cell.value) ? cell.value : 0));
   const renderCell = (row: HappierGridAxis, column: HappierGridAxis) => {
     const cell = positions.get(`${row.id}\u0000${column.id}`);
@@ -143,21 +154,27 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
       borderWidth: cell.emphasized || missing ? 1 : 0, borderColor: cell.emphasized ? props.theme.colors.info : props.theme.colors.divider }} />;
     const visual = circles ? <View style={{ width: '100%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center' }}>{mark}</View> : mark;
     if (props.decorative) return <View key={cell.id} style={slot}>{visual}</View>;
-    if (props.renderCell) return <View key={cell.id} style={slot}>{props.renderCell(cell, visual, () => select(cell))}</View>;
-    return <HappierPressable key={cell.id} testID={props.testID ? `${props.testID}-cell-${cell.id}` : undefined}
-      accessibilityLabel={exact(cell)} selected={selectedId === cell.id} style={slot} hitReach={cellHitReach}
+    const renderControl: ChartDatumControl = ({ interaction, accessibilityLabel, testID } = {}) => <HappierPressable
+      key={cell.id}
+      testID={testID ?? (props.testID ? `${props.testID}-cell-${cell.id}` : undefined)}
+      accessibilityLabel={accessibilityLabel ?? exact(cell)} describedById={interaction?.describedBy}
+      selected={selectedId === cell.id} tabIndex={tabStop === cell.id ? 0 : -1} style={props.renderCell ? { width: '100%' } : slot} hitReach={cellHitReach}
       controlRef={(control) => { if (control) controls.current.set(cell.id, control); else controls.current.delete(cell.id); }}
-      onPress={() => select(cell)} onFocusChange={(focused) => { if (focused) select(cell); }}
+      onPress={() => { select(cell); interaction?.onPress(); }} onHoverChange={interaction?.onHoverChange}
+      onFocusChange={(focused) => { if (focused) select(cell); interaction?.onFocusChange(focused); }}
       onKeyDown={(key) => {
         const rowIndex = props.rows.findIndex((entry) => entry.id === cell.row);
         const columnIndex = props.columns.findIndex((entry) => entry.id === cell.column);
         const nextRow = key === 'ArrowDown' ? rowIndex + 1 : key === 'ArrowUp' ? rowIndex - 1 : rowIndex;
-        const nextColumn = key === 'ArrowRight' ? columnIndex + 1 : key === 'ArrowLeft' ? columnIndex - 1 : key === 'Home' ? 0 : key === 'End' ? props.columns.length - 1 : columnIndex;
-        if (nextRow === rowIndex && nextColumn === columnIndex) return false;
+        const horizontal = resolveChartColumnKey(key, columnIndex, props.columns.length);
+        if (nextRow === rowIndex && horizontal === null) return false;
+        const nextColumn = horizontal ?? columnIndex;
         const target = positions.get(`${props.rows[nextRow]?.id}\u0000${props.columns[nextColumn]?.id}`);
-        if (target) { select(target); controls.current.get(target.id)?.focus(); }
+        if (target && target !== cell) controls.current.get(target.id)?.focus();
         return true;
       }}>{visual}</HappierPressable>;
+    if (props.renderCell) return <View key={cell.id} style={slot}>{props.renderCell(cell, visual, () => select(cell), renderControl)}</View>;
+    return renderControl();
   };
   // Axis labels sit centred on their column on one line; a narrow axis thins them rather than wrapping.
   const axisStride = axisWidth !== null && props.columns.length > 0 ? (axisWidth + gap) / props.columns.length : 0;

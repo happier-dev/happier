@@ -22,6 +22,7 @@ type ChartTooltipProps = Readonly<{
     /** Select the neutral datum without adding a nested interactive control. */
     onSelect?: () => void;
     keyboard?: boolean;
+    placement?: 'top' | 'bottom';
     /** Existing chart controls retain their own keyboard navigation, selection and hit areas. */
     renderTrigger?: (interaction: Readonly<{
         onHoverChange: (hovered: boolean) => void;
@@ -195,7 +196,7 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
                 // A mark's value opens above it, clear of the pointer or finger on the plot. A control that owns its
                 // trigger (the cost basis chip) sits in a line of text under the figure it qualifies, so its detail
                 // opens below it like a menu instead of over that figure (82 #15); both flip when their side is short.
-                placement={props.renderTrigger ? 'bottom' : 'top'}
+                placement={props.placement ?? (props.renderTrigger ? 'bottom' : 'top')}
                 gap={8}
                 // A detail opened near a phone's edge keeps the page's side gutter rather than touching the screen (82B #15).
                 edgePadding={{ horizontal: theme.space.s16 }}

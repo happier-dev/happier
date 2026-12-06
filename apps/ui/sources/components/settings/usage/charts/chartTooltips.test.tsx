@@ -260,7 +260,7 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         const triggers = screen.findAllHostsByTestId('usage-heatmap-cell-trigger');
         expect(triggers.length).toBeGreaterThan(0);
         expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Calendar · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible === false && trigger.props.focusable === false)).toBe(true);
+        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
         expect(screen.findAllByType(FloatingOverlay)).toHaveLength(0);
 
         // Press the trigger for the active day (last week column contains Jul 10).
@@ -287,7 +287,7 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         const triggers = screen.findAllHostsByTestId('usage-heatmap-cell-trigger');
         expect(triggers).toHaveLength(7);
         expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Calendar · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible === false && trigger.props.focusable === false)).toBe(true);
+        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
         act(() => {
             pressTestInstance(triggers[6]!, 'usage-heatmap-cell-trigger');
         });
@@ -301,13 +301,13 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         const screen = await renderChart(
             <StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Rhythm" variant="bar" size="tile" viewportHeight={52}
                 series={createUsageHourRhythmSeries({ hours, busiestHour: 14, peakCount: 96, total: 96 }, accent)}
-                renderBucket={usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: 'By hour', keyboard: false })} testID="rhythm" />,
+                renderBucket={usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: 'By hour' })} testID="rhythm" />,
         );
 
         const triggers = screen.findAllHostsByTestId('usage-rhythm-hour-trigger');
         expect(triggers).toHaveLength(24);
         expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('By hour · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible === false && trigger.props.focusable === false)).toBe(true);
+        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
         act(() => {
             pressTestInstance(triggers[14]!, 'usage-rhythm-hour-trigger');
         });
@@ -334,7 +334,7 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         const triggers = screen.findAllHostsByTestId('usage-punchcard-cell-trigger');
         expect(triggers).toHaveLength(7 * 24);
         expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('Weekday and hour · '))).toBe(true);
-        expect(triggers.every(trigger => trigger.props.accessible === false && trigger.props.focusable === false)).toBe(true);
+        expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
         // The renderer reorders weekdays for its calendar; address the witnessed cell by identity.
         const hottest = triggers.find(trigger => {
             const label = String(trigger.props.accessibilityLabel ?? '');

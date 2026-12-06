@@ -22,6 +22,23 @@ export type HappierChartDatumInteraction = Readonly<{
   describedBy?: string;
 }>;
 export type HappierChartDatumTrigger = (interaction: HappierChartDatumInteraction) => ReactNode;
+type ChartControlOptions = Readonly<{
+  interaction?: HappierChartDatumInteraction;
+  accessibilityLabel?: string;
+  testID?: string;
+}>;
+export type ChartDatumControl = (options?: ChartControlOptions) => ReactNode;
+
+/** Horizontal chart traversal follows the plotted order and stops at its edges. */
+export function resolveChartColumnKey(key: string, index: number, length: number): number | null {
+  switch (key) {
+    case 'ArrowLeft': return Math.max(0, index - 1);
+    case 'ArrowRight': return Math.min(length - 1, index + 1);
+    case 'Home': return 0;
+    case 'End': return length - 1;
+    default: return null;
+  }
+}
 export type HappierChartDatumRenderer = (datum: HappierChartDatum, visual: ReactNode, testID?: string, renderTrigger?: HappierChartDatumTrigger) => ReactNode;
 
 const ChartDatumRenderer = createContext<HappierChartDatumRenderer | null>(null);

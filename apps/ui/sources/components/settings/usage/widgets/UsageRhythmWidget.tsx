@@ -135,7 +135,7 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
         variant: 'bar', size: 'tile', viewportHeight: 52, barGap: 2, barMinHeight: 2,
         axisTicks: [{ label: '12A', bucket: 0 }, { label: '6A', bucket: 6 }, { label: '12P', bucket: 12 }, { label: '6P', bucket: 18 }],
         showGrid: false, showAnnotations: true, showReadout: false,
-        renderBucket: usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: t('usage.board.howYouWork.byHour'), keyboard: false }),
+        renderBucket: usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: t('usage.board.howYouWork.byHour') }),
       } : undefined}
       footer={<UsageCoverageLine
         testID={`${props.testID}.coverage`}

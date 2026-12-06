@@ -14,7 +14,7 @@ import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { HappierDataTable } from './DataRows.js';
-import { ChartDatum, useChartInteractionAvailable, type HappierChartDatumInteraction } from './ChartDatum.js';
+import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartDatumControl } from './ChartDatum.js';
 import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
@@ -143,7 +143,7 @@ export type StackedSeriesChartProps = Readonly<{
    */
   decorative?: boolean;
   /** Host overlay adapter; the chart retains selection and exact values. */
-  renderBucket?: (bucket: HappierSeriesBucket, visual: ReactNode, select: () => void) => ReactNode;
+  renderBucket?: (bucket: HappierSeriesBucket, visual: ReactNode, select: () => void, renderControl: ChartDatumControl) => ReactNode;
   /** Incumbent horizontal frame adapter, without another scrolling owner. */
   renderFrame?: (visual: ReactNode) => ReactNode;
   /**
@@ -504,8 +504,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const nativeDense = !props.renderBucket && !inline && nativeTarget !== undefined && geometry.buckets.length > 0
     && (height < nativeTarget || geometry.buckets.some((_, index) => (props.variant === 'bar' ? barSlotWidth : geometry.hitRangeAt(index).width) < nativeTarget));
   const selectByKey = (index: number, key: string) => {
-    const next = key === 'ArrowRight' ? Math.min(index + 1, plotBuckets.length - 1)
-      : key === 'ArrowLeft' ? Math.max(0, index - 1) : key === 'Home' ? 0 : key === 'End' ? plotBuckets.length - 1 : null;
+    const next = resolveChartColumnKey(key, index, plotBuckets.length);
     if (next === null) return null;
     const id = plotBuckets[next]!.id;
     select(id);
@@ -529,14 +528,16 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     color: bucket.values[0]?.color ?? color(0),
   });
   const bucketControl = (bucket: HappierSeriesBucket, index: number, visual: ReactNode, style: HappierPortableStyle | undefined,
-    hitReach: HappierHitReach, key: string | number = bucket.id, withDatum = false) => {
+    hitReach: HappierHitReach, key: string | number = bucket.id, withDatum = false, decoration?: ReactNode) => {
     const datum = defaultDatum && withDatum;
     const exactReading = nativeDense ? datumOf(bucket) : null;
-    const control = (interaction?: HappierChartDatumInteraction) => <HappierPressable
+    const control: ChartDatumControl = ({ interaction, accessibilityLabel, testID } = {}) => <HappierPressable
     hitReach={hitReach}
-    testID={props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined}
+    testID={testID ?? (props.testID ? `${props.testID}-bucket-${bucket.id}` : undefined)}
     controlRef={(control) => { if (control) controls.current.set(bucket.id, control); else controls.current.delete(bucket.id); }}
-    accessibilityLabel={exactReading ? `${exactReading.label}: ${exactReading.value}` : describe(bucket)} selected={selectedId === bucket.id}
+    accessibilityLabel={accessibilityLabel ?? (exactReading ? `${exactReading.label}: ${exactReading.value}` : describe(bucket))}
+    describedById={interaction?.describedBy} selected={selectedId === bucket.id}
+    tabIndex={withDatum && props.renderBucket ? (activeIndex === index ? 0 : -1) : undefined}
     onPress={() => { select(bucket.id); interaction?.onPress(); }}
     onHoverChange={interaction?.onHoverChange}
     onFocusChange={(focused) => { plotHasFocus.current = focused; if (focused) setSelectedId(bucket.id); interaction?.onFocusChange(focused); }}
@@ -544,9 +545,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       const id = selectByKey(index, key);
       if (id === null) return false;
       controls.current.get(id)?.focus(); return true;
-    }} style={datum ? { height: '100%' } : style}>{visual}</HappierPressable>;
+    }} style={withDatum && (datum || props.renderBucket) ? { height: '100%' } : style}>
+      {props.renderBucket ? null : decoration}{visual}
+    </HappierPressable>;
+    if (withDatum && props.renderBucket) return <View key={key} style={style}>{decoration}{props.renderBucket(bucket, visual, () => select(bucket.id), control)}</View>;
     return datum ? <View key={key} style={style}><ChartDatum datum={datumOf(bucket)}
-      testID={props.testID ? `${props.testID}-bucket-${bucket.id}-datum` : undefined} renderTrigger={control}>{visual}</ChartDatum></View>
+      testID={props.testID ? `${props.testID}-bucket-${bucket.id}-datum` : undefined} renderTrigger={interaction => control({ interaction })}>{visual}</ChartDatum></View>
       : <Fragment key={key}>{control()}</Fragment>;
   };
   const activeIndex = Math.max(0, plotBuckets.findIndex(bucket => bucket.id === selectedId));
@@ -847,9 +851,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             bottom: height - geometry.yAt(peakTotal) + HAPPIER_DATA_METRICS.axisGapPx,
             alignSelf: barSlotWidth >= PEAK_LABEL_SLOT_PX ? 'center' : index === 0 ? 'flex-start' : index === geometry.buckets.length - 1 ? 'flex-end' : 'center' }}
             tabularNumbers>{format(peakTotal)}</HappierText> : null;
-        if (props.renderBucket) return <View key={columnKey} style={columnStyle}>{peakLabel}{props.renderBucket(bucket, visual, () => select(bucket.id))}</View>;
         if (nativeInline || nativeDense) return <View key={columnKey} style={columnStyle} aria-hidden importantForAccessibility="no-hide-descendants">{peakLabel}{visual}</View>;
-        return bucketControl(bucket, position, <>{peakLabel}{visual}</>, columnStyle, { left: barGap / 2, right: barGap / 2 }, columnKey, true);
+        return bucketControl(bucket, position, visual, columnStyle, { left: barGap / 2, right: barGap / 2 }, columnKey, true, peakLabel);
       })}
     </View>
     {props.renderPlotOverlay && plotWidth > 0 && geometry.buckets.length ? <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>

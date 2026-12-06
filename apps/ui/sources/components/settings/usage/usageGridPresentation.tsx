@@ -89,11 +89,13 @@ export function usageActivityGridPresentation(activity: readonly UsageSummaryAct
 
 /** Canonical host overlay owns hover, touch and keyboard; the renderer owns semantic selection. */
 export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string) {
-    return (cell: HappierGridCell, visual: ReactNode, select: () => void) => {
+    const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
         const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value);
-        return <ChartTooltip triggerTestID={triggerTestID} title={`${label} · ${cell.label}`} value={value} accentColor={accentColor} keyboard={false}
-            accessibilityLabel={`${label} · ${cell.label}: ${value}`} onSelect={select} triggerStyle={{ flex: 1 }}>{visual}</ChartTooltip>;
+        return <ChartTooltip title={`${label} · ${cell.label}`} value={value} accentColor={accentColor} placement="top"
+            renderTrigger={interaction => renderControl({ interaction, accessibilityLabel: `${label} · ${cell.label}: ${value}`, testID: triggerTestID })}
+            triggerStyle={{ flex: 1 }}>{visual}</ChartTooltip>;
     };
+    return renderCell;
 }
 
 /** Reuse the incumbent motion owner, but never its replaced grid layout. */
@@ -101,8 +103,10 @@ export function useUsageActivityGridTooltip(accentColor: string, columns: number
     const animate = useEntrancesEnabled();
     const motion = useMotionPreferences();
     const tooltip = usageGridTooltip(accentColor, 'usage-activity-square', label);
-    return (cell: HappierGridCell, visual: ReactNode, select: () => void) => <RippleCell animate={animate} travel={motion.entrance.kind === 'travel'}
-        delayMs={rippleDelayMs(Number(cell.row) * columns + Number(cell.column), columns)}>{tooltip(cell, visual, select)}</RippleCell>;
+    const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, select, renderControl) =>
+        <RippleCell animate={animate} travel={motion.entrance.kind === 'travel'}
+            delayMs={rippleDelayMs(Number(cell.row) * columns + Number(cell.column), columns)}>{tooltip(cell, visual, select, renderControl)}</RippleCell>;
+    return renderCell;
 }
 
 /** Standalone Usage grids share the same exact-value disclosure as the composed rhythm chart. */

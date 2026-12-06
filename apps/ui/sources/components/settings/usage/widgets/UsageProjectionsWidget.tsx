@@ -510,11 +510,14 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             valuesLabel={`${focusTitle}: ${t('usage.board.charts.showValues')}`}
             valuesCollapseLabel={t('usage.board.charts.hideValues')}
             coordinateFormatter={value => new Date(value).toISOString()}
-            renderBucket={(bucket, visual) => <ChartDatum datum={{ keyboard: false, label: focusTitle,
-              value: describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
+            renderBucket={(bucket, visual, _select, renderControl) => {
+              const value = describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
                 formatCoordinate: value => new Date(value).toISOString(),
                 formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
-              }) }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
+              });
+              return <ChartDatum datum={{ label: focusTitle, value }} renderTrigger={interaction =>
+                renderControl({ interaction, accessibilityLabel: `${focusTitle} · ${value}` })}>{visual}</ChartDatum>;
+            }}
             // The readings are marks on the lines ("30% now", "~60% at reset") and the range is the headline's caption:
             // no key or summary line under the plot says them again (82E N1, lab p2burn B1).
             showAxis={!tile}

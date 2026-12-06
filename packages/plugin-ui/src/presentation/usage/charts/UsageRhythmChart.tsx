@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { Heatmap, type HeatmapProps } from '../../data/Heatmap.js';
 import { DotGrid, type DotGridProps } from '../../data/DotGrid.js';
 import { StackedSeriesChart, type StackedSeriesChartProps } from '../../data/StackedSeriesChart.js';
-import { ChartDatum } from '../../data/ChartDatum.js';
+import { ChartDatum, useChartInteractionAvailable } from '../../data/ChartDatum.js';
 import { describeHappierSeriesBucket, formatHappierDataValue } from '../../data/dataModel.js';
 import { UsageChartValues, useUsageChartWidth, type UsageChartValuesLabels } from './chartKit.js';
 
@@ -28,6 +28,7 @@ export type UsageRhythmChartProps = Readonly<{
 /** The original calendar and weekday/hour form, shared by private and masked public hosts. */
 export function UsageRhythmChart(props: UsageRhythmChartProps) {
   const [width, onLayout] = useUsageChartWidth(props.width);
+  const interactive = useChartInteractionAvailable();
   const matrix = width === null || width >= USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX;
   const sideBySide = width !== null && width >= USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX;
   const blockStyle = [{ gap: props.spacing.block, minWidth: 0 }, sideBySide ? { flex: 1 } : null];
@@ -40,8 +41,12 @@ export function UsageRhythmChart(props: UsageRhythmChartProps) {
     ...(hours?.series ?? []).flatMap(series => series.points.map(point => [`${hours!.label} · ${point.label ?? point.x} · ${series.label}`,
       point.y === null ? hours!.unknownLabel ?? unknown : hours!.valueFormatter?.(point.y) ?? formatHappierDataValue(point.y)])),
   ];
-  const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual) => <ChartDatum
-    datum={{ keyboard: false, label: `${props.label} · ${cell.label}`, value: cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value)) }}>{visual}</ChartDatum>;
+  const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
+    const label = `${props.label} · ${cell.label}`;
+    const value = cell.valueLabel ?? (cell.value === null ? unknown : formatHappierDataValue(cell.value));
+    return <ChartDatum datum={{ label, value }} renderTrigger={interactive
+      ? interaction => renderControl({ interaction, accessibilityLabel: `${label}: ${value}` }) : undefined}>{visual}</ChartDatum>;
+  };
   return <View style={{ gap: props.spacing.body, minWidth: 0 }} testID={`${props.testID}.rhythm`}
     {...(props.width === undefined ? { onLayout } : {})}>
     <View style={[{ gap: props.spacing.blocks }, sideBySide ? { flexDirection: 'row', alignItems: 'flex-start' } : null]}>
@@ -52,8 +57,11 @@ export function UsageRhythmChart(props: UsageRhythmChartProps) {
       {props.punch || props.hours ? <View style={blockStyle}>
         {matrix ? props.headings.weekdayHour : props.headings.byHour}
         {matrix && props.punch ? <DotGrid showReadout={false} renderCell={renderCell} {...props.punch} testID={`${props.testID}.punchcard`} theme={props.theme} />
-          : props.hours ? <StackedSeriesChart renderBucket={(bucket, visual) => <ChartDatum
-            datum={{ keyboard: false, label: props.label, value: describeHappierSeriesBucket(bucket, unknown) }}>{visual}</ChartDatum>}
+          : props.hours ? <StackedSeriesChart renderBucket={(bucket, visual, _select, renderControl) => {
+            const value = describeHappierSeriesBucket(bucket, unknown, { formatValue: props.hours?.valueFormatter });
+            return <ChartDatum datum={{ label: props.label, value }} renderTrigger={interactive
+              ? interaction => renderControl({ interaction, accessibilityLabel: `${props.label} · ${value}` }) : undefined}>{visual}</ChartDatum>;
+          }}
             {...props.hours} valuesLabel="" testID={`${props.testID}.hours`} theme={props.theme} /> : null}
       </View> : null}
     </View>
