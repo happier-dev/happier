@@ -74,6 +74,9 @@ export function rankUsageBreakdownEntries(entries: readonly UsageAnalyticsBreakd
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
+/** While accounting is read the list holds its first row, as its first read does (`usageWidgetFirstRead`). */
+const BREAKDOWN_READING_SHAPE = Object.freeze({ kind: 'ranked' as const, size: 'full' as const });
+
 export function UsageBreakdownsWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
   if (style === 'crew') return <UsageCrewBody {...props} />;
@@ -176,7 +179,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     ];
   });
   if (!accounting)
-    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} readingShape={BREAKDOWN_READING_SHAPE} />;
   // Nothing recorded in the period: the ranking waits for usage, it is not missing a choice.
   if (blocks.length === 0 && accounting.totals.eventCount === 0)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;

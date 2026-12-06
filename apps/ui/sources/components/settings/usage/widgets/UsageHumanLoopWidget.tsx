@@ -36,6 +36,8 @@ import {
 } from './usageHowYouWorkPresentation';
 import { UsageSteeringStyleBody } from './UsageChartStyleBodies';
 
+/** The loop's smallest settled shape is its one state line (no answered request yet); its figures only grow it. */
+const HUMAN_LOOP_READING_SHAPE = Object.freeze({ kind: 'stateLine' as const });
 /** Two columns only when each keeps a readable ranked row. */
 const TWO_COLUMN_MIN_WIDTH_PX = 640;
 const CLIENT_LABEL_KEYS: Readonly<
@@ -112,7 +114,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
   );
   if (!permissions && !inputs) {
     if (isUsageReadOutstanding(props.slice, ['how_you_work']))
-      return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />;
+      return <UsageBodyReading testID={`${props.testID}.loading`} shape={HUMAN_LOOP_READING_SHAPE} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />;
     if (isUsageReadFailed(props.slice, ['how_you_work']))
       return <UsageBodyReadFailed slice={props.slice} sources={['how_you_work']} testID={props.testID} onRetry={props.model.refresh} />;
     return (

@@ -1,10 +1,10 @@
-import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval, type UsagePortraitLabels } from '@happier-dev/plugin-ui/presentation';
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageDuration as formatSharedUsageDuration, formatUsageDurationCompact as formatSharedUsageDurationCompact,
-  type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
+  formatUsageUtcOffset, type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
 export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
 
 /**
@@ -258,6 +258,30 @@ export function readUsageAnsweringShares(
     unknown: counts.unknown,
     shares,
   };
+}
+
+/** The night window as the Night shift hero names it ("23:00–07:00 UTC+1"), on the query's own clock. */
+export function formatUsageNightWindow(night: Readonly<{ startHour: number; endHour: number }>, timeZoneOffsetMinutes: number): string {
+    return t('usage.board.howYouWork.nightWindow', { start: formatUsageClockHour(night.startHour), end: formatUsageClockHour(night.endHour),
+        offset: formatUsageUtcOffset(timeZoneOffsetMinutes) });
+}
+export function formatUsageClockHour(hour: number): string {
+    return `${String(hour).padStart(2, '0')}:00`;
+}
+
+/** Your planet's row names and figure wording, shared by its body and its first read. */
+export function usagePlanetLabels(streakLowerBound = false): UsagePortraitLabels {
+  return { rows: { light: t('usage.board.charts.planetLight'), halo: t('usage.board.charts.planetHalo'), trail: t('usage.board.charts.planetTrail') },
+    activeDays: (active, of) => t('usage.board.charts.daysOf', { count: active, total: of }), peak: (count) => t('usage.board.charts.upToAtOnce', { count }),
+    streak: (days) => streakLowerBound
+      ? days === 0 ? t('usage.board.charts.notRecorded')
+        : `${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
+      : t('usage.board.charts.dayStreak', { count: days }), notShared: t('usage.board.charts.notRecorded'),
+    lightNote: t('usage.board.charts.planetLightNote'), lightRest: t('usage.board.charts.planetLightRest'), haloNote: t('usage.board.charts.planetHaloNote'),
+    haloRest: t('usage.board.charts.planetHaloRest'), trailNote: (best) => best === null ? t('usage.board.charts.planetTrailNoteNoBest')
+      : streakLowerBound ? `${t('usage.board.charts.recordStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: best })}`
+      : t('usage.board.charts.planetTrailNote', { count: best }),
+    trailRest: t('usage.board.charts.planetTrailRest') };
 }
 
 /** The night window's hours in clock order from its start ("23, 0, 1 … 6"). */

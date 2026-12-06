@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
+import { act } from 'react-test-renderer';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui/components';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { UsageWidgetFirstRead } from './usageWidgetFirstRead';
@@ -16,6 +17,14 @@ it.each([
   ['usage_period_summary', 'summary'],
   ['usage_daily', 'chart'],
   ['usage_flow', 'chart'],
+  // L15: these bodies held the generic ~174 px list room and then shrank to one line or grew into their portrait.
+  ['usage_coach', 'stateLine'],
+  ['usage_human_loop', 'stateLine'],
+  ['usage_plan_fit', 'disclosure'],
+  ['usage_night_shift', 'nightShift'],
+  ['usage_planet', 'planet'],
+  ['usage_breakdowns', 'ranked'],
+  ['usage_session_value', 'ranked'],
 ] as const)(
   'holds %s in its own first-read shape before its code and facts arrive',
   async (id, kind) => {
@@ -75,4 +84,34 @@ it('holds the by-hour bars, pending, on a body too narrow for the weekday × hou
 it('leaves a Rhythm Style that draws its own body to that body', async () => {
   const screen = await renderScreen(presentAt(483, <UsageWidgetFirstRead id="usage_rhythm" input={{ style: 'sky' }} query={periodOf(90)} testID="card.rhythm.loading" />));
   expect(screen.findAllByType(UsageBodyReadingRoom)).toEqual([]);
+});
+
+// Night shift without chosen hours settles to its one hours line; Your planet settles to its portrait (L15).
+it('holds Night shift as its one hours line while no night hours are chosen', async () => {
+  const { HappierSkeletonBlock, DotGrid } = await import('@happier-dev/plugin-ui/presentation');
+  const screen = await renderScreen(presentAt(640, <UsageWidgetFirstRead id="usage_night_shift" input={{}} query={periodOf(30)} testID="card.night.loading" />));
+  expect(screen.findAllByType(HappierSkeletonBlock)).toHaveLength(1);
+  expect(screen.findAllByType(DotGrid)).toEqual([]);
+});
+
+it('holds Your planet in its own portrait, pending, at the body width', async () => {
+  const { UsagePlanetPortrait } = await import('@happier-dev/plugin-ui/presentation');
+  const screen = await renderScreen(presentAt(483, <UsageWidgetFirstRead id="usage_planet" input={{}} query={periodOf(30)} testID="card.planet.loading" />));
+  expect(screen.findAllByType(UsagePlanetPortrait).map((portrait) => portrait.props.pending)).toEqual([true]);
+});
+
+it('holds Night shift with chosen hours as its hero, its night-hour dots at the grid geometry height, and its hours line', async () => {
+  const { HappierDataMetric, HappierSkeletonBlock } = await import('@happier-dev/plugin-ui/presentation');
+  const { storage } = await import('@/sync/domains/state/storage');
+  const original = storage.getState().settings.usageNightHoursV1;
+  storage.setState(state => ({ settings: { ...state.settings, usageNightHoursV1: { startHour: 23, endHour: 7 } } }));
+  try {
+    const screen = await renderScreen(presentAt(640, <UsageWidgetFirstRead id="usage_night_shift" input={{}} query={periodOf(30)} testID="card.night.loading" />));
+    expect(screen.findAllByType(HappierDataMetric).map((metric) => [metric.props.size, metric.props.pending])).toEqual([['hero', true]]);
+    // Seven rows of eight night hours (23–06) across 640 px: the Mon label gutter and 8 px, eight cells 3 px apart as tall as they are wide, 4 px rows, the hour axis.
+    const heights = screen.findAllByType(HappierSkeletonBlock).map((block) => block.props.height);
+    expect(heights).toContain(7 * ((640 - 28 - 8 - 7 * 3) / 8) + 6 * 4 + 4 + 14);
+  } finally {
+    await act(async () => { storage.setState(state => ({ settings: { ...state.settings, usageNightHoursV1: original } })); });
+  }
 });

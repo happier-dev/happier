@@ -109,9 +109,19 @@ export function UsageWidgetFirstRead(
             ? { kind: 'capacity' }
             : props.id === 'usage_efficiency'
               ? { kind: 'mix' }
-              : props.id === 'usage_coach'
-                ? { kind: 'coach' }
-                : undefined;
+              : props.id === 'usage_coach' || props.id === 'usage_human_loop'
+                ? STATE_LINE
+                : props.id === 'usage_plan_fit'
+                  ? PLAN_FIT_LINE
+                  : props.id === 'usage_night_shift'
+                    ? { kind: 'nightShift', query: props.query ?? null }
+                    : props.id === 'usage_planet'
+                      ? PLANET
+                      : props.id === 'usage_breakdowns' && style !== 'crew'
+                        ? RANKED_FULL
+                        : props.id === 'usage_session_value'
+                          ? RANKED_TILE
+                          : undefined;
   if (shape)
     return <UsageBodyReadingRoom testID={props.testID} shape={shape} />;
   return (
@@ -127,3 +137,13 @@ export function UsageWidgetFirstRead(
 }
 
 const LOADING = Object.freeze({ kind: 'loading' as const });
+// Smallest settled shapes, which every other settled shape only grows from: the Coach with nothing to check and Human
+// loop with no answered request are one state line; Plan fit with no plan price is its one dependency line (a card with
+// no plan connected says so in a taller state line, one with priced plans draws rows).
+const STATE_LINE = Object.freeze({ kind: 'stateLine' as const });
+const PLAN_FIT_LINE = Object.freeze({ kind: 'disclosure' as const, dependency: true });
+const PLANET = Object.freeze({ kind: 'planet' as const });
+// A ranked list (Agents and the other breakdowns, Session value's Sessions) holds its first row with no annotation, the
+// smallest of its settled shapes: its one-line empty state and every drawn row are taller.
+const RANKED_FULL = Object.freeze({ kind: 'ranked' as const, size: 'full' as const });
+const RANKED_TILE = Object.freeze({ kind: 'ranked' as const, size: 'tile' as const });

@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { DotGrid, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { formatHappierDataValue } from '@happier-dev/plugin-ui/presentation';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
+import { usageNightShiftStyles, USAGE_NIGHT_SHIFT_MARK_PX } from './usageBodyReadingRoom';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -28,7 +29,8 @@ import {
 } from './usageBodyKit';
 import {
   formatUsageDuration,
-  formatUsageUtcOffset,
+  formatUsageClockHour,
+  formatUsageNightWindow,
   usageNightGridPresentation,
 } from './usageHowYouWorkPresentation';
 
@@ -38,7 +40,6 @@ const weekdayLabel = (weekday: number) =>
     undefined,
     { weekday: 'short', timeZone: 'UTC' },
   );
-const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
 
 /**
  * "Night shift": agent work recorded inside the stated night hours, on the query's own clock. It is a
@@ -77,7 +78,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
         invoke: () => { setOpen(current => current === endpoint ? null : endpoint); return true; } },
       ...Array.from({ length: 24 }, (_, hour) => hour)
         .filter(hour => draft[endpoint === 'startHour' ? 'endHour' : 'startHour'] !== hour)
-        .map(hour => ({ key: `${endpoint}:${hour}`, title: `${label}: ${clock(hour)}`,
+        .map(hour => ({ key: `${endpoint}:${hour}`, title: `${label}: ${formatUsageClockHour(hour)}`,
           invoke: (_input: unknown, _context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => choose(endpoint, String(hour), invocation) })),
       { key: `${endpoint}:clear`, title: `${label}: ${t('usage.board.howYouWork.nightClear')}`,
         invoke: (_input: unknown, _context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => choose(endpoint, 'clear', invocation) },
@@ -91,7 +92,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
       selectedId={draft[endpoint] === null ? null : String(draft[endpoint])}
       itemTrigger={{ title: t(endpoint === 'startHour' ? 'usage.board.howYouWork.nightStart' : 'usage.board.howYouWork.nightEnd'),
         placeholder: t('usage.board.howYouWork.nightChooseHour') }}
-      items={[...Array.from({ length: 24 }, (_, hour) => ({ id: String(hour), title: clock(hour),
+      items={[...Array.from({ length: 24 }, (_, hour) => ({ id: String(hour), title: formatUsageClockHour(hour),
         disabled: draft[endpoint === 'startHour' ? 'endHour' : 'startHour'] === hour })),
         { id: 'clear', title: t('usage.board.howYouWork.nightClear') }]}
       onSelect={id => { void commands.invoke(`${endpoint}:${id}`); }} />)}
@@ -121,7 +122,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
     // Unknown hours are one quiet line with the choice behind it, never a form at rest in the report (77B V14): what
     // Night shift counts and the two hours open from that line.
     return (
-      <View style={styles.body} testID={`${props.testID}.empty`}>
+      <View style={usageNightShiftStyles.body} testID={`${props.testID}.empty`}>
         {/* The line is the hour picker's entry, named as the control (ruling 1204 22:18Z); what it counts opens with it. */}
         <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightHoursSet')}>
           <Text style={styles.reason}>{t('usage.board.howYouWork.nightUnknownReason')}</Text>
@@ -130,20 +131,16 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
       </View>
     );
   }
-  const window = t('usage.board.howYouWork.nightWindow', {
-    start: clock(night.startHour),
-    end: clock(night.endHour),
-    offset: formatUsageUtcOffset(props.query.timeZoneOffsetMinutes ?? 0),
-  });
+  const window = formatUsageNightWindow(night, props.query.timeZoneOffsetMinutes ?? 0);
   const observedDuration = night.observedBusyMs !== null;
   const value = observedDuration ? formatUsageDuration(night.observedBusyMs!)
     : night.recordedActivityCount !== null ? t('usage.board.howYouWork.eventCount', { count: night.recordedActivityCount })
       : t('usage.board.howYouWork.notRecorded');
   return (
-    <View style={styles.body} testID={`${props.testID}.night`}>
-      <View style={styles.hero}>
-        <Icon name="moon" size={ICON_SIZE.lg} color={accent} />
-        <View style={styles.heroText}>
+    <View style={usageNightShiftStyles.body} testID={`${props.testID}.night`}>
+      <View style={usageNightShiftStyles.hero}>
+        <Icon name="moon" size={USAGE_NIGHT_SHIFT_MARK_PX} color={accent} />
+        <View style={usageNightShiftStyles.heroText}>
           <HappierDataMetric theme={chartTheme} size="hero" testID={`${props.testID}.headline`}
             label={window} value={value}
             caption={observedDuration
@@ -174,7 +171,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
       ) : null}
       {/* Known hours are a quiet fact with Change behind it, never a form above the result. */}
       <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightHoursTitle')}
-        meta={`${clock(night.startHour)}–${clock(night.endHour)}`}>
+        meta={`${formatUsageClockHour(night.startHour)}–${formatUsageClockHour(night.endHour)}`}>
         {controls}
       </UsagePlanDisclosure>
       <UsageCoverageLine
@@ -188,10 +185,7 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  body: { gap: theme.space.s16, minWidth: 0 },
   controls: { gap: theme.space.s4, minWidth: 0 },
-  hero: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
-  heroText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   reason: { ...Typography.variant('body'), color: theme.colors.text.secondary },
   note: {
     ...Typography.variant('meta'),

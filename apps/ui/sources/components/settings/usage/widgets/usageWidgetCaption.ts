@@ -35,7 +35,8 @@ const USAGE_WIDGET_CAPTION: Readonly<Record<UsageBuiltinWidgetIdV1, UsageWidgetC
   usage_coach: 'own',
   usage_rhythm: { kind: 'own', styles: Object.fromEntries(USAGE_CALENDAR_ART_STYLES.map(style => [style, 'scope' as const])) },
   usage_parallel: 'own',
-  usage_human_loop: 'scope',
+  // Its Tide Style names the encoding ("Input steering") in its own words.
+  usage_human_loop: { kind: 'scope', styles: { tide: 'own' } },
   usage_night_shift: 'scope',
   usage_recap: 'own',
   usage_footprint: 'scope',

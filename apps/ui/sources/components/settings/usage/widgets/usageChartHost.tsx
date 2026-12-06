@@ -22,7 +22,7 @@ import type {
   UsageQuery,
   UsagePresentationMetric,
 } from '@happier-dev/protocol/inputs/usageQuery';
-import { useUsageAgentColor, usageSignatureAccent } from '../usageAccent';
+import { useUsageAgentColor, useUsageChartPaint } from '../usageAccent';
 import {
   UsageAgentMark,
   usageAgentTitle,
@@ -46,14 +46,7 @@ export function useUsageChartHost(serverId: string | null): {
 } {
   const { theme } = useUnistyles();
   const pluginTheme = useUsagePluginTheme();
-  const paint = React.useMemo<UsageChartPaint>(
-    () => ({
-      accent: usageSignatureAccent(theme),
-      paper: theme.colors.surface.base,
-      dark: theme.dark,
-    }),
-    [theme],
-  );
+  const paint = useUsageChartPaint();
   const agentColor = useUsageAgentColor();
   const agent = React.useCallback(
     (agentId: string): UsageChartAgent => ({

@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { Circle, G, Path, Rect } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
+import { HappierSkeletonBlock } from '../../feedback/Skeleton.js';
+import { useOptionalHappierUiPalette } from '../../../environment/context.js';
 import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMark, type ChartMarkBounds } from '../../data/ChartDatum.js';
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
@@ -37,14 +39,26 @@ const PORTRAIT_HALO_FULL_AT = 8;
 
 const PORTRAIT_NIGHT_SHADE = 0.5;
 
-export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ model: UsagePortraitModel; labels: UsagePortraitLabels; renderPlanet?: UsagePlanetSlot }>) {
+/**
+ * The portrait's frame at a width: the figures sit beside the planet down to a half-width page cell (lab `ppalign`);
+ * only a phone column stacks them, and a narrow body draws a smaller planet.
+ */
+function resolveUsagePlanetPortraitLayout(width: number | null): Readonly<{ stacked: boolean; size: number }> {
+  return { stacked: width !== null && width < 400, size: width !== null && width < 520 ? 180 : 220 };
+}
+
+/**
+ * `pending`: the portrait before its facts, for a first read: the same frame and rows at the width it is given, the
+ * planet a skeleton disc at its drawn radius and each figure a skeleton bar in its line, so the facts land in place.
+ */
+export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ model: UsagePortraitModel; labels: UsagePortraitLabels; renderPlanet?: UsagePlanetSlot;
+  pending?: boolean }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
+  const skeleton = useOptionalHappierUiPalette(props.theme)?.skeleton ?? props.theme.colors.control;
   const { model, labels } = props;
-  // The figures sit beside the planet down to a half-width page cell (lab `ppalign`); only a phone column stacks them.
-  const phone = width !== null && width < 400;
-  const size = width !== null && width < 520 ? 180 : 220;
+  const { stacked: phone, size } = resolveUsagePlanetPortraitLayout(width);
   const rise = model.activeDays ? 0.35 + 0.65 * (model.activeDays.active / Math.max(1, model.activeDays.of)) : 0.68;
   const halo = model.peakParallel !== undefined ? Math.min(1, model.peakParallel / PORTRAIT_HALO_FULL_AT) : 0;
   const tail = model.streak && model.streak.best ? (model.streak.current / model.streak.best) * 0.9 : 0;
@@ -54,21 +68,28 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
     { key: 'trail', name: labels.rows.trail, value: model.streak ? labels.streak(model.streak.current) : labels.notShared, note: model.streak ? labels.trailNote(model.streak.best) : labels.trailRest },
   ];
   return <View testID={props.testID} onLayout={onLayout} style={{ flexDirection: phone ? 'column' : 'row', alignItems: phone ? 'stretch' : 'center', gap: 20, minWidth: 0 }}>
-    <ChartDrawing accessibilityLabel={props.label} style={{ width: size, height: size, alignSelf: 'center' }}>
+    {props.pending ? <View style={{ width: size, height: size, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' }}>
+      <HappierSkeletonBlock color={skeleton} width={size * 0.6} height={size * 0.6} radius={size * 0.3} />
+    </View> : <ChartDrawing accessibilityLabel={props.label} style={{ width: size, height: size, alignSelf: 'center' }}>
       {/* The night side keeps a soft shade: a few active days light a sliver of a whole planet, never a stray fragment. */}
       {props.renderPlanet?.({ size, radius: size * 0.3, halo, tail, rise, night: PORTRAIT_NIGHT_SHADE, rotate: -0.7, style: 'rich' })}
       <ChartMark testID={props.testID ? `${props.testID}-portrait` : undefined} bounds={{ x: 0, y: 0, width: size, height: size }}
         datum={{ label: props.label, value: rows.map(row => `${row.name}: ${row.value}`).join(' · '), color: props.paint.accent }} />
-    </ChartDrawing>
+    </ChartDrawing>}
     <View style={{ flex: phone ? undefined : 1, minWidth: 0 }}>
       {rows.map((row, index) => <View key={row.key} style={{ flexDirection: 'row', gap: 16, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
         <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, width: 48 }}>{row.name}</HappierText>
         {/* What each figure grows the planet by opens from the figure (82B #8): the rows read as figures, not prose. */}
         <View style={{ flex: 1, minWidth: 0 }}>
-          <ChartDatum datum={{ label: row.name, value: row.value, subtitle: row.note, color: props.paint.accent }}
+          {props.pending ? <View>
+            <HappierText style={{ ...text.strong, opacity: 0 }}>{' '}</HappierText>
+            <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' }}>
+              <HappierSkeletonBlock color={skeleton} width="40%" height={Math.round((text.strong.lineHeight ?? props.theme.typography.body.lineHeight) * 0.6)} radius={4} />
+            </View>
+          </View> : <ChartDatum datum={{ label: row.name, value: row.value, subtitle: row.note, color: props.paint.accent }}
             testID={props.testID ? `${props.testID}-${row.key}` : undefined}>
             <HappierText tabularNumbers style={text.strong}>{row.value}</HappierText>
-          </ChartDatum>
+          </ChartDatum>}
         </View>
       </View>)}
     </View>

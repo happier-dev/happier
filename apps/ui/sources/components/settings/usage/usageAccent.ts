@@ -25,7 +25,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { readUsageScopeOptions } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { mixHappierColorOverPaper, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
+import { mixHappierColorOverPaper, resolveHappierSeriesRampColor, type UsageChartPaint } from '@happier-dev/plugin-ui/presentation';
 import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { getAgentIdentityColor, getNeutralAgentIdentityColor } from '@/agents/catalog/catalog';
 import { agentIdFromEngineKey, resolveUsageMeasuredTokens } from '@/sync/api/account/usageAnalytics';
@@ -199,6 +199,12 @@ export function useUsageAgentColor(slice?: UsageQueryResultSlice | null): UsageA
 /** The one signature accent for usage surfaces. */
 export function usageSignatureAccent(theme: UsageAccentThemeSlice): string {
     return theme.colors.text.link;
+}
+
+/** The paint the shared Usage chart bodies draw with: the signature accent on the card's paper, in the app's theme. */
+export function useUsageChartPaint(): UsageChartPaint {
+    const { theme } = useUnistyles();
+    return useMemo(() => ({ accent: usageSignatureAccent(theme), paper: theme.colors.surface.base, dark: theme.dark }), [theme]);
 }
 
 /**

@@ -1,6 +1,6 @@
 import type {
   HappierPublicProfileUsageLabels, PublicUsageOriginalLabels, UsageAtmosphereLabels, UsageCalendarLabels, UsageConstellationLabels,
-  UsageCrewLabels, UsageDayLabels, UsageDaylightLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels, UsagePortraitLabels,
+  UsageCrewLabels, UsageDayLabels, UsageDaylightLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels,
   UsageProjectsLabels, UsageRingsLabels, UsageRiverLabels, UsageRiverModel, UsageRunLengthLabels, UsageShippedLabels, UsageSkyLabels, UsageSurfaceLabels,
   UsageWeekTideLabels,
 } from '@happier-dev/plugin-ui/presentation';
@@ -10,7 +10,7 @@ import { t } from '@/text';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { usageChartClock, usageChartDateLabels, usageChartPercent, usageChartValuesLabels, usageChartWeekdays } from './usageChartHost';
-import { formatUsageDuration } from './usageHowYouWorkPresentation';
+import { formatUsageDuration, usagePlanetLabels } from './usageHowYouWorkPresentation';
 
 /** Original shared forms bind the same Usage wording to already admitted public facts. */
 export function usagePublicOriginalLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>, period: string): PublicUsageOriginalLabels {
@@ -87,20 +87,6 @@ export function usageOrbitLabels(): UsageOrbitLabels {
 export function usageCrewLabels(activeDays: number | null): UsageCrewLabels {
   return { percent: usageChartPercent, unknownAgent: usageAgentTitle(''),
     days: (days) => activeDays === null ? t('usage.board.charts.daysCount', { count: days }) : t('usage.board.charts.daysOf', { count: days, total: activeDays }) };
-}
-
-export function usagePlanetLabels(streakLowerBound = false): UsagePortraitLabels {
-  return { rows: { light: t('usage.board.charts.planetLight'), halo: t('usage.board.charts.planetHalo'), trail: t('usage.board.charts.planetTrail') },
-    activeDays: (active, of) => t('usage.board.charts.daysOf', { count: active, total: of }), peak: (count) => t('usage.board.charts.upToAtOnce', { count }),
-    streak: (days) => streakLowerBound
-      ? days === 0 ? t('usage.board.charts.notRecorded')
-        : `${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
-      : t('usage.board.charts.dayStreak', { count: days }), notShared: t('usage.board.charts.notRecorded'),
-    lightNote: t('usage.board.charts.planetLightNote'), lightRest: t('usage.board.charts.planetLightRest'), haloNote: t('usage.board.charts.planetHaloNote'),
-    haloRest: t('usage.board.charts.planetHaloRest'), trailNote: (best) => best === null ? t('usage.board.charts.planetTrailNoteNoBest')
-      : streakLowerBound ? `${t('usage.board.charts.recordStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: best })}`
-      : t('usage.board.charts.planetTrailNote', { count: best }),
-    trailRest: t('usage.board.charts.planetTrailRest') };
 }
 
 export function usageShippedLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>, colourBy: UsageShippedLabels['colourBy']): UsageShippedLabels {

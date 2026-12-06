@@ -1023,4 +1023,4 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** Every Coach first read holds its one-line floor (`UsageBodyReadingRoom`); findings grow the card from there. */
-const COACH_READING_SHAPE = Object.freeze({ kind: 'coach' as const });
+const COACH_READING_SHAPE = Object.freeze({ kind: 'stateLine' as const });

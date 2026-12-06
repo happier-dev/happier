@@ -22,6 +22,9 @@ describe('readWidgetFrameCaptionNamed', () => {
   it('follows the Style a card draws', () => {
     expect(readWidgetFrameCaptionNamed(usage('usage_rhythm') as never, { style: { kind: 'value', value: 'ninetyPlanets' } }, true)).toBe(false);
     expect(readWidgetFrameCaptionNamed(usage('usage_outcomes') as never, { style: { kind: 'value', value: 'shipped' } }, true)).toBe(true);
+    // Human loop's Tide names its encoding; at 390 its held card was 14 px short of the settled one (USAGE-UI-HELD-R4).
+    expect(readWidgetFrameCaptionNamed(usage('usage_human_loop') as never, { style: { kind: 'value', value: 'tide' } }, true)).toBe(true);
+    expect(readWidgetFrameCaptionNamed(usage('usage_human_loop') as never, {}, true)).toBe(false);
   });
 
   it('holds nothing for a card that never names anything, or for a widget that is not a Usage card', () => {

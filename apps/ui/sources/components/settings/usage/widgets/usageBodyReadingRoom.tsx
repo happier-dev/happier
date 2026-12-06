@@ -2,8 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_SERIES_ANNOTATION_GAP_PX, HAPPIER_STATE_LINE_METRICS, HappierDataMetric, HappierDataValuesMenuContext, HappierProvenanceChip,
-  HappierSkeletonBlock, StackedSeriesChart, UsagePeriodSummaryBody, UsageRecapBody, USAGE_METER_METRICS, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX,
-  USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX, resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, type StackedSeriesChartProps,
+  HappierSkeletonBlock, RankedRows, StackedSeriesChart, UsagePeriodSummaryBody, UsageRecapBody, USAGE_METER_METRICS, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX,
+  USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX, UsagePlanetPortrait, resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, type StackedSeriesChartProps,
   type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -15,11 +15,16 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useSetting } from '@/sync/domains/state/storage';
 import { WidgetFrameBodyRowsContext, useWidgetBodyRowHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { t } from '@/text';
 import { useRegisterUsageBodyReadingPlaceholder } from './usageBodyHeightMemory';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
+import { formatUsageNightWindow, listUsageNightHours, usagePlanetLabels } from './usageHowYouWorkPresentation';
+import { useUsageChartPaint } from '../usageAccent';
 
 /** A skeleton bar centred in the line it stands for, so a body's skeleton holds its settled rows' heights. */
 function SkeletonLine(props: Readonly<React.ComponentProps<typeof HappierSkeletonBlock> & { slotHeight: number }>) {
@@ -43,8 +48,25 @@ export function UsageBodyReadingRoom(props: Readonly<{
    * name, a bar and a caption (a list of allowance windows), or the Efficiency `mix` at its smallest settled shape.
    */
   shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'capacity' }>
-    /** The Coach at its smallest settled shape, one quiet line; findings grow it. */
-    | Readonly<{ kind: 'coach' }>
+    /**
+     * One quiet state line (`HappierSurfaceState` line size), a body's smallest settled shape when every other one grows
+     * from it: the Coach with nothing to check, Human loop with no answered requests.
+     */
+    | Readonly<{ kind: 'stateLine' }>
+    /**
+     * One disclosure line (`UsagePlanDisclosure`), a body's smallest settled shape: its title at the row title's line, or
+     * a dependency sentence at the row detail's line (`dependency`), the smaller of the two.
+     */
+    | Readonly<{ kind: 'disclosure'; dependency: boolean }>
+    /** Night shift: its hours line until night hours are chosen; then its hero, the weekday × night-hour dots and that line. */
+    | Readonly<{ kind: 'nightShift'; query: UsageQuery | null }>
+    /** Your planet: the portrait's own frame, pending, at the body's width. */
+    | Readonly<{ kind: 'planet' }>
+    /**
+     * A ranked list's first row at that list's size (`RankedRows`), with no annotation: shorter than the list's one-line
+     * empty state and than any drawn row, so every settled list, empty or full, only grows from it.
+     */
+    | Readonly<{ kind: 'ranked'; size: 'full' | 'tile' }>
     /** The Period summary's own body, its figures pending, with the stat columns its query decides. */
     | Readonly<{ kind: 'summary'; query: UsageQuery | null }>
     /** The Recap's sections at their floors; Usage flow inside it holds the flow chart's own plot. */
@@ -59,6 +81,7 @@ export function UsageBodyReadingRoom(props: Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  const chartPaint = useUsageChartPaint();
   const phone = useDeviceType() === 'phone';
   // While this placeholder is up the body has no facts; its dispatch holds the room it last drew them in.
   useRegisterUsageBodyReadingPlaceholder();
@@ -131,7 +154,7 @@ export function UsageBodyReadingRoom(props: Readonly<{
       </View>
     );
   }
-  if (shape?.kind === 'coach')
+  if (shape?.kind === 'stateLine')
     // Both settled Coach shapes start from one line: with nothing to check yet it is that line, and its findings grow
     // the card from there. Holding the findings' strip made every card without findings shrink (78 from 164).
     return (
@@ -141,6 +164,15 @@ export function UsageBodyReadingRoom(props: Readonly<{
     );
   if (shape?.kind === 'summary')
     return <View testID={props.testID} {...busy}><UsagePeriodSummaryRoom query={shape.query} /></View>;
+  if (shape?.kind === 'disclosure')
+    return <View testID={props.testID} {...busy}><UsageDisclosureLineRoom dependency={shape.dependency} color={color} reducedMotion={reducedMotion} /></View>;
+  if (shape?.kind === 'nightShift')
+    return <View testID={props.testID} {...busy}><UsageNightShiftRoom query={shape.query} bodyWidth={bodyWidth} color={color} reducedMotion={reducedMotion} /></View>;
+  if (shape?.kind === 'planet')
+    return <View testID={props.testID} {...busy}><UsagePlanetPortrait label={t('usage.board.charts.planetA11y')} model={NO_PORTRAIT} labels={usagePlanetLabels()}
+      theme={pluginTheme} paint={chartPaint} pending /></View>;
+  if (shape?.kind === 'ranked')
+    return <View testID={props.testID} {...busy}><UsageRankedRowRoom size={shape.size} color={color} reducedMotion={reducedMotion} /></View>;
   if (shape?.kind === 'rhythm')
     return <View testID={props.testID} {...busy}><UsageRhythmRoom query={shape.query} bodyWidth={bodyWidth} color={color} reducedMotion={reducedMotion} /></View>;
   if (shape?.kind === 'recap') {
@@ -262,6 +294,86 @@ function UsagePeriodSummaryRoom(props: Readonly<{ query: UsageQuery | null }>) {
     subline={' '} sublineStyle={usagePeriodSummaryStyles.subline}
     hero={pending('total', cost ? t('usage.cost') : t('usage.tokens'), cost ? { basis: chip } : {})} />;
 }
+
+/**
+ * One disclosure line held at the line its title is drawn in: the row title's, or the row detail's for a dependency
+ * sentence. The chevron beside it is shorter than either line, so the text line is the row.
+ */
+function UsageDisclosureLineRoom(props: Readonly<{ dependency: boolean; color: string; reducedMotion: boolean }>) {
+  const metrics = usePageRowMetrics('list');
+  const step = props.dependency ? metrics.subtitle : metrics.title;
+  return (
+    <View style={{ height: step.lineHeight, justifyContent: 'center' }}>
+      <HappierSkeletonBlock color={props.color} width="44%" height={Math.round(step.lineHeight * 0.6)} radius={4} reducedMotion={props.reducedMotion} />
+    </View>
+  );
+}
+
+/**
+ * One row of the shared ranked list, drawn by `RankedRows` itself with its words undrawn (so the row is the list's own
+ * height at this size), with the skeleton on its title line. Its bar track stays: it is the row's quiet empty track.
+ */
+function UsageRankedRowRoom(props: Readonly<{ size: 'full' | 'tile'; color: string; reducedMotion: boolean }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  return (
+    <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <RankedRows theme={pluginTheme} label={' '} rows={HELD_RANKED_ROWS} size={props.size} valueFormatter={undrawnValue} />
+      <View style={readingStyles.rankedTitle}>
+        <HappierSkeletonBlock color={props.color} width="46%" height={10} radius={4} reducedMotion={props.reducedMotion} />
+      </View>
+    </View>
+  );
+}
+const HELD_RANKED_ROWS = Object.freeze([Object.freeze({ id: 'held', label: ' ', value: 0 })]);
+const undrawnValue = () => '\u00a0';
+
+/** Night shift's frame, shared by its settled body and its first read: the hero beside its moon, then the dots and the hours line. */
+export const usageNightShiftStyles = StyleSheet.create((theme) => ({
+  body: { gap: theme.space.s16, minWidth: 0 },
+  hero: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
+  heroText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+}));
+/** The moon beside Night shift's hero. */
+export const USAGE_NIGHT_SHIFT_MARK_PX = ICON_SIZE.lg;
+const NIGHT_GRID_ROWS = 7;
+
+/**
+ * Night shift before its facts. Until night hours are chosen the body is its one hours line. Once they are, it is the
+ * hero naming that window, the weekday × night-hour dots at the height the shared grid geometry draws them across the
+ * body's width, the exact values' line and the hours line under them; the hero's event note and the coverage line
+ * only add rows when their facts land.
+ */
+function UsageNightShiftRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: number | undefined; color: string; reducedMotion: boolean }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const chosen = useSetting('usageNightHoursV1');
+  const valuesInMenu = React.useContext(HappierDataValuesMenuContext) !== null;
+  const night = chosen && chosen.startHour !== chosen.endHour ? chosen : null;
+  if (!night) return <UsageDisclosureLineRoom dependency={false} color={props.color} reducedMotion={props.reducedMotion} />;
+  const columns = listUsageNightHours(night).length;
+  const grid = resolveHappierDataGridGeometry({ variant: 'dots', rows: NIGHT_GRID_ROWS, columns, wideRowLabels: true, columnLabels: true });
+  const gridPx = props.bodyWidth === undefined ? undefined
+    : resolveHappierDataGridContentHeightPx(grid, NIGHT_GRID_ROWS, columns, props.bodyWidth);
+  return (
+    <View style={usageNightShiftStyles.body}>
+      <View style={usageNightShiftStyles.hero}>
+        <View style={{ width: USAGE_NIGHT_SHIFT_MARK_PX }} />
+        <View style={usageNightShiftStyles.heroText}>
+          <HappierDataMetric theme={pluginTheme} size="hero" pending decorative value={0} caption={' '}
+            label={formatUsageNightWindow(night, props.query?.timeZoneOffsetMinutes ?? 0)} />
+        </View>
+      </View>
+      {gridPx === undefined ? null
+        : <HappierSkeletonBlock color={props.color} width="100%" height={gridPx} radius={4} reducedMotion={props.reducedMotion} />}
+      {/* The exact values' toggle: lent to the card's ⋯ it draws nothing, but keeps the body's gap. */}
+      {valuesInMenu ? <View /> : <Text style={[usageRhythmRoomStyles.annotation, readingStyles.undrawn]}>{'\u00a0'}</Text>}
+      <UsageDisclosureLineRoom dependency={false} color={props.color} reducedMotion={props.reducedMotion} />
+    </View>
+  );
+}
+
+const NO_PORTRAIT = Object.freeze({});
 
 /** Rhythm's spacing and block headings, shared by its settled chart and its first read. */
 export function usageRhythmSpacing(theme: ReturnType<typeof useUnistyles>['theme']) {
@@ -388,6 +500,9 @@ const readingStyles = StyleSheet.create(() => ({
   meter: { gap: 8 },
   undrawn: { opacity: 0 },
   heldBar: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' },
+  // The ranked row's title line (its first line, the data rows' meta role), where the skeleton bar stands; the row's
+  // track stays drawn under it.
+  rankedTitle: { position: 'absolute', left: 0, right: 0, top: 0, height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
   // The Capacity body's gap, and the cells row's settled height (measured on Home: figure 70, cells 104, pool line 18).
   capacity: { gap: 18 },
   capacityHero: { gap: 4 },
