@@ -83,7 +83,10 @@ vi.mock('@/components/sessions/shell/SessionDestinationBody', async () => {
             const { id } = params;
             const pathname = useDestinationPathname();
             const visible = useDestinationVisibility();
-            React.useEffect(() => { bodies.mounts.push(String(id)); }, []);
+            React.useState(() => {
+                bodies.mounts.push(String(id));
+                return true;
+            });
             bodies.visibleBy.set(String(id), visible);
             bodies.paramsBy.set(String(id), (bodies.paramsBy.get(String(id)) ?? new Set()).add(params));
             bodies.pathnameBy.set(String(id), pathname);

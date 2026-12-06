@@ -141,11 +141,14 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
         return null;
     }
 
+    const wrappedChildren = props.hiddenMode === 'activity'
+        ? <React.Activity mode={!active && frozen ? 'hidden' : 'visible'}>{props.children}</React.Activity>
+        : props.suspendWhenHidden === true
+            ? <Freeze freeze={!active && frozen}>{props.children}</Freeze>
+            : props.children;
     const content = (
         <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={props.presentationActive ?? active}>
-            <React.Activity mode={props.hiddenMode === 'activity' && !active && frozen ? 'hidden' : 'visible'}>
-                <Freeze freeze={props.hiddenMode !== 'activity' && props.suspendWhenHidden === true && !active && frozen}>{props.children}</Freeze>
-            </React.Activity>
+            {wrappedChildren}
         </PluginSurfaceFocusEligibilityProvider>
     );
 

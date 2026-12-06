@@ -23,7 +23,10 @@ import {
     withAccountStoredContentCompatibilityRequestDeclaration,
     type AccountStoredContentCompatibilityHeaderResolution,
 } from '@/sync/http/accountStoredContentCompatibility';
-import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import {
+    captureServerRequestAuthorityForServerAccountScope,
+    type CapturedServerReadTransport,
+} from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
     decodePackageAssetArchiveBodyV1,
@@ -42,6 +45,7 @@ type PackageAssetServerSnapshot = Readonly<{
 
 type PackageAssetRequestAuthority = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    readTransport?: CapturedServerReadTransport;
     release?: () => Promise<void>;
     credentials?: AuthCredentials;
     decryptDataEncryptionKey?: AccountArtifactEnvelopeKeyOpener;
@@ -94,6 +98,7 @@ function defaultDependencies(): ActivePluginAccountPackageAssetReaderDependencie
             const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, activeRequest });
             return Object.freeze({
                 request: authority.request,
+                ...(authority.readTransport ? { readTransport: authority.readTransport } : {}),
                 release: authority.release,
                 ...(authority.context.credentials ? { credentials: authority.context.credentials } : {}),
                 ...(authority.context.encryption ? {
@@ -106,6 +111,7 @@ function defaultDependencies(): ActivePluginAccountPackageAssetReaderDependencie
             if (!authority.credentials) throw new Error('Account credentials are unavailable.');
             return await fetchAccountEncryptionIdentity(authority.credentials, {
                 request: authority.request,
+                ...(authority.readTransport ? { readTransport: authority.readTransport } : {}),
                 signal,
                 usage: 'identity',
             });

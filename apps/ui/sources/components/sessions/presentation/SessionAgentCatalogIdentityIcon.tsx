@@ -10,7 +10,7 @@ import { Icon } from '@/components/ui/icons/Icon';
  * known yet (not loaded, or no Agent recorded) has no identity to draw: it takes the neutral Session
  * glyph rather than a monogram of the catalog's "Unknown Backend" placeholder.
  */
-export function SessionAgentCatalogIdentityIcon(props: Readonly<{
+export const SessionAgentCatalogIdentityIcon = React.memo(function SessionAgentCatalogIdentityIcon(props: Readonly<{
     agentId: string;
     machineId: string | null;
     serverId: string | null;
@@ -40,4 +40,4 @@ export function SessionAgentCatalogIdentityIcon(props: Readonly<{
             testID={props.testID}
         />
     );
-}
+});

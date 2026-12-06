@@ -152,7 +152,7 @@ const PhoneRetainedSession = React.memo(function PhoneRetainedSession(props: Rea
     focused: boolean;
     body: React.ReactElement;
 }>) {
-    return <RetainedPanelSurface isActive={props.active} mode="flow" suspendWhenHidden>
+    return <RetainedPanelSurface isActive={props.active} mode="flow" hiddenMode="activity">
         <DestinationInstanceHost stackOwned tabId={`phone-session:${props.member.key}`} ref={props.member.target}
             pathname={props.member.pathname} focused={props.focused} visible={props.active}>
             {props.body}

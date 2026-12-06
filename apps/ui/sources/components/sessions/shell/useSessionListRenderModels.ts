@@ -70,6 +70,19 @@ type SessionReachableDisplay = Readonly<{
 const EMPTY_PINNED_KEY_SET: ReadonlySet<string> = new Set();
 const EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY = new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 
+function reuseEqualReadonlyMap<K, V>(
+    previous: ReadonlyMap<K, V> | null,
+    next: ReadonlyMap<K, V>,
+): ReadonlyMap<K, V> {
+    if (!previous) return next;
+    if (previous === next) return previous;
+    if (previous.size !== next.size) return next;
+    for (const [key, value] of next) {
+        if (!previous.has(key) || !Object.is(previous.get(key), value)) return next;
+    }
+    return previous;
+}
+
 const EMPTY_SESSION_LIST_RENDER_MODELS = {
     listItems: [] as Array<SessionListIndexItem>,
     selectionScopeListItems: [] as Array<SessionListIndexItem>,
@@ -460,27 +473,45 @@ export function useSessionListRenderModels(input: Readonly<{
         credentialRetirementsByServerIdRef.current.clear();
     }, []);
     const subscribedReachabilityRenderablesByKey = useSessionListReachabilityRenderablesForItems(rowSubscriptionItems);
-    const reachabilityRenderablesByKey = React.useMemo(() => resolveCachedSessionListReachabilityRenderablesForItems({
-        items: listItems,
-        subscribedReachabilityRenderableByKey: subscribedReachabilityRenderablesByKey,
-        cacheByKey: reachabilityRenderableCacheByKeyRef.current,
-        credentialBindingsByServerId: audience.credentialBindingsByServerId,
-    }), [audience.credentialBindingsByServerId, listItems, subscribedReachabilityRenderablesByKey]);
+    const previousReachabilityRenderablesRef = React.useRef<ReadonlyMap<string, SessionListReachabilityRenderable> | null>(null);
+    const reachabilityRenderablesByKey = React.useMemo(() => {
+        const next = resolveCachedSessionListReachabilityRenderablesForItems({
+            items: listItems,
+            subscribedReachabilityRenderableByKey: subscribedReachabilityRenderablesByKey,
+            cacheByKey: reachabilityRenderableCacheByKeyRef.current,
+            credentialBindingsByServerId: audience.credentialBindingsByServerId,
+        });
+        const stable = reuseEqualReadonlyMap(previousReachabilityRenderablesRef.current, next);
+        previousReachabilityRenderablesRef.current = stable;
+        return stable;
+    }, [audience.credentialBindingsByServerId, listItems, subscribedReachabilityRenderablesByKey]);
     const subscribedRowRenderableByKey = useSessionListRowRenderablesForItems(
         deriveRowViewModels ? rowSubscriptionItems : null,
     );
-    const rowRenderableByKey = React.useMemo(() => resolveCachedSessionListRowRenderablesForItems({
-        items: listItems,
-        subscribedRowRenderableByKey,
-        cacheByKey: rowRenderableCacheByKeyRef.current,
-        credentialBindingsByServerId: audience.credentialBindingsByServerId,
-    }), [audience.credentialBindingsByServerId, listItems, subscribedRowRenderableByKey]);
-    const selectionScopeRowRenderableByKey = React.useMemo(() => resolveCachedSessionListRowRenderablesForItems({
-        items: selectionScopeListItems,
-        subscribedRowRenderableByKey,
-        cacheByKey: rowRenderableCacheByKeyRef.current,
-        credentialBindingsByServerId: audience.credentialBindingsByServerId,
-    }), [audience.credentialBindingsByServerId, selectionScopeListItems, subscribedRowRenderableByKey]);
+    const previousRowRenderablesRef = React.useRef<ReadonlyMap<string, SessionListRenderableSession> | null>(null);
+    const rowRenderableByKey = React.useMemo(() => {
+        const next = resolveCachedSessionListRowRenderablesForItems({
+            items: listItems,
+            subscribedRowRenderableByKey,
+            cacheByKey: rowRenderableCacheByKeyRef.current,
+            credentialBindingsByServerId: audience.credentialBindingsByServerId,
+        });
+        const stable = reuseEqualReadonlyMap(previousRowRenderablesRef.current, next);
+        previousRowRenderablesRef.current = stable;
+        return stable;
+    }, [audience.credentialBindingsByServerId, listItems, subscribedRowRenderableByKey]);
+    const previousSelectionScopeRowRenderablesRef = React.useRef<ReadonlyMap<string, SessionListRenderableSession> | null>(null);
+    const selectionScopeRowRenderableByKey = React.useMemo(() => {
+        const next = resolveCachedSessionListRowRenderablesForItems({
+            items: selectionScopeListItems,
+            subscribedRowRenderableByKey,
+            cacheByKey: rowRenderableCacheByKeyRef.current,
+            credentialBindingsByServerId: audience.credentialBindingsByServerId,
+        });
+        const stable = reuseEqualReadonlyMap(previousSelectionScopeRowRenderablesRef.current, next);
+        previousSelectionScopeRowRenderablesRef.current = stable;
+        return stable;
+    }, [audience.credentialBindingsByServerId, selectionScopeListItems, subscribedRowRenderableByKey]);
     // Deferred rows own their time-dependent presentation at the row boundary.
     const clocksActive = input.clocksActive !== false && deriveRowViewModels;
     const relativeNowMs = useSessionListRelativeNowMs(clocksActive);

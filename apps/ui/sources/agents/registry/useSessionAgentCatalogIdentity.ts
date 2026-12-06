@@ -11,6 +11,20 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 const NO_MACHINES: readonly Readonly<{ machineId: string; agentIds: readonly string[] }>[] = Object.freeze([]);
+const EMPTY_INVENTORY_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const NOOP_SUBSCRIBE = (_listener: () => void) => () => {};
+const READ_EMPTY_STRING_SET = () => EMPTY_STRING_SET;
+const READ_NULL_ACP = () => null;
+
+const isBuiltInBackendIdCache = new Map<string, boolean>();
+function isBuiltInBackendId(agentId: string): boolean {
+    const cached = isBuiltInBackendIdCache.get(agentId);
+    if (cached !== undefined) return cached;
+    const valid = BackendTargetRefV2Schema.safeParse({ kind: 'backend', backendId: agentId }).success;
+    if (isBuiltInBackendIdCache.size < 256) isBuiltInBackendIdCache.set(agentId, valid);
+    return valid;
+}
 
 export type SessionAgentCatalogIdentity = Readonly<{
     entry: ResolvedAgentCatalogEntry;
@@ -31,37 +45,48 @@ export function useAgentCatalogIdentities(input: Readonly<{
     // The selected value may be a persisted target key; resolve just those identities.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const agentIds = React.useMemo(() => input.agentIds.map(normalizeAgentCatalogId), [key]);
-    const needsDefinitions = agentIds.some(agentId => !BackendTargetRefV2Schema.safeParse({ kind: 'backend', backendId: agentId }).success);
+    const needsDefinitions = React.useMemo(() => agentIds.some(agentId => !isBuiltInBackendId(agentId)), [agentIds]);
     const accountScope = useAccountSettingsScope();
     const scope = needsDefinitions && accountScope && (!input.serverId
         || areServerProfileIdentifiersEquivalent(input.serverId, accountScope.serverId)) ? accountScope : null;
     const machines = needsDefinitions ? input.machines ?? (input.machineId ? [{ machineId: input.machineId, agentIds }] : NO_MACHINES) : NO_MACHINES;
-    const machineKey = JSON.stringify(machines);
+    const machineKey = needsDefinitions ? JSON.stringify(machines) : '';
     const inventoryKeys = React.useMemo(() => scope
-        ? machines.map(machine => serverAccountScopedResourceKey(scope, 'machine-agents', machine.machineId)) : [],
+        ? machines.map(machine => serverAccountScopedResourceKey(scope, 'machine-agents', machine.machineId)) : EMPTY_INVENTORY_KEYS,
     // The key represents the Machine ids' contents, including for a new equal array.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scope, machineKey]);
     // Identity needs installed configured membership, not check timestamps,
     // loading/offline state, versions or authentication presentation.
-    const readInventory = useShallow<void, ReadonlySet<string>>(() => new Set(inventoryKeys.flatMap((inventoryKey, index) =>
-        machineAgentInventoryStore.read(inventoryKey).agents.filter(agent => agent.installed && agent.definitionId !== undefined
-            && machines[index]?.agentIds.some(agentId => buildMachineAgentInventoryKey({ agentId, definitionId: agent.definitionId })
-                === buildMachineAgentInventoryKey(agent))).map(agent => buildMachineAgentInventoryKey(agent)))));
+    const readInventory = useShallow<void, ReadonlySet<string>>(() => inventoryKeys.length === 0
+        ? EMPTY_STRING_SET
+        : new Set(inventoryKeys.flatMap((inventoryKey, index) =>
+            machineAgentInventoryStore.read(inventoryKey).agents.filter(agent => agent.installed && agent.definitionId !== undefined
+                && machines[index]?.agentIds.some(agentId => buildMachineAgentInventoryKey({ agentId, definitionId: agent.definitionId })
+                    === buildMachineAgentInventoryKey(agent))).map(agent => buildMachineAgentInventoryKey(agent)))));
     const subscribeInventory = React.useCallback((listener: () => void) => {
+        if (inventoryKeys.length === 0) return () => {};
         const disposers = inventoryKeys.map(inventoryKey => machineAgentInventoryStore.subscribe(inventoryKey, listener));
         return () => { for (const dispose of disposers) dispose(); };
     }, [inventoryKeys]);
-    const installedDefinitions = React.useSyncExternalStore(subscribeInventory, readInventory, readInventory);
+    const installedDefinitions = React.useSyncExternalStore(
+        inventoryKeys.length > 0 ? subscribeInventory : NOOP_SUBSCRIBE,
+        inventoryKeys.length > 0 ? readInventory : READ_EMPTY_STRING_SET,
+        inventoryKeys.length > 0 ? readInventory : READ_EMPTY_STRING_SET,
+    );
     const readAcp = React.useCallback(() => getAcpCatalogSnapshot(scope), [scope]);
-    const acp = React.useSyncExternalStore(subscribeAcpCatalogSnapshots, readAcp, readAcp);
+    const acp = React.useSyncExternalStore(
+        scope !== null ? subscribeAcpCatalogSnapshots : NOOP_SUBSCRIBE,
+        scope !== null ? readAcp : READ_NULL_ACP,
+        scope !== null ? readAcp : READ_NULL_ACP,
+    );
     return React.useMemo(() => agentIds.flatMap((agentId): SessionAgentCatalogIdentity[] => {
         const params = {
             enabledAgentIds: [],
             mergedBackendProjectionById: projection.inputs?.mergedBackendProjectionById ?? null,
             mergedProviderProjectionById: projection.inputs?.mergedProviderProjectionById ?? null,
         };
-        if (!BackendTargetRefV2Schema.safeParse({ kind: 'backend', backendId: agentId }).success) {
+        if (!isBuiltInBackendId(agentId)) {
             return (acp?.data?.definitions ?? []).filter(definition => installedDefinitions.has(buildMachineAgentInventoryKey({
                 agentId, definitionId: definition.id,
             }))).map(definition => ({
@@ -85,7 +110,7 @@ export function useSessionAgentCatalogIdentity(input: Readonly<{
 }>): SessionAgentCatalogIdentity {
     const agentIds = React.useMemo(() => [input.agentId], [input.agentId]);
     const identities = useAgentCatalogIdentities({ agentIds, machineId: input.machineId, serverId: input.serverId });
-    const identity = identities.find(candidate => BackendTargetRefV2Schema.safeParse({ kind: 'backend', backendId: candidate.entry.agentId }).success);
+    const identity = identities.find(candidate => isBuiltInBackendId(candidate.entry.agentId));
     // Session chrome without a configured target keeps a neutral contribution mark; it never picks an arbitrary instance.
     return React.useMemo(() => identity ?? ({ entry: resolveAgentCatalogProjection(input.agentId, { enabledAgentIds: [] }),
         current: false, markAgentId: null }), [identity, input.agentId]);

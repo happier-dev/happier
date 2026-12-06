@@ -455,6 +455,7 @@ export async function prepareCollectionOperation(
             }), { scope: [lifetime, transport.scope ?? transport.key], signal: controller.signal })
             : await fetchAccountEncryptionIdentity(credentials, {
                 request: capturedAuthority.request,
+                ...(transport ? { readTransport: transport } : {}),
                 signal: controller.signal,
                 usage: freshIdentity ? 'fresh-authority' : 'identity',
             });

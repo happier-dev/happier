@@ -7,10 +7,19 @@ import {
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
 import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/connectionManager';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import { parseToken } from '@/utils/auth/parseToken';
+import {
+    bindCurrentAccountEncryptionObservation,
+    captureAccountEncryptionObservationForHome,
+    lendAccountEncryptionObservation,
+    type AccountEncryptionObservationBinding,
+} from '@/sync/http/accountEncryptionObservationBinding';
 
 import { resolveServerAccountRequestContext } from './resolveServerAccountRequestContext';
 import { onceAsync } from './resolveServerScopedTransport';
@@ -90,7 +99,7 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
         return consumeResponse ? await runtimeFetchWithServerReachability(requestParams, consumeResponse)
             : await runtimeFetchWithServerReachability(requestParams);
     }
-    return bindAccountEncryptionObservation(request, readAccountEncryptionObservationBinding(endpointRequest, credentials) ?? undefined);
+    return lendAccountEncryptionObservation(request, endpointRequest);
 }
 
 export type ServerAccountRequestAuthority = Readonly<{
@@ -231,8 +240,9 @@ export async function captureServerRequestAuthorityForServerAccountScope(params:
         scope: resolvedScope,
         context,
         ...(context.readTransport ? { readTransport: context.readTransport } : {}),
-        request: bindAccountEncryptionObservation(preparedRequest,
-            context.credentials ? readAccountEncryptionObservationBinding(request, context.credentials) ?? undefined : undefined),
+        request: preparedRequest !== request && context.credentials
+            ? lendAccountEncryptionObservation(preparedRequest, request)
+            : preparedRequest,
         release,
         transferCarrierCustody,
     };
@@ -252,12 +262,37 @@ export function createServerRequestForServerAccountScope(params: Readonly<{
     scope: ServerAccountScope;
     activeRequest: RawServerAccountRequest;
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
-    return (path, init, options) => runWithServerRequestAuthorityForServerAccountScope(params, async (authority) => {
-        const response = await authority.request(path, init, options);
-        if (response.body === null) return response;
-        return new Response(await response.arrayBuffer(), {
-            status: response.status, statusText: response.statusText, headers: response.headers,
+    const request = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) =>
+        runWithServerRequestAuthorityForServerAccountScope(params, async (authority) => {
+            const response = await authority.request(path, init, options);
+            if (response.body === null) return response;
+            return new Response(await response.arrayBuffer(), {
+                status: response.status, statusText: response.statusText, headers: response.headers,
+            });
         });
+    return bindCurrentAccountEncryptionObservation(request, (credentials) => {
+        if (readCredentialAuthorityKind(credentials.token) === 'api_token') return null;
+        let accountId: string;
+        try {
+            accountId = parseToken(credentials.token);
+        } catch {
+            return null;
+        }
+        if (accountId !== params.scope.accountId) return null;
+        const profile = getServerProfileById(params.scope.serverId);
+        let endpointUrl = profile?.canonicalServerUrl ?? profile?.serverUrl ?? null;
+        if (!endpointUrl) {
+            const active = getAppliedActiveServerSnapshot();
+            if (active.serverUrl && areServerProfileIdentifiersEquivalent(params.scope.serverId, active.serverId)) {
+                endpointUrl = active.serverUrl;
+            }
+        }
+        if (!endpointUrl) return null;
+        return captureAccountEncryptionObservationForHome({
+            serverId: params.scope.serverId,
+            endpointUrl,
+            credentials,
+        }) ?? null;
     });
 }
 

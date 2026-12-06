@@ -5,6 +5,7 @@ import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -31,7 +32,7 @@ import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackT
 import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
-import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
+import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
 import { bufferReadLifetimeResponse, createReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -1066,7 +1067,9 @@ export function createServerFetchAtEndpoint(
     }
     const observation = params.accountEncryptionObservation;
     const matchesObservation = observation && params.credentials && matchesAccountEncryptionObservationCredentials(observation, params.credentials)
-        && observation.serverId === serverId && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
+        && (observation.serverId === serverId
+            || (Boolean(observation.serverId && serverId) && areServerProfileIdentifiersEquivalent(observation.serverId, serverId)))
+        && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
         && normalizeEndpointBase(observation.runtimeOrigin) === normalizeEndpointBase(runtimeOrigin)
         && observation.homeCarrierEndpointId === (params.homeCarrier?.endpointId ?? null);
     if (!matchesObservation) return request;
@@ -1121,16 +1124,26 @@ export function createServerFetchForActiveServer(
     }
     if (!account || !isCurrent()) return request;
     const runtimeOrigin = resolveActiveServerRuntimeOrigin(snapshot);
-    const homeCarrier = getActiveServerHomeCarrier();
-    const observation = captureAccountEncryptionObservationForHome({
-        serverId: captured.serverId, endpointUrl: snapshot.serverUrl, credentials: account.credentials,
-        isCurrent, signals: [account.signal],
+    const normalizedRuntimeOrigin = normalizeEndpointBase(runtimeOrigin);
+    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId ?? null;
+    // Lend only the socket admitted on this exact active publication, resolved at read time
+    // so requests captured before socket connect still borrow the admitted observation without
+    // crossing Home, runtime origin, carrier, generation, or credential boundaries.
+    return bindCurrentAccountEncryptionObservation(request, (credentials) => {
+        if (!isCurrent()) return null;
+        const observation = captureAccountEncryptionObservationForHome({
+            serverId: captured.serverId,
+            endpointUrl: snapshot.serverUrl,
+            credentials: account.credentials,
+            isCurrent,
+            signals: [account.signal],
+        });
+        if (!observation) return null;
+        if (!matchesAccountEncryptionObservationCredentials(observation, credentials)) return null;
+        if (normalizeEndpointBase(observation.runtimeOrigin) !== normalizedRuntimeOrigin) return null;
+        if (observation.homeCarrierEndpointId !== homeCarrierEndpointId) return null;
+        return observation;
     });
-    // Lend only the socket admitted on this exact active publication. Keep the
-    // focused request's existing generation/abort owner, not an explicit endpoint path.
-    if (!observation || normalizeEndpointBase(observation.runtimeOrigin) !== normalizeEndpointBase(runtimeOrigin)
-        || observation.homeCarrierEndpointId !== (homeCarrier?.endpointId ?? null)) return request;
-    return bindAccountEncryptionObservation(request, observation);
 }
 
 /** Focused-Home compatibility wrapper. All request policy remains in `requestAtEndpoint`. */

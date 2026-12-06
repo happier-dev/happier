@@ -28,7 +28,10 @@ import {
     withAccountStoredContentCompatibilityRequestDeclaration,
     type AccountStoredContentCompatibilityHeaderResolution,
 } from '@/sync/http/accountStoredContentCompatibility';
-import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import {
+    captureServerRequestAuthorityForServerAccountScope,
+    type CapturedServerReadTransport,
+} from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
@@ -70,6 +73,7 @@ type AccountHostedArtifactServerSnapshot = Readonly<{
 
 type AccountHostedArtifactRequestAuthority = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    readTransport?: CapturedServerReadTransport;
     release?: () => Promise<void>;
     credentials?: AuthCredentials;
     decryptDataEncryptionKey?: AccountArtifactEnvelopeKeyOpener;
@@ -335,6 +339,7 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
             });
             return Object.freeze({
                 request: authority.request,
+                ...(authority.readTransport ? { readTransport: authority.readTransport } : {}),
                 release: authority.release,
                 ...(authority.context.credentials
                     ? { credentials: authority.context.credentials }
@@ -353,6 +358,7 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
             }
             return await fetchAccountEncryptionIdentity(authority.credentials, {
                 request: authority.request,
+                ...(authority.readTransport ? { readTransport: authority.readTransport } : {}),
                 signal,
                 usage: 'identity',
             });

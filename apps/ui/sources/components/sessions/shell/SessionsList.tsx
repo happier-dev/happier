@@ -370,9 +370,14 @@ function VisibleSessionsListViewContent(
     const layout = useSessionListLayoutChoice();
     const surfaceDataActiveRef = React.useRef(surfaceOwnership.dataActive);
     const pageScrollDemandRef = React.useRef(false);
+    const lastScrollOffsetYRef = React.useRef<number | null>(null);
+    const scrollDragStartOffsetYRef = React.useRef<number | null>(null);
     surfaceDataActiveRef.current = surfaceOwnership.dataActive;
     React.useEffect(() => {
-        if (!surfaceOwnership.dataActive) pageScrollDemandRef.current = false;
+        if (!surfaceOwnership.dataActive) {
+            pageScrollDemandRef.current = false;
+            scrollDragStartOffsetYRef.current = null;
+        }
     }, [surfaceOwnership.dataActive]);
     React.useEffect(() => () => {
         surfaceDataActiveRef.current = false;
@@ -451,7 +456,14 @@ function VisibleSessionsListViewContent(
         try {
             const runWindow = props.paneState.workflowRunWindow;
             if (runWindow?.loadMoreFailed) runWindow.loadMore();
-            else runWindow?.retry();
+            else if (
+                runWindow
+                && (props.filterController.displayFilters.show === 'runs'
+                    || runWindow.status === 'failed'
+                    || runWindow.status === 'idle')
+            ) {
+                runWindow.retry();
+            }
             await runRefreshDiagnosticAction(
                 { action: 'pull_to_refresh', screen: 'session_list' },
                 () => props.filterController.displayFilters.show === 'runs'
@@ -465,6 +477,7 @@ function VisibleSessionsListViewContent(
             setRefreshingSessions(false);
         }
     }, [props.filterController.displayFilters.show, props.paneState.query, props.paneState.workflowRunWindow]);
+    const handlePullToRefresh = React.useCallback(() => handleRefreshSessions(false), [handleRefreshSessions]);
     const handleRetrySessions = React.useCallback(() => handleRefreshSessions(true), [handleRefreshSessions]);
     const handleClearFilters = React.useCallback(() => {
         props.filterController.resetFilters();
@@ -494,7 +507,17 @@ function VisibleSessionsListViewContent(
         }
         scrollRetention.handleScroll(event);
         onTreeScroll(event);
-        if (Platform.OS !== 'web' && isSessionListScrollNearEnd(event)) {
+        const offsetY = event.nativeEvent?.contentOffset?.y;
+        const contentHeight = event.nativeEvent?.contentSize?.height ?? 0;
+        const viewportHeight = event.nativeEvent?.layoutMeasurement?.height ?? 0;
+        const dragStartOffsetY = scrollDragStartOffsetYRef.current;
+        const isMovingAwayFromEnd = typeof offsetY === 'number'
+            && ((dragStartOffsetY !== null && offsetY < dragStartOffsetY)
+                || (offsetY <= 0 && contentHeight > viewportHeight));
+        if (typeof offsetY === 'number') {
+            lastScrollOffsetYRef.current = offsetY;
+        }
+        if (Platform.OS !== 'web' && !isMovingAwayFromEnd && isSessionListScrollNearEnd(event)) {
             handleLoadMoreSessionsForViewport();
         }
     }, [handleLoadMoreSessionsForViewport, onTreeScroll, scrollRetention]);
@@ -507,8 +530,14 @@ function VisibleSessionsListViewContent(
         scrollRetention.handleScrollInteractionStart();
         viewState.onNativeListScrollInteractionStart();
     }, [scrollRetention, viewState.onNativeListScrollInteractionStart]);
-    const handleNativeListUserScrollStart = React.useCallback(() => {
-        if (surfaceDataActiveRef.current) pageScrollDemandRef.current = true;
+    const handleNativeListUserScrollStart = React.useCallback((event?: SessionListScrollNearEndEvent) => {
+        if (surfaceDataActiveRef.current) {
+            pageScrollDemandRef.current = true;
+            const eventOffsetY = event?.nativeEvent?.contentOffset?.y;
+            scrollDragStartOffsetYRef.current = typeof eventOffsetY === 'number'
+                ? eventOffsetY
+                : lastScrollOffsetYRef.current;
+        }
         handleNativeListScrollInteractionStart();
     }, [handleNativeListScrollInteractionStart]);
     const nativeRefreshControl = React.useMemo(() => {
@@ -517,10 +546,10 @@ function VisibleSessionsListViewContent(
             <RefreshControl
                 enabled={surfaceOwnership.dataActive}
                 refreshing={surfaceOwnership.dataActive && refreshingSessions}
-                onRefresh={surfaceOwnership.dataActive ? handleRefreshSessions : undefined}
+                onRefresh={surfaceOwnership.dataActive ? handlePullToRefresh : undefined}
             />
         );
-    }, [handleRefreshSessions, refreshingSessions, surfaceOwnership.dataActive]);
+    }, [handlePullToRefresh, refreshingSessions, surfaceOwnership.dataActive]);
     const queryVisibleSessionCount = viewState.visibleEntityCount;
     const activeSpace = props.filterController.activeSpace;
     const emptySpaceName = activeSpace && activeSpace.id !== getDefaultCollectionSpaceIdV1('sessionWork') ? activeSpace.name : null;

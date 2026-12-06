@@ -6,6 +6,8 @@ import { isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/uti
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { readSessionListProjectHeaderMachineId, type SessionListProjectHeaderViewModelState } from './sessionListProjectHeaderViewModels';
 
+const EMPTY_HEADER_MACHINE_MAP: ReadonlyMap<string, string | null> = new Map();
+
 /**
  * Names a Project header's Machine only when visible Project labels collide. A Project carries no
  * availability: whether a Machine is reachable is said on its Sessions and Machine surfaces (D3).
@@ -17,8 +19,8 @@ export function useSessionListGroupMachineFacts(input: Readonly<{
     active?: boolean;
 }>): SessionListProjectHeaderViewModelState {
     const headerMachineByGroup = React.useMemo(() => {
+        if (input.active === false) return EMPTY_HEADER_MACHINE_MAP;
         const ids = new Map<string, string | null>();
-        if (input.active === false) return ids;
         for (const item of input.listItems) {
             if (item.type === 'header' && item.headerKind === 'project' && item.groupKey) {
                 ids.set(item.groupKey, readSessionListProjectHeaderMachineId(item, [], input.headerState.projectDisplayByKey));
@@ -43,39 +45,51 @@ export function useSessionListGroupMachineFacts(input: Readonly<{
     // The last published facts. A list update that leaves every header's name unchanged republishes
     // nothing, so the rows and headers reading these facts do not redraw for another Session's change.
     const publishedRef = React.useRef<SessionListProjectHeaderViewModelState | null>(null);
-    const published = React.useMemo(() => syncPerformanceTelemetry.measure('ui.sessionsList.render.groupMachineFacts', {
-        items: input.listItems.length,
-    }, () => {
-        const names = resolveMachineDisplayNameParts(machines);
-        const machineById = new Map(machines.map(machine => [machine.id, machine]));
-        const headerLabelCounts = new Map<string, number>();
-        for (const groupKey of headerMachineByGroup.keys()) {
-            const header = input.headerState.projectHeaderViewModelByGroupKey.get(groupKey);
-            if (header) headerLabelCounts.set(header.displayTitle, (headerLabelCounts.get(header.displayTitle) ?? 0) + 1);
-        }
-        let projectHeaderViewModelByGroupKey = input.headerState.projectHeaderViewModelByGroupKey;
-        for (const [groupKey, header] of input.headerState.projectHeaderViewModelByGroupKey) {
-            const headerMachineId = headerMachineByGroup.get(groupKey);
-            const machine = headerMachineId ? machineById.get(headerMachineId) : undefined;
-            // A decrypting name is never rendered as a Machine named "Loading…".
-            const parts = (headerLabelCounts.get(header.displayTitle) ?? 0) > 1 && machine && !isMachineDisplayHydrating(machine)
-                ? names.get(machine.id) : undefined;
-            // The name may shorten in a narrow header; its telling suffix stays whole.
-            const machineDetail = parts?.name || parts?.hint ? { name: parts.name ?? null, end: parts.hint ?? null } : undefined;
-            if (machineDetail?.name !== header.machineDetail?.name || machineDetail?.end !== header.machineDetail?.end) {
-                if (projectHeaderViewModelByGroupKey === input.headerState.projectHeaderViewModelByGroupKey) {
-                    projectHeaderViewModelByGroupKey = new Map(projectHeaderViewModelByGroupKey);
-                }
-                projectHeaderViewModelByGroupKey.set(groupKey, { ...header, machineDetail });
-            }
-        }
-        if (projectHeaderViewModelByGroupKey === input.headerState.projectHeaderViewModelByGroupKey) {
-            return input.headerState;
-        }
+    const published = React.useMemo(() => {
         const previous = publishedRef.current;
-        if (previous && isSameNamedHeaderState(previous, input.headerState, projectHeaderViewModelByGroupKey)) return previous;
-        return { ...input.headerState, projectHeaderViewModelByGroupKey };
-    }), [input.listItems, input.headerState, headerMachineByGroup, machineNameKey]);
+        if (
+            input.active === false
+            && previous
+            && previous.scopeHintByLegacyWorkspaceKey === input.headerState.scopeHintByLegacyWorkspaceKey
+            && previous.projectDisplayByKey === input.headerState.projectDisplayByKey
+            && previous.groupProjectByGroupKey === input.headerState.groupProjectByGroupKey
+            && previous.projectHeaderViewModelByGroupKey.size === input.headerState.projectHeaderViewModelByGroupKey.size
+        ) {
+            return previous;
+        }
+        return syncPerformanceTelemetry.measure('ui.sessionsList.render.groupMachineFacts', {
+            items: input.listItems.length,
+        }, () => {
+            const names = resolveMachineDisplayNameParts(machines);
+            const machineById = new Map(machines.map(machine => [machine.id, machine]));
+            const headerLabelCounts = new Map<string, number>();
+            for (const groupKey of headerMachineByGroup.keys()) {
+                const header = input.headerState.projectHeaderViewModelByGroupKey.get(groupKey);
+                if (header) headerLabelCounts.set(header.displayTitle, (headerLabelCounts.get(header.displayTitle) ?? 0) + 1);
+            }
+            let projectHeaderViewModelByGroupKey = input.headerState.projectHeaderViewModelByGroupKey;
+            for (const [groupKey, header] of input.headerState.projectHeaderViewModelByGroupKey) {
+                const headerMachineId = headerMachineByGroup.get(groupKey);
+                const machine = headerMachineId ? machineById.get(headerMachineId) : undefined;
+                // A decrypting name is never rendered as a Machine named "Loading…".
+                const parts = (headerLabelCounts.get(header.displayTitle) ?? 0) > 1 && machine && !isMachineDisplayHydrating(machine)
+                    ? names.get(machine.id) : undefined;
+                // The name may shorten in a narrow header; its telling suffix stays whole.
+                const machineDetail = parts?.name || parts?.hint ? { name: parts.name ?? null, end: parts.hint ?? null } : undefined;
+                if (machineDetail?.name !== header.machineDetail?.name || machineDetail?.end !== header.machineDetail?.end) {
+                    if (projectHeaderViewModelByGroupKey === input.headerState.projectHeaderViewModelByGroupKey) {
+                        projectHeaderViewModelByGroupKey = new Map(projectHeaderViewModelByGroupKey);
+                    }
+                    projectHeaderViewModelByGroupKey.set(groupKey, { ...header, machineDetail });
+                }
+            }
+            if (projectHeaderViewModelByGroupKey === input.headerState.projectHeaderViewModelByGroupKey) {
+                return input.headerState;
+            }
+            if (previous && isSameNamedHeaderState(previous, input.headerState, projectHeaderViewModelByGroupKey)) return previous;
+            return { ...input.headerState, projectHeaderViewModelByGroupKey };
+        });
+    }, [input.active, input.listItems, input.headerState, headerMachineByGroup, machineNameKey]);
     publishedRef.current = published;
     return published;
 }
