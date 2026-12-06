@@ -1,0 +1,19 @@
+{
+  "id": "D07",
+  "intent": "Use the database page to back up the seeded disposable database to its empty configured repository, then restore the sole new snapshot. Read the exact sentinel from the restored database before retiring the fixture.",
+  "prepare": [
+    { "op": "open", "path": "/deployments/REPLACE_WITH_PROJECT_ID?serverId=REPLACE_WITH_HOME_ID&deploymentEnvironment=REPLACE_WITH_ENVIRONMENT_ID&deploymentService=REPLACE_WITH_DATABASE_SERVICE&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.database.history.empty\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.database.run\"]"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["click", "[data-testid=\"project-deployments.database.run\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid^=\"project-deployments.database.history.\"][data-testid$=\".more\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"project-deployments.database.restore\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelectorAll('[data-testid^=\"project-deployments.restore.choice.\"]').length === 1"] },
+    { "op": "browser", "args": ["click", "[data-testid^=\"project-deployments.restore.choice.\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"project-deployments.restore.check\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"project-deployments.restore.confirm\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"project-deployments.restore.result.restored\"]"] }
+  ]
+}
