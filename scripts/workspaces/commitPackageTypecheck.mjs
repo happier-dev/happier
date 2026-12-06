@@ -2655,6 +2655,12 @@ async function rollingReports(repo) {
       if (attempted !== recorded(BROAD_SCOPE)) {
         await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
       }
+      try {
+        const { postCommitGateDiskAdvisory } = await import('./commitGateDiskAdvisory.mjs');
+        await postCommitGateDiskAdvisory({ repo });
+      } catch (error) {
+        console.error(`[rolling-commit-reports] disk advisory unavailable: ${error.message}`);
+      }
       return 0;
     });
     if (status !== 0 || attempted === head()) return status;
