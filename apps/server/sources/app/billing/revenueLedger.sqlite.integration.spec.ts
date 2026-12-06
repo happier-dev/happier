@@ -61,17 +61,29 @@ describe('verified revenue movements on SQLite', () => {
             }
             expect((await deliver('dispute.updated', { id: 'dispute-jan', order_id: order.id, status: 'lost',
                 amount: 300, currency: 'usd', modified_at: '2026-01-16T12:00:00.000Z' })).statusCode).toBe(200);
+            expect((await deliver('refund.updated', { id: 'refund-transition', order_id: order.id,
+                status: 'succeeded', amount: 100, currency: 'usd',
+                created_at: '2026-01-29T12:00:00.000Z', modified_at: '2026-02-03T12:00:00.000Z' })).statusCode).toBe(200);
             const entries = await db.billingRevenueEntry.findMany({ where: { accountId: account.id }, orderBy: { occurredAt: 'asc' } });
             expect(entries.map(entry => [entry.id, entry.grossCents, entry.occurredAt.toISOString(), entry.relatedEntryId])).toEqual([
                 [`polar:order:${order.id}`, 1200, order.created_at, null],
-                ['polar:refund:refund-jan', -300, '2026-01-15T12:00:00.000Z', `polar:order:${order.id}`],
+                ['polar:refund:refund-jan', -300, '2026-01-16T12:00:00.000Z', `polar:order:${order.id}`],
                 ['polar:refund:refund-feb', -200, '2026-02-02T12:00:00.000Z', `polar:order:${order.id}`],
+                ['polar:refund:refund-transition', -100, '2026-02-03T12:00:00.000Z', `polar:order:${order.id}`],
                 [`polar:order:${secondOrder.id}`, 1400, secondOrder.created_at, null],
             ]);
+            const januaryRefunds = await db.billingRevenueEntry.aggregate({ where: { accountId: account.id,
+                kind: 'refund', occurredAt: { gte: new Date('2026-01-01'), lt: new Date('2026-02-01') } },
+                _sum: { grossCents: true } });
+            const februaryRefunds = await db.billingRevenueEntry.aggregate({ where: { accountId: account.id,
+                kind: 'refund', occurredAt: { gte: new Date('2026-02-01'), lt: new Date('2026-03-01') } },
+                _sum: { grossCents: true } });
+            expect([januaryRefunds._sum.grossCents, februaryRefunds._sum.grossCents]).toEqual([-300, -300]);
             await db.account.delete({ where: { id: account.id } });
             expect(await db.billingRevenueEntry.findMany({ orderBy: { occurredAt: 'asc' }, select: { accountId: true, grossCents: true } }))
                 .toEqual([{ accountId: null, grossCents: 1200 }, { accountId: null, grossCents: -300 },
-                    { accountId: null, grossCents: -200 }, { accountId: null, grossCents: 1400 }]);
+                    { accountId: null, grossCents: -200 }, { accountId: null, grossCents: -100 },
+                    { accountId: null, grossCents: 1400 }]);
         } finally { await app.close(); }
     });
 

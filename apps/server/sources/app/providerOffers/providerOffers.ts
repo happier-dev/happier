@@ -50,9 +50,7 @@ export function readProviderOffers(env: NodeJS.ProcessEnv): ProviderOfferRead {
         keys.add(key);
         const approvedAt = new Date(offer.approvedAt);
         const validUntil = new Date(offer.validUntil);
-        const latest = new Date(approvedAt);
-        latest.setUTCFullYear(latest.getUTCFullYear() + 1);
-        if (validUntil <= approvedAt || validUntil > latest) return { ok: false, error: 'invalid_expiry' };
+        if (validUntil <= approvedAt) return { ok: false, error: 'invalid_expiry' };
     }
     return { ok: true, offers: parsed.data.offers };
 }

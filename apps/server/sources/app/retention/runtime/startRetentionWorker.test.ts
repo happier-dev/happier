@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The worker's first import loads the full storage and B2 runtime in this suite.
+vi.setConfig({ testTimeout: 60_000 });
+
 const maybeCaptureSentryMonitorCheckIn = vi.fn(async ({ run }: { run: () => Promise<void> }) => {
     await run();
 });
@@ -117,6 +120,17 @@ describe('startRetentionWorker', () => {
         expect(acquireRetentionSweepLock).toHaveBeenCalledTimes(2);
         expect(runRetentionSweep).toHaveBeenCalledTimes(1);
         worker?.stop();
+    });
+
+    it('does not materialize costs when another replica owns the sweep lock', async () => {
+        readRetentionPolicyFromEnv.mockReturnValue(createPolicy(15_000));
+        acquireRetentionSweepLock.mockResolvedValue(null);
+        const { startRetentionWorker } = await import('./startRetentionWorker');
+        const worker = startRetentionWorker({ readEnv: async () => ({ HAPPIER_PLANS__CONFIG: 'cloud' }) });
+        for (let i = 0; i < 4; i++) await Promise.resolve();
+        expect(acquireRetentionSweepLock).toHaveBeenCalledTimes(1);
+        expect(logRetentionSweepFailed).not.toHaveBeenCalled();
+        worker.stop();
     });
 
     it('reclaims SQLite free pages inside each retention sweep instead of on its own timer', async () => {

@@ -26,14 +26,15 @@ export function catalogWithPublicLimits(raw: unknown) {
     if (!limits.success || livePlans.has(entry.id)) return BASE_CATALOG;
     livePlans.set(entry.id, limits.data);
   }
-  if (BASE_CATALOG.config.plans.some(plan => !livePlans.has(plan.id))) return BASE_CATALOG;
+  if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return BASE_CATALOG;
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const freeSeats = liveTeam && Number.isInteger(liveTeam.freeSeats) && (liveTeam.freeSeats as number) >= 0
     ? liveTeam.freeSeats as number : BASE_CATALOG.team.freeMaxMembers;
   const teamPlanId = liveTeam && typeof liveTeam.limitsFromPlanId === 'string'
-    && livePlans.has(liveTeam.limitsFromPlanId)
+    && BASE_CATALOG.config.plans.some(plan => plan.id === liveTeam.limitsFromPlanId)
     ? liveTeam.limitsFromPlanId : BASE_CATALOG.config.teams!.limitsFromPlanId;
-  const teamLimits = livePlans.get(teamPlanId)!;
+  const teamLimits = livePlans.get(teamPlanId)
+    ?? BASE_CATALOG.config.plans.find(plan => plan.id === teamPlanId)!.limits;
   const teamAnalytics = liveTeam && Number.isInteger(liveTeam.hostedAnalyticsEventsPerMonthPooled)
     && (liveTeam.hostedAnalyticsEventsPerMonthPooled as number) >= 0
     ? liveTeam.hostedAnalyticsEventsPerMonthPooled as number
@@ -46,9 +47,10 @@ export function catalogWithPublicLimits(raw: unknown) {
     config: {
       ...BASE_CATALOG.config,
       graceDays: raw.graceDays as number,
-      plans: BASE_CATALOG.config.plans.map(plan => ({ ...plan, limits: livePlans.get(plan.id)! })),
-      teams: { ...BASE_CATALOG.config.teams!, freeSeats, limitsFromPlanId: teamPlanId,
-        hostedAnalyticsEventsPerMonthPooled: teamAnalytics },
+      plans: BASE_CATALOG.config.plans.filter(plan => livePlans.has(plan.id))
+        .map(plan => ({ ...plan, limits: livePlans.get(plan.id)! })),
+      teams: liveTeam ? { ...BASE_CATALOG.config.teams!, freeSeats, limitsFromPlanId: teamPlanId,
+        hostedAnalyticsEventsPerMonthPooled: teamAnalytics } : null,
     },
     team: { ...BASE_CATALOG.team, freeMaxMembers: freeSeats,
       includedManagedServers: teamLimits.includedManagedServers ?? BASE_CATALOG.team.includedManagedServers,
@@ -129,7 +131,7 @@ export interface CloudPlanColumn {
 }
 
 const plan = (id: string) => {
-  const found = CATALOG.config.plans.find((p) => p.id === id);
+  const found = BASE_CATALOG.config.plans.find((p) => p.id === id);
   if (!found) throw new Error(`Happier Cloud catalog has no plan "${id}"`);
   return found;
 };
@@ -143,8 +145,8 @@ const monthly = (
 };
 
 const teams = CATALOG.config.teams;
-if (!teams) throw new Error('Happier Cloud catalog has no Team offer');
-const teamLimits = plan(teams.limitsFromPlanId).limits;
+const teamLimits = teams ? (CATALOG.config.plans.find(p => p.id === teams.limitsFromPlanId)?.limits
+  ?? plan(teams.limitsFromPlanId).limits) : null;
 
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
@@ -168,7 +170,7 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     voiceIncluded: (p.limits.voiceMinutesPerMonth ?? 0) > 0,
     perMember: false,
   })),
-  {
+  ...(teams && teamLimits ? [{
     id: 'team',
     name: 'Team',
     priceMinor: CATALOG.team.seatPriceMinor,
@@ -177,11 +179,11 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     managedServers: CATALOG.team.includedManagedServers,
     voiceIncluded: CATALOG.team.voiceMinutesPerMemberPerMonth > 0,
     perMember: true,
-  },
+  } satisfies CloudPlanColumn] : []),
 ];
 
 export const PRO_PLAN_NAME = plan('pro').name;
-export const TEAM_LIMITS_PLAN_NAME = plan(teams.limitsFromPlanId).name;
+export const TEAM_LIMITS_PLAN_NAME = plan(teams?.limitsFromPlanId ?? BASE_CATALOG.config.teams!.limitsFromPlanId).name;
 
 export interface PlanFactValue {
   value: string;

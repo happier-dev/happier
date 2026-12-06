@@ -53,7 +53,7 @@ export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, en
 export async function recordVerifiedPolarRefund(order: PolarOrder, refund: PolarRefund, env: NodeJS.ProcessEnv): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env) || refund.status !== 'succeeded' || refund.order_id !== order.id) return;
     const currency = verifiedCurrency(refund.currency);
-    const occurredAt = verifiedDate(refund.created_at);
+    const occurredAt = verifiedDate(refund.modified_at ?? refund.created_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(refund.amount) || refund.amount <= 0) return;
     const candidateId = order.metadata?.reference_id;
     const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)

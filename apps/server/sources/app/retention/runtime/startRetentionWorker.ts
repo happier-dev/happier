@@ -38,15 +38,15 @@ export function startRetentionWorker(params: Readonly<{
         let lock: Awaited<ReturnType<typeof acquireRetentionSweepLock>> = null;
         try {
             const env = await readEnv();
+            const policy = readRetentionPolicyFromEnv(env);
+            intervalMs = policy.intervalMs;
+            lock = await acquireRetentionSweepLock({ ttlMs: retentionSweepLockTtlMs(policy) });
+            if (!lock) return;
             try {
                 await materializeDailyAccountCosts(env, new Date().toISOString().slice(0, 10));
             } catch (error) {
                 logRetentionSweepFailed({ reason, error });
             }
-            const policy = readRetentionPolicyFromEnv(env);
-            intervalMs = policy.intervalMs;
-            lock = await acquireRetentionSweepLock({ ttlMs: retentionSweepLockTtlMs(policy) });
-            if (!lock) return;
             await maybeCaptureSentryMonitorCheckIn({
                 env: process.env,
                 monitorSlug: 'server.retentionWorker',

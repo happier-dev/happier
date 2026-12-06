@@ -26,3 +26,13 @@ it('uses live Cloud limits while keeping catalog prices and the catalog fallback
   expect(catalogWithPublicLimits({ v: 2 })).toBe(catalog);
   expect(catalogWithPublicLimits(null)).toBe(catalog);
 });
+
+it('preserves a published subset and an absent Team offer', () => {
+  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const live = catalogWithPublicLimits({ v: 1, baseLimits: catalog.free.limits,
+    graceDays: 30, plans: [{ id: 'lite', limits: { ...lite.limits, pinnedSessions: 17 } }], teams: null });
+  expect(live.config.plans.map(plan => plan.id)).toEqual(['lite']);
+  expect(live.config.plans[0]?.limits.pinnedSessions).toBe(17);
+  expect(live.config.plans[0]?.prices).toEqual(lite.prices);
+  expect(live.config.teams).toBeNull();
+});

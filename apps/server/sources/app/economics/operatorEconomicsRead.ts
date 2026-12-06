@@ -47,7 +47,7 @@ export async function readOperatorEconomicsPeriod(
             where: { monthKey: { gte: fromDay.slice(0, 7), lte: lastMonth } },
             select: { monthKey: true, category: true, amountCents: true, currency: true },
         }),
-        readOperatorCostRateVersions(),
+        accountId ? readOperatorCostRateVersions() : Promise.resolve([]),
     ]);
     const revenue = new Map<string, RevenueTotal>();
     for (const group of revenueGroups) {
@@ -83,7 +83,7 @@ export async function readOperatorEconomicsPeriod(
             measuredMask: previous ? previous.measuredMask & group.measuredMask : group.measuredMask,
         });
     }
-    if (rateVersions.length > 0) {
+    if (accountId && rateVersions.length > 0) {
         const voiceDays = new Map<string, { accountId: string; dayKey: string; dollars: number }>();
         const incompleteVoiceAccounts = new Set<string>();
         let cursor: string | undefined;

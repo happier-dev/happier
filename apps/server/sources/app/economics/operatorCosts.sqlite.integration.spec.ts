@@ -37,6 +37,8 @@ describe('operator cost sources on SQLite', () => {
         expect(await seedOperatorCostRateV1(cloudEnv)).toBe(true);
         expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06', account.id)).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 315, totalCents: 315 }]);
+        // Global period reads consume the indexed materialization; cold detail stays Account-scoped.
+        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs).toEqual([]);
         expect(await seedOperatorCostRateV1({ ...cloudEnv, HAPPIER_COST_RATES__CONFIG: JSON.stringify({
             v: 1, voice: { inputPerMillionTokens: 99, cachedInputPerMillionTokens: 99,
                 outputPerMillionTokens: 99, sttPerMinute: 99, ttsPerMillionCharacters: 99 },

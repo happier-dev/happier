@@ -38,11 +38,11 @@ describe('Provider offers', () => {
         expect(resolveProviderOffers(parsed.offers, { region: 'NL', platformMode: 'web', connectedServices: [], now: new Date('2025-12-01T00:00:00.000Z') })).toEqual([]);
     });
 
-    it('defaults to empty and refuses offers approved for longer than twelve months', () => {
+    it('defaults to empty and permits a valid long-lived offer', () => {
         expect(readProviderOffers({})).toEqual({ ok: true, offers: [] });
         expect(readProviderOffers({ HAPPIER_PROVIDER_OFFERS__CONFIG: JSON.stringify({ v: 1, offers: [
             { ...offer, validUntil: '2027-02-01T00:00:00.000Z' },
-        ] }) }).ok).toBe(false);
+        ] }) }).ok).toBe(true);
     });
 
     it('uses the audited owner settings path without exposing private terms as a plain setting', () => {

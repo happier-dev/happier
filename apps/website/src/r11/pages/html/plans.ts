@@ -21,6 +21,7 @@ import {
     storage,
     type CloudPlanColumn,
 } from '../../data/cloudPlans';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
@@ -32,12 +33,14 @@ const LOCK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke
 const GAUGE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/></svg>';
 
 const free = CATALOG.free.limits;
-const lite = CLOUD_PLAN_COLUMNS.find((c) => c.id === 'lite')!.limits;
-const plus = CLOUD_PLAN_COLUMNS.find((c) => c.id === 'plus')!.limits;
-const pro = CLOUD_PLAN_COLUMNS.find((c) => c.id === 'pro')!;
+const paidColumn = (id: 'lite' | 'plus' | 'pro') => CLOUD_PLAN_COLUMNS.find(c => c.id === id);
+const lite = paidColumn('lite')?.limits ?? BASE_CATALOG.config.plans.find(p => p.id === 'lite')!.limits;
+const plus = paidColumn('plus')?.limits ?? BASE_CATALOG.config.plans.find(p => p.id === 'plus')!.limits;
+const pro = paidColumn('pro') ?? { managedServers: 0 };
 const team = CATALOG.team;
 const seat = money(team.seatPriceMinor);
-const planPrice = (id: string) => money(CLOUD_PLAN_COLUMNS.find((c) => c.id === id)!.priceMinor);
+const planPrice = (id: 'lite' | 'plus' | 'pro') => money(paidColumn(id)?.priceMinor
+    ?? BASE_CATALOG.config.plans.find(p => p.id === id)!.prices.find(p => p.interval === 'month')!.amountMinor);
 
 /* ── The plan ladder: Free, Lite, Plus, Pro · Always-On and Team on one grid, the app's order and rows ── */
 const BLURB: Record<CloudPlanColumn['id'], string> = {
@@ -107,21 +110,21 @@ const PAIR_HTML = PAIR.map((c) => `<article class="mate sheet" aria-labelledby="
 /* ── When Happier runs it for you: each service, Happier Cloud's way and your own way, equal ── */
 const proServers = pro.managedServers;
 const RUNS = [
-    {
+    ...(paidColumn('plus') ? [{
         name: 'Longer history', price: planPrice('plus'), per: `a month on Plus`,
         cloud: `Cloud history kept for ${retention(plus.sessionRetentionDays)} and ${storage(plus.artifactStorageBytes)} for files, on every device.`,
         self: 'Self-host your own Home with your own storage, and keep history as long as you like.',
-    },
-    {
+    }] : []),
+    ...(paidColumn('pro') ? [{
         name: 'Always-On', href: '/features/always-on', price: planPrice('pro'), per: `a month on ${PRO_PLAN_NAME}`,
         cloud: `Webhooks, chat, email and schedules answered while your laptop sleeps, a machine or sandbox woken on your own provider account, and ${proServers} managed servers watched around the clock.`,
         self: 'Run your own always-on computer, home server or VPS.',
-    },
-    {
-        name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME} and Team`,
+    }] : []),
+    ...(paidColumn('pro') || CATALOG.config.teams ? [{
+        name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME}${CATALOG.config.teams ? ' and Team' : ''}`,
         cloud: 'A voice engine run by Happier, with no keys to configure. Voice packs top it up and stop at zero.',
         self: 'Run a fully local Hear, Think and Speak pipeline on your device, or bring your own provider keys.',
-    },
+    }] : []),
 ];
 const RUNS_HTML = RUNS.map((r) => `<div class="run" role="row">
       <div class="run__id" role="rowheader">
@@ -174,8 +177,8 @@ const FAQ: ReadonlyArray<readonly [string, string]> = [
 const FAQ_HTML = FAQ.map(([a, b], i) => `<details class="qa"${i === 0 ? ' open' : ''}><summary>${a}${PLUS}</summary><div class="qa__a"><p>${b}</p></div></details>`).join('');
 
 /* ── History: the same example year on three rows, one per retention ── */
-const RIBBONS = (['free', 'lite', 'plus'] as const).map((id) => {
-    const c = CLOUD_PLAN_COLUMNS.find((col) => col.id === id)!;
+const RIBBONS = CLOUD_PLAN_COLUMNS.filter(c => c.id === 'free' || c.id === 'lite' || c.id === 'plus').map((c) => {
+    const id = c.id;
     const days = c.limits.sessionRetentionDays ?? 365;
     const label = retention(days);
     const aria = days >= 365
@@ -273,7 +276,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     </div>
   </div></section>
 
-  <section class="s" id="teams" data-sky="blue" aria-labelledby="teams-h"><div class="page">
+  ${CATALOG.config.teams ? `<section class="s" id="teams" data-sky="blue" aria-labelledby="teams-h"><div class="page">
     <div class="teams">
       <div data-quiet>
         <h2 class="h2" id="teams-h">Teams.</h2>
@@ -294,7 +297,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
         <p class="seats__self">On your own server, a team of any size is free.</p>
       </div>
     </div>
-  </div></section>
+  </div></section>` : ''}
 
   <section class="s" id="questions" data-sky="calm" aria-labelledby="faq-h"><div class="page">
     <div class="read">
