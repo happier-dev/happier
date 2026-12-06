@@ -3,7 +3,7 @@ import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-acco
 import { describe, expect, it, vi } from 'vitest';
 
 import { classifyGithubTransportFailure } from '../triage/errors.js';
-import { createGithubReadCadence } from './githubChannelPollCadence.js';
+import { withGithubReadCadence } from './githubChannelPollCadence.js';
 import { GITHUB_API_VERSION } from './githubProviderContracts.js';
 
 import {
@@ -297,7 +297,8 @@ describe('account request ownership', () => {
         kind: 'httpHeaders', headers: { authorization: credential },
       }) }, http: createPluginHttpFixture({ request }) },
     } as unknown as Parameters<typeof createGithubListedAccountApiClient>[0], ref);
-    const read = (client: Awaited<ReturnType<typeof makeClient>>) => createGithubReadCadence(client, 0).client.request(input);
+    const read = (client: Awaited<ReturnType<typeof makeClient>>) =>
+      withGithubReadCadence(client, 0, 'channelPoll', (admitted) => admitted.request(input));
     try {
       const original = await makeClient(ACCOUNT_REF, 'Bearer original');
       const first = await read(original);

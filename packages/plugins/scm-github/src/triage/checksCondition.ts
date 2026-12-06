@@ -451,8 +451,7 @@ export async function readGithubChecksConditionSurface(
   input: ChecksInput & Readonly<{ headSha: string }>, dependencies: GithubChecksDependenciesV1,
 ): Promise<GithubChecksSurfaceV1> {
   const prepared = await prepareConditionalChecks(input, dependencies);
-  if (prepared?.reused?.surface) return prepared.reused.surface;
-  const surface = await readFreshGithubChecksConditionSurface(input, dependencies);
+  const surface = prepared?.reused?.surface ?? await readFreshGithubChecksConditionSurface(input, dependencies);
   retainConditionalChecks(prepared, { repositoryId: input.repositoryId ?? null, surface });
   return surface;
 }

@@ -12222,14 +12222,15 @@ HTTP, a timer or mutation replay. These are development-source contracts;
 loaded-runtime and release validation remain separate evidence.
 
 Demanded GitHub REST reads through the shared cadence owner retain ETagged
-representations within that admitted Account and credential lifetime. Subsequent
-GETs revalidate with `If-None-Match`; an authenticated 304 reuses the validated
-body and pagination metadata without spending the primary REST budget. Every
+representations from the latest completed read of each demand kind within the
+admitted Account and credential lifetime. Subsequent GETs revalidate with
+`If-None-Match`. An authenticated 304 reuses the validated body and pagination
+metadata without spending the primary REST budget. Every
 read still passes current HTTP admission, and timing headers come only from the
 current response. Credential rotation and occurrence retirement clear retained
 representations. Existing caller-owned cursor validators keep their raw 304
 contract. The checks owner retains complete GraphQL checks, requiredness, review
-and viewer facts only for cadence-scoped Watch reads. Before reuse it revalidates
+and viewer facts from the same completed Watch read. Before reuse it revalidates
 the PR and every head check-runs/status page; a change in any witness refreshes
 the GraphQL projection. Missing validators or incomplete reads remain fresh.
 Overview and mutation admission reads remain fresh. Retaining a representation

@@ -5,7 +5,7 @@ import { createGithubApiClient, createGithubNativeApiClient } from '../observati
 import { classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { GithubCiReadError, readGithubCiOperation } from './reads.js';
 import { mutateGithubCi } from './mutations.js';
-import { createGithubReadCadence } from '../observations/githubChannelPollCadence.js';
+import { withGithubReadCadence } from '../observations/githubChannelPollCadence.js';
 
 export type GithubCiInvocationContextV1<K extends ForgeCiOperationIdV1> =
   K extends 'downloadArtifact' | 'downloadJobLog' ? PluginInvocationContext : GithubHttpInvocationContextV1;
@@ -24,13 +24,14 @@ export async function executeGithubCiAction<K extends ForgeCiOperationIdV1>(oper
       : await createGithubNativeApiClient(context);
     switch (operation) {
       case 'listRuns': case 'readRun': case 'listJobs': case 'readJob': {
-        const cadence = createGithubReadCadence(client, Date.now());
         const readOperation: 'listRuns' | 'readRun' | 'listJobs' | 'readJob' = operation;
-        const result = ForgeCiActionResultSchemasV1[readOperation].parse(
-          await readGithubCiOperation(operation, input as Parameters<typeof readGithubCiOperation>[1], cadence.client));
-        if (result.kind === 'unavailable') return result;
-        const refreshAfterMs = cadence.refreshAfterMs();
-        return { ...result, ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }) };
+        return await withGithubReadCadence(client, Date.now(), readOperation, async (admitted, readRefreshAfterMs) => {
+          const result = ForgeCiActionResultSchemasV1[readOperation].parse(
+            await readGithubCiOperation(operation, input as Parameters<typeof readGithubCiOperation>[1], admitted));
+          if (result.kind === 'unavailable') return result;
+          const refreshAfterMs = readRefreshAfterMs();
+          return { ...result, ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }) };
+        });
       }
       case 'listWorkflows': case 'readWorkflow': case 'listArtifacts': case 'listEnvironments': case 'listAnnotations':
         return await readGithubCiOperation(operation, input as Parameters<typeof readGithubCiOperation>[1], client);

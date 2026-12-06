@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGithubReadCadence } from './githubChannelPollCadence.js';
+import { withGithubReadCadence } from './githubChannelPollCadence.js';
 import type { GithubApiClientV1, GithubApiResponseV1 } from './githubApiClient.js';
 
 // GitHub is the external boundary: an unchanged authenticated conditional GET
@@ -30,33 +30,52 @@ describe('GitHub demanded-read cadence', () => {
   it('makes unchanged demanded REST reads conditional across admitted clients without spending the remaining window', async () => {
     const boundary = githubBoundary();
     const urls = Array.from({ length: 1 }, (_, index) => `https://api.github.com/repos/o/r/pulls/${index + 1}`);
-    const read = async (nowMs: number) => {
-      const cadence = createGithubReadCadence({ ...boundary.client }, nowMs);
+    const read = (nowMs: number) => withGithubReadCadence({ ...boundary.client }, nowMs, 'channelPoll', async (client, refreshAfterMs) => {
       for (const url of urls) {
-        const result = await cadence.client.request({ url });
+        const result = await client.request({ url });
         expect(result.status).toBe(200);
         expect(JSON.parse(new TextDecoder().decode(result.body))).toEqual({ revision: 'first' });
       }
-      expect(cadence.refreshAfterMs()).toBe(37_000);
-    };
+      expect(refreshAfterMs()).toBe(37_000);
+    });
     await read(0);
+    await withGithubReadCadence({ ...boundary.client }, 30_000, 'pullRequestStatus', client =>
+      client.request({ url: 'https://api.github.com/repos/o/r/pulls/2' }));
     const baseline = boundary.charged();
     for (let minute = 1; minute <= 20; minute += 1) await read(minute * 60_000);
     expect(boundary.charged() - baseline).toBe(0);
-    expect(boundary.requests()).toBe(urls.length * 21);
+    expect(boundary.requests()).toBe(urls.length * 21 + 1);
+  });
+
+  it('retains the last demanded representations without keeping historical URLs', async () => {
+    const boundary = githubBoundary();
+    const read = (index: number) => readWithCadence(boundary.client, 0, {
+      url: `https://api.github.com/repos/o/r/pulls/${index}`,
+    });
+    const demands = 400;
+    for (let index = 1; index <= demands; index += 1) await read(index);
+
+    const recent = await read(demands);
+    expect(recent.status).toBe(200);
+    expect(recent.body).not.toHaveLength(0);
+    expect(boundary.charged()).toBe(demands);
+
+    await read(1);
+    expect(boundary.requests()).toBe(demands + 2);
+    expect(boundary.charged()).toBe(demands + 1);
   });
 
   it('reads changed representations and keeps caller-managed validators and credential lifetimes separate', async () => {
     const boundary = githubBoundary();
     const url = 'https://api.github.com/repos/o/r/pulls/1';
-    await createGithubReadCadence(boundary.client, 0).client.request({ url });
+    await readWithCadence(boundary.client, 0, { url });
     boundary.change();
-    const changed = await createGithubReadCadence(boundary.client, 37_000).client.request({ url });
+    const changed = await readWithCadence(boundary.client, 37_000, { url });
     expect(JSON.parse(new TextDecoder().decode(changed.body))).toEqual({ revision: 'second' });
-    const conditional = await createGithubReadCadence(boundary.client, 74_000).client.request({ url, headers: { 'If-None-Match': 'second' } });
+    const conditional = await readWithCadence(boundary.client, 74_000, { url, headers: { 'If-None-Match': 'second' } });
     expect(conditional.status).toBe(304);
     expect(conditional.body).toHaveLength(0);
-    await createGithubReadCadence({ ...boundary.client, immutableDefinitionLifetime: {} }, 111_000).client.request({ url });
+    await readWithCadence({ ...boundary.client, immutableDefinitionLifetime: {} }, 111_000, { url });
     expect(boundary.charged()).toBe(3);
   });
 
@@ -80,15 +99,16 @@ describe('GitHub demanded-read cadence', () => {
       return { status: 200, headers: {}, body: new TextEncoder().encode('{"page":3}') };
     } };
     const url = 'https://api.github.com/repos/o/r/pulls/1';
-    await createGithubReadCadence(client, 0).client.request({ url });
-    const next = createGithubReadCadence(client, 90_000);
-    const retained = await next.client.request({ url });
-    expect(JSON.parse(new TextDecoder().decode(retained.body))).toEqual({ page: 1 });
-    expect(retained.headers.link).toBe('<https://api.github.com/next>; rel="next"');
-    expect(retained.headers).not.toHaveProperty('Retry-After');
-    expect(next.refreshAfterMs()).toBe(37_000);
-    await createGithubReadCadence(client, 127_000).client.request({ url });
-    await createGithubReadCadence(client, 164_000).client.request({ url });
+    await readWithCadence(client, 0, { url });
+    await withGithubReadCadence(client, 90_000, 'channelPoll', async (admitted, refreshAfterMs) => {
+      const retained = await admitted.request({ url });
+      expect(JSON.parse(new TextDecoder().decode(retained.body))).toEqual({ page: 1 });
+      expect(retained.headers.link).toBe('<https://api.github.com/next>; rel="next"');
+      expect(retained.headers).not.toHaveProperty('Retry-After');
+      expect(refreshAfterMs()).toBe(37_000);
+    });
+    await readWithCadence(client, 127_000, { url });
+    await readWithCadence(client, 164_000, { url });
   });
 
   it('uses the approved watching fallback and lets explicit server instructions own the delay', async () => {
@@ -100,9 +120,14 @@ describe('GitHub demanded-read cadence', () => {
       [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '600' }, 60_000],
       [{ 'x-poll-interval': '37', 'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '600' }, 37_000],
     ] as const) {
-      const cadence = createGithubReadCadence(response(headers), 0);
-      await cadence.client.request({ url: 'https://api.github.com/repos/o/r/pulls/1' });
-      expect(cadence.refreshAfterMs()).toBe(expected);
+      await withGithubReadCadence(response(headers), 0, 'channelPoll', async (client, refreshAfterMs) => {
+        await client.request({ url: 'https://api.github.com/repos/o/r/pulls/1' });
+        expect(refreshAfterMs()).toBe(expected);
+      });
     }
   });
 });
+
+function readWithCadence(client: GithubApiClientV1, nowMs: number, request: Parameters<GithubApiClientV1['request']>[0]) {
+  return withGithubReadCadence(client, nowMs, 'channelPoll', (admitted) => admitted.request(request));
+}

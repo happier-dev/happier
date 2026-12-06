@@ -72,7 +72,7 @@ import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
 import { classifyGithubTransportFailure, classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
 import { buildGithubApiUrl, buildGithubRepositoryKey } from './locator.js';
 import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
-import { createGithubReadCadence } from '../observations/githubChannelPollCadence.js';
+import { withGithubReadCadence } from '../observations/githubChannelPollCadence.js';
 import { readValidatedGithubFollowUpPage } from './scan/link.js';
 import { GITHUB_MAX_PAGE_SIZE_V1 } from './types.js';
 import { resolveGithubTriageInstance } from './operations.js';
@@ -966,10 +966,10 @@ export async function readGithubPullRequestStatus(
     admissibleKinds: ['pull-request'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
-  const cadence = createGithubReadCadence(admitted.client, Date.now());
-  return readGithubPullRequestStatusForAdmittedEntry({ ...admitted, client: cadence.client }, undefined, {
-    instance: request.instance, readRefreshAfterMs: cadence.refreshAfterMs,
-  });
+  return withGithubReadCadence(admitted.client, Date.now(), 'pullRequestStatus', (client, readRefreshAfterMs) =>
+    readGithubPullRequestStatusForAdmittedEntry({ ...admitted, client }, undefined, {
+      instance: request.instance, readRefreshAfterMs,
+    }));
 }
 
 type AdmittedStatusEntry = Pick<Extract<GithubAdmittedInvocationV1, { ok: true }>, 'route' | 'localRef' | 'client' | 'signal'>;

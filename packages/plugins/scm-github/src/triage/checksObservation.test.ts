@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
-import { requestGithubConditionalRead } from '../observations/githubConditionalRead.js';
+import { withGithubReadCadence } from '../observations/githubChannelPollCadence.js';
 import { readGithubPullRequestChecks } from './checks.js';
 import { createStubGithubTransport, createTestGithubApiClient, fixedClock } from './testkit/githubTriage.test-support.js';
 import { projectGithubCheckRows, GITHUB_DETAIL_BOUNDS_V1 } from './detail/projection.js';
@@ -241,17 +240,12 @@ describe('PR checks conditions at the GitHub checks reader', () => {
       },
     });
     const baseClient = await createTestGithubApiClient(transport);
-    const makeCycleClient = (): GithubApiClientV1 => {
-      const cycle: GithubApiClientV1 = {
-        ...baseClient,
-        request: (input) => requestGithubConditionalRead(baseClient, input, cycle),
-      };
-      return cycle;
-    };
-    const cycle1 = makeCycleClient();
-    await cycle1.request({ url: 'https://api.github.com/repos/octo-org/example-app' });
     const target = [{ route: { owner: 'octo-org', name: 'example-app' }, pullRequestNumber: 7, headSha: sha }];
-    const first = await readGithubChecksConditionBatch(target, { client: cycle1, now: fixedClock(1000), signal: transport.context.signal });
+    const readCycle = (now: number) => withGithubReadCadence(baseClient, now, 'channelPoll', async client => {
+      await client.request({ url: 'https://api.github.com/repos/octo-org/example-app' });
+      return readGithubChecksConditionBatch(target, { client, now: fixedClock(now), signal: transport.context.signal });
+    });
+    const first = await readCycle(1000);
     expect(first[0]?.surface?.state).toBe('resolved');
     expect(graphqlCalls).toBe(1);
     expect(statusStartedBeforeCheckRunsResolved).toBe(true);
@@ -262,13 +256,17 @@ describe('PR checks conditions at the GitHub checks reader', () => {
     checkRunsStartedBeforePrResolved = false;
     statusStartedBeforePrResolved = false;
     statusStartedBeforeCheckRunsResolved = false;
-    const cycle2 = makeCycleClient();
-    await cycle2.request({ url: 'https://api.github.com/repos/octo-org/example-app' });
-    const second = await readGithubChecksConditionBatch(target, { client: cycle2, now: fixedClock(2000), signal: transport.context.signal });
+    const second = await readCycle(2000);
     expect(second[0]?.surface?.state).toBe('resolved');
     expect(graphqlCalls).toBe(1);
     expect(checkRunsStartedBeforePrResolved).toBe(true);
     expect(statusStartedBeforePrResolved).toBe(true);
     expect(statusStartedBeforeCheckRunsResolved).toBe(true);
+
+    await withGithubReadCadence(baseClient, 2500, 'channelPoll', client =>
+      client.request({ url: 'https://api.github.com/repos/octo-org/other-app' }));
+    const third = await readCycle(3000);
+    expect(third[0]?.surface?.state).toBe('resolved');
+    expect(graphqlCalls).toBe(2);
   });
 });
