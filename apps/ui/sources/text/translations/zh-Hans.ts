@@ -718,7 +718,9 @@ export const zhHans: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `切换到 ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `每月 ${price}`,
         billedMonthly: ({ days }: { days: number }) =>
-            `按月计费。如果你取消，历史记录会在 ${days} 天内保持你套餐的限额，之后适用免费套餐的限额。`,
+            `按月计费，取消前会自动续订。如果你取消，历史记录会在 ${days} 天内保持你套餐的限额，之后适用免费套餐的限额。`,
+        termsOfUse: '使用条款',
+        termsOfUseEula: '使用条款 (EULA)',
         storePurchaseUnavailable: '暂时无法在此应用中购买套餐。',
         memberTitle: '你的套餐',
         thankYouName: ({ name }: { name: string }) => `谢谢你，${name}。`,
@@ -836,7 +838,16 @@ export const zhHans: TranslationStructure = {
         thanksTitle: '谢谢你。',
         thanksNumberLine: ({ number }: { number: string }) => `支持者编号 ${number}`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,
-        contributorThanksBody: ({ number }: { number: string }) => `你是第 ${number} 号贡献者。这张卡来自你被合并的拉取请求，永久属于你。`,
+        contributorHeadline: 'Happier 贡献者',
+        contributorBody: '感谢你和我们一起打造 Happier。你合并的拉取请求为你赢得了这张永久通行证和所有 Supporter 权益：',
+        contributorPerkNumber: '贡献者编号',
+        contributorPerkRing: '银色头像光环',
+        contributorPerkIcons: '备用应用图标',
+        contributorPerkListed: '贡献者页面',
+        contributorPerkDiscord: 'Discord 身份组',
+        contributorPerkExport: '通行证导出与 Wallet',
+        contributorRingTitle: '贡献者光环',
+        viewContributorsPage: '查看贡献者页面',
         thanksRingHint: '和你一起工作的人会在你头像周围看到一圈低调的光环。你可以随时关闭它。',
         done: '完成',
         creditsTitle: '致谢',
@@ -7390,6 +7401,7 @@ export const zhHans: TranslationStructure = {
       stoppedCommandLabel: "已停止的命令",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "已转入后台运行——此步骤不会等待其完成。",
       commandDiffTitle: "原始命令",
       commandDiffHint:
@@ -7546,9 +7558,6 @@ export const zhHans: TranslationStructure = {
       switchMode: "切换模式",
       taskOutput: "任务输出",
       taskStop: "停止任务",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `终端(命令: ${cmd})`,

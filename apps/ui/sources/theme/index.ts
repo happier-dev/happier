@@ -146,6 +146,11 @@ export const lightTheme = {
             tint: 'rgba(212, 162, 58, 0.14)',
             onTint: '#855A0B',
         },
+        // The Contributor-only ring: a cool silver beside the Supporter gold, for a merged-PR pass with
+        // no financial one. Glyphs and marks only, like `supporter.accent`.
+        contributor: {
+            accent: '#9BA3B0',
+        },
         /** Legacy tint helper (`Color(theme.colors.shadow.color)...`); prefer `shadowLevels` for cast shadows. */
         shadow: {
             color: '#000000',
@@ -437,6 +442,9 @@ export const darkTheme = {
             accent: '#E3B95E',
             tint: 'rgba(212, 162, 58, 0.14)',
             onTint: '#E6BE6A',
+        },
+        contributor: {
+            accent: '#C4CBD6',
         },
         shadow: {
             color: '#000000',

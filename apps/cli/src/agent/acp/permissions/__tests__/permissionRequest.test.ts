@@ -9,6 +9,56 @@ import {
 } from '../permissionRequest';
 
 describe('extractPermissionInputWithFallback', () => {
+  // Kimi Code 2.9.0 packages/acp-server/src/approval.ts emits these display blocks without rawInput or kind.
+  it('uses the full execute approval command and working directory instead of the action summary', () => {
+    const command = "printf '%s\\n' 'first line'\n  printf '%s\\n' 'second line'";
+    const request = {
+      toolCall: {
+        title: 'Bash',
+        content: [
+          { type: 'content', content: { type: 'text', text: command } },
+          { type: 'content', content: { type: 'text', text: 'Working directory\nC:\\Work Space' } },
+          { type: 'content', content: { type: 'text', text: "Requesting approval to run `printf 'first line'`" } },
+        ],
+      },
+    };
+
+    expect(extractPermissionInputWithFallback(request, '1:call', undefined, {
+      toolNameHint: extractPermissionToolNameHint(request),
+    })).toEqual({ command, cwd: 'C:\\Work Space' });
+  });
+
+  it('passes a file-only approval location to the canonical file renderer input', () => {
+    const request = {
+      toolCall: {
+        title: 'Write',
+        locations: [{ path: '/work/project with spaces/note.txt' }],
+        content: [{ type: 'content', content: { type: 'text', text: 'Requesting approval to write a file' } }],
+      },
+    };
+
+    expect(extractPermissionInputWithFallback(request, '1:write', undefined, {
+      toolNameHint: extractPermissionToolNameHint(request),
+    })).toEqual({ file_path: '/work/project with spaces/note.txt' });
+  });
+
+  it('uses the typed ACP diff for an edit approval without a cached tool call', () => {
+    const request = {
+      toolCall: {
+        title: 'Edit',
+        locations: [{ path: '/work/note.txt' }],
+        content: [
+          { type: 'diff', path: '/work/note.txt', oldText: '  before\n', newText: '  after\n' },
+          { type: 'content', content: { type: 'text', text: 'Requesting approval to edit a file' } },
+        ],
+      },
+    };
+
+    expect(extractPermissionInputWithFallback(request, '1:edit', undefined, {
+      toolNameHint: extractPermissionToolNameHint(request),
+    })).toEqual({ file_path: '/work/note.txt', old_string: '  before\n', new_string: '  after\n' });
+  });
+
   it('uses params input when present', () => {
     expect(
       extractPermissionInputWithFallback(

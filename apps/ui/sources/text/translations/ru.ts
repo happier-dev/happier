@@ -738,7 +738,9 @@ export const ru: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `Сменить на ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `${price} в месяц`,
         billedMonthly: ({ days }: { days: number }) =>
-            `Списание раз в месяц. Если вы отмените подписку, ваша история ещё ${days} ${plural({ count: days, one: 'день', few: 'дня', many: 'дней' })} остаётся в пределах вашего тарифа, затем действуют ограничения тарифа «Бесплатный».`,
+            `Списание раз в месяц, подписка продлевается до отмены. Если вы отмените подписку, ваша история ещё ${days} ${plural({ count: days, one: 'день', few: 'дня', many: 'дней' })} остаётся в пределах вашего тарифа, затем действуют ограничения тарифа «Бесплатный».`,
+        termsOfUse: 'Условия использования',
+        termsOfUseEula: 'Условия использования (EULA)',
         storePurchaseUnavailable: 'В этом приложении пока нельзя оформить тариф.',
         memberTitle: 'Ваш тариф',
         thankYouName: ({ name }: { name: string }) => `Спасибо, ${name}.`,
@@ -858,7 +860,16 @@ export const ru: TranslationStructure = {
         thanksTitle: 'Спасибо.',
         thanksNumberLine: ({ number }: { number: string }) => `Сторонник № ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,
-        contributorThanksBody: ({ number }: { number: string }) => `Ваш номер контрибьютора — ${number}. Этот пропуск вы получили за принятый пул-реквест, и он остаётся у вас навсегда.`,
+        contributorHeadline: 'Участник Happier',
+        contributorBody: 'Спасибо, что создаёте Happier вместе с нами. Ваш принятый pull request принёс вам этот постоянный пропуск и все преимущества Supporter:',
+        contributorPerkNumber: 'Номер участника',
+        contributorPerkRing: 'Серебряное кольцо аватара',
+        contributorPerkIcons: 'Другие значки приложения',
+        contributorPerkListed: 'Страница участников',
+        contributorPerkDiscord: 'Роль в Discord',
+        contributorPerkExport: 'Экспорт и Wallet',
+        contributorRingTitle: 'Кольцо участника',
+        viewContributorsPage: 'Открыть страницу участников',
         thanksRingHint: 'Те, с кем вы работаете, видят неброское кольцо вокруг вашего аватара. Его можно отключить в любой момент.',
         done: 'Готово',
         creditsTitle: 'Титры',
@@ -7603,6 +7614,7 @@ export const ru: TranslationStructure = {
       stoppedCommandLabel: "Остановленная команда",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "Отправлено в фоновый режим — этот шаг не ждёт завершения.",
       commandDiffTitle: "Сырая команда",
       commandDiffHint:
@@ -7760,9 +7772,6 @@ export const ru: TranslationStructure = {
       switchMode: "Сменить режим",
       taskOutput: "Вывод задачи",
       taskStop: "Остановить задачу",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Терминал(команда: ${cmd})`,

@@ -39,6 +39,10 @@ import { createInterface } from 'node:readline';
 const child = spawn(${JSON.stringify(executable)}, process.argv.slice(2), { stdio: ['pipe', 'pipe', 'pipe'] });
 const promptIds = new Set();
 const pending = [];
+const holdForegroundChunk = ${JSON.stringify(nestedBackground ? KIMI_FIXTURE_FOREGROUND : null)};
+const flushPending = () => {
+  if (pending.length > 0) process.stdout.write(pending.splice(0).join('\\n') + '\\n');
+};
 createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
   // The initialize-only discovery probe does not use the backend launch policy.
@@ -50,12 +54,20 @@ createInterface({ input: process.stdin }).on('line', line => {
 });
 createInterface({ input: child.stdout }).on('line', line => {
   const message = JSON.parse(line);
-  if (promptIds.has(message.id) && !existsSync(${JSON.stringify(releaseResponse)})) pending.push(line);
-  else process.stdout.write(line + '\\n');
+  // Keep native output in wire order and exercise the final foreground chunk in
+  // the same batch for the nested case. Requests may still reach approval admission.
+  if (!existsSync(${JSON.stringify(releaseResponse)}) && ((!message.method && promptIds.has(message.id)) ||
+      (holdForegroundChunk && message.params?.update?.content?.text === holdForegroundChunk) ||
+      (pending.length > 0 && !(typeof message.method === 'string' && 'id' in message)))) {
+    pending.push(line);
+    return;
+  }
+  if (existsSync(${JSON.stringify(releaseResponse)})) flushPending();
+  process.stdout.write(line + '\\n');
 });
 const timer = setInterval(() => {
   if (!existsSync(${JSON.stringify(releaseResponse)})) return;
-  for (const line of pending.splice(0)) process.stdout.write(line + '\\n');
+  flushPending();
 }, 10);
 timer.unref();
 child.stderr.pipe(process.stderr);
@@ -88,22 +100,29 @@ process.on('SIGTERM', () => child.kill('SIGTERM'));
             : event.type === 'turn.ended' && event.turnId === (nestedBackground ? 2 : 1) && event.reason === 'completed',
         )).toBe(true);
         expect(permissions).toEqual(['0:call_background']);
-        expect(outputs()).toContain(KIMI_FIXTURE_FOREGROUND);
+        if (nestedBackground) expect(outputs()).not.toContain(KIMI_FIXTURE_FOREGROUND);
+        else expect(outputs()).toContain(KIMI_FIXTURE_FOREGROUND);
         expect(outputs()).not.toContain(KIMI_FIXTURE_BACKGROUND);
         await writeFile(releaseResponse, 'ready');
         await backend.waitForResponseComplete?.();
         await expect.poll(outputs).toContain(KIMI_FIXTURE_BACKGROUND);
-        expect(outputs().filter(output => output === KIMI_FIXTURE_BACKGROUND)).toHaveLength(1);
         if (nestedBackground) {
           await expect.poll(outputs).toContain(KIMI_FIXTURE_NESTED_BACKGROUND);
-          expect(outputs().filter(output => output === KIMI_FIXTURE_NESTED_BACKGROUND)).toHaveLength(1);
         }
         if (continuationTool) {
           expect(permissions).toEqual(['0:call_background', '1:call_continuation']);
           expect(await model.continuationExecuted()).toBe(true);
         }
-        await expect.poll(() => messages.filter(message => message.type === 'status'
-          && message.status === 'idle' && message.turnFinished === true).length).toBe(nestedBackground ? 3 : 2);
+        const isTurnFinished = (message: AgentMessage) => message.type === 'status'
+          && message.status === 'idle' && message.turnFinished === true;
+        await expect.poll(() => messages.filter(isTurnFinished).length).toBe(nestedBackground ? 3 : 2);
+        expect(outputs().filter(output => output === KIMI_FIXTURE_FOREGROUND)).toHaveLength(1);
+        expect(messages.findIndex(message => message.type === 'model-output' && message.textDelta === KIMI_FIXTURE_FOREGROUND))
+          .toBeLessThan(messages.findIndex(isTurnFinished));
+        expect(outputs().filter(output => output === KIMI_FIXTURE_BACKGROUND)).toHaveLength(1);
+        if (nestedBackground) expect(outputs().filter(output => output === KIMI_FIXTURE_NESTED_BACKGROUND)).toHaveLength(1);
+        expect(messages.findIndex(isTurnFinished)).toBeLessThan(messages.findIndex(message =>
+          message.type === 'model-output' && message.textDelta === KIMI_FIXTURE_BACKGROUND));
       } finally {
         await writeFile(releaseResponse, 'ready');
         await backend.dispose();

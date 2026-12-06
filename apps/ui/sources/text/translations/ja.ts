@@ -703,7 +703,9 @@ export const ja: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `${plan} に切り替える`,
         planPricePerMonth: ({ price }: { price: string }) => `月額 ${price}`,
         billedMonthly: ({ days }: { days: number }) =>
-            `毎月の請求です。解約しても、履歴は ${days} 日間プランの上限のまま残り、その後は無料プランの上限が適用されます。`,
+            `毎月の請求で、解約するまで自動更新されます。解約しても、履歴は ${days} 日間プランの上限のまま残り、その後は無料プランの上限が適用されます。`,
+        termsOfUse: '利用規約',
+        termsOfUseEula: '利用規約 (EULA)',
         storePurchaseUnavailable: 'このアプリではまだプランを購入できません。',
         memberTitle: '現在のプラン',
         thankYouName: ({ name }: { name: string }) => `${name} さん、ありがとうございます。`,
@@ -821,7 +823,16 @@ export const ja: TranslationStructure = {
         thanksTitle: 'ありがとうございます。',
         thanksNumberLine: ({ number }: { number: string }) => `サポーター No. ${number}`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,
-        contributorThanksBody: ({ number }: { number: string }) => `あなたはコントリビューター No. ${number} です。マージされたプルリクエストでこのパスを獲得しました。ずっとあなたのものです。`,
+        contributorHeadline: 'Happier コントリビューター',
+        contributorBody: 'Happier を一緒に作ってくれてありがとう。マージされたプルリクエストで、この永久パスとすべての Supporter 特典を獲得しました：',
+        contributorPerkNumber: 'コントリビューター番号',
+        contributorPerkRing: 'シルバーのアバターリング',
+        contributorPerkIcons: '代替アプリアイコン',
+        contributorPerkListed: 'コントリビューターページ',
+        contributorPerkDiscord: 'Discord ロール',
+        contributorPerkExport: 'パスの書き出しと Wallet',
+        contributorRingTitle: 'コントリビューターリング',
+        viewContributorsPage: 'コントリビューターページを見る',
         thanksRingHint: '一緒に働く人には、あなたのアバターの周りに控えめなリングが表示されます。いつでもオフにできます。',
         done: '完了',
         creditsTitle: 'クレジット',
@@ -7875,6 +7886,7 @@ localTailscale: {
       stoppedCommandLabel: "停止したコマンド",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "バックグラウンドに送りました。このステップは完了を待ちません。",
       commandDiffTitle: "生のコマンド",
       commandDiffHint:
@@ -8070,9 +8082,6 @@ localTailscale: {
       switchMode: "モードを切り替え",
       taskOutput: "タスクの出力",
       taskStop: "タスクを停止",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `ターミナル(cmd: ${cmd})`,

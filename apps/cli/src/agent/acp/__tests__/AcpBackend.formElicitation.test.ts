@@ -1,7 +1,11 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { readFileEventually, writeAcpTestAgentScript } from '../testkit/subprocessHarness';
 import { AcpBackend, buildInitializeRequest, type AcpPermissionHandler } from '../AcpBackend';
+import { createCatalogDefinedAcpBackend } from '../catalog/createCatalogDefinedAcpBackend';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
+import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 type Decision = Awaited<ReturnType<AcpPermissionHandler['handleToolCall']>> & {
@@ -34,7 +38,64 @@ const AGY_ELICITATION = {
   },
 };
 
-function writeElicitingAgent(dir: string, resultFile: string): string {
+// Kimi Code 2.9.0 emits these two messages for one AskUserQuestion tool call.
+const KIMI_QUESTIONS = [
+  {
+    question: 'Which work should we prioritize?',
+    header: 'Scope',
+    options: [
+      { label: 'Tests', description: 'Run the regression suite.' },
+      { label: 'Docs', description: 'Update usage examples.' },
+    ],
+  },
+  {
+    question: 'Choose all affected clients.\nWhich clients are in scope?',
+    header: 'Scope',
+    multi_select: true,
+    options: [
+      { label: 'CLI', description: 'Terminal client.' },
+      { label: 'Web', description: 'Browser client.' },
+      { label: 'Mobile', description: 'Mobile app.' },
+    ],
+  },
+] as const;
+
+const KIMI_ELICITATION = {
+  mode: 'form',
+  message: 'Which work should we prioritize?\nChoose all affected clients.\nWhich clients are in scope?',
+  toolCallId: '0:call_1',
+  requestedSchema: {
+    type: 'object',
+    properties: {
+      q0: {
+        type: 'string',
+        title: 'Scope',
+        oneOf: [
+          { const: 'Tests', title: 'Tests', description: 'Run the regression suite.' },
+          { const: 'Docs', title: 'Docs', description: 'Update usage examples.' },
+        ],
+      },
+      q1: {
+        type: 'array',
+        title: 'Scope',
+        minItems: 1,
+        items: { anyOf: [
+          { const: 'CLI', title: 'CLI', description: 'Terminal client.' },
+          { const: 'Web', title: 'Web', description: 'Browser client.' },
+          { const: 'Mobile', title: 'Mobile', description: 'Mobile app.' },
+        ] },
+      },
+    },
+    required: ['q0', 'q1'],
+  },
+};
+
+function writeElicitingAgent(
+  dir: string,
+  resultFile: string,
+  elicitation: typeof AGY_ELICITATION | typeof KIMI_ELICITATION = AGY_ELICITATION,
+  toolCallInput?: unknown,
+): string {
   return writeAcpTestAgentScript({
     dir,
     fileName: 'eliciting-agent.cjs',
@@ -44,6 +105,8 @@ function writeElicitingAgent(dir: string, resultFile: string): string {
       let initCapabilities = null;
       let promptId = null;
       const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+      const elicit = ${JSON.stringify(elicitation)};
+      const rawInput = ${JSON.stringify(toolCallInput ?? null)};
       process.stdin.on('data', (chunk) => {
         buf += chunk.toString('utf8');
         const lines = buf.split('\\n');
@@ -64,10 +127,15 @@ function writeElicitingAgent(dir: string, resultFile: string): string {
           } else if (msg.method === 'session/prompt') {
             promptId = msg.id;
             send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'test-session', update: {
-              sessionUpdate: 'tool_call', toolCallId: 'call_1', title: 'Run ask_question', kind: 'other', status: 'pending',
+              sessionUpdate: 'tool_call', toolCallId: elicit.toolCallId, title: 'Run ask_question', kind: 'other', status: 'pending',
             } } });
+            if (rawInput) {
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'test-session', update: {
+                sessionUpdate: 'tool_call_update', toolCallId: elicit.toolCallId, title: 'Asking user questions', kind: 'other', status: 'in_progress', rawInput,
+              } } });
+            }
             send({ jsonrpc: '2.0', id: 'elicit-1', method: 'elicitation/create', params: {
-              sessionId: 'test-session', ...${JSON.stringify(AGY_ELICITATION)},
+              sessionId: 'test-session', ...elicit,
             } });
           } else if (msg.id !== undefined && msg.method) {
             send({ jsonrpc: '2.0', id: msg.id, result: {} });
@@ -134,6 +202,50 @@ describe('AcpBackend form elicitation', () => {
         }]);
       } finally {
         await backend.dispose();
+      }
+    });
+  });
+
+  it('lets Kimi users answer every original question even when field titles repeat', async () => {
+    await withTempDir('happier-acp-elicitation-', async (dir) => {
+      const resultFile = join(dir, 'result.json');
+      const session = new FakePermissionSession();
+      const permissionHandler = new ProviderEnforcedPermissionHandler(session.asApiSessionClient(), { logPrefix: '[kimi-fixture]' });
+      const backend = createCatalogDefinedAcpBackend('kimi', {
+        cwd: dir,
+        permissionHandler,
+        launch: {
+          command: process.execPath,
+          args: [writeElicitingAgent(dir, resultFile, KIMI_ELICITATION, { questions: KIMI_QUESTIONS })],
+        },
+      });
+      const toolCallId = KIMI_ELICITATION.toolCallId;
+      try {
+        const { sessionId } = await backend.startSession();
+        await backend.sendPrompt(sessionId, 'ask me');
+        await expect.poll(() => session.snapshot().requests?.[toolCallId], { timeout: 5_000 }).toMatchObject({
+          tool: 'AskUserQuestion',
+          arguments: {
+            questions: KIMI_QUESTIONS.map((question, index) => ({
+              id: `q${index}`,
+              header: question.header,
+              question: question.question,
+              multiSelect: 'multi_select' in question,
+              options: question.options,
+            })),
+          },
+        });
+        await session.rpcHandlerManager.dispatchPermission({
+          id: toolCallId,
+          approved: true,
+          structuredAnswersV1: { q0: ['Tests'], q1: ['CLI', 'Web'] },
+        });
+        const result = JSON.parse(await readFileEventually(resultFile, { timeoutMs: 5_000 }));
+        expect(result.initCapabilities).toMatchObject({ elicitation: { form: {} } });
+        expect(result.response.result).toEqual({ action: 'accept', content: { q0: 'Tests', q1: ['CLI', 'Web'] } });
+      } finally {
+        await backend.dispose();
+        permissionHandler.reset();
       }
     });
   });

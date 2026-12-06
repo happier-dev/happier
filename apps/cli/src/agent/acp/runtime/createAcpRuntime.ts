@@ -41,7 +41,13 @@ import { extractAcpMediaContentBlocks } from '@/agent/acp/media/extractAcpMediaC
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { AgentState, Metadata } from '@/api/types';
-import { getAgentModelConfig, getAgentSessionModeDescriptor, type AgentId } from '@happier-dev/agents';
+import {
+  computeNextMetadataStringOverrideV1,
+  getAgentModelConfig,
+  getAgentSessionModeDescriptor,
+  SESSION_MODE_OVERRIDE_KEY,
+  type AgentId,
+} from '@happier-dev/agents';
 import { updateAgentStateBestEffort, updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { TurnAssistantPreviewTracker } from '@/agent/runtime/turnAssistantPreviewTracker';
@@ -87,6 +93,7 @@ import { ProviderPromptSubmissionRejectedBeforeEffectError, ProviderPromptSubmis
 import {
   computePendingModelOverrideApplication,
   computePendingSessionModeOverrideApplication,
+  resolveSessionModeOverrideFromMetadataSnapshot,
 } from '@/agent/runtime/permission/permissionModeFromMetadata';
 import type {
   SessionProviderInputConsumer,
@@ -2243,18 +2250,31 @@ export function createAcpRuntime(params: {
                   (metadata) => {
                     const prev = metadata.sessionModesV1 ?? metadata.acpSessionModesV1;
                     const availableModes = Array.isArray(prev?.availableModes) ? prev.availableModes : [];
+                    const completedModeId = payloadRecord?.completedModeId;
+                    const override = typeof completedModeId === 'string'
+                      ? resolveSessionModeOverrideFromMetadataSnapshot({ metadata })
+                      : null;
+                    // A provider can finish a workflow independently of the picker. Clear only the
+                    // already-applied request, leaving a newer selection queued by another client.
+                    const completedOverride = typeof completedModeId === 'string'
+                      && prev?.provider === params.provider && prev.currentModeId === completedModeId
+                      && override?.modeId === completedModeId && override.updatedAt <= prev.updatedAt;
+                    const updatedAt = Date.now();
                     const sessionModes = {
                       v: 1 as const,
                       provider: params.provider,
-                      updatedAt: Date.now(),
+                      updatedAt,
                       currentModeId,
                       availableModes,
                     };
-                    return {
+                    const next = {
                       ...metadata,
                       sessionModesV1: sessionModes,
                       acpSessionModesV1: sessionModes,
                     };
+                    return completedOverride ? computeNextMetadataStringOverrideV1({
+                      metadata: next, overrideKey: SESSION_MODE_OVERRIDE_KEY, valueKey: 'modeId', value: '', updatedAt,
+                    }) as Metadata : next;
                   },
                   'current_mode_update',
                 );
@@ -2354,17 +2374,17 @@ export function createAcpRuntime(params: {
     }
   };
 
-  const resolveAcpModeSetMethod = (): 'set_mode' | 'config_option' => {
+  const resolveAcpModeSetMethod = (): 'set_mode' | 'config_option' | 'set_mode_then_config' => {
     try {
       const descriptor = getAgentSessionModeDescriptor(params.provider as AgentId);
       return descriptor.acpModeSetMethod
-        ?? (descriptor.runtimeSwitch === 'acp-config-option' ? 'config_option' : 'set_mode');
+        ?? (descriptor.runtimeSwitch === 'acp-config-option' ? 'config_option' : 'set_mode_then_config');
     } catch (error) {
       logger.debug(
         `[${params.provider}] Failed to resolve provider mode set method; falling back to session/set_mode`,
         error
       );
-      return 'set_mode';
+      return 'set_mode_then_config';
     }
   };
 
@@ -2379,6 +2399,12 @@ export function createAcpRuntime(params: {
     const b = await ensureBackend();
     const modeConfigOptionId = resolveAcpModeConfigOptionId();
     const modeSetMethod = resolveAcpModeSetMethod();
+
+    if (modeSetMethod === 'set_mode') {
+      if (!b.setSessionMode) throw new Error('The active ACP backend cannot set session modes');
+      await b.setSessionMode(activeSessionId, normalizedModeId);
+      return;
+    }
 
     if (modeSetMethod === 'config_option') {
       if (b.setSessionConfigOption) {

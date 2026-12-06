@@ -272,6 +272,11 @@ export const EnterPlanModeInputV2Schema = lazySchema(() => BaseEnvelopeSchema.ex
 
 export const ExitPlanModeInputV2Schema = lazySchema(() => BaseEnvelopeSchema.extend({
   plan: z.string().optional(),
+  choices: z.array(z.object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    approved: z.boolean(),
+  })).nonempty().optional(),
 }).passthrough());
 
 export const AskUserQuestionInputV2Schema = lazySchema(() => BaseEnvelopeSchema.extend({

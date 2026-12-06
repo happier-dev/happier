@@ -31,7 +31,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release_priority:
+    name: Yield nightly work to active releases
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      admitted: ${{ steps.release.outputs.admitted }}
+    steps:
+      - name: Check release activity once before nightly admission
+        id: release
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'release.yml', status: 'in_progress', per_page: 1,
+            });
+            const admitted = data.total_count === 0;
+            core.setOutput('admitted', String(admitted));
+            if (!admitted) core.notice('Nightly skipped: a release is in progress. The next nightly can retry.');
+
   resolve_resume:
+    needs: [release_priority]
+    if: ${{ needs.release_priority.outputs.admitted == 'true' }}
     name: Resolve resumable nightly candidates
     uses: ./.github/workflows/resolve-release-resume.yml
     with:

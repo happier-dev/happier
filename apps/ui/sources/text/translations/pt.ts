@@ -770,7 +770,9 @@ export const pt: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `Mudar para ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `${price} por mês`,
         billedMonthly: ({ days }: { days: number }) =>
-            `Cobrança mensal. Se você cancelar, seu histórico fica nos limites do seu plano por ${days} dias e depois valem os limites do Grátis.`,
+            `Cobrança mensal, renovada até você cancelar. Se você cancelar, seu histórico fica nos limites do seu plano por ${days} dias e depois valem os limites do Grátis.`,
+        termsOfUse: 'Termos de uso',
+        termsOfUseEula: 'Termos de uso (EULA)',
         storePurchaseUnavailable: 'Ainda não é possível comprar planos neste app.',
         memberTitle: 'Seu plano',
         thankYouName: ({ name }: { name: string }) => `Obrigado, ${name}.`,
@@ -888,7 +890,16 @@ export const pt: TranslationStructure = {
         thanksTitle: 'Obrigado.',
         thanksNumberLine: ({ number }: { number: string }) => `Apoiador Nº ${number}`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
-        contributorThanksBody: ({ number }: { number: string }) => `Você é o contribuidor Nº ${number}. Um pull request mesclado garantiu este passe, e ele é seu para sempre.`,
+        contributorHeadline: 'Colaborador do Happier',
+        contributorBody: 'Obrigado por construir o Happier com a gente. Seu pull request mesclado garantiu este passe permanente e todos os benefícios de Supporter:',
+        contributorPerkNumber: 'Um número de colaborador',
+        contributorPerkRing: 'Anel de avatar prateado',
+        contributorPerkIcons: 'Ícones alternativos',
+        contributorPerkListed: 'Página de colaboradores',
+        contributorPerkDiscord: 'Cargo no Discord',
+        contributorPerkExport: 'Exportar passe e Wallet',
+        contributorRingTitle: 'Anel de colaborador',
+        viewContributorsPage: 'Ver a página de colaboradores',
         thanksRingHint: 'As pessoas com quem você trabalha veem um anel discreto ao redor do seu avatar. Você pode desativá-lo quando quiser.',
         done: 'Concluído',
         creditsTitle: 'Créditos',
@@ -7727,6 +7738,7 @@ export const pt: TranslationStructure = {
       stoppedCommandLabel: "Comando interrompido",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "Enviado para segundo plano — esta etapa não espera a conclusão.",
       commandDiffTitle: "Comando bruto",
       commandDiffHint:
@@ -7884,9 +7896,6 @@ export const pt: TranslationStructure = {
       switchMode: "Alterar modo",
       taskOutput: "Saída da tarefa",
       taskStop: "Parar tarefa",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Terminal(cmd: ${cmd})`,

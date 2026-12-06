@@ -191,7 +191,7 @@ async function expectBackgroundCompletion(fixture: RuntimeFixture, nativeTurnId:
     expect(fixture.lifecycle.hasActiveTurn()).toBe(false);
     const stepSchema = z.object({ type: z.literal('context.append_loop_event'), agentId: z.literal('main'), event: z.object({
         type: z.literal('step.end'), uuid: z.string(), turnId: z.coerce.string(),
-        usage: z.object({ inputOther: z.number(), inputCacheRead: z.number(), inputCacheCreation: z.number(), output: z.number() }),
+        usage: z.object({ inputOther: z.number(), inputCacheRead: z.number().optional(), inputCacheCreation: z.number(), output: z.number() }),
     }) });
     const steps = (await fixture.model.readNativeEvents()).flatMap(record => {
         const parsed = stepSchema.safeParse(record);
@@ -201,11 +201,14 @@ async function expectBackgroundCompletion(fixture: RuntimeFixture, nativeTurnId:
     expect(fixture.usageReports.every(report => report.tokens.used === undefined && report.tokens.size === undefined)).toBe(true);
     const reports = new Map(fixture.usageReports.map(report => [report.key, report]));
     for (const { uuid, usage } of steps) {
-        expect(reports.get(`kimi-step:${uuid}`)).toMatchObject({
+        const report = reports.get(`kimi-step:${uuid}`);
+        const input = usage.inputCacheRead === undefined ? undefined : usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation;
+        expect(report).toMatchObject({
             sessionId: 'kimi-background-fixture',
-            tokens: { total: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation + usage.output,
-                input: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation, output: usage.output },
+            tokens: { total: (input ?? 0) + usage.output, output: usage.output, cache_creation: usage.inputCacheCreation },
         });
+        expect(report?.tokens.input).toBe(input);
+        expect(report?.tokens.cache_read).toBe(usage.inputCacheRead);
     }
 }
 
@@ -232,12 +235,12 @@ describe.skipIf(!executable || process.platform === 'win32')('Kimi background tu
             expect(fixture.thinking.slice(afterForeground)).toContain(true);
             expect(fixture.thinking.at(-1)).toBe(false);
             const replay = await fixture.loadReplay();
-            expect(replay).toContainEqual(expect.objectContaining({
-                type: 'message', role: 'agent', text: KIMI_FIXTURE_FOREGROUND,
-            }));
-            expect(replay).toContainEqual(expect.objectContaining({
-                type: 'message', role: 'agent', text: KIMI_FIXTURE_BACKGROUND,
-            }));
+            // ACP history may omit the native synthetic task prompt between these replies.
+            const agentText = replay.flatMap((entry) => {
+                const message = z.object({ type: z.literal('message'), role: z.literal('agent'), text: z.string() }).safeParse(entry);
+                return message.success ? [message.data.text] : [];
+            }).join('');
+            expect(agentText).toBe(KIMI_FIXTURE_FOREGROUND + KIMI_FIXTURE_BACKGROUND);
             expect(replay).toContainEqual(expect.objectContaining({
                 type: 'tool_call', title: 'Bash', rawInput: expect.objectContaining({ run_in_background: true }),
             }));

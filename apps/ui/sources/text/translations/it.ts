@@ -719,7 +719,9 @@ export const it: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `Passa a ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `${price} al mese`,
         billedMonthly: ({ days }: { days: number }) =>
-            `Fatturato ogni mese. Se annulli, la tua cronologia resta ai limiti del tuo piano per ${days} giorni, poi si applicano i limiti di Gratuito.`,
+            `Fatturato ogni mese, si rinnova fino all’annullamento. Se annulli, la tua cronologia resta ai limiti del tuo piano per ${days} giorni, poi si applicano i limiti di Gratuito.`,
+        termsOfUse: 'Termini di utilizzo',
+        termsOfUseEula: 'Termini di utilizzo (EULA)',
         storePurchaseUnavailable: 'In questa app non è ancora possibile acquistare piani.',
         memberTitle: 'Il tuo piano',
         thankYouName: ({ name }: { name: string }) => `Grazie, ${name}.`,
@@ -837,7 +839,16 @@ export const it: TranslationStructure = {
         thanksTitle: 'Grazie.',
         thanksNumberLine: ({ number }: { number: string }) => `Sostenitore N. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Sei il sostenitore N. ${number}. Il pacchetto resta tuo.`,
-        contributorThanksBody: ({ number }: { number: string }) => `Sei il contributore N. ${number}. Una pull request unita ti ha fatto guadagnare questo pass, ed è tuo per sempre.`,
+        contributorHeadline: 'Contributore di Happier',
+        contributorBody: 'Grazie per costruire Happier con noi. La tua pull request unita ti ha fatto guadagnare questo pass permanente e tutti i vantaggi Supporter:',
+        contributorPerkNumber: 'Un numero di contributore',
+        contributorPerkRing: 'Anello avatar argentato',
+        contributorPerkIcons: 'Icone app alternative',
+        contributorPerkListed: 'Pagina dei contributori',
+        contributorPerkDiscord: 'Ruolo su Discord',
+        contributorPerkExport: 'Export del pass e Wallet',
+        contributorRingTitle: 'Anello da contributore',
+        viewContributorsPage: 'Vedi la pagina dei contributori',
         thanksRingHint: 'Le persone con cui lavori vedono un anello discreto attorno al tuo avatar. Puoi disattivarlo quando vuoi.',
         done: 'Fatto',
         creditsTitle: 'Riconoscimenti',
@@ -7947,6 +7958,7 @@ export const it: TranslationStructure = {
         stoppedCommandLabel: "Comando interrotto",
       },
       bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         backgroundNotice: "Inviato in background: questo passaggio non attende il completamento.",
         commandDiffTitle: "Comando grezzo",
         commandDiffHint:
@@ -8144,9 +8156,6 @@ export const it: TranslationStructure = {
       switchMode: "Cambia modalità",
       taskOutput: "Output dell’attività",
       taskStop: "Interrompi attività",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Terminale(cmd: ${cmd})`,
