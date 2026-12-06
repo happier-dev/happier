@@ -1277,6 +1277,7 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     const access = await resolveArtifactAccessInTx(tx, input);
     if (!access) return { ok: false, error: "artifact_not_found" };
     if (!mayManageResourceGrants(access, input.accessLevel)) return { ok: false, error: "artifact_access_forbidden" };
+    if (!await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: "artifact_access_forbidden" };
     const mutation = await readArtifactGrantMutationInTx(tx, input);
     if (mutation.previous?.requiredByTeamPolicy && isResourceAccessLevelIncrease(input.accessLevel, 'edit')) {
         return { ok: false, error: 'artifact_access_forbidden' };
@@ -1299,6 +1300,12 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     }
     const listed = await listArtifactAccessGrantsInTx(tx, input);
     return listed.ok ? { ok: true, value: { ...grantMutationSnapshot(listed.value), changed } } : listed;
+}
+
+/** A deployment Link's grants are decided by its Environment owner (loaded lazily: deployments import this module). */
+async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string }>) {
+    const { mayManageDeploymentTargetLinkGrantsInTx } = await import('@/app/deployments/deploymentEnvironmentService');
+    return mayManageDeploymentTargetLinkGrantsInTx(tx, input);
 }
 
 /** A grant mutation answers with the roster only; the authorship mark belongs to the list read. */
@@ -1418,6 +1425,7 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
     const access = await resolveArtifactAccessInTx(tx, input);
     if (!access) return { ok: false, error: "artifact_not_found" };
     if (!mayManageResourceGrants(access)) return { ok: false, error: "artifact_access_forbidden" };
+    if (!await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: "artifact_access_forbidden" };
     const principal = input.principal;
     if (principal.kind === "group") {
         const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId }, select: { teamId: true } });
