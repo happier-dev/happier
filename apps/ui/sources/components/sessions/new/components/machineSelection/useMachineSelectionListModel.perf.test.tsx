@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderHook } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
@@ -19,8 +19,14 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key,
+}));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true, renderItemLimit: 8 });
+});
 
 const network = await installSessionOpsNetworkBoundary();
 let useMachineSelectionListModel: typeof UseMachineSelectionListModel;
@@ -74,6 +80,55 @@ function createFleetMachine(id: string, online: boolean): ServerScopedMachine {
 }
 
 describe('useMachineSelectionListModel folded offline performance (470-machine fleet)', () => {
+    it('renders only the visible fleet and leaves unchanged rows quiet on one last-seen presence arrival', async () => {
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const machines = Array.from({ length: 476 }, (_, index) => createFleetMachine(`machine-${index}`, index < 3));
+        publishMachineActivityForTest(machines);
+        const groups: ServerScopedMachineGroup[] = [{ serverId: 'server-a', serverName: 'Home A', machines,
+            loading: false, signedOut: false, error: false }];
+        const renders = new Map<string, number>();
+        // Instrument the row's label without changing identity when the real model retains its option.
+        const instrumented = new WeakMap<SelectionListOption, SelectionListOption>();
+        let modelRenders = 0;
+        function Picker() {
+            modelRenders += 1;
+            const model = useMachineSelectionListModel({
+                groups, serverId: 'server-a', selectedMachine: null, selectedServerId: 'server-a',
+                recentMachines: [], favoriteMachines: [], showFavorites: false, showRecent: false,
+                showSearch: true, showCliGlyphs: false, autoDetectCliGlyphs: false, disableOfflineMachines: true,
+                onSelectMachine: () => {}, onSelectScopedMachine: () => {}, onToggleFavorite: () => {},
+            });
+            const rootStep = { ...model.rootStep, sections: model.rootStep.sections.map(section => section.kind !== 'static'
+                ? section : { ...section, options: section.options.map(option => {
+                    let counted = instrumented.get(option);
+                    if (!counted) {
+                        counted = { ...option, renderLabel: () => {
+                            renders.set(option.id, (renders.get(option.id) ?? 0) + 1);
+                            return option.label;
+                        } };
+                        instrumented.set(option, counted);
+                    }
+                    return counted;
+                }) }) };
+            return <SelectionList rootStep={rootStep} onSelect={() => {}} onRequestClose={() => {}}
+                disableTransitions keyboardHintsEnabled={false} testID="presence-perf" />;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            expect([...renders.keys()].filter(id => id.startsWith('machine-')).sort()).toEqual(['machine-0', 'machine-1', 'machine-2']);
+            renders.clear();
+            const before = modelRenders;
+            await act(async () => publishMachineActivityForTest([machines[3]!], {
+                active: false, activeAt: Date.now() - 2 * 86_400_000,
+            }));
+            expect(modelRenders).toBeGreaterThan(before);
+            // Membership and ARIA positions stand: unlike a row entering the fold, this is an unchanged visible row.
+            expect(renders.get('machine-1') ?? 0).toBe(0);
+            expect(renders.get('machine-0') ?? 0).toBe(0);
+            expect(renders.get('machine-2') ?? 0).toBe(0);
+        } finally { await screen.unmount(); }
+    }, 240_000);
+
     it('does not materialize 469 folded offline row presentations until expanded or searched', async () => {
         const onlineMachine = createFleetMachine('machine-online', true);
         const offlineMachines = Array.from({ length: 469 }, (_, idx) => createFleetMachine(`machine-offline-${idx}`, false));

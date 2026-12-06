@@ -17,6 +17,7 @@ import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteA
 import { resolveItemGroupColumnCountForWidth } from '@/components/ui/lists/itemGroupColumnLayout';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import { SelectionListAnimatedHeight } from './SelectionListAnimatedHeight';
@@ -316,6 +317,7 @@ function sectionPlanRendersOptions(sectionPlan: SectionRenderPlan): boolean {
  * own unit tests.
  */
 export function SelectionList(props: SelectionListProps): React.ReactElement {
+    const onSelect = useEventCallback(props.onSelect);
     const selection = props.selection ?? {
         kind: 'single' as const,
         selectedId: props.selectedOptionId ?? null,
@@ -601,12 +603,12 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 context,
                 invocation,
                 option,
-                onSelect: props.onSelect,
+                onSelect,
                 onPushStep: stack.pushStep,
                 onRequiresInput: requestInputAttention,
             });
         },
-        [findOptionById, stack.pushStep, props.onSelect, requestInputAttention],
+        [findOptionById, stack.pushStep, onSelect, requestInputAttention],
     );
     const handleUiActivate = React.useCallback((optionId: string) => {
         if (commandScope) { runUiCommand('activate', { id: optionId }, () => { handleActivate(optionId); }); return; }
@@ -1375,7 +1377,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             focusedOptionIndex={virtualizedOptionSource === undefined ? undefined : focus.focusedIndex}
             listboxId={listboxId}
             accessibilityLabel={props.listAccessibilityLabel}
-            onSelect={props.onSelect}
+            onSelect={onSelect}
             onPushStep={handlePushStep}
             showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
             pagination={pagination}
@@ -1549,7 +1551,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             scrollTargetOptionId={bodyScrollTargetOptionId}
             listboxId={listboxId}
             accessibilityLabel={props.listAccessibilityLabel}
-            onSelect={props.onSelect}
+            onSelect={onSelect}
             onPushStep={handlePushStep}
             showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
             pagination={pagination}
