@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import { resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import type { PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import type { useAuth } from '@/auth/context/AuthContext';
 import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { type useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -12,8 +11,20 @@ import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
-import { t } from '@/text';
-import { prepareAccountRecoveryKeyRotation } from './prepareAccountRecoveryKeyRotation';
+import { t, type TranslationKeyNoParams } from '@/text';
+import { AccountRecoveryRotationError, prepareAccountRecoveryKeyRotation } from './prepareAccountRecoveryKeyRotation';
+
+const rotationErrorMessages = {
+    invalid_backup: 'settingsAccount.rotateRecoveryKeyBackupInvalid',
+    stale_binding: 'settingsAccount.rotateRecoveryKeyBackupStale',
+    credential_revision_conflict: 'settingsAccount.rotateRecoveryKeyCredentialsChanged',
+    invalid_proof: 'settingsAccount.rotateRecoveryKeyProofRejected',
+    challenge_unavailable: 'settingsAccount.rotateRecoveryKeyTryAgain',
+    history_unavailable: 'settingsAccount.rotateRecoveryKeyHistoryUnavailable',
+    not_found: 'settingsAccount.rotateRecoveryKeyUnavailable',
+    present_user_required: 'settingsApiTokens.errors.presentUserRequired',
+    rotation_password_required: 'settingsAccount.nativePassword.currentPasswordRequired',
+} as const satisfies Record<AccountRecoveryRotationError['code'], TranslationKeyNoParams>;
 
 type RecoveryKeyDisclosure = (use: (backup: string | Uint8Array) => Promise<void>) => Promise<void>;
 
@@ -47,11 +58,14 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
             retirement.dispose();
         };
         let openedNextModal = false;
-        const alertFailure = () => {
-            if (lifetime.isCurrent()) Modal.alert(t('common.error'), t('settingsAccount.rotateRecoveryKeyFailed'));
-        };
-
         const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent();
+        const alertFailure = (error?: unknown) => {
+            if (!isCurrent()) return;
+            const message = error instanceof AccountRecoveryRotationError
+                ? rotationErrorMessages[error.code]
+                : 'settingsAccount.rotateRecoveryKeyFailed';
+            Modal.alert(t('common.error'), t(message));
+        };
         const request: ServerFetch = async (path, init, options) => {
             if (!isCurrent()) throw new Error('action_account_scope_changed');
             const response = await serverFetch(path, { ...init, signal: controller.signal }, {
@@ -61,7 +75,7 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
             return response;
         };
 
-        const prepare = async (backup: string, password: Readonly<{ wrappingKey: Uint8Array; kdf: PasswordEnvelopeKdfV1 }> | null) => {
+        const prepare = async (backup: string, password: Parameters<typeof prepareAccountRecoveryKeyRotation>[0]['password']) => {
             let committed = false;
             try {
                 const candidate = await prepareAccountRecoveryKeyRotation({
@@ -81,8 +95,8 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
                                     logout: auth.logout,
                                     replace: (path) => router.replace(path),
                                 })) alertFailure();
-                            } catch {
-                                alertFailure();
+                            } catch (error) {
+                                alertFailure(error);
                             } finally {
                                 finish();
                             }
@@ -95,8 +109,8 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
                     },
                 });
                 return true;
-            } catch {
-                alertFailure();
+            } catch (error) {
+                alertFailure(error);
             }
             return false;
         };
@@ -114,10 +128,10 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
                     props: {
                         email: recoveryEmail,
                         request,
-                        onPasswordVerified: async (backup: string, wrappingKey: Uint8Array, kdf: PasswordEnvelopeKdfV1, accountId: string) => {
+                        onPasswordVerified: async (backup, password, accountId) => {
                             if (accountId !== lifetime.scope.accountId) throw new Error('action_account_scope_changed');
                             passwordAccepted = true;
-                            if (!await prepare(backup, { wrappingKey, kdf })) finish();
+                            if (!await prepare(backup, password)) finish();
                         },
                     },
                     onHostUnmount: () => {
@@ -134,8 +148,8 @@ export function useAccountRecoveryKeyRotation(input: Readonly<{
                     openedNextModal = await prepare(backup, null);
                 });
             }
-        } catch {
-            alertFailure();
+        } catch (error) {
+            alertFailure(error);
         } finally {
             if (!openedNextModal) finish();
         }

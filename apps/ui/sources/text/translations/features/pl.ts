@@ -2858,8 +2858,15 @@ const pl: Copy = {
     keepEncryptionKeyAction: 'Zachowaj klucze i kontynuuj',
     keepEncryptionKeyFailed: 'Nie udało się zaktualizować tego urządzenia. Spróbuj ponownie.',
     rotateRecoveryKey: "Zmień mój klucz odzyskiwania",
-    rotateRecoveryKeyDescription: "Zapisz nowy klucz odzyskiwania przed zakończeniem. Na każdym urządzeniu zaloguj się ponownie. Osoby, które już mają kopie Twoich danych, nadal będą miały do nich dostęp.",
+    rotateRecoveryKeyDescription: "Zapisz nowy klucz odzyskiwania przed zakończeniem. Na każdym urządzeniu zaloguj się ponownie. Osoby, które już mają kopie Twoich danych, nadal będą miały do nich dostęp. Rotacja unieważnia tokeny API. Automatyzacje, które ich używają, będą potrzebować nowych tokenów. Musisz ponownie sparować terminale.",
     rotateRecoveryKeyFailed: "Nie udało się zmienić klucza odzyskiwania.",
+    rotateRecoveryKeyBackupInvalid: "Sprawdź format bieżącego klucza odzyskiwania i spróbuj ponownie.",
+    rotateRecoveryKeyBackupStale: "Rozpocznij zmianę od nowa, używając klucza odzyskiwania, który obecnie pozwala się zalogować.",
+    rotateRecoveryKeyCredentialsChanged: "Dane logowania uległy zmianie. Zaloguj się ponownie i rozpocznij zmianę klucza od nowa.",
+    rotateRecoveryKeyProofRejected: "Serwer Home nie mógł zweryfikować żądania. Zacznij od nowa z bieżącym kluczem odzyskiwania.",
+    rotateRecoveryKeyTryAgain: "Serwer Home nie mógł rozpocząć nowego żądania. Spróbuj ponownie za chwilę.",
+    rotateRecoveryKeyHistoryUnavailable: "Nie udało się otworzyć zaszyfrowanej historii odzyskiwania. Zachowaj bieżącą kopię zapasową i spróbuj ponownie.",
+    rotateRecoveryKeyUnavailable: "Obecnie nie można zmienić klucza odzyskiwania tego konta.",
 };
 
 const accountEncryptionRecoveryTranslations = { pl } as const;

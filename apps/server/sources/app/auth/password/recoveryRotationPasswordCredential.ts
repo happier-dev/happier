@@ -1,32 +1,61 @@
 import {
+    decodePasswordCredentialFieldV1,
     parseAccountPasswordCredentialV1,
     type AccountPasswordCredentialV1,
     type E2eeAccountPasswordCredentialV1,
     type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { verifyPasswordMaterial } from './passwordMaterialVerifier';
 
 type RotationPasswordCredential = Readonly<{ revision: null } | {
     revision: number;
     credential: E2eeAccountPasswordCredentialV1;
 }>;
 
-/** Read while holding Account admission, as at the Account Security mutation owner. */
-export async function readPasswordCredentialForRecoveryRotationInTx(tx: Tx, scope: Readonly<{
-    homeId: string; accountId: string; locator: string; mlDsa65Pk: string; rotated: boolean;
-}>): Promise<RotationPasswordCredential | null> {
-    const row = await tx.accountPasswordCredential.findUnique({
-        where: { accountId: scope.accountId }, select: { revision: true, credential: true },
+async function readRotationPasswordCredential(
+    reader: Pick<Tx, 'accountPasswordCredential'>,
+    accountId: string,
+): Promise<RotationPasswordCredential | null> {
+    const row = await reader.accountPasswordCredential.findUnique({
+        where: { accountId }, select: { revision: true, credential: true },
     });
     if (!row) return { revision: null };
     const parsed = parseAccountPasswordCredentialV1('e2ee', row.credential);
     if (!parsed.ok || parsed.mode !== 'e2ee') return null;
-    const { envelope } = parsed.credential;
+    return { revision: row.revision, credential: parsed.credential };
+}
+
+/** Run the existing password verifier before taking the Account write fence. */
+export async function verifyPasswordForRecoveryRotation(
+    accountId: string,
+    expectedRevision: number,
+    passwordAuthKey: string,
+): Promise<string | null> {
+    const password = await readRotationPasswordCredential(db, accountId);
+    if (!password || password.revision !== expectedRevision) return null;
+    const { hash } = password.credential.authVerifier;
+    const key = decodePasswordCredentialFieldV1(passwordAuthKey);
+    try {
+        return await verifyPasswordMaterial(hash, key) ? hash.digest : null;
+    } finally {
+        key.fill(0);
+    }
+}
+
+/** Read the same credential under Account admission and validate its envelope binding. */
+export async function readPasswordCredentialForRecoveryRotationInTx(tx: Tx, scope: Readonly<{
+    homeId: string; accountId: string; locator: string; mlDsa65Pk: string; rotated: boolean;
+}>): Promise<RotationPasswordCredential | null> {
+    const password = await readRotationPasswordCredential(tx, scope.accountId);
+    if (!password || password.revision === null) return password;
+    const { envelope } = password.credential;
     if (envelope.accountSigningPublicKey !== scope.locator) return null;
     if (scope.rotated !== (envelope.v === 2)) return null;
     if (envelope.v === 2 && (envelope.homeId !== scope.homeId || envelope.accountId !== scope.accountId
         || envelope.mlDsa65Pk !== scope.mlDsa65Pk)) return null;
-    return { revision: row.revision, credential: parsed.credential };
+    return password;
 }
 
 /** The password derived-authentication verifier survives; only its recovery envelope is replaced. */

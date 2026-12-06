@@ -8,10 +8,11 @@ import {
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
     AccountRecoveryHistoryReadRequestV1Schema,
     AccountRecoveryHistoryReadResponseV1Schema,
+    accountRecoveryRotationErrorResponsesV1,
     AccountRecoveryRotationRequestV1Schema,
     AccountRecoveryRotationResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { applyAccountRecoveryRotationInTx, AccountRecoveryRotationRevisionConflict, readAccountRecoveryHistoryForSignedCredentialInTx } from '@/app/encryption/applyAccountRecoveryRotation';
+import { applyAccountRecoveryRotation, AccountRecoveryRotationRevisionConflict, readAccountRecoveryHistoryForSignedCredentialInTx } from '@/app/encryption/applyAccountRecoveryRotation';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
@@ -164,10 +165,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 body: AccountRecoveryRotationRequestV1Schema,
                 response: {
                     200: AccountRecoveryRotationResponseV1Schema,
-                    403: z.union([PresentUserRequiredResponseSchema, z.strictObject({ error: z.literal('invalid_proof') })]),
-                    404: z.strictObject({ error: z.literal('not_found') }),
-                    409: z.strictObject({ error: z.enum(['stale_binding', 'credential_revision_conflict']) }),
-                    503: z.strictObject({ error: z.literal('challenge_unavailable') }),
+                    ...accountRecoveryRotationErrorResponsesV1,
                 },
             },
         },
@@ -177,9 +175,9 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 return reply.code(404).send({ error: 'not_found' });
             }
             const env = await readRequestHomeEnv(request);
-            const result = await inTx(tx => applyAccountRecoveryRotationInTx(tx, {
+            const result = await applyAccountRecoveryRotation({
                 accountId, tokenEpoch, signInId,
-            }, request.body, env)).catch(error => {
+            }, request.body, env).catch(error => {
                 if (error instanceof AccountRecoveryRotationRevisionConflict) return { status: 'credential_revision_conflict' as const };
                 throw error;
             });
@@ -187,6 +185,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 case 'unavailable':
                     return reply.code(404).send({ error: 'not_found' });
                 case 'invalid_proof':
+                case 'rotation_password_required':
                     return reply.code(403).send({ error: result.status });
                 case 'stale_binding':
                 case 'credential_revision_conflict':

@@ -64,7 +64,7 @@ const homeId = 'srv_recovery_rotation';
 
 const toWire = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
 
-async function createPasswordBackedEnrolledAccount() {
+async function createRotationAccountFixture(withPassword = true) {
     const recoverySecret = new Uint8Array(randomBytes(32));
     const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const legacySecret = new Uint8Array(32).fill(42);
@@ -88,11 +88,13 @@ async function createPasswordBackedEnrolledAccount() {
     const ciphertext = Buffer.concat([encryption.update(recoverySecret), encryption.final(), encryption.getAuthTag()]);
     const passwordEnvelope = { ...envelope, cipher: { ...envelope.cipher, ciphertext: toWire(ciphertext) } };
     const email = `rotation-${accountId}@example.test`;
-    await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email, profile: {} } });
-    await db.accountPasswordCredential.create({ data: { accountId, credential: {
-        v: 1, kind: 'e2ee_password_envelope', authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordAuthKey) },
-        envelope: passwordEnvelope,
-    } } });
+    if (withPassword) {
+        await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email, profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId, credential: {
+            v: 1, kind: 'e2ee_password_envelope', authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordAuthKey) },
+            envelope: passwordEnvelope,
+        } } });
+    }
     const seed = deriveAccountSigningSeedV2(recoverySecret);
     const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
@@ -120,7 +122,7 @@ describe('Account recovery key rotation', () => {
     afterAll(async () => { await harness?.close(); });
 
     it('prepares exact rotation for a signed-in password-backed E2EE Account', async () => {
-        const { accountId, accountSigningPublicKey, token, enrollment } = await createPasswordBackedEnrolledAccount();
+        const { accountId, accountSigningPublicKey, token, enrollment } = await createRotationAccountFixture();
         const headers = { authorization: `Bearer ${token}` };
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
@@ -135,8 +137,58 @@ describe('Account recovery key rotation', () => {
         }, { authentication: 'real' });
     });
 
+    it('allows rotation with just the recovery key on an Account without a password', async () => {
+        const fixture = await createRotationAccountFixture(false);
+        const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
+        const locator = decodeBase64(accountSigningPublicKey, 'base64url');
+        const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp(app => {
+            registerAccountEncryptionRoutes(app);
+            registerKeyChallengeAuthRoute(app);
+        }, async app => {
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            const postRotation = (payload: object) => app.inject({ method: 'POST', url: rotationPath, headers, payload });
+            const read = await postRotation({ operation: 'read' });
+            expect(read.statusCode, read.body).toBe(200);
+            const prepared = AccountRecoveryRotationResponseV1Schema.parse(read.json());
+            if (prepared.status !== 'ready') throw new Error('Expected rotation preparation');
+            expect(prepared.passwordRevision).toBeNull();
+
+            const replacement = new Uint8Array(randomBytes(32));
+            const seed = deriveAccountSigningSeedV2(replacement);
+            const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(replacement)));
+            const history = sealAccountRecoveryHistoryV1({
+                scope: { homeId, accountId, locator }, recoverySecret: replacement, legacyContentKey: legacySecret,
+                legacySecretboxKey: recoverySecret, predecessorContentRoots: [contentRoot], randomBytes,
+            });
+            const facts: AccountRecoveryRotationFactsV1 = {
+                v: 2, homeId, accountId, ed25519Pk: accountSigningPublicKey,
+                mlDsa65Pk: toWire(await deriveAccountMlDsa65PublicKey(seed)), xWingDraft11Pk: toWire(recipient.publicKey),
+                previousBindingDigest: prepared.bindingDigest, historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+                expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+            };
+            const issued = await postRotation({ operation: 'challenge', facts });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
+            const operation = createAccountRecoveryRotationContinuationV1(facts);
+            const signingInput = createKeyChallengeProofSigningInputV3({
+                proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
+                continuation: operation.digest, challenge: { ...challenge, expectedAccountId: accountId },
+            });
+            const committed = await postRotation({
+                operation: 'commit', binding: facts, challengeId: challenge.challengeId,
+                historyCapsule: toWire(history), passwordEnvelope: null,
+                signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(recoverySecret), randomBytes)),
+                possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), seed, randomBytes)),
+            });
+            expect(committed.statusCode, committed.body).toBe(200);
+            expect(committed.json()).toEqual({ status: 'rotated' });
+        }, { authentication: 'real' });
+    });
+
     it('rotates twice, invalidates the outgoing proof, and recovers the latest backup and earlier content', async () => {
-        const fixture = await createPasswordBackedEnrolledAccount();
+        const fixture = await createRotationAccountFixture();
         const { accountId, accountSigningPublicKey, legacySecret, contentRoot, recoverySecret, wrappingKey } = fixture;
         const locator = decodeBase64(accountSigningPublicKey, 'base64url');
         const legacyPublicLocator = privacyKit.encodeHex(locator);
@@ -212,7 +264,17 @@ describe('Account recovery key rotation', () => {
                     ...facts, expectedPasswordRevision: args.expectedRevision + 1,
                 } });
                 expect(staleRevision.statusCode, staleRevision.body).toBe(409);
-                const issued = await postRotation(args.token, { operation: 'challenge', facts });
+                const missingPassword = await postRotation(args.token, { operation: 'challenge', facts });
+                expect(missingPassword.statusCode, missingPassword.body).toBe(403);
+                expect(missingPassword.json()).toEqual({ error: 'rotation_password_required' });
+                const wrongPassword = await postRotation(args.token, {
+                    operation: 'challenge', facts, passwordAuthKey: toWire(new Uint8Array(32)),
+                });
+                expect(wrongPassword.statusCode, wrongPassword.body).toBe(403);
+                expect(wrongPassword.json()).toEqual({ error: 'rotation_password_required' });
+                const issued = await postRotation(args.token, {
+                    operation: 'challenge', facts, passwordAuthKey: toWire(fixture.passwordAuthKey),
+                });
                 expect(issued.statusCode, issued.body).toBe(200);
                 const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
                 const operation = createAccountRecoveryRotationContinuationV1(facts);

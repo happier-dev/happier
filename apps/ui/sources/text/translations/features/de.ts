@@ -2859,8 +2859,15 @@ const de: Copy = {
     keepEncryptionKeyAction: 'Schlüssel behalten und fortfahren',
     keepEncryptionKeyFailed: 'Dieses Gerät konnte nicht aktualisiert werden. Versuche es erneut.',
     rotateRecoveryKey: "Meinen Wiederherstellungsschlüssel ändern",
-    rotateRecoveryKeyDescription: "Speichere den neuen Wiederherstellungsschlüssel, bevor du den Vorgang abschließt. Melde dich auf allen Geräten erneut an. Wer bereits Kopien deiner Daten besitzt, kann weiterhin darauf zugreifen.",
+    rotateRecoveryKeyDescription: "Speichere den neuen Wiederherstellungsschlüssel, bevor du den Vorgang abschließt. Melde dich auf allen Geräten erneut an. Wer bereits Kopien deiner Daten besitzt, kann weiterhin darauf zugreifen. Beim Wechsel werden API-Token widerrufen. Automatisierungen, die sie verwenden, brauchen neue Token. Du musst deine Terminals erneut koppeln.",
     rotateRecoveryKeyFailed: "Dein Wiederherstellungsschlüssel konnte nicht geändert werden.",
+    rotateRecoveryKeyBackupInvalid: "Prüfe das Format deines aktuellen Wiederherstellungsschlüssels und versuche es erneut.",
+    rotateRecoveryKeyBackupStale: "Starte den Wechsel mit dem Wiederherstellungsschlüssel neu, mit dem du dich aktuell anmelden kannst.",
+    rotateRecoveryKeyCredentialsChanged: "Deine Anmeldedaten haben sich geändert. Melde dich erneut an und starte den Schlüsselwechsel neu.",
+    rotateRecoveryKeyProofRejected: "Der Home-Server konnte die Anfrage nicht verifizieren. Beginne erneut mit deinem aktuellen Wiederherstellungsschlüssel.",
+    rotateRecoveryKeyTryAgain: "Der Home-Server konnte keine neue Anfrage starten. Versuche es gleich noch einmal.",
+    rotateRecoveryKeyHistoryUnavailable: "Der verschlüsselte Wiederherstellungsverlauf konnte nicht geöffnet werden. Behalte deine aktuelle Sicherung und versuche es erneut.",
+    rotateRecoveryKeyUnavailable: "Der Wiederherstellungsschlüssel dieses Kontos kann derzeit nicht geändert werden.",
 };
 
 const accountEncryptionRecoveryTranslations = { de } as const;

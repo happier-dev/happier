@@ -18,6 +18,7 @@ export async function withPasswordRecoveryEnvelope<T>(
         locator: Uint8Array | undefined;
         homeId: string | undefined;
         accountId: string;
+        authKey: Uint8Array;
         wrappingKey: Uint8Array;
         kdf: PasswordEnvelopeKdfV1;
     }>) => Promise<T>,
@@ -30,7 +31,6 @@ export async function withPasswordRecoveryEnvelope<T>(
         const unlocked = await unlockEmailPassword(input.request, {
             v: 1, email: input.email, authKey: encodePasswordCredentialFieldV1(keys.authKey),
         });
-        keys.authKey.fill(0);
         const { envelope } = unlocked;
         if (!arePasswordEnvelopeKdfsEqual(prelogin.kdf, envelope.kdf)
             || (envelope.v === 2 && (envelope.accountId !== unlocked.expectedAccountId
@@ -40,7 +40,7 @@ export async function withPasswordRecoveryEnvelope<T>(
         if (input.signal?.aborted) throw new Error('action_account_scope_changed');
         return await use({ secret, locator: envelope.v === 2 ? decodePasswordCredentialFieldV1(envelope.accountSigningPublicKey) : undefined,
             homeId: unlocked.challenge.audience.serverIdentityId,
-            accountId: unlocked.expectedAccountId, wrappingKey: keys.wrapKey, kdf: prelogin.kdf });
+            accountId: unlocked.expectedAccountId, authKey: keys.authKey, wrappingKey: keys.wrapKey, kdf: prelogin.kdf });
     } finally {
         keys.authKey.fill(0);
         keys.wrapKey.fill(0);

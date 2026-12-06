@@ -2864,8 +2864,15 @@ const fr: Copy = {
     keepEncryptionKeyAction: 'Conserver les clés et continuer',
     keepEncryptionKeyFailed: 'Impossible de mettre à jour cet appareil. Réessayez.',
     rotateRecoveryKey: "Changer ma clé de récupération",
-    rotateRecoveryKeyDescription: "Enregistre la nouvelle clé de récupération avant de terminer. Tu devras te reconnecter sur tous tes appareils. Toute personne qui possède déjà des copies de tes données pourra toujours y accéder.",
+    rotateRecoveryKeyDescription: "Enregistre la nouvelle clé de récupération avant de terminer. Tu devras te reconnecter sur tous tes appareils. Toute personne qui possède déjà des copies de tes données pourra toujours y accéder. La rotation révoque les jetons d’API. Les automatisations qui les utilisent auront besoin de nouveaux jetons. Tu devras associer à nouveau tes terminaux.",
     rotateRecoveryKeyFailed: "Impossible de changer ta clé de récupération.",
+    rotateRecoveryKeyBackupInvalid: "Vérifie le format de ta clé de récupération actuelle et réessaie.",
+    rotateRecoveryKeyBackupStale: "Relance le remplacement avec la clé de récupération qui te permet actuellement de te connecter.",
+    rotateRecoveryKeyCredentialsChanged: "Tes identifiants ont changé. Reconnecte-toi et recommence le changement de clé.",
+    rotateRecoveryKeyProofRejected: "Le serveur Home n’a pas pu vérifier la demande. Recommence avec ta clé de récupération actuelle.",
+    rotateRecoveryKeyTryAgain: "Le serveur Home n’a pas pu lancer une nouvelle demande. Réessaie dans un instant.",
+    rotateRecoveryKeyHistoryUnavailable: "Impossible d’ouvrir ton historique de récupération chiffré. Garde ta sauvegarde actuelle et réessaie.",
+    rotateRecoveryKeyUnavailable: "Le remplacement de la clé de récupération est actuellement indisponible pour ce compte.",
 };
 
 const accountEncryptionRecoveryTranslations = { fr } as const;

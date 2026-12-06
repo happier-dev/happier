@@ -25,8 +25,12 @@ type Props = CustomModalInjectedProps & Readonly<{
     onPasswordVerified?: never;
 }> | Readonly<{
     onUnlocked?: never;
-    /** Callback receives the wrapping key only while it prepares an authenticated replacement. */
-    onPasswordVerified(backup: string, wrappingKey: Uint8Array, kdf: PasswordEnvelopeKdfV1, accountId: string): Promise<void>;
+    /** The derived keys remain valid only while this callback prepares the replacement. */
+    onPasswordVerified(
+        backup: string,
+        password: Readonly<{ authKey: Uint8Array; wrappingKey: Uint8Array; kdf: PasswordEnvelopeKdfV1 }>,
+        accountId: string,
+    ): Promise<void>;
 }>);
 
 export function RecoveryKeyUnlockModal(props: Props) {
@@ -67,11 +71,11 @@ export function RecoveryKeyUnlockModal(props: Props) {
             const input = { request: props.request, email, password, signal: controller.signal };
             if (props.onPasswordVerified) {
                 const prepare = props.onPasswordVerified;
-                await withPasswordRecoveryEnvelope(input, async ({ secret, locator, wrappingKey, kdf, accountId }) => {
+                await withPasswordRecoveryEnvelope(input, async ({ secret, locator, authKey, wrappingKey, kdf, accountId }) => {
                     if (controller.signal.aborted) return;
                     setPassword('');
                     // Keep the modal open while preparing so dismissal still cancels native password work.
-                    await prepare(formatRecoveryKey(secret, locator), wrappingKey, kdf, accountId);
+                    await prepare(formatRecoveryKey(secret, locator), { authKey, wrappingKey, kdf }, accountId);
                     if (!controller.signal.aborted) props.onClose();
                 });
             } else {

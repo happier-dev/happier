@@ -4202,13 +4202,21 @@ opener supplies the raw key to the legacy secretbox content reader.
 
 Rotation in Account Security requires explicit confirmation and asks the user to
 save the candidate backup before submitting the mutation. The ordinary Home Account
-and its current ML-DSA-65 key authorize the exact replacement. The successor signs
-its own binding. A successful mutation keeps the original locator, advances the
-current signing and content binding, preserves the existing password verifier while
-rewrapping the recovery secret if a password is configured, and retires earlier
-sign-ins and Account API tokens, including delegated children. Automation needs
-a new API token after rotation. A concurrent password change or a stale binding
+and its current ML-DSA-65 key authorize the exact replacement. If the Account has a
+password, Home verifies the current password through the existing derived-key verifier
+before issuing the challenge for that replacement. Accounts with only a recovery key
+can rotate with that key. The successor signs its own binding. A successful mutation
+keeps the original locator, advances the current signing and content binding, and
+retires earlier sign-ins and Account API tokens, including delegated children. For
+password-backed Accounts, it rewraps the recovery secret and preserves the existing
+password verifier. Automation that uses the revoked tokens needs new tokens, and
+terminals must be paired again. A concurrent password change or a stale binding
 rejects the mutation.
+
+The recovery key remains the Account’s root credential and can still recover a
+forgotten password. Someone with a copy of the key can use password recovery before
+rotating. Rotation protects against a copy of the previous key when the owner completes
+rotation first.
 The same Account transaction records the Account-scoped write-policy transition.
 The Settings transaction checks the signed credential epoch under the Account
 fence. A request authenticated before rotation cannot commit under its retired

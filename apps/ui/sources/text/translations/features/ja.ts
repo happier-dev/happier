@@ -2804,8 +2804,15 @@ const ja: Copy = {
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
     rotateRecoveryKey: "復旧キーを変更する",
-    rotateRecoveryKeyDescription: "完了する前に新しい復旧キーを保存してください。すべてのデバイスで再ログインが必要です。すでにデータのコピーを持っている人は、そのコピーに引き続きアクセスできます。",
+    rotateRecoveryKeyDescription: "完了する前に新しい復旧キーを保存してください。すべてのデバイスで再ログインが必要です。すでにデータのコピーを持っている人は、そのコピーに引き続きアクセスできます。 ローテーションにより API トークンが失効します。これらを使う自動化には新しいトークンが必要です。ターミナルは再度ペアリングしてください。",
     rotateRecoveryKeyFailed: "復旧キーを変更できませんでした。",
+    rotateRecoveryKeyBackupInvalid: "現在の復旧キーの形式を確認して、もう一度お試しください。",
+    rotateRecoveryKeyBackupStale: "現在サインインに使える復旧キーで、変更手順をやり直してください。",
+    rotateRecoveryKeyCredentialsChanged: "サインイン情報が変更されました。再度サインインしてから、キーの変更をやり直してください。",
+    rotateRecoveryKeyProofRejected: "Home サーバーがリクエストを確認できませんでした。現在の復旧キーでやり直してください。",
+    rotateRecoveryKeyTryAgain: "Home サーバーが新しいリクエストを開始できませんでした。少し待ってからもう一度お試しください。",
+    rotateRecoveryKeyHistoryUnavailable: "暗号化された復旧履歴を開けませんでした。現在のバックアップを保持して、もう一度お試しください。",
+    rotateRecoveryKeyUnavailable: "現在、このアカウントの復旧キーは変更できません。",
 };
 
 const accountEncryptionRecoveryTranslations = { ja } as const;

@@ -9,6 +9,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
 import { isAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryV1.js';
 import { KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
+import { NativeEmailPasswordUnlockRequestV1Schema } from './nativeAuthEmailRoutes.js';
 
 export const ACCOUNT_RECOVERY_HISTORY_PATH_V1 = '/v1/account/encryption/recovery/history';
 export const ACCOUNT_RECOVERY_ROTATION_PATH_V1 = '/v1/account/encryption/recovery/rotation';
@@ -58,7 +59,11 @@ export const AccountRecoveryRotationStoredV1Schema = lazyZodSchema(() => z.stric
 
 export const AccountRecoveryRotationRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('read') }),
-    z.strictObject({ operation: z.literal('challenge'), facts: AccountRecoveryRotationFactsV1Schema }),
+    z.strictObject({
+        operation: z.literal('challenge'),
+        facts: AccountRecoveryRotationFactsV1Schema,
+        passwordAuthKey: z.optional(NativeEmailPasswordUnlockRequestV1Schema.shape.authKey),
+    }),
     z.strictObject({
         operation: z.literal('commit'),
         challengeId: KeyChallengeV2IssueResponseSchema.shape.challengeId,
@@ -93,6 +98,18 @@ export const AccountRecoveryRotationResponseV1Schema = lazyZodSchema(() => z.dis
     z.strictObject({ status: z.literal('rotated') }),
 ]));
 export type AccountRecoveryRotationResponseV1 = z.infer<typeof AccountRecoveryRotationResponseV1Schema>;
+
+export const accountRecoveryRotationErrorResponsesV1 = {
+    403: lazyZodSchema(() => z.strictObject({
+        error: z.enum(['present_user_required', 'invalid_proof', 'rotation_password_required']),
+    })),
+    404: lazyZodSchema(() => z.strictObject({ error: z.literal('not_found') })),
+    409: lazyZodSchema(() => z.strictObject({ error: z.enum(['stale_binding', 'credential_revision_conflict']) })),
+    503: lazyZodSchema(() => z.strictObject({ error: z.literal('challenge_unavailable') })),
+};
+export const AccountRecoveryRotationErrorResponseV1Schema = lazyZodSchema(() =>
+    z.union(Object.values(accountRecoveryRotationErrorResponsesV1)));
+export type AccountRecoveryRotationErrorCodeV1 = z.infer<typeof AccountRecoveryRotationErrorResponseV1Schema>['error'];
 
 export function computeAccountRecoveryHistoryDigestV1(capsule: Uint8Array): string {
     return encodeBase64(sha256(capsule), 'base64url');

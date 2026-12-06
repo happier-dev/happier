@@ -244,9 +244,10 @@ it('offers rotation only after admitted projection and waits for explicit opt-in
 
 
 it.each([
-    { reply: 'confirmed', lostReply: false },
-    { reply: 'lost', lostReply: true },
-])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ lostReply }) => {
+    { reply: 'confirmed' },
+    { reply: 'lost' },
+    { reply: 'stale' },
+])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ reply }) => {
     await prepare({ email: null, localSecret: true });
     const path = '/v1/account/encryption/recovery/rotation';
     const oldSecret = new Uint8Array(32).fill(7);
@@ -269,7 +270,10 @@ it.each([
                 audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId },
                 issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
             } } };
-            case 'commit': return lostReply ? { dispatchThenFail: true } : { body: { status: 'rotated' } };
+            case 'commit':
+                if (reply === 'lost') return { dispatchThenFail: true };
+                if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
+                return { body: { status: 'rotated' } };
         }
     } });
     modal.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
@@ -289,7 +293,13 @@ it.each([
     await act(async () => await backup.props.onSaved());
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge', 'commit']);
-    if (lostReply) {
+    if (reply === 'stale') {
+        expect(modal.alert).toHaveBeenCalledWith(
+            'common.error',
+            'settingsAccount.rotateRecoveryKeyBackupStale',
+        );
+        expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
+    } else if (reply === 'lost') {
         expect(modal.alert).toHaveBeenCalled();
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else {

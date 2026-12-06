@@ -2741,8 +2741,15 @@ const es: Copy = {
     keepEncryptionKeyAction: 'Conservar claves y continuar',
     keepEncryptionKeyFailed: 'No se pudo actualizar este dispositivo. Inténtalo de nuevo.',
     rotateRecoveryKey: "Cambiar mi clave de recuperación",
-    rotateRecoveryKeyDescription: "Guarda la nueva clave de recuperación antes de terminar. Tendrás que volver a iniciar sesión en todos los dispositivos. Quien ya tenga copias de tus datos podrá seguir accediendo a ellas.",
+    rotateRecoveryKeyDescription: "Guarda la nueva clave de recuperación antes de terminar. Tendrás que volver a iniciar sesión en todos los dispositivos. Quien ya tenga copias de tus datos podrá seguir accediendo a ellas. La rotación revoca los tokens de API. Las automatizaciones que los usan necesitarán tokens nuevos. Tendrás que volver a vincular tus terminales.",
     rotateRecoveryKeyFailed: "No se pudo cambiar tu clave de recuperación.",
+    rotateRecoveryKeyBackupInvalid: "Comprueba el formato de tu clave de recuperación actual e inténtalo de nuevo.",
+    rotateRecoveryKeyBackupStale: "Reinicia el cambio con la clave de recuperación que te permite iniciar sesión ahora.",
+    rotateRecoveryKeyCredentialsChanged: "Tus datos de inicio de sesión cambiaron. Vuelve a iniciar sesión y reinicia el cambio de clave.",
+    rotateRecoveryKeyProofRejected: "El servidor Home no pudo verificar la solicitud. Empieza de nuevo con tu clave de recuperación actual.",
+    rotateRecoveryKeyTryAgain: "El servidor Home no pudo iniciar una nueva solicitud. Vuelve a intentarlo en un momento.",
+    rotateRecoveryKeyHistoryUnavailable: "No se pudo abrir tu historial de recuperación cifrado. Conserva la copia actual e inténtalo de nuevo.",
+    rotateRecoveryKeyUnavailable: "Ahora mismo no se puede cambiar la clave de recuperación de esta cuenta.",
 };
 
 const accountEncryptionRecoveryTranslations = { es } as const;

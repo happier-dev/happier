@@ -6,6 +6,7 @@ import {
     verifyAccountRecoveryRotationBindingV1,
     type AccountRecoveryHistoryReadRequestV1,
     type AccountRecoveryHistoryReadResponseV1,
+    type AccountRecoveryRotationErrorCodeV1,
     type AccountRecoveryRotationRequestV1,
     type AccountRecoveryRotationResponseV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -15,8 +16,13 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 
 import { auth } from '@/app/auth/auth';
 import { issueKeyChallengeV2, readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
-import { readPasswordCredentialForRecoveryRotationInTx, replacePasswordEnvelopeForRecoveryRotationInTx } from '@/app/auth/password/recoveryRotationPasswordCredential';
-import { type Tx } from '@/storage/inTx';
+import { PasswordHashOverloadedError } from '@/app/auth/password/passwordHashAdmission';
+import {
+    readPasswordCredentialForRecoveryRotationInTx,
+    replacePasswordEnvelopeForRecoveryRotationInTx,
+    verifyPasswordForRecoveryRotation,
+} from '@/app/auth/password/recoveryRotationPasswordCredential';
+import { inTx, type Tx } from '@/storage/inTx';
 import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx } from './accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
@@ -25,7 +31,7 @@ import { completeAccountContentRootUpgradeInTx } from './completeAccountContentR
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
 type RotationResult = AccountRecoveryRotationResponseV1 | Readonly<{
-    status: 'unavailable' | 'stale_binding' | 'invalid_proof' | 'credential_revision_conflict' | 'challenge_unavailable';
+    status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found' | 'present_user_required'>;
 }>;
 
 type RotationPrincipal = Readonly<{ accountId: string; tokenEpoch: number; signInId: string }>;
@@ -53,13 +59,34 @@ export async function readAccountRecoveryHistoryForSignedCredentialInTx(
         historyCapsule: encodeBase64(capsule, 'base64url') };
 }
 
-export async function applyAccountRecoveryRotationInTx(
-    tx: Tx,
+/** Authorize and apply an exact recovery-key replacement through the Account mutation fence. */
+export async function applyAccountRecoveryRotation(
     principal: RotationPrincipal,
     request: AccountRecoveryRotationRequestV1,
     env: NodeJS.ProcessEnv,
 ): Promise<RotationResult> {
     if (!pqcWriterActivationEnabled) return { status: 'unavailable' };
+    let verifiedPasswordDigest: string | null = null;
+    if (request.operation === 'challenge' && request.facts.expectedPasswordRevision !== null && request.passwordAuthKey) {
+        try {
+            verifiedPasswordDigest = await verifyPasswordForRecoveryRotation(
+                principal.accountId, request.facts.expectedPasswordRevision, request.passwordAuthKey,
+            );
+        } catch (error) {
+            if (error instanceof PasswordHashOverloadedError) return { status: 'challenge_unavailable' };
+            throw error;
+        }
+    }
+    return await inTx(tx => applyAccountRecoveryRotationInTx(tx, principal, request, env, verifiedPasswordDigest));
+}
+
+async function applyAccountRecoveryRotationInTx(
+    tx: Tx,
+    principal: RotationPrincipal,
+    request: AccountRecoveryRotationRequestV1,
+    env: NodeJS.ProcessEnv,
+    verifiedPasswordDigest: string | null,
+): Promise<RotationResult> {
     const { accountId, tokenEpoch, signInId } = principal;
     try {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId,
@@ -92,6 +119,10 @@ export async function applyAccountRecoveryRotationInTx(
     if (facts.expectedPasswordRevision !== password.revision) return { status: 'credential_revision_conflict' };
     const operation = createAccountRecoveryRotationContinuationV1(facts);
     if (request.operation === 'challenge') {
+        // Only this issuer can admit the exact continuation. Commit rechecks its signed password revision.
+        if (password.revision !== null && verifiedPasswordDigest !== password.credential.authVerifier.hash.digest) {
+            return { status: 'rotation_password_required' };
+        }
         const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: accountId, env, writer: tx, continuation: operation });
         return challenge ? { status: 'challenge', challenge } : { status: 'challenge_unavailable' };
     }

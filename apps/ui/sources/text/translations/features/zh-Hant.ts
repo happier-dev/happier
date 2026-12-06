@@ -2750,8 +2750,15 @@ const zhHant: Copy = {
     keepEncryptionKeyAction: '保留金鑰並繼續',
     keepEncryptionKeyFailed: '無法更新此裝置。請再試一次。',
     rotateRecoveryKey: "更換我的復原金鑰",
-    rotateRecoveryKeyDescription: "完成前請儲存新的復原金鑰。所有裝置都需要重新登入。已經持有你的資料副本的人仍可存取這些副本。",
+    rotateRecoveryKeyDescription: "完成前請儲存新的復原金鑰。所有裝置都需要重新登入。已經持有你的資料副本的人仍可存取這些副本。 輪替會撤銷 API 權杖。使用這些權杖的自動化需要換用新權杖。你需要重新配對終端。",
     rotateRecoveryKeyFailed: "無法更換復原金鑰。",
+    rotateRecoveryKeyBackupInvalid: "請檢查目前復原金鑰的格式，然後再試一次。",
+    rotateRecoveryKeyBackupStale: "請使用目前仍能登入的復原金鑰重新開始更換。",
+    rotateRecoveryKeyCredentialsChanged: "登入資訊在更換金鑰期間發生變更。請重新登入，再更換金鑰。",
+    rotateRecoveryKeyProofRejected: "Home 伺服器無法驗證要求。請用目前的復原金鑰重新開始。",
+    rotateRecoveryKeyTryAgain: "Home 伺服器無法啟動新要求。請稍後再試。",
+    rotateRecoveryKeyHistoryUnavailable: "無法開啟加密的復原記錄。請保留目前的備份，再試一次。",
+    rotateRecoveryKeyUnavailable: "此帳號暫時無法更換復原金鑰。",
 };
 
 const accountEncryptionRecoveryTranslations = { 'zh-Hant': zhHant } as const;

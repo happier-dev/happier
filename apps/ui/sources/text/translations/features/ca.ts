@@ -2846,8 +2846,15 @@ const ca: Copy = {
     keepEncryptionKeyAction: 'Conserva les claus i continua',
     keepEncryptionKeyFailed: 'No s\'ha pogut actualitzar aquest dispositiu. Torna-ho a provar.',
     rotateRecoveryKey: "Canvia la meva clau de recuperació",
-    rotateRecoveryKeyDescription: "Desa la clau de recuperació nova abans d’acabar. Tots els dispositius hauran de tornar a iniciar sessió. Les persones que ja tenen còpies de les teves dades hi podran continuar accedint.",
+    rotateRecoveryKeyDescription: "Desa la clau de recuperació nova abans d’acabar. Tots els dispositius hauran de tornar a iniciar sessió. Les persones que ja tenen còpies de les teves dades hi podran continuar accedint. La rotació revoca els testimonis d’API. Les automatitzacions que els fan servir necessitaran testimonis nous. Hauràs de tornar a vincular els terminals.",
     rotateRecoveryKeyFailed: "No s’ha pogut canviar la clau de recuperació.",
+    rotateRecoveryKeyBackupInvalid: "Comprova el format de la clau de recuperació actual i torna-ho a provar.",
+    rotateRecoveryKeyBackupStale: "Reinicia el canvi amb la clau de recuperació amb què pots iniciar sessió ara.",
+    rotateRecoveryKeyCredentialsChanged: "Les dades d’inici de sessió han canviat. Torna a iniciar sessió i reinicia el canvi de clau.",
+    rotateRecoveryKeyProofRejected: "El servidor Home no ha pogut verificar la sol·licitud. Torna a començar amb la clau de recuperació actual.",
+    rotateRecoveryKeyTryAgain: "El servidor Home no ha pogut iniciar una sol·licitud nova. Torna-ho a provar d’aquí a un moment.",
+    rotateRecoveryKeyHistoryUnavailable: "No s’ha pogut obrir l’historial de recuperació xifrat. Conserva la còpia actual i torna-ho a provar.",
+    rotateRecoveryKeyUnavailable: "Ara mateix no es pot canviar la clau de recuperació d’aquest compte.",
 };
 
 const accountEncryptionRecoveryTranslations = { ca } as const;
