@@ -31,6 +31,8 @@ type Resource = Readonly<{
     kind: 'activity' | 'collection' | 'environment' | 'history' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
     environmentId?: string;
     environmentIds?: ReadonlySet<string>;
+    previewScopeKey?: string;
+    previewPullRequestIds?: ReadonlySet<string>;
     deploymentId?: string;
     previousPage?: boolean;
     read(signal: AbortSignal, publishInitial: (value: unknown) => void): Promise<DeploymentReadResultV1<unknown>>;
@@ -69,12 +71,18 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
         previewPullRequestIds: suppliedPreviewPullRequestIds, ...filters } = query;
     const environmentIds = suppliedEnvironmentIds === undefined ? undefined : [...new Set(suppliedEnvironmentIds)].sort();
     const previewPullRequestIds = suppliedPreviewPullRequestIds === undefined ? undefined : [...new Set(suppliedPreviewPullRequestIds)].sort();
+    const previewScopeKey = previewPullRequestIds !== undefined && filters.allPages === true && !filters.includeTotal
+        ? JSON.stringify(['collection-preview', filters.machineId ?? null, environmentIds ?? null,
+            filters.previewRepositoryId ?? null, filters.previewTemplateEnvironmentId ?? null,
+            filters.previewRepository ?? null, filters.limit ?? null, filters.includeDeleted ?? false,
+            filters.includeDatabaseMoveCandidates ?? false, filters.namesOnly ?? false])
+        : undefined;
     const key = (cursor: string | undefined, option?: 'includeTotal') => JSON.stringify(['collection', cursor ?? null,
         filters.machineId ?? null, environmentIds ?? null, filters.previewRepositoryId ?? null, previewPullRequestIds ?? null,
         filters.previewTemplateEnvironmentId ?? null, filters.previewRepository ?? null, filters.allPages ?? false, filters.limit ?? null,
         filters.includeDeleted ?? false, filters.includeTotal ?? option ?? false, filters.includeDatabaseMoveCandidates ?? false,
         filters.namesOnly ?? false]);
-    return { initialCursor, filters, environmentIds, previewPullRequestIds, key };
+    return { initialCursor, filters, environmentIds, previewPullRequestIds, previewScopeKey, key };
 }
 
 const attemptsOnly = { attemptsOnly: true } as const;
@@ -594,6 +602,29 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 },
             }, pageDemand) };
     }
+    function findCoveringPreviewCollection(previewScopeKey: string, requestedIds: readonly string[]): Entry | undefined {
+        for (const candidate of entries.values()) {
+            if (candidate.resource.kind !== 'collection') continue;
+            if (candidate.resource.previewScopeKey !== previewScopeKey) continue;
+            const covered = candidate.resource.previewPullRequestIds;
+            if (covered === undefined || !requestedIds.every(id => covered.has(id))) continue;
+            if (active(candidate) || candidate.request !== undefined
+                || (!candidate.dirty && candidate.projection.getSnapshot().status === 'ready')) {
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+    function filterPreviewCollectionSnapshot(
+        snapshot: DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1>,
+        previewIds: ReadonlySet<string>,
+    ): DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1> {
+        if (snapshot.value === null) return snapshot;
+        const filtered = snapshot.value.items.filter(item => item.environment.previewPullRequestId !== undefined
+            && previewIds.has(item.environment.previewPullRequestId));
+        if (filtered.length === snapshot.value.items.length) return snapshot;
+        return { ...snapshot, value: { ...snapshot.value, items: filtered } };
+    }
     const controller: DeploymentReadControllerV1 = {
         scope,
         acquireDomainPage: (query, demand) => acquireAccountPage<DeploymentAccountDomainReadPageV1>('domainPage', query, demand),
@@ -613,23 +644,52 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         },
         getCollectionSnapshot(query) {
             if (retired) return retiredSnapshot;
-            const { initialCursor, key } = collectionReadPosition(query);
+            const { initialCursor, previewPullRequestIds, previewScopeKey, key } = collectionReadPosition(query);
             const entry = entries.get(key(initialCursor));
-            return entry ? entry.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1> : null;
+            if (entry) return entry.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1>;
+            if (initialCursor === undefined && previewScopeKey !== undefined && previewPullRequestIds !== undefined && previewPullRequestIds.length > 0) {
+                const covering = findCoveringPreviewCollection(previewScopeKey, previewPullRequestIds);
+                if (covering) {
+                    const snapshot = covering.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1>;
+                    return filterPreviewCollectionSnapshot(snapshot, new Set(previewPullRequestIds));
+                }
+            }
+            return null;
         },
         acquireCollection(query, demand) {
-            const { initialCursor, filters, environmentIds, previewPullRequestIds, key } = collectionReadPosition(query);
+            const { initialCursor, filters, environmentIds, previewPullRequestIds, previewScopeKey, key } = collectionReadPosition(query);
             const previewIds = new Set(previewPullRequestIds);
             return createDeploymentReadPageLease<DeploymentEnvironmentReadCollectionV1, 'includeTotal'>({
                 initialCursor, demand,
                 nextCursor: (cursor, option) => entries.get(key(cursor, option))?.nextCursor ?? null,
                 acquire: (cursor, pageDemand, option) => {
+                    if (cursor === undefined && option === undefined && previewScopeKey !== undefined
+                        && previewPullRequestIds !== undefined && previewPullRequestIds.length > 0 && !entries.has(key(cursor, option))) {
+                        const covering = findCoveringPreviewCollection(previewScopeKey, previewPullRequestIds);
+                        if (covering) {
+                            const borrowed = acquire<DeploymentEnvironmentReadCollectionV1>(covering.resource, pageDemand);
+                            let lastRaw: DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1> | undefined;
+                            let lastProjected: DeploymentReadSnapshotV1<DeploymentEnvironmentReadCollectionV1> | undefined;
+                            return {
+                                ...borrowed,
+                                getSnapshot() {
+                                    const raw = borrowed.getSnapshot();
+                                    if (raw === lastRaw && lastProjected !== undefined) return lastProjected;
+                                    lastRaw = raw;
+                                    lastProjected = filterPreviewCollectionSnapshot(raw, previewIds);
+                                    return lastProjected;
+                                },
+                            };
+                        }
+                    }
                     // A navigation opt-in applies to the visible continuation read once. Push reconciliation
                     // can run after the count line is hidden, so it follows the collection's ordinary query.
                     let includeTotalOnRead = option === 'includeTotal';
                     return acquire<DeploymentEnvironmentReadCollectionV1>({
                         key: key(cursor, option), kind: 'collection',
-                        ...(environmentIds === undefined ? {} : { environmentIds: new Set(environmentIds) }), previousPage: cursor !== undefined,
+                        ...(environmentIds === undefined ? {} : { environmentIds: new Set(environmentIds) }),
+                        ...(previewScopeKey === undefined ? {} : { previewScopeKey, previewPullRequestIds: previewIds }),
+                        previousPage: cursor !== undefined,
                         read(signal) {
                             const includeTotal = includeTotalOnRead || filters.includeTotal;
                             includeTotalOnRead = false;

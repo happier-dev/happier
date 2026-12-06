@@ -1853,4 +1853,76 @@ describe('deployment demand read controller', () => {
             }
         } finally { for (const spy of spies) spy.mockRestore(); }
     });
+
+    it('reuses an active superset preview-environment collection for a single-PR subset without a second listEnvironments read, and delivers live invalidations', async () => {
+        const previewRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' };
+        const pr135 = createDeploymentEnvironmentHeaderV1({
+            id: 'env-135',
+            projectSourceId: scope.projectSourceId,
+            purpose: 'preview',
+            previewTemplateEnvironmentId: 'template-a',
+            previewRepositoryId: scope.projectSourceId,
+            previewPullRequestId: '135',
+            previewTargetLinkId: 'target-link-a',
+        });
+        const pr137v1 = createDeploymentEnvironmentHeaderV1({
+            id: 'env-137',
+            projectSourceId: scope.projectSourceId,
+            purpose: 'preview',
+            previewTemplateEnvironmentId: 'template-a',
+            previewRepositoryId: scope.projectSourceId,
+            previewPullRequestId: '137',
+            previewTargetLinkId: 'target-link-a',
+            revision: 1,
+        });
+        const pr137v2 = { ...pr137v1, revision: 2 };
+        const { transport } = networkBoundary();
+        let current137 = pr137v1;
+        transport.listEnvironments.mockImplementation(async (_scope, query) => {
+            const ids = new Set(query.previewPullRequestIds ?? []);
+            const all = [
+                { environment: pr135, title: 'PR 135' },
+                { environment: current137, title: 'PR 137' },
+            ];
+            return {
+                ok: true,
+                value: createDeploymentEnvironmentCollectionV1({
+                    items: all.filter(item => ids.has(item.environment.previewPullRequestId!)),
+                }),
+            };
+        });
+
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+        const listLease = controller.acquireCollection({
+            previewRepository,
+            previewPullRequestIds: ['135', '137'],
+            allPages: true,
+        }, active);
+        let detailLease: ReturnType<typeof controller.acquireCollection> | undefined;
+        try {
+            await vi.waitFor(() => expect(listLease.getSnapshot().status).toBe('ready'));
+            expect(transport.listEnvironments).toHaveBeenCalledTimes(1);
+
+            detailLease = controller.acquireCollection({
+                previewRepository,
+                previewPullRequestIds: ['137'],
+                allPages: true,
+            }, active);
+            expect(detailLease.getSnapshot().status).toBe('ready');
+            expect(detailLease.getSnapshot().value?.items.map(item => item.environment.id)).toEqual(['env-137']);
+            expect(transport.listEnvironments).toHaveBeenCalledTimes(1);
+
+            // Releasing the list lease while detail is still mounted keeps live invalidation working.
+            listLease.release();
+            current137 = pr137v2;
+            controller.invalidate({ projectSourceId: scope.projectSourceId, environmentId: 'env-137' });
+            await vi.waitFor(() => expect(detailLease!.getSnapshot().value?.items[0]?.environment.revision).toBe(2));
+            expect(transport.listEnvironments).toHaveBeenCalledTimes(2);
+            expect(detailLease.getSnapshot().value?.items.map(item => item.environment.id)).toEqual(['env-137']);
+        } finally {
+            detailLease?.release();
+            listLease.release();
+            controller.retire();
+        }
+    });
 });
