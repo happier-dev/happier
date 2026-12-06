@@ -4,7 +4,7 @@ import type { PublicProfileUsagePresentation } from '../../components/publicProf
 import { useHappierUiTheme } from '../../environment/context.js';
 import { HappierText } from '../text/Text.js';
 import type { PublicUsageRecordKind, PublicUsageChartModels } from '../usage/charts/publicUsageChartModels.js';
-import type { UsageChartAgent, UsageChartPaint } from '../usage/charts/chartKit.js';
+import { UsageChartStaticMarkup, type UsageChartAgent, type UsageChartPaint } from '../usage/charts/chartKit.js';
 import type { UsagePlanetSlot } from '../usage/charts/usagePlanetSlot.js';
 import { UsageSkyOfDays, type UsageSkyLabels } from '../usage/charts/UsageSkyOfDays.js';
 import { UsageDayInAgents, type UsageDayLabels } from '../usage/charts/UsageDayInAgents.js';
@@ -83,7 +83,13 @@ export type HappierPublicProfileFigureControls = Readonly<{
 }>;
 
 /** A thin model/host adapter; shared Usage bodies own all chart markup and geometry. */
-export function PublicProfileUsageBody({ presentation, models, records, host, width, figures, testID }: PublicProfileUsageBodyProps) {
+export function PublicProfileUsageBody(props: PublicProfileUsageBodyProps) {
+  return <UsageChartStaticMarkup.Provider value={props.host.cold === true}>
+    <PublicProfileUsageChart {...props} />
+  </UsageChartStaticMarkup.Provider>;
+}
+
+function PublicProfileUsageChart({ presentation, models, records, host, width, figures, testID }: PublicProfileUsageBodyProps) {
   const theme = useHappierUiTheme();
   const { labels } = host;
   const base = { theme, paint: host.paint, width, label: labels.chartLabel(presentation.widgetId), testID };

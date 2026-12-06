@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { Easing, View } from 'react-native';
 import { G, Text as SvgText } from 'react-native-svg';
 
@@ -204,6 +204,9 @@ export type UsageChartValuesTable = Readonly<{
   rowLeads?: readonly (ReactNode | undefined)[];
 }>;
 
+/** Supplies the rendering mode for Usage charts on a static public page. */
+export const UsageChartStaticMarkup = createContext(false);
+
 /**
  * Every drawn chart keeps its exact figures one press away: keyboard and screen readers read the table, never
  * the shapes. The table holds every row the model has; nothing is sampled to fit.
@@ -222,9 +225,26 @@ export function UsageChartValues(props: Readonly<{
   reading?: string;
 }>) {
   const [open, setOpen] = useState(false);
+  const staticMarkup = useContext(UsageChartStaticMarkup);
   const text = useHappierDataTextStyles(props.theme);
   if (props.table.rows.length === 0) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
-  const toggle = <HappierDataValuesToggle theme={props.theme} testID={props.testID ? `${props.testID}-values-toggle` : undefined}
+  const toggleId = props.testID ? `${props.testID}-values-toggle` : undefined;
+  const values = <>
+    {props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
+    <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
+      label={props.label} columns={props.table.columns} rows={props.table.rows} rowLeads={props.table.rowLeads} />
+  </>;
+  if (staticMarkup) return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
+    {props.lead}
+    <details>
+      <summary data-testid={toggleId} aria-label={`${props.label} · ${props.labels.show}`}
+        style={{ color: props.theme.colors.secondaryText, cursor: 'pointer', fontSize: text.caption.fontSize,
+          listStylePosition: 'inside', textAlign: 'right' }}>{props.labels.show}</summary>
+      <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>{values}</View>
+    </details>
+  </View>;
+
+  const toggle = <HappierDataValuesToggle theme={props.theme} testID={toggleId}
     label={open ? props.labels.hide : props.labels.show} expanded={open}
     accessibilityLabel={`${props.label} · ${open ? props.labels.hide : props.labels.show}`} onPress={() => setOpen((value) => !value)}
     style={props.lead ? { flexShrink: 0 } : { alignSelf: 'flex-end' }} />;
@@ -233,9 +253,7 @@ export function UsageChartValues(props: Readonly<{
       <View style={{ flex: 1, minWidth: 0 }}>{props.lead}</View>
       {toggle}
     </View> : toggle}
-    {open && props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
-    {open ? <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
-      label={props.label} columns={props.table.columns} rows={props.table.rows} rowLeads={props.table.rowLeads} /> : null}
+    {open ? values : null}
   </View>;
 }
 

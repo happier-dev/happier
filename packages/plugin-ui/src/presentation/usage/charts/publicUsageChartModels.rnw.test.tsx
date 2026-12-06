@@ -43,7 +43,7 @@ describe('public Usage chart producer', () => {
       expect(row).not.toHaveProperty('tokensFromParts');
     }
   });
-  it('renders public River weeks with unreported and empty shares alongside reported agents', async () => {
+  it.each([false, true])('renders exact public River values (cold page: %s)', async (cold) => {
     const fixture = await createPluginUiTestkit({ identity: { instanceId: 'river', mountNonce: 'river' },
       surface: defineUiSurface(() => <PublicProfileUsageBody
         presentation={{ kind: 'usage', widgetId: 'usage_flow', inputs: {} }}
@@ -52,7 +52,7 @@ describe('public Usage chart producer', () => {
           { start: 'Empty', end: 'End', partial: false, total: 0, shares: [] },
           { start: 'Reported', end: 'End', partial: false, total: 1, shares: [{ agentId: 'codex', share: 1 }] },
         ] } }} records={null} width={720} testID="public-river"
-        host={{ paint: { accent: '#007aff', paper: '#fff', dark: false },
+        host={{ cold, paint: { accent: '#007aff', paper: '#fff', dark: false },
           agent: id => ({ id, name: 'Codex', color: '#2a78d6' }),
           labels: { chartLabel: () => 'Flow', unavailable: 'Unavailable', river: {
             week: String, partialWeek: String, inline: (name, share) => name + ' ' + share, caption: 'River', unknownAgent: 'Unknown',
@@ -66,7 +66,15 @@ describe('public Usage chart producer', () => {
       expect(river.textContent).not.toContain('Unavailable');
       // A reported endpoint can have a band and exact Values without room for an inline name.
       expect(river.querySelector('svg')?.textContent).not.toContain('Codex');
-      act(() => river.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      if (cold) {
+        const disclosure = river.querySelector('details');
+        expect(disclosure).not.toBeNull();
+        expect(disclosure?.open).toBe(false);
+        disclosure?.querySelector('summary')?.click();
+        expect(disclosure?.open).toBe(true);
+      } else {
+        act(() => river.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      }
       const table = river.querySelector('[role="table"]')!;
       expect(table.textContent).toContain('Codex');
       expect(table.textContent).toContain('100%');
