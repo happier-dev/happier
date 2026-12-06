@@ -718,32 +718,52 @@ const UsageContributionDictionarySchema = lazyZodSchema(() => z.strictObject({
   && !page.fields.some(field => page.constants && Object.hasOwn(page.constants, field)), 'Invalid contribution dictionary')));
 const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
   z.array(UsageAnalyticsContributionSchema),
-  z.pipe(z.pipe(UsageContributionDictionarySchema, z.transform((page, context) => {
-    const contributions: Array<Record<string, unknown>> = [];
+  z.pipe(UsageContributionDictionarySchema, z.transform((page, context) => {
+    const contributions: UsageAnalyticsContribution[] = [];
     const width = page.fields.length;
     const valueCount = page.values.length;
     const rowCount = page.indices.length;
+    const fieldSchemas = UsageAnalyticsContributionSchema.shape;
+    // Admission belongs to the field, since two columns may reference the
+    // same dictionary value but interpret it through different schemas.
+    const fields = (Object.keys(fieldSchemas) as Array<keyof typeof fieldSchemas>).map(field => ({
+      field,
+      column: page.fields.indexOf(field),
+      constant: !!page.constants && Object.hasOwn(page.constants, field),
+      admitted: new Map<number | null, unknown>(),
+    }));
     for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
       const row = page.indices[rowIndex];
       if (!Array.isArray(row) || row.length !== width) {
         context.issues.push({ code: 'custom', input: row, path: ['indices', rowIndex], message: 'Invalid contribution dictionary' });
         return z.NEVER;
       }
-      const contribution: Record<string, unknown> = { ...page.constants };
-      for (let column = 0; column < width; column++) {
-        const index: unknown = row[column];
-        if (index === null) continue;
-        if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= valueCount) {
+      const contribution: Record<string, unknown> = {};
+      for (const { field, column, constant, admitted } of fields) {
+        const index: unknown = column < 0 ? null : row[column];
+        if (index !== null && (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= valueCount)) {
           context.issues.push({ code: 'custom', input: index, path: ['indices', rowIndex, column], message: 'Invalid contribution dictionary' });
           return z.NEVER;
         }
-        contribution[page.fields[column]!] = page.values[index];
+        if (!admitted.has(index)) {
+          const operand = index === null ? page.constants?.[field] : page.values[index];
+          const parsed = z.safeParse(fieldSchemas[field], operand);
+          if (!parsed.success) {
+            for (const issue of parsed.error.issues) {
+              context.issues.push({ ...issue, input: operand, path: [rowIndex, field, ...issue.path] });
+            }
+            return z.NEVER;
+          }
+          admitted.set(index, parsed.data);
+        }
+        const value = admitted.get(index);
+        if (index !== null || constant || value !== undefined) contribution[field] = value;
       }
-      contributions.push(contribution);
+      // The contribution is built solely from admitted values, in schema order.
+      contributions.push(contribution as UsageAnalyticsContribution);
     }
     return contributions;
   })),
-  z.array(UsageAnalyticsContributionSchema)),
 ]));
 export const UsageAnalyticsQueryBatchResponseSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

@@ -103,6 +103,47 @@ it('checks and expands each dictionary row in one pass while admitting its full 
   expect(UsageAnalyticsQueryBatchResponseSchema.safeParse(withIndices([sparse])).success).toBe(false);
 });
 
+it('validates each referenced dictionary value once per field, including during row expansion', () => {
+  const page = { query, offset: 0, totalCount: query.topLimit, nextOffset: null, rows: rows.slice(0, query.topLimit) };
+  const encoded = encodeUsageAnalyticsBatchDelivery({ v: 1, results: [], contributionPages: [page] });
+  const dictionary = encoded.contributionPages![0]!.rows;
+  if (Array.isArray(dictionary)) throw new Error('Expected the dictionary wire encoding');
+  let tokenReads = 0;
+  const sharedTokens = { ...tokens, get total() { tokenReads++; return tokens.total; } };
+  const valueIndex = dictionary.indices[0]![dictionary.fields.indexOf('tokens')]!;
+  const values = dictionary.values.map((value, index) => index === valueIndex ? sharedTokens : value);
+  const parse = (nextValues: unknown[]) => UsageAnalyticsQueryBatchResponseSchema.safeParse({ ...encoded,
+    contributionPages: [{ ...page, rows: { ...dictionary, values: nextValues } }] });
+  const result = parse(values);
+  expect(result.success && result.data.contributionPages?.[0]?.rows).toEqual(page.rows);
+  // Both tokens and tokenCategories reference these bytes and apply their own schemas.
+  expect(tokenReads).toBe(2);
+  values[valueIndex] = { ...tokens, total: 'invalid' };
+  expect(parse(values).success).toBe(false);
+});
+
+it('admits dictionary constants and omitted operands under the same row contract as plain frames', () => {
+  const page = { query, offset: 0, totalCount: 2, nextOffset: null, rows: rows.slice(0, 2) };
+  const frame = { v: 1 as const, results: [], contributionPages: [page] };
+  const dictionary = encodeUsageAnalyticsBatchDelivery(frame, 'dictionary-v2').contributionPages![0]!.rows;
+  if (Array.isArray(dictionary)) throw new Error('Expected the dictionary wire encoding');
+  const admit = (nextRows: unknown) => UsageAnalyticsQueryBatchResponseSchema.safeParse({
+    ...frame, contributionPages: [{ ...page, rows: nextRows }],
+  });
+  const plain = UsageAnalyticsQueryBatchResponseSchema.parse(frame);
+  expect(admit(dictionary)).toMatchObject({ success: true, data: plain });
+  const { agentId: _agentId, ...missing } = dictionary.constants!;
+  for (const constants of [missing, { ...dictionary.constants, agentId: [] },
+    { ...dictionary.constants, cost: { ...page.rows[0]!.cost, madeUp: 0 } }]) {
+    expect(admit({ ...dictionary, constants }).success).toBe(false);
+  }
+  // An unused operand has no row contract. A blank index omits an optional
+  // field, and a null-valued operand retains that explicitly supplied null.
+  expect(admit({ ...dictionary, values: [...dictionary.values, []] })).toMatchObject({ success: true, data: plain });
+  expect(Object.hasOwn(plain.contributionPages![0]!.rows[0]!, 'backendMode')).toBe(false);
+  expect(plain.contributionPages![0]!.rows[1]!.backendMode).toBeNull();
+});
+
 it.each([0, 1])('preserves the witnessed detail population with %i rows', count => {
   const response = { ...batch, results: [{ query, value: { ...value,
     contributions: rows.slice(0, count) } }] };
