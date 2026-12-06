@@ -48,15 +48,25 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let lastPublishedFacets: unknown = undefined;
   let capabilitySelection = params.capabilitySelection;
   let disposed = false;
+  type PublicationUpdate = (metadata: Metadata) => Metadata;
+  const startupUpdates: PublicationUpdate[] = [];
+  let replayingStartup = true;
+  const commitPublication = (updater: PublicationUpdate, fact: string): void => {
+    void params.session.updateMetadata(updater).catch(() => {
+      logger.infoFile('[RuntimePublication] Owner metadata publication unavailable', { fact });
+    });
+  };
+  const publishMetadata = (updater: PublicationUpdate, fact: string): void => {
+    if (replayingStartup) startupUpdates.push(updater);
+    else commitPublication(updater, fact);
+  };
   const publishCapabilitySelection = (): void => {
     if (!capabilitySelection || params.publishOwnerMetadata === false || disposed) return;
     const facts = SessionCapabilityAgentFactsV1Schema.parse(capabilitySelection);
-    void params.session.updateMetadata(metadata => {
+    publishMetadata(metadata => {
       const capabilities = metadata.agentRuntimeCapabilitiesV1;
       return { ...metadata, agentRuntimeCapabilitiesV1: { ...(capabilities ?? {}), capabilitySelection: facts } };
-    }).catch(() => {
-      logger.debug('[RuntimePublication] Capability selection facts publication unavailable');
-    });
+    }, 'capabilitySelection');
   };
   publishCapabilitySelection();
 
@@ -179,13 +189,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
           return;
         }
         lastPublishedCapabilities = nextCapabilities;
-        void params.session.updateMetadata((metadata) => updateRuntimePublicationMetadata(
-          metadata,
-          'agentRuntimeCapabilitiesV1',
-          nextCapabilities,
-        )).catch(() => {
-          logger.debug('[RuntimePublication] Native capabilities publication unavailable');
-        });
+        publishMetadata(metadata => updateRuntimePublicationMetadata(
+          metadata, 'agentRuntimeCapabilitiesV1', nextCapabilities,
+        ), 'runtimeCapabilities');
         return;
       }
 
@@ -195,13 +201,18 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         return;
       }
       lastPublishedFacets = nextFacets;
-      void params.session.updateMetadata((metadata) => updateRuntimePublicationMetadata(
-        metadata,
-        'agentRuntimeFacetsV1',
-        nextFacets,
-      ));
+      publishMetadata(metadata => updateRuntimePublicationMetadata(
+        metadata, 'agentRuntimeFacetsV1', nextFacets,
+      ), 'runtimeFacets');
     },
   );
+
+  // The host hub replays its current capability and facet snapshots synchronously
+  // on subscription. Commit those facts together before allowing live updates.
+  replayingStartup = false;
+  if (startupUpdates.length > 0) {
+    commitPublication(metadata => startupUpdates.reduce((next, update) => update(next), metadata), 'startup');
+  }
 
   const unsubscribe = () => {
     disposed = true;

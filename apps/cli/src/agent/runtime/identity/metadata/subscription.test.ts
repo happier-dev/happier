@@ -193,6 +193,41 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       expect(unhandled).toEqual([]);
     } finally { unsubscribe(); process.off('unhandledRejection', observeUnhandled); }
   });
+  it('publishes the synchronous startup capability and facet snapshots in one owner tuple', () => {
+    const harness = createHarness();
+    const writes: RuntimePublicationMetadata[] = [];
+    let metadata = createRuntimePublicationMetadata();
+    harness.session.updateMetadata.mockImplementation(async updater => {
+      metadata = updater(metadata);
+      writes.push(metadata);
+    });
+    const nativeCapabilities = { localControl: { supported: false } };
+    const facets = { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } } as const;
+    const facts = { vendorResume: 'unsupported', skillsLiveReload: 'supported' } as const;
+    const subscribe = harness.runtime.subscribeRuntimeIdentityPublication.getMockImplementation()!;
+    harness.runtime.subscribeRuntimeIdentityPublication.mockImplementation(handler => {
+      const unsubscribe = subscribe(handler);
+      handler({ fact: 'runtimeCapabilities', value: nativeCapabilities });
+      handler({ fact: 'runtimeFacets', value: facets });
+      return unsubscribe;
+    });
+    const stop = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+      capabilitySelection: facts,
+    });
+    try {
+      expect(writes).toEqual([expect.objectContaining({
+        agentRuntimeCapabilitiesV1: { ...nativeCapabilities, capabilitySelection: facts },
+        agentRuntimeFacetsV1: facets,
+      })]);
+      const updatedFacets = { v: 1 } as const;
+      harness.publish({ fact: 'runtimeFacets', value: updatedFacets });
+      expect(writes).toHaveLength(2);
+      expect(writes[1]?.agentRuntimeFacetsV1).toEqual(updatedFacets);
+      expect(readSessionCapabilityAgentFactsV1(writes[1])).toEqual(facts);
+    } finally { stop(); }
+  });
+
   it('keeps host-resolved capability apply facts through native capability publications and strict owner envelopes', async () => {
     const harness = createHarness();
     const updates: RuntimePublicationMetadata[] = [];
