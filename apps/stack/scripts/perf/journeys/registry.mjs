@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 const phases = (start, end) => ({ start, end });
 export const controlledIdleWindowMs = 300_000;
 const route = (path, readiness) => ({ path, readiness });
+const machineSubPage = (page, readiness) => ({ path: '/machines/', option: 'machine', query: `/${page}`, readiness });
 
 const surfaceOpen = (metric, browser) => ({
   browser: { definition: true, ...browser },
@@ -44,6 +45,17 @@ export const journeys = Object.freeze({
   'A10-open': { browser: { definition: true } },
   A10: { browser: { definition: true, fixtureOverride: true } },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
+  machinePresets: { browser: route('/machines/presets', '[data-testid="machine-presets.empty"], [data-testid="machine-presets.table"]') },
+  machineDoctor: { browser: machineSubPage('doctor', '[data-testid="machine-runtime-inventory-summary"]') },
+  machineDetails: { browser: machineSubPage('details', '[data-testid="machine-detail-remove"]') },
+  machineAlerts: { browser: machineSubPage('alerts', '[data-testid="machine-alerts-offline"]') },
+  machineAgents: { browser: machineSubPage('agents', '[data-testid="machine-agents.add"], [data-testid="machine-agents.empty"], [data-testid="machine-agents.error"], [data-testid="machine-agents.offline"]') },
+  machineRuns: { browser: machineSubPage('runs', '[data-testid="machine-runs-empty"], [data-testid="machine-runs-error"], [data-testid="execution-run-row-status"]') },
+  machineTerminal: { browser: machineSubPage('terminal', '[data-testid="machine-terminal-effective-host"]') },
+  machineConnection: { browser: machineSubPage('connection', '[data-testid="machine-direct-connection-item"]') },
+  machineServiceAction: { steps: ['open Machine Services with enrolled daemon', 'run service status or action', 'observe daemon receipt and updated state'] },
+  machineTerminalIo: { steps: ['open Machine Terminal with enrolled daemon', 'send terminal input and observe first I/O', 'reconnect terminal and verify continued I/O'] },
+  machineGuardMutation: { steps: ['open Machine Guard on enrolled Machine', 'mutate Guard rule or schedule', 'observe persisted Guard state and scheduled work execution'] },
   notifications: { browser: route('/settings/notifications') },
   providers: {
     browser: route('/settings/providers', '[data-testid="settings-providers-screen"]'),

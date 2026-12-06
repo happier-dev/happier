@@ -214,3 +214,43 @@ test('FIN Workflows, Automations Everywhere, Channels, and Bot Templates flows a
   const saved = JSON.parse(await readFile(out, 'utf8'));
   assert.equal(saved.flows.channelInboundDelivery.requestDetails[0].endpoint, 'POST /v1/plugins/data/query');
 });
+
+test('M01, M05, and M08 machine subpage and daemon-backed flows are registered with readiness selectors and project through perf run', async t => {
+  const registry = await import('./journeys/registry.mjs');
+  const { journeys, browserJourneyPath } = registry;
+  assert.equal(journeys.machinePresets?.browser?.path, '/machines/presets');
+  assert.ok(journeys.machinePresets?.browser?.readiness);
+  for (const [flow, page] of [
+    ['machineDoctor', 'doctor'],
+    ['machineDetails', 'details'],
+    ['machineAlerts', 'alerts'],
+    ['machineAgents', 'agents'],
+    ['machineRuns', 'runs'],
+    ['machineTerminal', 'terminal'],
+    ['machineConnection', 'connection'],
+  ]) {
+    assert.equal(journeys[flow]?.browser?.path, '/machines/', `expected /machines/ base path for ${flow}`);
+    assert.equal(journeys[flow]?.browser?.option, 'machine', `expected machine option for ${flow}`);
+    assert.equal(journeys[flow]?.browser?.query, `/${page}`, `expected /${page} subpage query for ${flow}`);
+    assert.ok(journeys[flow]?.browser?.readiness, `expected readiness selector for ${flow}`);
+    if (typeof browserJourneyPath === 'function') {
+      assert.equal(browserJourneyPath(journeys[flow].browser, {}), null, `${flow} requires --machine`);
+      assert.equal(browserJourneyPath(journeys[flow].browser, { machine: 'm 1' }), `/machines/m%201/${page}`);
+    }
+  }
+  for (const flow of ['machineServiceAction', 'machineTerminalIo', 'machineGuardMutation']) {
+    assert.ok(Array.isArray(journeys[flow]?.steps) && journeys[flow].steps.length >= 3, `expected steps for ${flow}`);
+  }
+  const temp = await createTempFixture(t, { prefix: 'perf-m01-m05-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('capture.json');
+  const out = temp.path('report.json');
+  await writeFile(input, JSON.stringify({ fixture: 'small', flows: { machineDoctor: {
+    requests: [{ method: 'POST', url: '/v1/machines/m1/rpc', process: 'ui', origin: '1;ui;machines;open;MachineDoctorPageBody.tsx#load;',
+      trigger: 'route-open', phase: 'action', requestBytes: 40, decodedBytes: 120, encodedBytes: 140, sqlStatements: 0, durationMs: 18 }],
+    frames: [], windowMs: 40, readyMs: 22,
+  } } }));
+  const res = await runNodeCapture([script, 'run', '--suite', 'requests', '--flow', 'machineDoctor', '--machine', 'm1', '--observations', input, '--out', out]);
+  assert.equal(res.code, 0, res.stderr);
+  assert.equal(JSON.parse(await readFile(out, 'utf8')).flows.machineDoctor.requestDetails[0].endpoint, 'POST /v1/machines/m1/rpc');
+});
