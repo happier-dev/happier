@@ -1,4 +1,5 @@
 import * as React from 'react';
+import Color from 'color';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_TEAM_MEMBERSHIP_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { act } from 'react-test-renderer';
@@ -20,6 +21,11 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  unistyles: async () => {
+    const { darkTheme } = await import('@/theme');
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock({ theme: darkTheme, rt: { themeName: 'dark', colorScheme: 'dark' } });
+  },
   router: async () => ({
     useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -27,7 +33,7 @@ installSettingsViewCommonModuleMocks({
   }),
 });
 
-const { Platform } = await import('react-native');
+const { Platform, StyleSheet } = await import('react-native');
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
@@ -193,6 +199,11 @@ describe('Team seat review sheet', () => {
       expect(chrome?.footer).toBeTruthy();
       return chrome!.footer!;
     });
+    const name = screen.findByTestId('team-seat-review-name');
+    expect(name).not.toBeNull();
+    const { darkTheme } = await import('@/theme');
+    const nameColor = Color(String(StyleSheet.flatten(name?.props.style).color));
+    expect(nameColor.contrast(Color(darkTheme.colors.background.canvas))).toBeGreaterThanOrEqual(4.5);
     const footerScreen = await renderScreen(footer);
     await act(async () => { footerScreen.findByTestId('team-seat-review-confirm')?.props.onPress(); });
 

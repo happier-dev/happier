@@ -327,7 +327,7 @@ export function TeamSeatReviewSheet(
           monogram={subject.name}
         />
         <View style={styles.whoText}>
-          <Text variant="label" emphasis="medium">
+          <Text variant="label" emphasis="medium" style={styles.name} testID="team-seat-review-name">
             {subject.name}
           </Text>
           <Text variant="meta" style={styles.secondary}>
@@ -431,6 +431,9 @@ const styles = StyleSheet.create((theme) => ({
   whoText: {
     flex: 1,
     gap: theme.space.s2,
+  },
+  name: {
+    color: theme.colors.text.primary,
   },
   secondary: {
     color: theme.colors.text.secondary,
