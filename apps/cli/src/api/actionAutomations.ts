@@ -4,7 +4,7 @@ import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from 
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
   notEvaluatedActionAutomationPortV1, readActionAutomationIndexUpdateV1,
   type MatchingActionAutomationPortV1, type NotEvaluatedActionAutomationPortV1,
@@ -12,7 +12,15 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationCheck
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 
-type CredentialBinding = Readonly<{ token: string; isCredentialCurrent?: () => boolean | Promise<boolean> }>;
+type ResolveServerFeaturesSnapshot = (signal?: AbortSignal) =>
+  | CliServerFeaturesSnapshot
+  | undefined
+  | Promise<CliServerFeaturesSnapshot | undefined>;
+type CredentialBinding = Readonly<{
+  token: string;
+  isCredentialCurrent?: () => boolean | Promise<boolean>;
+  resolveServerFeaturesSnapshot?: ResolveServerFeaturesSnapshot;
+}>;
 type HomeBinding = CredentialBinding & Readonly<{ serverHttpBaseUrl: string }>;
 type HostedIndex = { token: string; port: ReturnType<typeof createActionAutomationHttpPortV1> };
 // One index for each exact Account and Home endpoint in this host process.
@@ -27,8 +35,8 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   const index = readCliActionAutomationIndex(input);
   if (!index) return notEvaluatedActionAutomationPortV1;
   const port = bindWorkflowActionAutomationChecksV1(index, input.checks);
-  const { token, isCredentialCurrent } = input;
-  const credential = { token, isCredentialCurrent };
+  const { token, isCredentialCurrent, resolveServerFeaturesSnapshot } = input;
+  const credential = { token, isCredentialCurrent, resolveServerFeaturesSnapshot };
   const { start, admitOccurrence, hasAfterActions } = port;
   return {
     ...port,
@@ -69,8 +77,11 @@ function readCliActionAutomationIndex(input: HomeBinding): HostedIndex['port'] |
 /** The process-wide index owns Home identity. Caller checks and credentials belong to each request. */
 function createHostedActionAutomationIndex(accountId: string, serverHttpBaseUrl: string): HostedIndex['port'] {
   return createActionAutomationHttpPortV1({ accountId, async readHomeFeatures(signal) {
-    const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal });
-    return snapshot.status === 'ready' ? snapshot.features : null;
+    const credential = requestCredential.getStore();
+    const snapshot = credential?.resolveServerFeaturesSnapshot
+      ? await credential.resolveServerFeaturesSnapshot(signal)
+      : await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal });
+    return snapshot?.status === 'ready' ? snapshot.features : null;
   }, request: async (path, init) => {
     const credential = requestCredential.getStore();
     if (!credential) throw new Error('Missing Action automation credential binding');

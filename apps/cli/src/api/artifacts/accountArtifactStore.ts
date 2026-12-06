@@ -2194,14 +2194,17 @@ export function createAccountArtifactStore(params: Readonly<{
 }
 
 export function createCredentialedAccountArtifactStore(credentials: StoredCredentials,
-  options: Readonly<{ resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures }> = {}) {
-  const accountModeApi = createConnectedServiceCredentialApi(credentials);
+  options: Readonly<{
+    resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
+    getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
+  }> = {}) {
+  const accountModeApi = options.getAccountEncryptionMode ? null : createConnectedServiceCredentialApi(credentials);
   const accountId = readAccountIdFromToken(credentials.token);
   return createAccountArtifactStore({
     credentials,
     resolveServerFeaturesSnapshot: options.resolveServerFeaturesSnapshot
       ?? (() => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
-    getAccountEncryptionMode: options => accountModeApi.getAccountEncryptionMode(options),
+    getAccountEncryptionMode: options.getAccountEncryptionMode ?? (modeOptions => accountModeApi!.getAccountEncryptionMode(modeOptions)),
     ...(accountId ? { savedBy: { kind: 'person', accountId } as const } : {}),
   });
 }

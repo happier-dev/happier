@@ -458,7 +458,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
     }
   };
   const homeCredentials = params.credentials;
-  const roleArtifactStore = homeCredentials ? createCredentialedAccountArtifactStore(homeCredentials) : undefined;
+  const roleArtifactStore = homeCredentials
+    ? createCredentialedAccountArtifactStore(homeCredentials, {
+      ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
+      ...(params.admittedAccountEncryptionMode !== undefined
+        ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}),
+    })
+    : undefined;
   const homeAccountId = homeCredentials ? readAccountIdFromToken(homeCredentials.token) : null;
   // Widget surfaces are shared Home addresses, not this device's credential profile.
   const widgetHomeId = params.serverIdentityId ?? params.serverId ?? configuration.activeServerId;
@@ -1257,7 +1263,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
       ? createCliActionAutomationPortV1({ token: homeCredentials.token,
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-        isCredentialCurrent: params.isCredentialCurrent, checks: workflowFamily.actionAutomationChecks })
+        isCredentialCurrent: params.isCredentialCurrent,
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+        checks: workflowFamily.actionAutomationChecks })
       : notEvaluatedActionAutomationPortV1,
     prepareNativeGoalOwner,
     machinePresetPrepare: params.machinePresetPrepare,

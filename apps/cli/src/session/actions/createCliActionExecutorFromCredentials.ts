@@ -6,6 +6,7 @@ import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationReq
 import { readDeploymentReadReceiverMachineId } from '@/deployments/deploymentReadReceiver';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
 import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
@@ -822,20 +823,69 @@ export type CliActionMachineAdmissionTransport = NonNullable<
   Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']
 >;
 
+const invocationServerFeaturesStorage = new AsyncLocalStorage<Map<string, CliServerFeaturesSnapshot>>();
+
 function createApprovalRoutingContext(
   params: Pick<Parameters<typeof createCliActionExecutionCoreFromCredentials>[0],
     'serverIdentityId' | 'machineId' | 'resolveServerFeaturesSnapshot'>,
   fixedServerId: string | null,
   approvalServerApiUrl: string,
 ) {
+  // Reuse one ready authenticated snapshot across invocations on this executor
+  // for the same exact Home and bearer token. Non-ready results are reused only
+  // within the same invocation (preventing redundant retries inside one call)
+  // and never across invocations; a token change forces a fresh observation.
+  let readySnapshot: Readonly<{ token: string; snapshot: CliServerFeaturesSnapshot }> | null = null;
+  let pendingSnapshot: Readonly<{ token: string; promise: Promise<CliServerFeaturesSnapshot> }> | null = null;
   const resolveServerFeaturesSnapshotForCredentials = async (
     credentials: StoredCredentials,
-  ): Promise<CliServerFeaturesSnapshot | undefined> => params.resolveServerFeaturesSnapshot
-    ? await params.resolveServerFeaturesSnapshot()
-    : await fetchServerFeaturesSnapshot({
-        serverUrl: approvalServerApiUrl,
-        token: credentials.token,
+    signal?: AbortSignal,
+  ): Promise<CliServerFeaturesSnapshot | undefined> => {
+    if (params.resolveServerFeaturesSnapshot) return await params.resolveServerFeaturesSnapshot();
+    signal?.throwIfAborted();
+    if (readySnapshot && readySnapshot.token === credentials.token) {
+      return readySnapshot.snapshot;
+    }
+    const invocationCache = invocationServerFeaturesStorage.getStore();
+    const invocationSnapshot = invocationCache?.get(credentials.token);
+    if (invocationSnapshot) {
+      return invocationSnapshot;
+    }
+    if (pendingSnapshot && pendingSnapshot.token === credentials.token) {
+      const pending = pendingSnapshot.promise;
+      if (!signal) return await pending;
+      return await new Promise<CliServerFeaturesSnapshot>((resolve, reject) => {
+        const onAbort = () => {
+          signal.removeEventListener('abort', onAbort);
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        pending.then(
+          snapshot => { signal.removeEventListener('abort', onAbort); resolve(snapshot); },
+          error => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+        if (signal.aborted) onAbort();
       });
+    }
+    const token = credentials.token;
+    const promise = fetchServerFeaturesSnapshot({
+      serverUrl: approvalServerApiUrl,
+      token,
+      ...(signal ? { signal } : {}),
+    }).then(snapshot => {
+      if (snapshot.status === 'ready') {
+        readySnapshot = { token, snapshot };
+      }
+      invocationCache?.set(token, snapshot);
+      return snapshot;
+    }).finally(() => {
+      if (pendingSnapshot?.promise === promise) pendingSnapshot = null;
+    });
+    if (!signal) {
+      pendingSnapshot = { token, promise };
+    }
+    return await promise;
+  };
   const enrichApprovalRoutingContext = async (
     context: ActionExecutorContext | undefined,
     credentials: StoredCredentials,
@@ -1096,9 +1146,16 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     ? createScopedAccountEncryptionModeCache()
     : null;
   const invocationEncryptionModeCache = () => executorEncryptionModeCache ?? createScopedAccountEncryptionModeCache();
-  const runWithActionServer = <T>(run: () => T, modeCache = invocationEncryptionModeCache()): T => runWithScopedAccountEncryptionModeCache(
-    modeCache,
-    () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
+  const runWithActionServer = <T>(
+    run: () => T,
+    modeCache = invocationEncryptionModeCache(),
+    featuresCache = new Map<string, CliServerFeaturesSnapshot>(),
+  ): T => invocationServerFeaturesStorage.run(
+    featuresCache,
+    () => runWithScopedAccountEncryptionModeCache(
+      modeCache,
+      () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
+    ),
   );
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
     createApprovalRoutingContext(params, fixedServerId, approvalServerApiUrl);
@@ -1109,14 +1166,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       await source.resolveReviewServices?.(context) ?? {}),
     prepare: async (...args) => {
       const modeCache = invocationEncryptionModeCache();
-      const prepared = await runWithActionServer(async () => await source.prepare(...args), modeCache);
+      const featuresCache = new Map<string, CliServerFeaturesSnapshot>();
+      const prepared = await runWithActionServer(async () => await source.prepare(...args), modeCache, featuresCache);
       if (prepared.kind !== 'ready') return prepared;
       const invocation = prepared.invocation;
       return {
         ...prepared,
         invocation: {
           ...invocation,
-          run: () => runWithActionServer(() => invocation.run(), modeCache),
+          run: () => runWithActionServer(() => invocation.run(), modeCache, featuresCache),
         },
       };
     },
@@ -1157,7 +1215,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
-      ?? (async () => await resolveServerFeaturesSnapshotForCredentials(credentials));
+      ?? (async (signal?: AbortSignal) => await resolveServerFeaturesSnapshotForCredentials(credentials, signal));
     const cryptoContext = resolveSessionMetadataCryptoFromCredentials(credentials);
     const snapshot = getActiveAccountSettingsSnapshot();
     const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();

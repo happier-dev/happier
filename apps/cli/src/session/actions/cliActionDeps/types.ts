@@ -378,7 +378,7 @@ export type CliActionDepsParams = Readonly<{
   /** Account runtimes qualify declarations locally and prepare through the target Session. */
   composerAttachmentPreparationTarget?: 'session';
   /** Reads the daemon's already-retained snapshot for this exact Home. */
-  resolveServerFeaturesSnapshot?: () =>
+  resolveServerFeaturesSnapshot?: (signal?: AbortSignal) =>
     | CliServerFeaturesSnapshot
     | undefined
     | Promise<CliServerFeaturesSnapshot | undefined>;
