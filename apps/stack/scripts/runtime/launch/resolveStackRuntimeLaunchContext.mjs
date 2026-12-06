@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathExists } from '../../utils/fs/fs.mjs';
 import { readActiveStackRuntimeStateFile, readStackRuntimeStateFile, recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
-import { resolveStackRuntimeMode } from '../shared/runtime_mode.mjs';
+import { hasExplicitStackRuntimeModeArg, resolveStackRuntimeMode } from '../shared/runtime_mode.mjs';
 import { resolveActiveRuntimeSnapshot } from './resolveActiveRuntimeSnapshot.mjs';
 import { resolveRuntimeBuildAuthority } from '../shared/runtime_build_authority.mjs';
 import { inspectLatestPublishedRuntimeSnapshot, selectActiveProducerRuntimeSnapshot, validatePublishedRuntimeSnapshot } from '../../build/activate_runtime_snapshot.mjs';
@@ -12,6 +12,7 @@ import { resolveRuntimeBuildTargetGroups } from '../../build/build_targets.mjs';
 import { resolveControlledRuntimePlacement } from '../../utils/dev_targets/service_placement.mjs';
 import { resolveStackDaemonStartRequested } from '../../utils/auth/daemon_gate.mjs';
 import { validateRuntimeTarget } from '../shared/runtime_manifest.mjs';
+import { readSelectedSourceRuntimeRecord } from '../shared/source_bundle_record.mjs';
 
 /** Compose admitted component snapshots in memory; the consumer pointer remains the primary snapshot. */
 export async function resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env = process.env,
@@ -104,49 +105,76 @@ export async function resolveNativeDaemonRuntimeSnapshot({ stackName, env = proc
 }
 
 export async function resolveStackRuntimeLaunchContext({ argv = [], env = process.env, activeRuntimeState, target,
-  requiredComponents, purpose = 'cli', placement, hostTarget = { platform: process.platform, arch: process.arch } } = {}) {
+  requiredComponents, purpose = 'cli', placement, hostTarget = { platform: process.platform, arch: process.arch },
+  rootDir = getRootDir(new URL('../../runtime_select.mjs', import.meta.url)), sourceCapturedAfter } = {}) {
   const stackName = (env.HAPPIER_STACK_STACK ?? '').toString().trim() || getStackName(env);
   const { baseDir: stackBaseDir } = resolveStackBaseDir(stackName, env);
+  const statePath = join(stackBaseDir, 'stack.runtime.json');
   if (activeRuntimeState === undefined) {
     activeRuntimeState = purpose === 'cli'
-      ? await readActiveStackRuntimeStateFile(join(stackBaseDir, 'stack.runtime.json'), { stackName }) : null;
+      ? await readActiveStackRuntimeStateFile(statePath, { stackName }) : null;
   }
   const runtimeMode = resolveStackRuntimeMode({ argv, env, activeRuntimeState });
-  // Stop consumes retained process custody; it must remain reachable when a
-  // replacement launch cannot be admitted or prepared.
-  if (purpose === 'stop') return { stackName, stackBaseDir, runtimeMode, snapshot: null };
-  if (runtimeMode.mode === 'source-snapshot') {
-    // Replacement preparation must not consume the incumbent dependency graph.
-    if (purpose === 'deployment' || purpose === 'restart') return { stackName, stackBaseDir, runtimeMode, snapshot: null };
-    const statePath = join(stackBaseDir, 'stack.runtime.json');
+  const context = { stackName, stackBaseDir, runtimeMode, snapshot: null };
+  const liveSource = activeRuntimeState?.script === 'dev.mjs'
+    || (runtimeMode.mode === 'source' && (String(env.HAPPIER_STACK_RUNTIME_MODE ?? '').trim().toLowerCase() === 'live'
+      || runtimeMode.committed));
+  const usesSourceRuntime = runtimeMode.mode === 'source-snapshot'
+    || (runtimeMode.mode === 'source' && (liveSource || activeRuntimeState?.sourceRuntimeLaunch));
+  if (usesSourceRuntime && purpose !== 'deployment') {
+    const sourceContext = { ...context, sourceRuntime: true };
+    const readSelected = () => readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', required: false });
+    const prepareSource = async (reuseSelected) => {
+      const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+      const built = await buildSourceRuntimeBundle({ repoDir: getRepoDir(rootDir, env),
+        stackBaseDir, component: 'daemon', env, reuseSelected, sourceCapturedAfter });
+      return { launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} }, identity: built.identity };
+    };
+    if (purpose === 'daemon-start') {
+      const selected = liveSource ? null : await readSelected();
+      const sourceRuntimeLaunchUpdate = selected?.sourceTree || selected?.sourceCapture?.revision
+        ? { launch: { entrypoint: selected.entrypoint, cliDir: selected.cliDir, env: selected.env ?? {} }, identity: selected.identity }
+        : await prepareSource(false);
+      return { ...sourceContext, sourceRuntimeLaunchUpdate,
+        cliLaunchSpec: await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: sourceRuntimeLaunchUpdate.launch, env }) };
+    }
+
+    // Status and stop observe the retained launch without preparing a replacement.
+    // The local selection also covers live dev owners that preserved a daemon
+    // across a dev restart before publishing a new runtime state record.
     const recorded = activeRuntimeState ?? await readStackRuntimeStateFile(statePath);
     const remoteDaemon = recorded?.remoteTargets?.[recorded?.placement?.daemon]?.services?.daemon === true;
-    let sourceRuntimeLaunch = recorded?.sourceRuntimeLaunch;
-    if (purpose === 'cli' && remoteDaemon) {
-      // The target's loaded source bundle is the CLI publication for this
-      // stack. Reusing it keeps Stack commands on the same capture identity as
-      // the daemon and guest payload instead of falling through to stale dist.
-      if (!sourceRuntimeLaunch?.entrypoint || !await pathExists(sourceRuntimeLaunch.entrypoint)) {
-        throw new Error('[happier] loaded source CLI is unavailable; restore the recorded source runtime before using this stack.');
+    const retained = recorded?.sourceRuntimeLaunch;
+    let sourceRuntimeLaunch = retained?.entrypoint && await pathExists(retained.entrypoint) ? retained : null;
+    if (!sourceRuntimeLaunch && !remoteDaemon) {
+      try {
+        sourceRuntimeLaunch = await readSelected();
+      } catch (error) {
+        if (!['status', 'stop'].includes(purpose) || error?.code !== 'source_bundle_unavailable') throw error;
+        return { ...sourceContext, sourceRuntimeError: error };
       }
-      return { stackName, stackBaseDir, runtimeMode, snapshot: null,
-        cliLaunchSpec: await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch }) };
     }
-    if (!sourceRuntimeLaunch?.entrypoint || !await pathExists(sourceRuntimeLaunch.entrypoint)) {
-      // A remote daemon's loaded graph belongs to its target. Controller CLI
-      // commands acquire credentials locally; the supervisor seeds that target.
-      if (activeRuntimeState?.sourceRuntimeIdentities?.daemon?.loaded && !remoteDaemon) {
+    if (!sourceRuntimeLaunch) {
+      if (purpose === 'stop' || (purpose === 'status' && !remoteDaemon)) return sourceContext;
+      if (remoteDaemon || activeRuntimeState?.sourceRuntimeIdentities?.daemon?.loaded) {
         throw new Error('[happier] loaded source CLI is unavailable; restore the recorded source runtime before using this stack.');
       }
-      const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
-      const built = await buildSourceRuntimeBundle({ repoDir: getRepoDir(getRootDir(import.meta.url), env),
-        stackBaseDir, component: 'daemon', env, reuseSelected: 'if-available' });
-      sourceRuntimeLaunch = { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} };
+      const { launch } = await prepareSource('if-available');
+      sourceRuntimeLaunch = launch;
       await recordStackRuntimeUpdate(statePath, { sourceRuntimeLaunch });
     }
-    return { stackName, stackBaseDir, runtimeMode, snapshot: null,
-      cliLaunchSpec: await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch }) };
+    try {
+      const cliLaunchSpec = await resolveCliRuntimeLaunchSpec({
+        sourceRuntimeLaunch, env, purpose: purpose === 'status' ? 'status' : 'launch',
+      });
+      return { ...sourceContext, cliLaunchSpec };
+    } catch (error) {
+      // Retained process custody must still be usable if its CLI can no longer load.
+      if (purpose !== 'stop' || error?.code !== 'SOURCE_RUNTIME_RELOAD_REQUIRED') throw error;
+      return { ...sourceContext, sourceRuntimeError: error };
+    }
   }
+  if (purpose === 'stop' || runtimeMode.mode === 'source-snapshot') return context;
   if (purpose === 'deployment' && runtimeMode.mode !== 'source' && !argv.includes('--no-dev-targets')) {
     const components = env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : requiredComponents ?? ['web', 'server'];
     const inspection = await resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env, placement, hostTarget,
@@ -160,9 +188,13 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
   const components = argv.includes('--no-server') && argv.includes('--no-ui')
     ? ['daemon']
     : requiredComponents ?? (argv.includes('--no-daemon') && argv.includes('--no-ui') ? ['server'] : undefined);
+  // Default status may observe a native snapshot, but it does not require one
+  // merely because the calling environment requires it for new launches.
+  const snapshotMode = purpose === 'status' && runtimeMode.mode === 'require' && !hasExplicitStackRuntimeModeArg(argv)
+    ? 'prefer' : runtimeMode.mode;
   const snapshot = env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK && components === undefined
-    ? await resolveNativeDaemonRuntimeSnapshot({ stackName, env, mode: runtimeMode.mode, target: hostTarget })
-    : await resolveActiveRuntimeSnapshot({ mode: runtimeMode.mode, stackBaseDir, target, env, requiredComponents: components });
+    ? await resolveNativeDaemonRuntimeSnapshot({ stackName, env, mode: snapshotMode, target: hostTarget })
+    : await resolveActiveRuntimeSnapshot({ mode: snapshotMode, stackBaseDir, target, env, requiredComponents: components });
 
   return {
     stackName,

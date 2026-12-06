@@ -1829,25 +1829,30 @@ export async function stopLocalDaemon({
   stackName = null,
   cliIdentity = null,
   expectedPid = null,
+  runtimeArgv = [],
 }) {
   const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
-  let stopError = null;
-  // Retirement consumes the retained execution, not the replacement bundle or
-  // the moving checkout. Keep the existing CLI launch owner authoritative.
-  if (runtimeState?.sourceRuntimeLaunch) {
-    try {
-      const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: runtimeState.sourceRuntimeLaunch });
-      cliEntrypoint = launch.entrypoint;
-      cliNodeEntrypoint = launch.nodeEntrypoint;
-      cliCommand = launch.command;
-      cliCommandArgs = launch.args;
-      env = applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec: launch });
-    } catch (error) {
-      if (error?.code !== 'SOURCE_RUNTIME_RELOAD_REQUIRED') throw error;
-      // Fresh dependencies admit launches, not cleanup. The existing process
-      // identity checks below must still prove retirement before it completes.
-      stopError = error;
-    }
+  // Retirement uses its retained launch under the lifecycle lock, including
+  // when the Stack's source CLI can no longer be loaded.
+  const { resolveStackRuntimeLaunchContext } = await import('./runtime/launch/resolveStackRuntimeLaunchContext.mjs');
+  const { cliLaunchSpec, sourceRuntime, sourceRuntimeError } = await resolveStackRuntimeLaunchContext({
+    argv: runtimeArgv,
+    env: stackName ? { ...env, HAPPIER_STACK_STACK: stackName } : env,
+    activeRuntimeState: runtimeState,
+    purpose: 'stop',
+  });
+  let stopError = sourceRuntimeError;
+  if (cliLaunchSpec) {
+    cliEntrypoint = cliLaunchSpec.entrypoint;
+    cliNodeEntrypoint = cliLaunchSpec.nodeEntrypoint;
+    cliCommand = cliLaunchSpec.command;
+    cliCommandArgs = cliLaunchSpec.args;
+    env = applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec });
+  } else if (sourceRuntime) {
+    cliEntrypoint = '';
+    cliNodeEntrypoint = '';
+    cliCommand = '';
+    cliCommandArgs = [];
   }
   const daemonEnv = await getDaemonEnv({
     baseEnv: env,
@@ -1910,7 +1915,7 @@ export async function stopLocalDaemon({
   const activeCliDir = resolveActiveCliDirForDaemonLaunch(daemonEnv);
   const { resolvedDist } = resolveGuardedLocalCliDistSelection({ cliBin, activeCliDir });
   const distEntrypoint =
-    explicitCommand
+    explicitCommand || sourceRuntime
       ? ''
       : explicitEntrypoint || resolvedDist?.distEntrypoint || resolveCliDistEntrypointFromBin(cliBin);
   const explicitRuntimeLaunch = resolveExplicitRuntimeLaunchValidation({ cliEntrypoint, cliNodeEntrypoint, cliCommand });
@@ -3126,6 +3131,7 @@ export async function daemonStatusSummary({
   env = process.env,
   stackName = null,
   cliIdentity = null,
+  sourceRuntimeUnavailable = false,
 }) {
   const daemonEnv = await getDaemonEnv({
     baseEnv: env,
@@ -3135,6 +3141,10 @@ export async function daemonStatusSummary({
     stackName,
     cliIdentity,
   });
+  if (sourceRuntimeUnavailable) {
+    return buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env: daemonEnv,
+      sourceRuntimeUnavailable });
+  }
   const distEntrypoint = resolveDaemonStatusLoadTarget({ cliBin, cliEntrypoint, cliNodeEntrypoint, cliCommand });
   const explicitRuntimeLaunch = resolveExplicitRuntimeLaunchValidation({ cliEntrypoint, cliNodeEntrypoint, cliCommand });
   if (!explicitRuntimeLaunch.ok) {
@@ -3208,7 +3218,7 @@ function isMissingDistStatusError({ error, distEntrypoint }) {
   return text.includes('/dist/index.mjs') || text.includes('/package-dist/index.mjs');
 }
 
-function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, distEntrypoint }) {
+function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, distEntrypoint, sourceRuntimeUnavailable }) {
   const state = checkDaemonState(cliHomeDir, { serverUrl: internalServerUrl, env });
   const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl: internalServerUrl, env });
 
@@ -3274,7 +3284,9 @@ function buildDistMissingStatusFallback({ cliHomeDir, internalServerUrl, env, di
   lines.push(`Location: ${statePath}`);
   lines.push(redactedState ? JSON.stringify(redactedState, null, 2) : '(missing or unreadable)');
   lines.push('');
-  lines.push(`ℹ️ Fallback status used because CLI dist entrypoint is missing: ${distEntrypoint ?? 'unknown'}`);
+  lines.push(sourceRuntimeUnavailable
+    ? 'ℹ️ Status read from daemon state because the retained source CLI is unavailable. Restart the daemon to prepare current source.'
+    : `ℹ️ Fallback status used because CLI dist entrypoint is missing: ${distEntrypoint ?? 'unknown'}`);
   lines.push('');
   lines.push('✅ Doctor diagnosis complete!');
   return lines.join('\n');

@@ -20,12 +20,10 @@ import {
   resolveCliRuntimeLaunchProvenance,
   resolveCliRuntimeLaunchSpec,
 } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
-import { hasExplicitStackRuntimeModeArg } from '../runtime/shared/runtime_mode.mjs';
 import { applyStackActiveServerScopeEnv } from '../utils/auth/stable_scope_id.mjs';
 import { loadDevTargetsConfig } from '../utils/dev_targets/config.mjs';
 import { resolveObservedDevTargetService } from '../utils/dev_targets/service_placement.mjs';
 import { runRemoteStackOperation } from './remote_stack_operation.mjs';
-import { readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
 
 export async function resolveStackDaemonCommandContext({
   rootDir,
@@ -35,35 +33,14 @@ export async function resolveStackDaemonCommandContext({
   argv = [],
   activeRuntimeState = null,
 }) {
-  const preparesDaemonLaunch = argv.includes('start') || argv.includes('restart');
-  // Daemon-only restarts preserve the Stack's selected revision. A Stack
-  // reload moves both Server Light and the daemon to another revision.
-  const selectedDaemon = preparesDaemonLaunch ? await readSelectedSourceRuntimeRecord({
-    stackBaseDir: resolveStackBaseDir(stackName, env).baseDir, component: 'daemon', required: false,
-  }) : null;
-  const relaunchesSelectedRevision = Boolean(selectedDaemon?.sourceTree || selectedDaemon?.sourceCapture?.revision);
-  const preparesSourceReplacement = preparesDaemonLaunch && !relaunchesSelectedRevision;
+  const purpose = argv.includes('start') || argv.includes('restart') ? 'daemon-start'
+    : argv.includes('stop') ? 'stop'
+    : argv.includes('status') ? 'status' : 'cli';
   const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env, activeRuntimeState,
-    purpose: argv.includes('stop') ? 'stop' : preparesSourceReplacement ? 'restart' : 'cli' });
-  let sourceRuntimeLaunchUpdate = null;
-  if (runtimeLaunchContext.runtimeMode.mode === 'source-snapshot' && preparesSourceReplacement) {
-    const { buildSourceRuntimeBundle } = await import('../build/build_source_runtime.mjs');
-    const built = await buildSourceRuntimeBundle({ repoDir: getRepoDir(rootDir, env),
-      stackBaseDir: runtimeLaunchContext.stackBaseDir, component: 'daemon', env,
-      sourceCapturedAfter: parseArgs(argv).kv.get('--source-after') });
-    sourceRuntimeLaunchUpdate = { launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} }, identity: built.identity };
-    runtimeLaunchContext.cliLaunchSpec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: sourceRuntimeLaunchUpdate.launch });
-  }
-  const runtimeSnapshot = runtimeLaunchContext.snapshot;
+    rootDir, purpose, sourceCapturedAfter: parseArgs(argv).kv.get('--source-after') });
+  const { snapshot, sourceRuntime, sourceRuntimeLaunchUpdate } = runtimeLaunchContext;
   const cliLaunchSpec = runtimeLaunchContext.cliLaunchSpec
-    ?? (runtimeSnapshot ? await resolveCliRuntimeLaunchSpec({ snapshot: runtimeSnapshot }) : null);
-  if (relaunchesSelectedRevision && cliLaunchSpec?.sourceSnapshot === true) {
-    // Carry the pinned launch to the existing Session-preserving restart owner.
-    sourceRuntimeLaunchUpdate = {
-      launch: { entrypoint: cliLaunchSpec.entrypoint, cliDir: cliLaunchSpec.cliDir, env: cliLaunchSpec.env },
-      identity: activeRuntimeState?.sourceRuntimeIdentities?.daemon?.selected,
-    };
-  }
+    ?? (snapshot ? await resolveCliRuntimeLaunchSpec({ snapshot }) : null);
   const cliDir = cliLaunchSpec?.cliDir ?? getComponentDir(rootDir, 'happier-cli', env);
   const cliBin = join(cliDir, 'bin', 'happier.mjs');
   const cliEntrypoint = cliLaunchSpec?.entrypoint ?? '';
@@ -113,6 +90,7 @@ export async function resolveStackDaemonCommandContext({
     envForIdentity,
     scopedEnvForIdentity,
     sourceRuntimeLaunchUpdate,
+    sourceRuntimeUnavailable: sourceRuntime === true && !cliLaunchSpec,
   };
 }
 
@@ -204,12 +182,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
     : await withStackEnv({
     stackName,
     includeRuntimeRelay: true,
-    extraEnv: {
-      ...env,
-      ...(action === 'status' && !hasExplicitStackRuntimeModeArg(argv)
-        ? { HAPPIER_STACK_RUNTIME_MODE: 'source' }
-        : {}),
-    },
+    extraEnv: env,
     fn: async ({ env, runtimeState }) => {
       if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
         const { config } = await loadDevTargetsConfig({ stackName, env });
@@ -223,7 +196,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
       const resolveContext = commandArgv => resolveStackDaemonCommandContext({
         rootDir, stackName, env, identity, argv: commandArgv, activeRuntimeState: runtimeState,
       });
-      const context = await resolveContext(argv);
+      const context = await resolveContext(positionals.length ? argv : [action, ...argv]);
       const {
         cliBin,
         cliEntrypoint,
@@ -236,6 +209,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
         publicServerUrl,
         envForIdentity,
         scopedEnvForIdentity,
+        sourceRuntimeUnavailable,
       } = context;
 
       if (retire) {
@@ -343,8 +317,10 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
           env: envForIdentity,
           stackName,
           cliIdentity: identity,
+          runtimeArgv: argv,
         }));
         const status = await daemonStatusSummary({
+          sourceRuntimeUnavailable,
           cliBin,
           cliEntrypoint,
           cliNodeEntrypoint,
@@ -361,6 +337,7 @@ export async function runStackDaemonCommand({ rootDir, stackName, argv, json, em
       }
 
       const status = await daemonStatusSummary({
+        sourceRuntimeUnavailable,
         cliBin,
         cliEntrypoint,
         cliNodeEntrypoint,

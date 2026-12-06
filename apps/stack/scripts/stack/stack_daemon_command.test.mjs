@@ -131,10 +131,12 @@ for (const [representation, revisionMetadata] of [
       dependencyPublication: null, runtimeDependencyClosure: { captured: true, identity: 'fixture-install', imports: [] },
       ...revisionMetadata }));
     await writeFile(join(stackBaseDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
+    const incumbent = fixture.path('older.mjs');
+    await writeFile(incumbent, 'throw new Error("older runtime");');
     const restart = await resolveStackDaemonCommandContext({ rootDir: join(repoDir, 'apps/stack'), stackName, identity: 'default', env,
       argv: ['restart', '--runtime=source'],
-      activeRuntimeState: { sourceRuntimeLaunch: { entrypoint, cliDir, env: {} },
-        sourceRuntimeIdentities: { daemon: { selected: 'revision-identity', loaded: 'revision-identity' } } } });
+      activeRuntimeState: { sourceRuntimeLaunch: { entrypoint: incumbent, cliDir, env: {} },
+        sourceRuntimeIdentities: { daemon: { selected: 'older', loaded: 'older' } } } });
     assert.equal(restart.cliEntrypoint, entrypoint);
     assert.equal(restart.sourceRuntimeLaunchUpdate?.launch.entrypoint, entrypoint);
     assert.equal(restart.sourceRuntimeLaunchUpdate?.identity, 'revision-identity');
@@ -142,7 +144,7 @@ for (const [representation, revisionMetadata] of [
 }
 
 for (const action of ['start', 'restart']) {
-test(`explicit source daemon ${action} prepares current source while status retains the incumbent launch`, async t => {
+test(`live source daemon ${action} prepares current source while status retains the incumbent launch`, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-daemon-refresh-', registerCleanup: false });
   t.after(async () => {
     const makeWritable = async directory => {
@@ -191,7 +193,7 @@ test(`explicit source daemon ${action} prepares current source while status reta
     env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
       ...dependencyEnv, ...await installManualGuestPayloadEnv(fixture.root),
       HAPPIER_STACK_CLI_HOME_DIR: fixture.path('cli'), HAPPIER_STACK_STACK: 'fixture',
-      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'fixture' },
+      HAPPIER_STACK_RUNTIME_MODE: 'live', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'fixture' },
     activeRuntimeState: { sourceRuntimeLaunch: { entrypoint: oldEntrypoint, cliDir: join(repoDir, 'apps/cli') },
       sourceRuntimeIdentities: { daemon: { selected: 'incumbent', loaded: 'incumbent' } } } };
   const status = await resolveStackDaemonCommandContext({ ...input, argv: ['status', '--runtime=source'] });
@@ -199,7 +201,8 @@ test(`explicit source daemon ${action} prepares current source while status reta
   // A retained graph without a usable dependency publication cannot launch,
   // but an explicit reload must prepare its replacement before validating it.
   if (action === 'restart') await writeFile(fixture.path('retained/source-bundle.json'), JSON.stringify({ dependencyPublication: null }));
-  const restart = await resolveStackDaemonCommandContext({ ...input, argv: [action, '--runtime=source'] });
+  const restart = await resolveStackDaemonCommandContext({ ...input, argv: [action],
+    activeRuntimeState: action === 'restart' ? { script: 'dev.mjs', runtimeSnapshotId: null } : input.activeRuntimeState });
   assert.notEqual(restart.cliEntrypoint, oldEntrypoint);
   const emitted = await import(pathToFileURL(restart.cliEntrypoint).href);
   assert.equal(emitted.sourceReload, 'current-source');

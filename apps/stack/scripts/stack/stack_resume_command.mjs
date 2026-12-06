@@ -4,6 +4,8 @@ import { printResult } from '../utils/cli/cli.mjs';
 import { getComponentDir } from '../utils/paths/paths.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
 
+import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
+import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { withStackEnv } from './stack_environment.mjs';
 
 function supportsDaemonResume(helpText) {
@@ -27,13 +29,16 @@ export async function runStackResumeCommand({ rootDir, stackName, passthrough, j
 
   const result = await withStackEnv({
     stackName,
-    fn: async ({ env }) => {
-      const cliDir = getComponentDir(rootDir, 'happier-cli', env);
-      const happierBin = join(cliDir, 'bin', 'happier.mjs');
+    fn: async ({ env, runtimeState }) => {
+      const { cliLaunchSpec, snapshot } = await resolveStackRuntimeLaunchContext({ env, activeRuntimeState: runtimeState });
+      const launch = cliLaunchSpec ?? (snapshot ? await resolveCliRuntimeLaunchSpec({ snapshot }) : null);
+      const command = launch?.command ?? process.execPath;
+      const args = launch?.args ?? [join(getComponentDir(rootDir, 'happier-cli', env), 'bin', 'happier.mjs')];
+      const options = { cwd: rootDir, env: applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec: launch }) };
 
       let daemonHelpText = '';
       try {
-        daemonHelpText = await runCapture(process.execPath, [happierBin, 'daemon', '--help'], { cwd: rootDir, env });
+        daemonHelpText = await runCapture(command, [...args, 'daemon', '--help'], options);
       } catch {
         daemonHelpText = '';
       }
@@ -42,7 +47,7 @@ export async function runStackResumeCommand({ rootDir, stackName, passthrough, j
         return { ok: false, error: 'resume_not_supported' };
       }
 
-      const out = await run(process.execPath, [happierBin, 'daemon', 'resume', ...sessionIds], { cwd: rootDir, env });
+      const out = await run(command, [...args, 'daemon', 'resume', ...sessionIds], options);
       return { ok: true, out };
     },
   });

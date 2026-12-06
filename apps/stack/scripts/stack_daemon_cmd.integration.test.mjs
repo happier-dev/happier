@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveStackCredentialPaths } from './utils/auth/credentials_paths.mjs';
@@ -97,6 +97,55 @@ test(`stack daemon ${action} reaches the observed remote daemon without local la
 function runHstack(args, { env }) {
   return runNode([join(rootDir, 'bin', 'hstack.mjs'), ...args], { cwd: rootDir, env });
 }
+
+test('source-dev daemon status and resume use the selected CLI when checkout dist cannot load', async t => {
+  const fixture = await createStackHappierCliCommandFixture(t, {
+    prefix: 'hstack-selected-daemon-status-',
+    distIndexScript: 'throw Object.assign(new Error("stale checkout dist"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });',
+  });
+  const stackDir = join(fixture.storageDir, fixture.stackName);
+  await writeFile(fixture.envPath, 'HAPPIER_STACK_RUNTIME_MODE=live\n', { flag: 'a' });
+  await recordStackRuntimeStart(join(stackDir, 'stack.runtime.json'), {
+    stackName: fixture.stackName, script: 'dev.mjs', ownerPid: process.pid,
+  });
+  const bundleDir = join(fixture.storageDir, 'source-bundles', 'runtime-selected');
+  const cliDir = join(bundleDir, 'apps', 'cli');
+  const entrypoint = join(cliDir, 'src', 'index.mjs');
+  await mkdir(dirname(entrypoint), { recursive: true });
+  const resumeInvocation = fixture.path('resume-invocation');
+  await writeFile(entrypoint, `
+    import { writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    ${buildStubHappierServerSetSource()}
+    const command = args.join(' ');
+    if (command === 'daemon --help') console.log('happier daemon resume');
+    else if (command.startsWith('daemon resume ')) writeFileSync(${JSON.stringify(resumeInvocation)}, command);
+    else console.log('selected: ' + command);
+  `);
+  await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'selected', entrypoint, cliDir, env: {}, runtimeDependencyClosure: { captured: true },
+  }));
+  await mkdir(join(stackDir, 'source-runtime'));
+  await writeFile(join(stackDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
+
+  const status = await runHstack(['stack', 'daemon', fixture.stackName, 'status', '--json'], { env: fixture.baseEnv });
+  assertExitOk(status, 'selected source status');
+  assert.equal(JSON.parse(status.stdout).status, 'selected: daemon status');
+
+  const resume = await runHstack(['stack', 'resume', fixture.stackName, 'session-a', '--json'], { env: fixture.baseEnv });
+  assertExitOk(resume, 'selected source resume');
+  assert.equal(await readFile(resumeInvocation, 'utf8'), 'daemon resume session-a');
+
+  const passthrough = await runHstack(['stack', 'happier', fixture.stackName, '--', '--help'], { env: fixture.baseEnv });
+  assertExitOk(passthrough, 'selected source passthrough');
+  assert.match(passthrough.stdout, /selected: --help/);
+
+  await unlink(join(bundleDir, 'source-bundle.json'));
+  await unlink(entrypoint);
+  const missing = await runHstack(['stack', 'daemon', fixture.stackName, '--json'], { env: fixture.baseEnv });
+  assertExitOk(missing, 'source status after retention reclaimed the selection');
+  assert.match(JSON.parse(missing.stdout).status, /Status read from daemon state/);
+});
 
 function assertExitOk(res, context) {
   assert.equal(res.code, 0, `expected exit 0 for ${context}, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);

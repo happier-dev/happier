@@ -2258,11 +2258,14 @@ export without changing another Stack's shared bytes. Export mode has no Metro
 process or hot reload. `--ui=borrowed` explicitly selects the default moving Expo
 producer. Code preparation precedes an explicit UI export,
 and one-shot bundlers release their services rather than retain idle heaps in the Stack lifecycle owner.
-On a live checkout, `hstack stack daemon <name> start|restart --runtime=source`
+On a live checkout, `hstack stack daemon <name> start|restart`
 prepares current daemon and plugin code on the observed host. A revision-pinned
 Stack relaunches the selected daemon and uses a Stack reload to change revision.
 Both launch paths use the Session-preserving replacement owner.
-Status, stop and availability recovery retain their existing selected-launch contract.
+Status and stop use the recorded source CLI launch or the Stack's selected
+daemon bundle. If the bundle is unavailable, status reads daemon state and
+stop uses retained process custody. Native artifact activation serves built
+runtimes.
 The existing daemon lifecycle owner retires the incumbent before selecting and attesting
 the successor; recovery consumes that canonical selection instead of stale runner arguments.
 `hstack stack build <name> --web --runtime=source` prepares only the web export and

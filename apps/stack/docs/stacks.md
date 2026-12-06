@@ -581,9 +581,12 @@ node ./apps/stack/scripts/repo_local.mjs stack info exp1 --json
 
 On a revision-pinned Stack, both the default daemon and named identities
 relaunch the selected publication. Reload the Stack to change its revision.
-On a live checkout, the command synchronizes the source mirror and prepares
-current daemon and plugin code. It follows the observed daemon host and uses
-authenticated `/restart` with an empty body to preserve Session runners. The
+On a live checkout, the daemon commands use the Stack's source runtime by
+default. Start and restart prepare current daemon and plugin code. Status
+uses the retained CLI, or reports from daemon state if the source bundle has
+been reclaimed. Stop can use retained process custody in that case. Restart
+follows the observed daemon host and uses authenticated `/restart` with an
+empty body to preserve Session runners. The
 server and UI keep running. Confirm daemon readiness and require its selected
 and loaded identities to match. The incumbent needs the source-selection
 resolver. Older loaded daemons need one owner-controlled initial load before
