@@ -370,7 +370,7 @@ async function admitChannelComment(input: Readonly<{
     const config = parseGithubChannelProviderConfig(connection.providerConfig);
     if (config.githubAppInstallationId !== comment.installationId || config.repository.repositoryId !== comment.repositoryId
       || config.integrationPrincipal.id === comment.actor.id) return ignored;
-    const actor = { id: comment.actor.id, label: comment.actor.login,
+    const actor = { id: comment.actor.id, label: comment.actor.login ?? undefined,
       kind: comment.actor.kind === 'unsupported' ? 'unknown' as const : comment.actor.kind };
     const permission = comment.endpointKind === 'pullRequest' && comment.body !== null
       ? githubWebhookCommentPermissionResult.parse(await services.actions.execute({

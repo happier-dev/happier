@@ -33,7 +33,7 @@ export function projectGithubIssueCommentIngress({ config, issue, comment, trans
   config: GithubChannelProviderConfigV1;
   issue: GithubIssueRecordV1;
   comment: GithubIssueCommentRecordV1;
-  transport: Extract<ConversationObservationV1['transport'], { kind: 'poll' | 'webhook' }>;
+  transport: ConversationObservationV1['transport'] & { kind: 'poll' | 'webhook' };
   unsupportedEdit: boolean;
   repositoryWriteAccess?: boolean | null;
 }>): ConversationNormalizedIngressV1 {
