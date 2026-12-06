@@ -14,7 +14,7 @@ import {
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { evaluateProvisioningResponsePolicy } from "./provisioningResponsePolicy";
+import { evaluateProvisioningResponsePolicy, inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
     parseAuthenticationEvidenceSnapshot,
@@ -351,28 +351,44 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(401).send({ error: "unauthorized" as const });
         }
 
-        if (!(authRequest.response && authRequest.responseAccountId)) {
+        const { response, responseAccountId } = authRequest;
+        if (!response || !responseAccountId) {
             return reply.send({ state: "requested" as const });
         }
 
-        // Resolve every fallible part of the response before publishing the one-shot
-        // claim. A failed identity lookup or token mint must leave the request retryable.
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-        const tokenResult = await inReadSnapshot(async (tx) => {
+        const tokenResult = await inTx(async (tx) => {
             const resolved = await resolveApprovedTerminalEvidenceInTx(tx, {
-                accountId: authRequest.responseAccountId!,
+                accountId: responseAccountId,
                 approvalTokenEpoch: authRequest.approvalTokenEpoch,
                 snapshotValue: authRequest.authenticationEvidence,
             });
             if (resolved.status === "unavailable") {
                 return { status: "evidence_unavailable" } as const;
             }
-            return { status: "created", token: await auth.createTokenInTx(tx, authRequest.responseAccountId!, { session: authRequest.id,
-                ...(authRequest.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment } : {}) }, { signIn: { existing: authRequest.id },
+            const claim = await tx.terminalAuthRequest.updateMany({
+                where: { id: authRequest.id, claimedAt: null },
+                data: { claimedAt: new Date() },
+            });
+            if (claim.count === 0) return { status: "consumed" } as const;
+
+            // Minting failure rolls back the claim. Only a consumed, hardened
+            // data-key claim can establish pairing provenance for the sign-in.
+            const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
+                && inspectProvisioningResponseKind(response) === "dataKey";
+            const token = await auth.createTokenInTx(tx, responseAccountId, {
+                session: authRequest.id,
+                ...(authRequest.deploymentAppEnrollment !== null
+                    ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment }
+                    : {}),
+                ...(terminalPairingClaimConsumedV1 ? { terminalPairingClaimConsumedV1: true } : {}),
+            }, {
+                signIn: { existing: authRequest.id },
                 kind: "terminal",
                 authority: "account_automation",
                 ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
-            }) } as const;
+            });
+            return { status: "created", token } as const;
         }).catch(error => {
             if (error instanceof AccountSignInMissingError) return { status: "consumed" } as const;
             throw error;
@@ -381,21 +397,8 @@ export function registerTerminalAuthRequestRoutes(
         if (tokenResult.status === "evidence_unavailable") {
             return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
         }
-        const authorizedPayload = buildTerminalAuthAuthorizedPayload({
-            token: tokenResult.token,
-            response: authRequest.response,
-            serverIdentityId,
-        });
+        return reply.send(buildTerminalAuthAuthorizedPayload({ token: tokenResult.token, response, serverIdentityId }));
 
-        const claimUpdate = await db.terminalAuthRequest.updateMany({
-            where: { id: authRequest.id, claimedAt: null },
-            data: { claimedAt: new Date() },
-        });
-        if (claimUpdate.count === 0) {
-            return reply.code(410).send({ error: "consumed" as const });
-        }
-
-        return reply.send(authorizedPayload);
     });
 
     // Approve auth request

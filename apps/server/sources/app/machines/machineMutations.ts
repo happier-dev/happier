@@ -12,6 +12,7 @@ import {
     buildUpdateMachineUpdate,
     eventRouter,
 } from "@/app/events/eventRouter";
+import { getActivePrismaRuntime } from "@/storage/db";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
@@ -226,7 +227,7 @@ export async function bindMachineRegistrationCredentialInTx(
     }
     await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
-        data: { signInId, installationKeyIsPredecessor: false },
+        data: { signInId, installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
     });
 }
 
@@ -410,6 +411,8 @@ export async function revokeMachineInTx(
     }).then(decodeMachineStoredContent);
     if (!machine) return { ok: false, reason: "machine_not_found" };
 
+    const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
+        && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
     let updated = machine;
     let invalidatedSessionBindings: Readonly<{ accountId: string; sessionId: string }>[] = [];
@@ -421,6 +424,7 @@ export async function revokeMachineInTx(
         tx,
         accountId: params.accountId,
         machineId: params.machineId,
+        ...(withdrawsContentReader ? { accountFenceIntent: "exclusive" as const } : {}),
         markMachineUnavailableTx: async (fencedTx) => {
             invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(fencedTx, {
                 accountId: params.accountId,
@@ -433,7 +437,7 @@ export async function revokeMachineInTx(
                         id: params.machineId,
                     },
                 },
-                data: { active: false, revokedAt },
+                data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
                 include: { managedResource: true },
             }).then(decodeMachineStoredContent);
             const deleted = await fencedTx.accessKey.deleteMany({

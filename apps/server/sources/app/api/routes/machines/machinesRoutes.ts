@@ -55,6 +55,7 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { registerMachineContentRootUpgradeRoutes } from "./registerMachineContentRootUpgradeRoutes";
 import { registerMachineReplacementRoutes } from "./registerMachineReplacementRoutes";
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
@@ -254,6 +255,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineReplacementRoutes(app);
+    registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
     registerMachinePresetRoutes(app);
     registerManagedMachineRoutes(app);

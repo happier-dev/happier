@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomFillSync, randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { chmod, link, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, link, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import {
     chmodSync,
     closeSync,
@@ -19,9 +19,12 @@ import { dirname } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
+import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
 import { encodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
+import { writeFileAtomically } from '@/utils/fs/writeJsonAtomic';
 
 const CREATION_LOCK_RETRY_INTERVAL_MS = 25;
 const CREATION_LOCK_MAX_ATTEMPTS = 400;
@@ -376,6 +379,52 @@ export async function readOrCreateInstallationIdentity(
         await delay(CREATION_LOCK_RETRY_INTERVAL_MS);
     }
 
+    throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
+}
+
+/**
+ * Provision one independent KEM seed only on exact upgrade demand. Keep it
+ * private to this owner so ordinary installation callers never receive it.
+ */
+export async function readOrCreateInstallationXWingSeed(
+    expected: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
+    path = configuration.installationIdentityFile,
+): Promise<Uint8Array> {
+    for (let attempt = 0; attempt < CREATION_LOCK_MAX_ATTEMPTS; attempt += 1) {
+        const lock = await acquireCreationLock(path);
+        if (!lock) {
+            await removeStaleCreationLock(path);
+            await delay(CREATION_LOCK_RETRY_INTERVAL_MS);
+            continue;
+        }
+        try {
+            await chmodPrivate(path);
+            const stored: unknown = JSON.parse(await readFile(path, 'utf8'));
+            const identity = MachineInstallationIdentityV1Schema.parse(stored);
+            if (identity.installationId !== expected.installationId || identity.publicKey !== expected.publicKey) {
+                throw new Error('Installation identity changed before KEM seed access');
+            }
+            if (typeof stored !== 'object' || stored === null) throw new Error('Invalid installation identity file');
+            if ('xWingSeed' in stored) {
+                const existing = typeof stored.xWingSeed === 'string'
+                    ? decodeCanonicalBase64UrlFixedLength(stored.xWingSeed, XWING_DRAFT11_SEED_BYTES)
+                    : null;
+                if (!existing) throw new Error('Invalid persisted installation KEM seed');
+                return existing;
+            }
+            const seed = randomFillSync(new Uint8Array(XWING_DRAFT11_SEED_BYTES));
+            const updated = { ...stored, xWingSeed: encodeBase64(seed, 'base64url') };
+            await writeFileAtomically({
+                path,
+                fsync: true,
+                writeTemporaryFile: temporaryPath => writeFile(temporaryPath, JSON.stringify(updated, null, 2), { mode: 0o600 }),
+            });
+            await fsyncDirectory(dirname(path));
+            return seed;
+        } finally {
+            await releaseCreationLock(path, lock);
+        }
+    }
     throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
 }
 

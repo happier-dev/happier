@@ -114,6 +114,7 @@ function assertPublisherProofFresh(proof: PluginInstallationManifestPublisherHea
 
 export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: Readonly<{
     accountId: string | null;
+    machineReader?: Pick<typeof db, "machine">;
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
@@ -152,7 +153,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
         || params.onResolvedMachineAccountId !== undefined
         || params.onResolvedVerifiedMachine !== undefined;
     const includeVerifiedMachine = params.onResolvedVerifiedMachine !== undefined;
-    const machine = await db.machine.findFirst({
+    const machine = await (params.machineReader ?? db).machine.findFirst({
         where: params.accountId === null
             ? { id: proof.machineId }
             : {
@@ -304,6 +305,7 @@ async function bindPublisherBodyCooperatively(
  */
 export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     accountId: string | null;
+    machineReader?: Pick<typeof db, "machine">;
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;

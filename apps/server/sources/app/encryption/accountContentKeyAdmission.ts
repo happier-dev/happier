@@ -1,3 +1,4 @@
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { timingSafeEqual } from "node:crypto";
 
 import {
@@ -259,6 +260,7 @@ export async function admitAccountPqEnrollmentInTx(
         pqEnrollmentPossessionSignature: copyBytes(decodeBase64(possessionSignature, 'base64url')),
         pqEnrollmentPredecessorInstallations: predecessorInstallations,
     } });
+    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return { status: "enrolled", enrollment };
 }

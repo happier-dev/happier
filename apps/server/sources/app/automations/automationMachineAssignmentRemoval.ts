@@ -39,6 +39,7 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
      * fence and before any definition or Run mutation.
      */
     markMachineUnavailableTx: (tx: Tx) => Promise<void>;
+    accountFenceIntent?: "exclusive";
 }>;
 
 async function machineAssignmentRemovalPublicationScope(tx: Tx,
@@ -186,7 +187,7 @@ export async function removeAutomationMachineAssignmentsTx(
 ): Promise<AutomationMachineAssignmentRemovalResult> {
     const census = await machineAssignmentRemovalPublicationScope(params.tx, params);
     const publicationScope = census.scope;
-    await acquireWorkflowPublicationLocksInTx(params.tx, publicationScope);
+    await acquireWorkflowPublicationLocksInTx(params.tx, publicationScope, { intent: params.accountFenceIntent });
     const admitted = await getWorkflowPublicationAudienceInTx(params.tx, publicationScope);
     const admittedRunIds = new Set(admitted.runIds);
     beforeAccountChangePublication(params.tx, admitted.accountIds, async tx => {

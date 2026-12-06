@@ -365,6 +365,7 @@ export function enableAuthentication(app: Fastify) {
         request.authTokenEpoch = principal.tokenEpoch;
         request.authSignInId = principal.signIn?.id;
         request.authLegacySignIn = principal.legacySignIn;
+        request.authTerminalPairingClaimConsumed = principal.terminalPairingClaimConsumed;
         request.authTerminalCredential = principal.terminalCredential;
         if (logDiagnostics) {
             log({ module: 'auth-decorator' }, `Auth success - user: ${principal.accountId}`);

@@ -146,6 +146,8 @@ declare module 'fastify' {
         authSignInId?: string;
         /** Verified unscoped sign-in lifecycle, distinct from bearer format provenance. */
         authLegacySignIn?: true;
+        /** A verified one-shot hardened terminal claim tied to the current sign-in. */
+        authTerminalPairingClaimConsumed?: true;
         /** Verified terminal pairing and deployment enrollment facts. */
         authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
         /** Server-produced method/provider facts carried by the verified credential. */

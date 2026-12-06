@@ -1,9 +1,23 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createPersistentTokenGenerator } from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
+import { createMachineContentRootAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+} from "@happier-dev/protocol/plugins/installations/manifests";
 import { auth } from "@/app/auth/auth";
+import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import {
@@ -35,9 +49,9 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await harness?.close();
     });
 
-    async function fixture() {
+    async function fixture(binding = createSignedAccountContentBinding()) {
         const account = await db.account.create({
-            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            data: { ...binding, encryptionMode: "e2ee" },
         });
         // The 0.2 Terminal issuer passes only { user, extras: { session } } to privacy-kit.
         const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
@@ -75,6 +89,169 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         return { account, legacyBearer, register, id, installation, proposal, storePredecessor };
     }
+
+    it("rejects a correctly signed predecessor upgrade request until Account enrollment exists", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const request = {
+            v: 1,
+            homeId: await getOrCreateServerIdentityId(),
+            accountId: f.account.id,
+            machineId: f.id,
+            installationId: f.proposal().installationId,
+            installationEd25519Pk: f.proposal().installationPublicKey,
+            signInId: null,
+            xwingPk: Buffer.alloc(1216, 5).toString("base64url"),
+        };
+        const installationSignature = Buffer.from(tweetnacl.sign.detached(Buffer.from(
+            createCanonicalJsonSigningInput({ domain: "happier:machine-content-root-request:v1", request }),
+        ), f.installation.secretKey)).toString("base64url");
+        const response = await app.inject({
+            method: "POST",
+            url: `/v1/machines/${f.id}/content-root-upgrade`,
+            headers: { authorization: `Bearer ${f.legacyBearer}` },
+            payload: { op: "request", request, installationSignature },
+        });
+        expect(response.statusCode, response.body).toBe(409);
+    });
+
+    it("does not treat a shared legacy bearer or a replayed Q signature as installation proof for GET", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        const other = await fixture();
+        const otherId = other.proposal().installationId;
+        await db.machine.create({ data: {
+            id: other.id, accountId: f.account.id, metadata: "second-predecessor",
+            installationKeyIsPredecessor: true, installationId: otherId,
+            installationPublicKey: other.installation.publicKey,
+        } });
+        const path = `/v1/machines/${f.id}/content-root-upgrade`;
+        const sameBearer = { authorization: `Bearer ${f.legacyBearer}` };
+        function get(proof?: string) {
+            return app.inject({ method: "GET", url: path, headers: {
+                ...sameBearer,
+                ...(proof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : {}),
+            } });
+        }
+        const proof = {
+            v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+            machineId: other.id, installationId: otherId, issuedAt: Date.now(), nonce: randomUUID(),
+            method: "GET" as const, path,
+            bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+        };
+        const secondInstallationProof = Buffer.from(JSON.stringify({ proof: {
+            ...proof,
+            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(
+                createPluginInstallationManifestPublisherSigningInputV1({ proof }),
+                other.installation.secretKey,
+            )).toString("base64url"),
+        } })).toString("base64url");
+        const qSignature = Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput({
+            domain: "happier:machine-content-root-request:v1",
+            request: { v: 1, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
+                installationId: f.proposal().installationId, installationEd25519Pk: f.proposal().installationPublicKey,
+                signInId: null, xwingPk: Buffer.alloc(1216, 5).toString("base64url") },
+        })), f.installation.secretKey)).toString("base64url");
+        const responses = await Promise.all([get(), get(secondInstallationProof), get(qSignature)]);
+        expect(responses.map(response => response.statusCode), responses.map(response => response.body).join("\n"))
+            .toEqual([403, 403, 403]);
+    });
+
+    it.each(["acknowledgement", "revocation"] as const)(
+        "disposes the exact admitted capsule on %s and refuses a replay after withdrawal",
+        async outcome => {
+            const recoverySecret = randomBytes(32);
+            const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+            const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+            const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+            const f = await fixture({
+                publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+                contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+            });
+            await f.storePredecessor(f.installation.publicKey);
+            await getOrCreateServerIdentityId();
+            const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, { operation: "prepare_pq_enrollment" }));
+            if (prepare.status !== "ready") throw new Error("Expected enrollment preparation");
+            const { homeId, accountId, ed25519Pk, predecessorInstallations } = prepare;
+            const signing = deriveAccountSigningSeedV2(recoverySecret);
+            const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+            const mlDsa65Pk = encode(await deriveAccountMlDsa65PublicKey(signing));
+            const xWingDraft11Pk = encode(accountRecipient.publicKey);
+            const binding = { v: 1 as const, homeId, accountId, ed25519Pk, predecessorInstallations, mlDsa65Pk, xWingDraft11Pk };
+            const possessionSignature = encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing));
+            const admitted = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, {
+                operation: "enroll_pq", mlDsa65Pk, xWingDraft11Pk,
+                incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey)),
+                possessionSignature,
+            }));
+            if (admitted.status !== "enrolled") throw new Error("Expected enrolled binding");
+            const holder = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            const path = `/v1/machines/${f.id}/content-root-upgrade`;
+            const post = (body: object, bearer = f.legacyBearer) => app.inject({
+                method: "POST", url: path, headers: { authorization: `Bearer ${bearer}` }, payload: body,
+            });
+            const installationId = f.proposal().installationId;
+            const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const request = {
+                v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
+                installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+            };
+            const operation = { op: "request" as const, request,
+                installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
+            const requested = await post(operation);
+            expect(requested.statusCode, requested.body).toBe(200);
+            expect(requested.json()).toEqual({ phase: "pending" });
+            const sealed = await sealMachineContentRootDeliveryV1({
+                operation, enrollment: admitted.enrollment, expectedAccount: binding, recoverySecret, randomBytes,
+                installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            });
+            if (!sealed) throw new Error("Expected a sealed daemon root");
+            const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
+            expect(delivery.statusCode, delivery.body).toBe(200);
+            expect(delivery.json()).toEqual({ phase: "delivered" });
+
+            const proof = {
+                v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+                machineId: f.id, installationId, issuedAt: Date.now(), nonce: randomUUID(), method: "GET" as const, path,
+                bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+            };
+            const proofHeader = encode(Buffer.from(JSON.stringify({ proof: {
+                ...proof, signatureBase64Url: encode(tweetnacl.sign.detached(
+                    createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.installation.secretKey)),
+            } })));
+            const get = (bearer: string, header?: string) => app.inject({
+                method: "GET", url: path, headers: { authorization: `Bearer ${bearer}`,
+                    ...(header ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header } : {}) },
+            });
+            const byDaemon = await get(f.legacyBearer, proofHeader);
+            expect(byDaemon.statusCode, byDaemon.body).toBe(200);
+            expect(byDaemon.json()).toMatchObject({ slot: { phase: "delivered", sealed: { capsule: encode(sealed.capsule) } } });
+            const byHolder = await get(holder);
+            expect(byHolder.statusCode, byHolder.body).toBe(200);
+            expect(byHolder.json()).toMatchObject({ slot: null });
+
+            const ack = { op: "acknowledge", delivery: sealed.delivery,
+                installationSignature: encode(tweetnacl.sign.detached(
+                    createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
+            if (outcome === "revocation") {
+                const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
+                    headers: { authorization: `Bearer ${holder}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect((await post(ack)).statusCode).toBe(403);
+                expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
+                expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
+                return;
+            }
+            const accepted = await post(ack);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toEqual({ phase: "ready" });
+            expect((await post(ack)).json()).toEqual({ phase: "ready" });
+            const { contentRootUpgradeV1 } = await db.machine.findUniqueOrThrow({ where: { id: f.id } });
+            expect(contentRootUpgradeV1).toMatchObject({ phase: "ready", acknowledgement: sealed.delivery });
+            expect(contentRootUpgradeV1).not.toHaveProperty("sealed");
+        },
+    );
 
     it("refuses legacy creation and first installation binding", async () => {
         const f = await fixture();

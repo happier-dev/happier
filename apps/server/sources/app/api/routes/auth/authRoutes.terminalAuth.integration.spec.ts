@@ -123,7 +123,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await db.terminalAuthRequest.deleteMany();
         await db.team.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await db.$transaction([db.artifact.deleteMany(), db.account.deleteMany()]);
     });
 
     afterAll(async () => {
@@ -416,6 +416,49 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(row?.claimedAt).toBeTruthy();
 
         await app.close();
+    });
+
+    it.each([
+        { claim: true, responseKind: "dataKey", expectMarker: true },
+        { claim: false, responseKind: "dataKey", expectMarker: false },
+        { claim: true, responseKind: "tokenOnly", expectMarker: false },
+    ] as const)("preserves the consumed content-pairing proof only for a one-shot claim ($claim, $responseKind)", async ({ claim, responseKind, expectMarker }) => {
+        const app = createTestApp();
+        authRoutes(app);
+        await app.ready();
+        const approver = responseKind === "tokenOnly"
+            ? await createPlainApproverToken()
+            : await auth.createToken((await createE2eeAccountWithCurrentContentKey()).id, undefined, {
+                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+            });
+        const terminal = createTerminalKeypair();
+        const secret = new Uint8Array(randomBytes(32));
+        const request = { publicKey: terminal.publicKeyBase64, supportsV2: true,
+            ...(claim ? { claimSecretHash: sha256Base64Url(secret) } : {}) };
+        expect((await app.inject({ method: "POST", url: "/v1/auth/request", payload: request })).statusCode).toBe(200);
+        const approved = await app.inject({
+            method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${approver}` },
+            payload: { publicKey: terminal.publicKeyBase64, responseKind,
+                response: createTerminalProvisioningResponse({ kind: responseKind, recipientPublicKey: terminal.publicKeyRaw }) },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const acquired = await app.inject({
+            method: "POST", url: claim ? "/v1/auth/request/claim" : "/v1/auth/request",
+            payload: claim ? { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(secret) } : request,
+        });
+        expect(acquired.statusCode, acquired.body).toBe(200);
+        const { token } = acquired.json<{ token: string }>();
+        const consumed = await db.terminalAuthRequest.delete({
+            where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) },
+        });
+        const verified = await auth.verifyTokenForRoute(token);
+        expect(verified?.signIn?.id).toBe(consumed.id);
+        expect(verified?.authTokenKind).toBe("terminal");
+        if (expectMarker) {
+            expect(verified?.extras).toMatchObject({ terminalPairingClaimConsumedV1: true });
+        } else {
+            expect(verified?.extras).not.toHaveProperty("terminalPairingClaimConsumedV1");
+        }
     });
 
     it("keeps an authorized request claimable when token minting fails before claim publication", async () => {
@@ -839,7 +882,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(conflicting.json()).toEqual({ error: "already_completed" });
     });
 
-    it("returns consumed when the claim write loses a race after eligibility checks", async () => {
+    it("returns one authorized bearer for concurrent claims and rejects the other as consumed", async () => {
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -871,18 +914,15 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
         expect(approveRes.statusCode).toBe(200);
 
-        const updateManySpy = vi.spyOn(db.terminalAuthRequest, "updateMany").mockResolvedValueOnce({ count: 0 } as any);
-        try {
-            const claimRes = await app.inject({
-                method: "POST",
-                url: "/v1/auth/request/claim",
-                payload: { publicKey: publicKeyBase64, claimSecret: claimSecretB64Url },
-            });
-            expect(claimRes.statusCode).toBe(410);
-            expect(claimRes.json()).toEqual({ error: "consumed" });
-        } finally {
-            updateManySpy.mockRestore();
-        }
+        const claim = () => app.inject({
+            method: "POST",
+            url: "/v1/auth/request/claim",
+            payload: { publicKey: publicKeyBase64, claimSecret: claimSecretB64Url },
+        });
+        const responses = await Promise.all([claim(), claim()]);
+        expect(responses.map(response => response.statusCode).sort()).toEqual([200, 410]);
+        expect(responses.find(response => response.statusCode === 410)?.json()).toEqual({ error: "consumed" });
+
 
         await app.close();
     });

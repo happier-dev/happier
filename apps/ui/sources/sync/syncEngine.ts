@@ -14750,6 +14750,22 @@ class Sync {
                             const changes = replayedChanges.filter(change =>
                                 publishedAccountChangeCursors.get(`${change.kind}:${change.entityId}`) !== change.cursor);
                             if (changes.length === 0) return;
+                            if (sessionRecordChangeScope && 'secret' in credentials && credentials.custody !== 'historical') {
+                                const pendingMachineIds = changes.flatMap(change => change.kind === 'machine'
+                                    && change.hint && typeof change.hint === 'object'
+                                    && 'contentRootUpgradePhase' in change.hint
+                                    && change.hint.contentRootUpgradePhase === 'pending' ? [change.entityId] : []);
+                                if (pendingMachineIds.length > 0) {
+                                    fireAndForget(import('@/sync/ops/account/deliverPendingMachineContentRoot')
+                                        .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots({
+                                            credentials, request, signal: opts.signal,
+                                            serverId: plannedServerId, accountId: sessionRecordChangeScope.accountId,
+                                            generation: transportTarget.generation,
+                                            machineIds: pendingMachineIds,
+                                            isCurrent: () => shouldContinue() && isAppliedTransportCurrent() && this.credentials === credentials,
+                                        })), { tag: 'Sync.machineContentRootDelivery' });
+                                }
+                            }
                             const repairProfile = this.bootstrapEnvelopeRepairProfile;
                             if (changes.some(change => change.kind === 'account'
                                 && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) {

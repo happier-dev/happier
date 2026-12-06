@@ -25,6 +25,7 @@ export type VerifiedRequestPrincipal = Readonly<{
     tokenEpoch?: number;
     signIn?: VerifiedAuthToken["signIn"];
     legacySignIn?: true;
+    terminalPairingClaimConsumed?: true;
     kind: AuthTokenKind;
     authority: AuthTokenProvenanceAny["authority"];
     legacy: boolean;
@@ -58,6 +59,7 @@ type VerifiedTokenProvenance = Readonly<{
     signIn?: VerifiedAuthToken["signIn"];
     legacySignIn?: VerifiedAuthToken["legacySignIn"];
     terminalCredential?: VerifiedAuthToken["terminalCredential"];
+    extras?: unknown;
     authTokenKind?: unknown;
     authority?: unknown;
     authTokenMintedAuthority?: unknown;
@@ -188,6 +190,13 @@ export async function verifyRequestPrincipal(input: Readonly<{
     });
     if (!eligibility.ok) return { status: "ineligible", eligibility };
 
+    const extras = verified.extras;
+    const terminalPairingClaimConsumed = provenance.kind === "terminal" && verified.signIn
+        && extras !== null && typeof extras === "object"
+        && "terminalPairingClaimConsumedV1" in extras && extras.terminalPairingClaimConsumedV1 === true
+        && "session" in extras && extras.session === verified.signIn.id
+        && !("deploymentAppEnrollment" in extras);
+
     return {
         status: "verified",
         principal: {
@@ -196,6 +205,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
             ...(verified.signIn ? { signIn: verified.signIn } : {}),
             ...(verified.legacySignIn ? { legacySignIn: true } : {}),
             kind: provenance.kind,
+            ...(terminalPairingClaimConsumed ? { terminalPairingClaimConsumed: true } : {}),
             ...(verified.terminalCredential ? { terminalCredential: verified.terminalCredential } : {}),
             authority: effectiveAuthority.data,
             legacy: verified.legacy,

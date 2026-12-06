@@ -3,6 +3,14 @@ import type { Tx } from "@/storage/inTx";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 
+export const ownPersistentMachineContentReaderWhere = {
+    kind: "persistent",
+    revokedAt: null,
+    replacedByMachineId: null,
+    deploymentAppDeploymentId: null,
+    managedResource: { is: null },
+} as const;
+
 type PredecessorInstallation = Readonly<{
     machineId: string;
     installationId: string;
@@ -12,11 +20,9 @@ type PredecessorInstallation = Readonly<{
 function readIncumbentPredecessorRows(tx: Tx, accountId: string, machineId?: string) {
     return tx.machine.findMany({
         where: {
-            accountId, id: machineId, kind: "persistent",
+            accountId, id: machineId, ...ownPersistentMachineContentReaderWhere,
             signInId: null, installationKeyIsPredecessor: true,
             installationId: { not: null }, installationPublicKey: { not: null },
-            revokedAt: null, replacedByMachineId: null, deploymentAppDeploymentId: null,
-            managedResource: { is: null },
             account: { status: "active", encryptionMode: "e2ee", legacySignInsRevoked: false },
         },
         select: { id: true, installationId: true, installationPublicKey: true, dataEncryptionKey: true },
@@ -39,6 +45,14 @@ export async function readMachinePredecessorInstallationsInTx(tx: Tx, accountId:
     });
 }
 
+/** Read one live member for an already admitted holder or installation. */
+export async function readMachinePredecessorInstallationInTx(
+    tx: Tx, accountId: string, machineId: string,
+): Promise<PredecessorInstallation | null> {
+    const [row] = await readIncumbentPredecessorRows(tx, accountId, machineId);
+    return row ? readIncumbentPredecessor(row) : null;
+}
+
 /** Exact admission under the Account fence, after the operation's installation signature is verified. */
 export async function readCurrentMachinePredecessorInstallationInTx(tx: Tx, input: Readonly<{
     machineId: string;
@@ -48,7 +62,6 @@ export async function readCurrentMachinePredecessorInstallationInTx(tx: Tx, inpu
     if (!input.credential.legacySignIn || !await auth.isSignedCredentialCurrent(tx, {
         accountId: input.credential.userId, tokenEpoch: input.credential.tokenEpoch, legacySignIn: true,
     })) return null;
-    const [row] = await readIncumbentPredecessorRows(tx, input.credential.userId, input.machineId);
-    if (!row || !matchesMachineInstallationIdentity(row, input.installation)) return null;
-    return readIncumbentPredecessor(row);
+    const row = await readMachinePredecessorInstallationInTx(tx, input.credential.userId, input.machineId);
+    return row && matchesMachineInstallationIdentity(row, input.installation) ? row : null;
 }

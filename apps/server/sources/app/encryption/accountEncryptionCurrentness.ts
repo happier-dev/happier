@@ -18,13 +18,14 @@ type AccountEncryptionCurrentnessRow = Readonly<{
     seq: number;
     settingsVersion: number;
     accountScopedWriteV2At?: Date | null;
+    pqSigningPublicKey?: Uint8Array | null;
 }>;
 
 export const accountEncryptionCurrentnessSelect = {
     publicKey: true, encryptionMode: true,
     contentPublicKey: true, contentPublicKeySig: true,
     encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
-    accountScopedWriteV2At: true,
+    accountScopedWriteV2At: true, pqSigningPublicKey: true,
 } as const;
 
 /** The same admitted, key-free Account fact is exposed over HTTP and pushed after a write. */
@@ -38,6 +39,8 @@ export function projectAccountEncryptionCurrentnessFromRow(
         mode: currentness.currentness.encryptionMode,
         version: account.seq,
         settingsVersion: account.settingsVersion,
+        ...(account.pqSigningPublicKey && currentness.currentness.encryptionMode === 'e2ee'
+            ? { pqEnrollmentAvailable: true as const } : {}),
         ...(account.accountScopedWriteV2At && currentness.currentness.encryptionMode === 'e2ee'
             ? { accountScopedWriteV2At: account.accountScopedWriteV2At.getTime() } : {}),
         recipientEnvelopeReadiness: readiness.status === 'available'

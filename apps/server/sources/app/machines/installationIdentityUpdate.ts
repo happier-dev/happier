@@ -1,4 +1,5 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { getActivePrismaRuntime } from "@/storage/db";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
@@ -121,7 +122,7 @@ export async function updateMachineInstallationIdentityInTx(
     const changesKey = changesMachineInstallationKey(data);
     const updated = await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
-        data: { ...data, ...(changesKey ? { installationKeyIsPredecessor: false } : {}) },
+        data: { ...data, ...(changesKey ? { installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}) },
     }).then(decodeMachineStoredContent);
     if (data.installationId && data.installationId !== machine.installationId) {
         const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);

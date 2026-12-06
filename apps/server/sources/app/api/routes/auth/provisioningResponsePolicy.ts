@@ -17,6 +17,21 @@ export type ProvisioningResponsePolicyResult =
             | "provisioning_material_unavailable";
     }>;
 
+/** Parse the public outer provisioning variant without opening its ciphertext. */
+export function inspectProvisioningResponseKind(responseBase64: string): ProvisioningResponseKind | null {
+    if (responseBase64.length === 0 || responseBase64.length > PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS) {
+        return null;
+    }
+    let payload: Uint8Array<ArrayBuffer>;
+    try {
+        payload = privacyKit.decodeBase64(responseBase64);
+    } catch {
+        return null;
+    }
+    if (privacyKit.encodeBase64(payload) !== responseBase64) return null;
+    return inspectTerminalProvisioningV3Payload(payload)?.type ?? null;
+}
+
 /**
  * Server admission for an approver-supplied terminal or Home QR provisioning response.
  *
@@ -34,27 +49,11 @@ export function evaluateProvisioningResponsePolicy(input: Readonly<{
     responseBase64: string;
     responseKind: ProvisioningResponseKind;
 }>): ProvisioningResponsePolicyResult {
-    if (
-        input.responseBase64.length === 0
-        || input.responseBase64.length > PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS
-    ) {
+    const kind = inspectProvisioningResponseKind(input.responseBase64);
+    if (!kind) {
         return { status: "rejected", reason: "invalid_provisioning_response" };
     }
-
-    let payload: Uint8Array<ArrayBuffer>;
-    try {
-        payload = privacyKit.decodeBase64(input.responseBase64);
-    } catch {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    if (privacyKit.encodeBase64(payload) !== input.responseBase64) {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    const inspected = inspectTerminalProvisioningV3Payload(payload);
-    if (!inspected) {
-        return { status: "rejected", reason: "invalid_provisioning_response" };
-    }
-    if (inspected.type !== input.responseKind) {
+    if (kind !== input.responseKind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
     }
 
@@ -65,8 +64,8 @@ export function evaluateProvisioningResponsePolicy(input: Readonly<{
     const expected = resolveTerminalProvisioningVariantV2({
         encryptionMode: currentness.currentness.encryptionMode,
     });
-    if (expected !== inspected.type) {
+    if (expected !== kind) {
         return { status: "rejected", reason: "provisioning_kind_mismatch" };
     }
-    return { status: "accepted", kind: inspected.type };
+    return { status: "accepted", kind };
 }

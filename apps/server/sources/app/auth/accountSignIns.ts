@@ -48,6 +48,13 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
 
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
+    if (removed.count === 1) {
+        const { DbNull } = getActivePrismaRuntime();
+        await tx.machine.updateMany({
+            where: { accountId, signInId: id, contentRootUpgradeV1: { not: DbNull } },
+            data: { contentRootUpgradeV1: DbNull },
+        });
+    }
     return removed.count === 1;
 }
 

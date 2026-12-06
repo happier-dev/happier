@@ -2065,10 +2065,17 @@ class AuthModule {
         if (!currentSignInId) return false;
         await inTx(async tx => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-            await tx.account.updateMany({
+            const retired = await tx.account.updateMany({
                 where: { id: accountId, legacySignInsRevoked: false },
                 data: { legacySignInsRevoked: true },
             });
+            if (retired.count) {
+                const { DbNull } = getActivePrismaRuntime();
+                await tx.machine.updateMany({
+                    where: { accountId, signInId: null, contentRootUpgradeV1: { not: DbNull } },
+                    data: { contentRootUpgradeV1: DbNull },
+                });
+            }
         });
         return true;
     }
@@ -2088,6 +2095,11 @@ class AuthModule {
             select: { tokenEpoch: true },
         });
         await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
+        const { DbNull } = getActivePrismaRuntime();
+        await tx.machine.updateMany({
+            where: { accountId: userId, contentRootUpgradeV1: { not: DbNull } },
+            data: { contentRootUpgradeV1: DbNull },
+        });
         return account.tokenEpoch;
     }
 

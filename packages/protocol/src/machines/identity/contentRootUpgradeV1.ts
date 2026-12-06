@@ -1,0 +1,169 @@
+import { sha256 } from '@noble/hashes/sha2';
+
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../../crypto/ed25519.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.js';
+import { AccountPqEnrollmentV1Schema } from '../../crypto/accountPqEnrollment.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_DRAFT11_CIPHERTEXT_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
+
+const utf8 = new TextEncoder();
+const digestBytes = 32;
+const capsuleBytes = 1 + XWING_DRAFT11_CIPHERTEXT_BYTES + 16 + 32;
+
+export function decodeMachineContentRootCapsuleV1(encoded: string): Uint8Array | null {
+    const bytes = decodeCanonicalBase64UrlFixedLength(encoded, capsuleBytes);
+    return bytes?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG ? bytes : null;
+}
+
+function canonicalBytes(byteLength: number) {
+    return z.string().check(z.refine(
+        (value) => decodeCanonicalBase64UrlFixedLength(value, byteLength) !== null,
+        `Expected canonical Base64url for ${byteLength} bytes`,
+    ));
+}
+
+export const MACHINE_CONTENT_ROOT_UPGRADE_HTTP_PATH_V1 = '/v1/machines/:id/content-root-upgrade';
+
+export function buildMachineContentRootUpgradePathV1(machineId: string): string {
+    return MACHINE_CONTENT_ROOT_UPGRADE_HTTP_PATH_V1.replace(':id', encodeURIComponent(machineId));
+}
+
+export const MachineContentRootUpgradeRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+    accountId: z.string().check(z.minLength(1)),
+    machineId: z.string().check(z.minLength(1)),
+    installationId: z.string().check(z.minLength(1)),
+    installationEd25519Pk: canonicalBytes(ED25519_PUBLIC_KEY_BYTES),
+    signInId: z.nullable(z.string().check(z.minLength(1))),
+    xwingPk: canonicalBytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+}));
+export type MachineContentRootUpgradeRequestV1 = z.infer<typeof MachineContentRootUpgradeRequestV1Schema>;
+
+export const MachineContentRootUpgradeRequestOperationV1Schema = lazyZodSchema(() => z.strictObject({
+    op: z.literal('request'),
+    request: MachineContentRootUpgradeRequestV1Schema,
+    installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+}));
+export type MachineContentRootUpgradeRequestOperationV1 = z.infer<typeof MachineContentRootUpgradeRequestOperationV1Schema>;
+
+export const MachineContentRootUpgradeDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    requestId: canonicalBytes(digestBytes),
+    accountXWingPk: canonicalBytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+    capsuleSha256: canonicalBytes(digestBytes),
+}));
+export type MachineContentRootUpgradeDeliveryV1 = z.infer<typeof MachineContentRootUpgradeDeliveryV1Schema>;
+
+export const MachineContentRootUpgradeDirectAckV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    requestId: canonicalBytes(digestBytes),
+    accountXWingPk: canonicalBytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+    source: z.enum(['paired', 'local-recovery']),
+}));
+export type MachineContentRootUpgradeDirectAckV1 = z.infer<typeof MachineContentRootUpgradeDirectAckV1Schema>;
+
+const capsuleSchema = z.string().check(z.refine(
+    (value) => decodeMachineContentRootCapsuleV1(value) !== null,
+    'Expected a canonical daemon-root BOX capsule',
+));
+
+export const MachineContentRootUpgradeSealedDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+    delivery: MachineContentRootUpgradeDeliveryV1Schema,
+    deliverySignature: canonicalBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+    capsule: capsuleSchema,
+}));
+
+export const MachineContentRootUpgradeOperationV1Schema = lazyZodSchema(() => z.union([
+    MachineContentRootUpgradeRequestOperationV1Schema,
+    z.strictObject({
+        op: z.literal('deliver'),
+        sealed: MachineContentRootUpgradeSealedDeliveryV1Schema,
+    }),
+    z.strictObject({
+        op: z.literal('acknowledge'),
+        delivery: MachineContentRootUpgradeDeliveryV1Schema,
+        installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+    }),
+    z.strictObject({
+        op: z.literal('acknowledge'),
+        request: MachineContentRootUpgradeRequestOperationV1Schema,
+        ack: MachineContentRootUpgradeDirectAckV1Schema,
+        installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+        accountSignature: z.optional(canonicalBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES)),
+    }),
+]));
+export type MachineContentRootUpgradeOperationV1 = z.infer<typeof MachineContentRootUpgradeOperationV1Schema>;
+
+export const MachineContentRootUpgradeSlotV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+    z.strictObject({ phase: z.literal('pending'), request: MachineContentRootUpgradeRequestOperationV1Schema }),
+    z.strictObject({
+        phase: z.literal('delivered'),
+        request: MachineContentRootUpgradeRequestOperationV1Schema,
+        sealed: MachineContentRootUpgradeSealedDeliveryV1Schema,
+    }),
+    z.strictObject({
+        phase: z.literal('ready'),
+        request: MachineContentRootUpgradeRequestOperationV1Schema,
+        acknowledgement: z.union([MachineContentRootUpgradeDeliveryV1Schema, MachineContentRootUpgradeDirectAckV1Schema]),
+        installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+    }),
+]));
+export type MachineContentRootUpgradeSlotV1 = z.infer<typeof MachineContentRootUpgradeSlotV1Schema>;
+
+export const MachineContentRootUpgradeStateV1Schema = lazyZodSchema(() => z.strictObject({
+    enrollment: AccountPqEnrollmentV1Schema,
+    legacyContentPublicKey: z.optional(canonicalBytes(32)),
+    legacyContentPublicKeySignature: z.optional(canonicalBytes(ED25519_SIGNATURE_BYTES)),
+    slot: z.nullable(MachineContentRootUpgradeSlotV1Schema),
+}));
+
+export type MachineContentRootUpgradeStateV1 = z.infer<typeof MachineContentRootUpgradeStateV1Schema>;
+
+/** The wire request is also the authenticated context of the daemon-root BOX. */
+export function createMachineContentRootContextV1(request: MachineContentRootUpgradeRequestV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput(request));
+}
+
+export function computeMachineContentRootRequestIdV1(request: MachineContentRootUpgradeRequestV1): string {
+    return encodeCanonicalBase64Url(sha256(createMachineContentRootContextV1(request)));
+}
+
+export function computeMachineContentRootCapsuleDigestV1(capsule: Uint8Array): string {
+    return encodeCanonicalBase64Url(sha256(capsule));
+}
+
+export function createMachineContentRootRequestInputV1(request: MachineContentRootUpgradeRequestV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-content-root-request:v1', request }));
+}
+
+export function createMachineContentRootDeliveryInputV1(delivery: MachineContentRootUpgradeDeliveryV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-content-root-delivery:v1', delivery }));
+}
+
+export function createMachineContentRootAcknowledgementInputV1(delivery: MachineContentRootUpgradeDeliveryV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-content-root-ack:v1', delivery }));
+}
+
+export function createMachineContentRootDirectAcknowledgementInputV1(ack: MachineContentRootUpgradeDirectAckV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-content-root-direct-ack:v1', ack }));
+}
+
+export function signMachineContentRootRequestV1(request: MachineContentRootUpgradeRequestV1, installationSecretKey: Uint8Array): string {
+    return encodeCanonicalBase64Url(signEd25519Message(createMachineContentRootRequestInputV1(request), installationSecretKey));
+}
+
+export function verifyMachineContentRootRequestV1(
+    operation: MachineContentRootUpgradeRequestOperationV1,
+    installedPublicKey: Uint8Array,
+): boolean {
+    const { request } = operation;
+    if (installedPublicKey.length !== ED25519_PUBLIC_KEY_BYTES
+        || request.installationEd25519Pk !== encodeCanonicalBase64Url(installedPublicKey)) return false;
+    const signature = decodeCanonicalBase64UrlFixedLength(operation.installationSignature, ED25519_SIGNATURE_BYTES);
+    return signature !== null && verifyEd25519Signature(createMachineContentRootRequestInputV1(request), signature, installedPublicKey);
+}

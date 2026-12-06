@@ -1,0 +1,191 @@
+import axios from 'axios';
+
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import {
+    computeAccountPqEnrollmentPredecessorInstallationId,
+    verifyAccountPqEnrollmentV1,
+} from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import {
+    buildMachineContentRootUpgradePathV1,
+    computeMachineContentRootRequestIdV1,
+    createMachineContentRootAcknowledgementInputV1,
+    createMachineContentRootDirectAcknowledgementInputV1,
+    decodeMachineContentRootCapsuleV1,
+    MachineContentRootUpgradeStateV1Schema,
+    signMachineContentRootRequestV1,
+    type MachineContentRootUpgradeDirectAckV1,
+    type MachineContentRootUpgradeOperationV1,
+    type MachineContentRootUpgradeRequestV1,
+} from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { openMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+
+import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { configuration } from '@/configuration';
+import {
+    commitMachineContentRootToCredentials,
+    hasStoredSessionCredentialProvenance,
+    readAccountE2eeCustody,
+    type AccountEncryptionCredentials,
+    type StoredCredentials,
+} from '@/persistence';
+import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import type { CurrentMachineInstallation } from './currentMachineInstallation';
+import { readOrCreateInstallationXWingSeed } from './store';
+
+type UpgradeScope = Readonly<{
+    serverHttpBaseUrl: string;
+    serverId: string;
+    homeId: string;
+    credentials: StoredCredentials;
+    signal: AbortSignal;
+}>;
+
+function createTransport(scope: UpgradeScope, machineId: string) {
+    const path = buildMachineContentRootUpgradePathV1(machineId);
+    const url = `${scope.serverHttpBaseUrl}${path}`;
+    const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${scope.credentials.token}` };
+    const options = { timeout: configuration.sessionControlHttpTimeoutMs, signal: scope.signal };
+    return {
+        async read(installation?: CurrentMachineInstallation) {
+            const proof = installation && signPluginInstallationPublisherHeader({ ...installation, method: 'GET', path, body: null });
+            const response = await axios.get<unknown>(url, {
+                ...options, headers: proof ? { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : headers,
+                validateStatus: status => status === 200 || status === 403 || status === 409,
+            });
+            return response.status === 200 ? MachineContentRootUpgradeStateV1Schema.parse(response.data) : null;
+        },
+        async write(operation: MachineContentRootUpgradeOperationV1) {
+            await axios.post(url, operation, { ...options, headers,
+                validateStatus: status => status === 200 || status === 403 || status === 409 });
+        },
+    };
+}
+
+function deriveLocalRecoveryLocator(secret: Uint8Array): string {
+    const keyPair = deriveEd25519KeyPair(secret);
+    try {
+        return encodeBase64(keyPair.publicKey, 'base64url');
+    } finally {
+        keyPair.secretKey.fill(0);
+    }
+}
+
+async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredentials): Promise<string | null> {
+    const root = encryption.type === 'legacy' ? deriveAccountContentRootV2(encryption.secret) : encryption.contentRoot;
+    if (!root) return null;
+    const seed = deriveAccountXWingSeedV1(root);
+    try {
+        const recipient = await createXWingDraft11Recipient(seed);
+        try {
+            return encodeBase64(recipient.publicKey, 'base64url');
+        } finally {
+            recipient.secretKey.fill(0);
+        }
+    } finally {
+        seed.fill(0);
+        if (encryption.type === 'legacy') root.fill(0);
+    }
+}
+
+/** Consume an exact enrolled-Account wake. All credentials and installation keys are local to the daemon. */
+export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
+    installation: CurrentMachineInstallation;
+}>): Promise<void> {
+    const { credentials, installation, signal } = scope;
+    if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
+    if (credentials.encryption?.type !== 'dataKey' && credentials.encryption?.type !== 'legacy') return;
+    const accountId = readAccountIdFromToken(credentials.token);
+    if (!accountId) return;
+    const signInId = readAccountSignInIdFromToken(credentials.token);
+    const transport = createTransport(scope, installation.machineId);
+    const state = await transport.read(installation);
+    if (!state || state.slot?.phase === 'ready') return;
+    const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
+    const secret = credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null;
+    const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
+    const pinnedLocator = secret
+        ? deriveLocalRecoveryLocator(secret)
+        : enrollment.binding.ed25519Pk;
+    const expectedAccount = { homeId: scope.homeId, accountId, ed25519Pk: pinnedLocator };
+    if (!await verifyAccountPqEnrollmentV1(enrollment, expectedAccount)) return;
+    const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
+    if (!signInId && (!legacySecret || !enrollment.binding.predecessorInstallations.includes(
+        computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),
+    ))) return;
+    if (signInId && credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
+
+    signal.throwIfAborted();
+    const installationXWingSeed = await readOrCreateInstallationXWingSeed(installation.identity);
+    const installationSecret = decodeBase64(installation.identity.privateKey, 'base64url');
+    try {
+        const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+        recipient.secretKey.fill(0);
+        const request: MachineContentRootUpgradeRequestV1 = {
+            v: 1, homeId: scope.homeId, accountId, machineId: installation.machineId,
+            installationId: installation.identity.installationId,
+            installationEd25519Pk: installation.identity.publicKey,
+            signInId, xwingPk: encodeBase64(recipient.publicKey, 'base64url'),
+        };
+        const proposal = { op: 'request' as const, request, installationSignature: signMachineContentRootRequestV1(request, installationSecret) };
+        signal.throwIfAborted();
+        if (signInId) {
+            const ack: MachineContentRootUpgradeDirectAckV1 = {
+                v: 1, requestId: computeMachineContentRootRequestIdV1(request), accountXWingPk: enrollment.binding.xWingDraft11Pk,
+                source: secret ? 'local-recovery' : 'paired',
+            };
+            // The local key must independently match the admitted recipient before asserting custody.
+            const actualRecipient = await deriveCredentialRecipientKey(credentials.encryption);
+            if (actualRecipient !== ack.accountXWingPk) return;
+            const message = createMachineContentRootDirectAcknowledgementInputV1(ack);
+            const installationSignature = encodeBase64(signEd25519Message(message, installationSecret), 'base64url');
+            const signingSeed = secret ? deriveAccountSigningSeedV2(secret) : undefined;
+            try {
+                const accountSignature = signingSeed && encodeBase64(await signAccountMlDsa65(message, signingSeed), 'base64url');
+                await transport.write({ op: 'acknowledge', request: proposal, ack, installationSignature,
+                    ...(accountSignature ? { accountSignature } : {}) });
+            } finally {
+                signingSeed?.fill(0);
+            }
+            return;
+        }
+        if (!legacySecret) return;
+        if (!state.slot) {
+            await transport.write(proposal);
+            return;
+        }
+        if (state.slot.phase !== 'delivered'
+            || computeMachineContentRootRequestIdV1(state.slot.request.request) !== computeMachineContentRootRequestIdV1(request)) return;
+        const capsule = decodeMachineContentRootCapsuleV1(state.slot.sealed.capsule);
+        if (!capsule) return;
+        const root = await openMachineContentRootDeliveryV1({
+            operation: state.slot.request, enrollment, expectedAccount,
+            installed: { machineId: installation.machineId, installationId: installation.identity.installationId, publicKey: installationPublicKey },
+            sealed: { ...state.slot.sealed, capsule }, installationXWingSeed, legacySecret,
+            legacyBinding: {
+                ...(legacyContentPublicKey ? { contentPublicKey: decodeBase64(legacyContentPublicKey, 'base64url') } : {}),
+                ...(legacyContentPublicKeySignature ? { signature: decodeBase64(legacyContentPublicKeySignature, 'base64url') } : {}),
+            },
+        });
+        if (!root) return;
+        try {
+            signal.throwIfAborted();
+            if (!await commitMachineContentRootToCredentials(scope.serverId, credentials, root)) return;
+            const delivery = state.slot.sealed.delivery;
+            await transport.write({ op: 'acknowledge', delivery,
+                installationSignature: encodeBase64(signEd25519Message(
+                    createMachineContentRootAcknowledgementInputV1(delivery), installationSecret,
+                ), 'base64url') });
+        } finally {
+            root.fill(0);
+        }
+    } finally {
+        installationSecret.fill(0);
+        installationXWingSeed.fill(0);
+    }
+}

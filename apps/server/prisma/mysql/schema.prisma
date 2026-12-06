@@ -3057,6 +3057,8 @@ model Machine {
     installationPublicKey Bytes?
     /// Retained 0.2 installation identity. No 0.3 key write can set this flag.
     installationKeyIsPredecessor Boolean @default(false)
+    /// Scoped installation content-root request, delivery, or durable acknowledgement.
+    contentRootUpgradeV1 Json?
     contentPublicKeyFingerprint String?
     /// [MachineOperationProtocolCapabilitiesV1]
     operationProtocolCapabilities Json?

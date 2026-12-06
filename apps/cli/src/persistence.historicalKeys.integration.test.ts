@@ -45,6 +45,39 @@ describe('same-Account historical credential refresh', () => {
     });
   });
 
+  it('commits the content root alongside the exact predecessor keys and rejects a competing durable value', async () => {
+    await withTempDir('machine-root-custody-', async home => {
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_API_TOKEN: undefined });
+      vi.resetModules();
+      const p = await import('@/persistence');
+      const { configuration } = await import('@/configuration');
+      const serverId = configuration.activeServerId;
+      await p.writeStoredCredentialsForServerId(serverId, {
+        token: token('alice', 'predecessor'),
+        encryption: {
+          type: 'dataKey',
+          publicKey: new Uint8Array(Buffer.from(current02Credentials.dataKey.encryption.publicKey, 'base64')),
+          machineKey: new Uint8Array(Buffer.from(current02Credentials.dataKey.encryption.machineKey, 'base64')),
+        },
+      });
+      const expected = (await p.readStoredCredentialCustodyForServerId(serverId))!;
+      const candidates = [new Uint8Array(32).fill(11), new Uint8Array(32).fill(12)];
+      const results = await Promise.all(candidates.map(contentRoot =>
+        p.commitMachineContentRootToCredentials(serverId, expected, contentRoot)));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      const contentRoot = candidates[results.indexOf(true)]!;
+      vi.resetModules();
+      const restarted = await import('@/persistence');
+      expect(await restarted.readStoredCredentialCustodyForServerId(serverId)).toMatchObject({
+        token: expected.token, encryption: { ...expected.encryption, contentRoot },
+      });
+      expect(await restarted.commitMachineContentRootToCredentials(serverId, expected, contentRoot)).toBe(true);
+      await restarted.removeStoredCredentialsForServerId(serverId);
+      expect(await restarted.commitMachineContentRootToCredentials(serverId, expected, contentRoot)).toBe(false);
+      expect(await restarted.readStoredCredentialCustodyForServerId(serverId)).toBeNull();
+    });
+  });
+
   it('recovers tokenless predecessor material only through its established Account scope', async () => {
     await withTempDir('historical-credentials-', async home => {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_API_TOKEN: undefined });

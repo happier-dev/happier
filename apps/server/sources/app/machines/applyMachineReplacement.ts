@@ -1,3 +1,5 @@
+import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+import { getActivePrismaRuntime } from "@/storage/db";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { buildUpdateMachineUpdate, eventRouter } from "@/app/events/eventRouter";
@@ -56,7 +58,11 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         accountId: params.accountId,
         machineId: params.oldMachineId,
     });
+    const oldRootSlot = MachineContentRootUpgradeSlotV1Schema.safeParse(oldMachine?.contentRootUpgradeV1);
     const replacementData = {
+        ...(oldMachine?.contentRootUpgradeV1 != null
+            && (!oldRootSlot.success || oldRootSlot.data.phase !== "ready" || transferredSignInId)
+            ? { contentRootUpgradeV1: getActivePrismaRuntime().DbNull } : {}),
         active: false,
         replacedByMachineId: params.replacementMachineId,
         replacedAt,
@@ -96,7 +102,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         if (transferredSignInId) {
             await params.tx.machine.update({
                 where: { accountId_id: { accountId: params.accountId, id: params.replacementMachineId } },
-                data: { signInId: transferredSignInId },
+                data: { signInId: transferredSignInId, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
             });
         }
     } else {

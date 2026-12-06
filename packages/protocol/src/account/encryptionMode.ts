@@ -38,6 +38,7 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // privacy must fail closed when an older Home omits it.
   settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   // Omitted by predecessor Homes. Null is the inactive Account write policy.
+  pqEnrollmentAvailable: z.optional(z.literal(true)),
   accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   contentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),

@@ -50,7 +50,7 @@ import { decodeJwtPayload } from './cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
 import { sameFileRevision } from './utils/fs/sameFileRevision';
-import { writeJsonAtomic } from './utils/fs/writeJsonAtomic';
+import { writeFileAtomically } from './utils/fs/writeJsonAtomic';
 
 async function bestEffortChmod(path: string, mode: number): Promise<void> {
   if (process.platform === 'win32') return;
@@ -799,11 +799,14 @@ export async function writeAccountE2eeCustodyForServerId(
   expectedToken: string,
   custody: 'active' | 'historical',
 ): Promise<boolean> {
-  const stored = await readStoredCredentialCustodyForServerId(serverIdRaw);
-  if (!stored?.encryption || stored.token !== expectedToken) return false;
-  const { accountE2eeCustody: _previous, ...material } = stored;
-  await writeStoredCredentialsForServerId(serverIdRaw, custody === 'historical' ? { ...material, accountE2eeCustody: 'historical' } : material);
-  return true;
+  const serverId = serverIdRaw.trim();
+  if (!isServerIdFilesystemSafe(serverId) || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return false;
+  return withProfileCredentialMutation(serverId, async (path) => {
+    const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
+    if (!stored?.encryption || stored.token !== expectedToken) return false;
+    await writeProfileCredentialFile(path, { ...stored, accountE2eeCustody: custody === 'historical' ? 'historical' : undefined });
+    return true;
+  });
 }
 
 export function encodeStoredCredentials(credentials: StoredCredentials): z.infer<typeof credentialsSchema> & Pick<StoredCredentials, 'token'> {
@@ -886,6 +889,29 @@ export function hasStoredSessionCredentialProvenance(
 ): boolean {
   return credentials?.credentialProvenance === 'stored_session'
     && !credentials.requesterSessionCredentialScope?.requesterSession;
+}
+
+/** Persists the root against the credential that received it and preserves the installation's v1 key. */
+export async function commitMachineContentRootToCredentials(
+  serverIdRaw: string,
+  expected: StoredCredentials,
+  contentRoot: Uint8Array,
+): Promise<boolean> {
+  const serverId = serverIdRaw.trim();
+  if (!isServerIdFilesystemSafe(serverId) || contentRoot.length !== 32
+    || !hasStoredSessionCredentialProvenance(expected) || readAccountE2eeCustody(expected) !== 'active'
+    || expected.encryption?.type !== 'dataKey'
+    || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return false;
+  if (expected.encryption.contentRoot && !sameCredentialBytes(expected.encryption.contentRoot, contentRoot)) return false;
+  const upgraded: StoredCredentials = { ...expected, encryption: { ...expected.encryption, contentRoot } };
+  return withProfileCredentialMutation(serverId, async (path) => {
+    const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
+    if (sameStoredCredentials(upgraded, stored)) return true;
+    if (!sameStoredCredentials(expected, stored)) return false;
+    await writeProfileCredentialFile(path, upgraded, { fsync: true });
+    await removeMigratedCloudCredentials(serverId, path);
+    return true;
+  });
 }
 
 export async function readCredentials(): Promise<Credentials | null> {
@@ -1025,18 +1051,11 @@ async function readStoredProfileCredentials(serverIdRaw: string, purpose: Stored
 
 export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string }): Promise<void> {
   await ensureHappyHomeDirExists();
-  await writeFile(configuration.privateKeyFile, JSON.stringify({
-    secret: encodeBase64(credentials.secret),
-    token: credentials.token
-  }, null, 2), { mode: 0o600 });
-  await bestEffortChmod(configuration.privateKeyFile, 0o600)
-
-  // Migrate legacy single-server credential file (cloud server only).
-  if (configuration.activeServerId === 'cloud' && configuration.legacyPrivateKeyFile !== configuration.privateKeyFile) {
-    if (existsSync(configuration.legacyPrivateKeyFile)) {
-      await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
-    }
-  }
+  const serverId = configuration.activeServerId;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await writeProfileCredentialFile(path, { token: credentials.token, encryption: { type: 'legacy', secret: credentials.secret } });
+    await removeMigratedCloudCredentials(serverId, path);
+  }, configuration.privateKeyFile);
 }
 
 export async function writeCredentialsDataKey(credentials: {
@@ -1048,15 +1067,11 @@ export async function writeCredentialsDataKey(credentials: {
   const { token, ...material } = credentials;
   if (material.contentRoot && material.contentRoot.length !== 32) throw new Error('Invalid Account content root length');
   await ensureHappyHomeDirExists();
-  await writeJsonAtomic(configuration.privateKeyFile, encodeStoredCredentials({ token, encryption: { ...material, type: 'dataKey' } }));
-  await bestEffortChmod(configuration.privateKeyFile, 0o600)
-
-  // Migrate legacy single-server credential file (cloud server only).
-  if (configuration.activeServerId === 'cloud' && configuration.legacyPrivateKeyFile !== configuration.privateKeyFile) {
-    if (existsSync(configuration.legacyPrivateKeyFile)) {
-      await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
-    }
-  }
+  const serverId = configuration.activeServerId;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await writeProfileCredentialFile(path, { token, encryption: { ...material, type: 'dataKey' } });
+    await removeMigratedCloudCredentials(serverId, path);
+  }, configuration.privateKeyFile);
 }
 
 export class HistoricalEncryptionIdentityUnavailableError extends Error {
@@ -1120,12 +1135,11 @@ export async function writeCredentialsTokenOnly(
   options: TokenOnlyCredentialRefreshOptions = {},
 ): Promise<void> {
   await ensureHappyHomeDirExists();
-  await writeCredentialsTokenOnlyForServerId(configuration.activeServerId, credentials, options);
-  if (configuration.activeServerId === 'cloud' && configuration.legacyPrivateKeyFile !== configuration.privateKeyFile) {
-    if (existsSync(configuration.legacyPrivateKeyFile)) {
-      await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
-    }
-  }
+  const serverId = configuration.activeServerId;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await writeProfileCredentialFile(path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+    await removeMigratedCloudCredentials(serverId, path);
+  });
 }
 
 /** Refresh a profile bearer, preserving genuine same-Account key material and its custody. */
@@ -1135,13 +1149,9 @@ export async function writeCredentialsTokenOnlyForServerId(
   options: TokenOnlyCredentialRefreshOptions = {},
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
-  const persisted = encodeStoredCredentials(await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
-  const serverDir = join(configuration.serversDir, serverId);
-  const credentialPath = join(serverDir, 'access.key');
-  await mkdir(serverDir, { recursive: true });
-  await bestEffortChmod(serverDir, 0o700);
-  await writeFile(credentialPath, JSON.stringify(persisted, null, 2), { mode: 0o600 });
-  await bestEffortChmod(credentialPath, 0o600);
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await writeProfileCredentialFile(path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+  });
 }
 
 /** Writes an exact profile credential without changing the active Home. */
@@ -1151,29 +1161,57 @@ export async function writeStoredCredentialsForServerId(
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
-  if (!isServerIdFilesystemSafe(serverId) || !token) throw new Error('Invalid server credential target.');
-  const serverDir = join(configuration.serversDir, serverId);
-  const credentialPath = join(serverDir, 'access.key');
-  const persisted = encodeStoredCredentials({ ...credentials, token });
-  await mkdir(serverDir, { recursive: true });
-  await bestEffortChmod(serverDir, 0o700);
-  await writeFile(credentialPath, JSON.stringify(persisted, null, 2), { mode: 0o600 });
-  await bestEffortChmod(credentialPath, 0o600);
+  if (!token) throw new Error('Invalid server credential target.');
+  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(path, { ...credentials, token }));
 }
 
 export async function removeStoredCredentialsForServerId(serverIdRaw: string): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
-  if (!isServerIdFilesystemSafe(serverId)) throw new Error('Invalid server credential target.');
-  await unlink(join(configuration.serversDir, serverId, 'access.key')).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
   });
 }
 
 export async function clearCredentials(): Promise<void> {
-  if (existsSync(configuration.privateKeyFile)) {
-    await unlink(configuration.privateKeyFile).catch(() => {});
-  }
-  if (configuration.activeServerId === 'cloud' && existsSync(configuration.legacyPrivateKeyFile)) {
+  const serverId = configuration.activeServerId;
+  await withProfileCredentialMutation(serverId, async (path) => {
+    if (existsSync(path)) await unlink(path).catch(() => {});
+    await removeMigratedCloudCredentials(serverId, path);
+  }, configuration.privateKeyFile);
+}
+
+async function withProfileCredentialMutation<T>(
+  serverId: string,
+  operation: (path: string) => Promise<T>,
+  path = join(configuration.serversDir, serverId, 'access.key'),
+): Promise<T> {
+  if (!isServerIdFilesystemSafe(serverId)) throw new Error('Invalid server credential target.');
+  const directory = dirname(path);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await bestEffortChmod(directory, 0o700);
+  return withJsonOwnerFileLock({
+    lockPath: `${path}.lock`, timeoutMs: PERSISTENCE_LOCK_TIMEOUT_MS,
+    staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, errorCode: 'profile_credentials_lock_timeout',
+  }, () => operation(path));
+}
+
+async function writeProfileCredentialFile(
+  path: string,
+  credentials: StoredCredentials,
+  options: Readonly<{ fsync?: boolean }> = {},
+): Promise<void> {
+  const contents = JSON.stringify(encodeStoredCredentials(credentials), null, 2);
+  await writeFileAtomically({
+    path,
+    fsync: options.fsync,
+    writeTemporaryFile: (temporaryPath) => writeFile(temporaryPath, contents, { mode: 0o600 }),
+  });
+}
+
+async function removeMigratedCloudCredentials(serverId: string, path: string): Promise<void> {
+  if (serverId === 'cloud' && configuration.legacyPrivateKeyFile !== path && existsSync(configuration.legacyPrivateKeyFile)) {
     await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
   }
 }

@@ -120,7 +120,7 @@ import type { MachineSetupTargetUnavailableFailureV1 } from '@happier-dev/protoc
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { fetchAccountProfile } from './accountProfile';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessUnavailableError } from './client/connectedServiceCredentialApi';
-import { acquireRequesterAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { configuration } from '@/configuration';
@@ -1184,6 +1184,7 @@ export class ApiMachineClient {
         serviceLabel?: string;
     }>;
     private readonly lifecycleDependencies: ApiMachineClientLifecycleDependencies;
+    private readonly wakeMachineContentRootUpgrades: (own: 'enrolled' | 'delivered' | 'reconnect', signal: AbortSignal) => void;
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
@@ -1830,6 +1831,34 @@ export class ApiMachineClient {
                 && this.isActiveTransportGeneration(transportGeneration)
                 && configuration.activeServerId === machineRuntimeServerId;
             return stillCurrent ? { credential, accountId, isCurrent, transportGeneration } : null;
+        };
+        this.wakeMachineContentRootUpgrades = (wake, signal) => {
+            if (this.machine.encryptionMode !== 'e2ee') return;
+            void (async () => {
+                const authority = await captureRecipientPreparationAuthority(signal);
+                if (!authority || !await authority.isCurrent()) return;
+                const homeId = await resolveServerProfileHomeIdentityId(machineRuntimeServerId);
+                if (!homeId || !await authority.isCurrent()) return;
+                const { readCurrentMachineInstallation } = await import('@/daemon/identity/currentMachineInstallation');
+                const { upgradeOwnMachineContentRoot } =
+                    await import('@/daemon/identity/upgradeMachineContentRoot');
+                const { runSessionDataKeyPreparationDetached } =
+                    await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass');
+                const input = {
+                    homeId, serverId: machineRuntimeServerId, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                    credentials: authority.credential, signal,
+                };
+                const installation = await readCurrentMachineInstallation();
+                if (installation?.machineId !== this.machine.id || !await authority.isCurrent()) return;
+                await runSessionDataKeyPreparationDetached(
+                    JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
+                    () => upgradeOwnMachineContentRoot({ ...input, installation }),
+                );
+            })().catch(error => {
+                if (!signal.aborted) logger.warn('[API MACHINE] Machine content-root provisioning stopped', {
+                    code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                });
+            });
         };
         this.prepareMachineRecipientEnvelopes = async (machineIds, signal) => {
             if (machineIds.length === 0) return;
@@ -7544,6 +7573,11 @@ export class ApiMachineClient {
         signal.throwIfAborted();
         if (!accountId) throw new Error('account_changes_account_id_unavailable');
         const accountScopeKey = resolveAccountSettingsScopeKeyForToken(this.token);
+        if (opts.reason !== 'live' && !transportRecovered && peekObservedAccountEncryptionCurrentness({
+            token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+        })?.pqEnrollmentAvailable) {
+            this.wakeMachineContentRootUpgrades('reconnect', signal);
+        }
 
         const CHANGES_PAGE_LIMIT = ACCOUNT_CHANGES_PAGE_LIMIT_V1;
         let after = await readAccountChangesCursor(accountId);
@@ -7735,6 +7769,12 @@ export class ApiMachineClient {
                 const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
 
                 const ownMachineChanges = changes.filter(c => c.kind === 'machine' && c.entityId === this.machine.id);
+                const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
+                    && asRecord(change.hint)?.pqEnrollmentAvailable === true);
+                const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
+                if (deliveryWake || enrollmentWake) {
+                    this.wakeMachineContentRootUpgrades(deliveryWake ? 'delivered' : 'enrolled', signal);
+                }
                 const hasRelevantMachineChange = ownMachineChanges.length > 0 && !changeRowsAlreadyHeld(
                     ownMachineChanges.map(change => change.entityId),
                     Object.fromEntries(ownMachineChanges.map(change => [change.entityId, change.cursor])),

@@ -3187,8 +3187,7 @@ from the trusted Home storage field. Structural admission requires a typed heade
 
 The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
 An absent or null value uses the predecessor writer. The 0.3 cipher and currentness
-reader have landed independently of the own-Machine durable readiness flow that
-will publish this fact. The Settings, raw Account JSON KV, and sealed
+reader are independently usable. The Settings, raw Account JSON KV, and sealed
 connected-service mutation owners enforce the policy under the Account admission
 fence. They report `account_scoped_write_policy_changed` with currentness when the
 submitted format differs from the active policy. Account admission must take the
@@ -3196,6 +3195,21 @@ exclusive fence when it advances the policy, since ordinary content writes hold
 the content fence through their mutation. The selected Settings and connected-service
 re-seal uses the existing revisioned mutation owners after activation. Ordinary
 KV opens preserve the observed revision and perform no write.
+
+The 0.3 development upgrade uses one slot per own persistent Machine. The
+automatic path admits a current predecessor sign-in and the exact installation
+from the immutable signed Account enrollment cohort. The recovery holder seals
+the current content root to the installation's X-Wing key. The daemon fetches
+the capsule from its exact Machine upgrade route with the installation HTTP
+proof, verifies the enrolled Account and its local legacy key binding, and
+persists the root before signing its acknowledgement. The server keeps the
+acknowledged installation binding and removes the capsule and delivery proof.
+The hardened terminal claim or a current local recovery proof can establish
+the same ready fact without a capsule.
+
+The write switch depends on the full eligible reader set. An offline reader
+without a key can hold it open even when the automatic cohort is empty. The Account write rollout requires composed reader admission and current
+writer evidence.
 
 Review publication identities, review mutation commitments, deployment create
 commitments, Automation evidence equality keys, and plugin collection identity
