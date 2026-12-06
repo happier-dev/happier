@@ -1,0 +1,55 @@
+---
+title: Security
+description: How to report a vulnerability, how we handle it, and how Happier protects data and secrets.
+---
+
+*Last updated: December 6, 2026*
+
+## Reporting a vulnerability
+
+Write to [security@happier.dev](mailto:security@happier.dev). Include:
+- what you found and where;
+- how to reproduce it;
+- the impact you expect.
+
+Please don't open a public GitHub issue for a vulnerability.
+
+**What we do with your report:**
+- **Acknowledge it** within 3 business days.
+- **Give you a first assessment** within 10 business days.
+- **Keep you updated** until it is fixed.
+- **Credit you** in the release notes if you want.
+
+**Safe harbour.** We won't take legal action against good-faith research that:
+- uses only your own accounts and data;
+- avoids harming users, their data or the service, and avoids degrading the service;
+- gives us reasonable time to fix the issue before you disclose it. 90 days is our default.
+
+**Not in scope:**
+- denial-of-service testing;
+- social engineering;
+- spam;
+- findings that need a compromised device.
+
+## How we handle vulnerabilities
+
+- We fix vulnerabilities in supported releases, with priority by severity, and publish security advisories on GitHub.
+- **Actively exploited vulnerabilities and severe incidents** affecting the Happier apps and the services they depend on are reported to the EU authorities, as the Cyber Resilience Act requires:
+  - an early warning within 24 hours of our becoming aware;
+  - a notification within 72 hours.
+- **Personal data breaches** are handled under our [Privacy Policy](/legal/privacy):
+  - we notify the authorities where the law requires;
+  - we tell affected users without undue delay when the breach puts them at high risk.
+
+## How we protect data
+
+- **End-to-end encryption by default.** Content in end-to-end encrypted mode is encrypted on your devices, and the server stores only ciphertext.
+- **Secrets the server can read are opt-in.** A hosted service can use a secret only if you stored it in a server-readable mode and consented to that service and purpose.
+  - These secrets are encrypted at rest, and access is checked on every use.
+  - Credentials are sent only to the provider's own address, and redirects are refused.
+- **Team credential sharing.** In brokered mode, the provider key stays on the owner's machine, and every request is checked against the member's permission.
+- **Approvals.** Sensitive actions, such as reboots, deploys and destructive changes, ask for approval by default. You can change that in Settings.
+- **Tokens.** API tokens, invitations and share links are stored only as one-way digests.
+- **Open source.** The code that does all of this is public, so you can check it.
+
+We claim no certification and have had no external audit yet.

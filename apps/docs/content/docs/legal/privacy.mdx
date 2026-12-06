@@ -3,7 +3,7 @@ title: Privacy Policy
 description: What Happier collects, why, who processes it, how long we keep it, and how to turn it off.
 ---
 
-*Last updated: December 4, 2026*
+*Last updated: December 6, 2026*
 
 ## Overview
 
@@ -14,7 +14,7 @@ This policy covers two things:
 
 In end-to-end encrypted mode, your devices encrypt conversations and code before synchronization, and the sync server cannot read them. In plaintext mode, the sync server can read that content. Around that content, the service and the apps produce some data we can see: account and session metadata, anonymous usage analytics, crash reports and, when you send one, bug reports. This page lists all of it.
 
-Happier runs no general-purpose AI coding model of its own: your coding agents run under your own accounts with their providers. When you explicitly opt into **Happier Voice** (our hosted voice bridge) or **Always-On** hosted automations (inbound webhooks, chat channels, email, or delegated secrets for waking cloud machines), Happier Cloud processes those payloads, audio, or delegated secrets in transit. See [AI providers, Hosted Voice and Always-On](#ai-providers-and-your-agents).
+Happier runs no general-purpose AI coding model of its own: your coding agents run under your own accounts with their providers. Some hosted services only work if Happier Cloud can read what they handle. When you turn one on, the app says so, and Happier Cloud processes that data to provide the service. These services are **Happier Voice**, **Always-On** (webhooks, chat channels, email and delegated secrets), **cloud machines**, **Team credentials shared in readable mode**, **hosted analytics**, **growth and social tools**, and **previews**. See [Hosted services you turn on](#hosted-services-you-turn-on) and [AI providers, Hosted Voice and Always-On](#ai-providers-and-your-agents).
 
 If you self-host a Happier server, the person or organisation running it holds your data and sets its own policy for it, including whether content is stored encrypted at all. See [Self-hosting](#self-hosting) for what still reaches us.
 
@@ -159,15 +159,30 @@ claim that every HTTP request is encrypted. See
 - **Analytics** tells us which features are used, on which platforms and versions, so we know what to improve.
 - **Crash reports and bug reports** are used to find and fix bugs.
 
-We do not use any of this for advertising, and we do not sell it.
+We do not use any of this for advertising, and we do not sell it. We do not use your content to train AI models.
+
+## Legal bases
+
+Where the GDPR applies, we rely on:
+
+- **Contract:** to provide Happier Cloud, the hosted services you turn on, purchases and support.
+- **Legitimate interests:** for security, abuse prevention, crash reports and anonymous usage analytics. You can turn analytics and crash reports off at any time.
+- **Consent:** for optional features you opt into, such as rich notification previews, the alpha list and supporter listings. You can withdraw consent at any time.
+- **Legal obligation:** for accounting records and responding to lawful requests.
+
+Where Happier processes personal data for a business customer, for example in a Team or in hosted analytics about your website's visitors, we act as your processor under our [Data Processing Agreement](/legal/dpa).
 
 ## Data Security
 
 - **End-to-end encryption.** In E2EE mode, messages are encrypted on your device under a per-session key (32 random bytes, AES-256-GCM, a fresh nonce per message). That session key is sealed to your account's own key with an ephemeral X25519 exchange, and account-scoped data is sealed with XSalsa20-Poly1305. We claim no certification and no external audit; the implementation is open for you to read.
-- **What that means in practice.** We cannot read your encrypted content, and we could not hand it over in readable form if asked.
+- **What that means in practice.** We cannot read content stored in end-to-end encrypted mode, and we could not hand it over in readable form if asked. This does not cover data a hosted service you turn on processes on our side; see [Hosted services you turn on](#hosted-services-you-turn-on).
 - **Plaintext mode.** The server can read plaintext content, including content it seals with a server-owned key at rest. Authentication, authorization and TLS still restrict access.
 - **Key exchange.** Keys travel between your own devices only in encrypted form.
 - **Open source.** The encryption code, and every analytics and crash-report call described on this page, is in the public repository.
+
+## Data breaches
+
+If a personal data breach puts you at high risk, we tell you without undue delay. Where the law requires it, we also notify the Swiss Federal Data Protection and Information Commissioner and the competent EU authorities. Business customers are notified under the [Data Processing Agreement](/legal/dpa). To report a security issue, see [Security](/legal/security).
 
 ## Data Retention
 
@@ -180,8 +195,9 @@ Once the policy takes effect, Happier Cloud keeps messages based on a session's 
 | Free | 60 days | 7 days | 50 |
 | Lite | 90 days | 14 days | 100 |
 | Plus | 1 year | 30 days | 500 |
+| Pro and Team | 1 year | 90 days | Unlimited |
 
-Pinned sessions stay while pinned. Their subagent transcripts follow the normal period. The app shows eligible sessions seven days before they leave. Paid history limits continue for 90 days after Lite or Plus ends. See [Plans & Supporter](https://happier.dev/plans) for current limits.
+Pinned sessions stay while pinned. Their subagent transcripts follow the normal period. The app shows eligible sessions seven days before they leave. Paid history limits continue for 90 days after a paid plan ends. See [Plans & Supporter](https://happier.dev/plans) for current limits.
 
 When a session leaves Happier Cloud, we delete its messages, subagent transcripts and associated usage records, and remove its shares and public links. We cannot recover deleted messages. We keep the session record, including its title and metadata in the session's storage mode, account association, timestamps and counters, so it can stay in your list under External until you remove it or your account is deleted. Logs on your machine follow each coding agent's own retention rules.
 
@@ -224,8 +240,15 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 | Kit | Email addresses on the 0.3 Alpha list |
 | Discord | Your Discord user ID when you join the 0.3 Alpha with Discord, or Bot Gateway traffic when you opt into Always-On Discord channels |
 | Apple and Google | App Store and Google Play purchases |
+| Telegram, Slack | Always-On chat channels you connect |
+| Backblaze B2 | Backup Vault storage, encrypted on your device first |
+| boat.dev, Daytona, E2B | Cloud machines provided by Happier Cloud |
+| Google (Search Console, PageSpeed) | Growth tools you connect |
+| Social networks you connect | Posts you schedule |
 
-**Where data is processed.** Happier Cloud runs on servers in the European Union, and PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Kit, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
+The current list, with locations, is on the [subprocessors page](/legal/subprocessors).
+
+**Where data is processed.** Happier Cloud's servers and databases run in the European Union. PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloud machines, Backup Vault storage and chat channels run where their provider operates, which the app shows when you choose them. Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Kit, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
 
 Your device or computer sends what a request needs to the agent, model or voice provider you choose; that provider's privacy policy applies. See [AI providers and your agents](#ai-providers-and-your-agents). If you share a session or publish a public link, the people you share it with can see that content. If the law requires us to disclose data, we can only provide what we hold, and your encrypted content stays encrypted.
 
@@ -260,7 +283,7 @@ Depending on the agent or provider, what it receives can include:
 - Results of operations and tools the agent or voice session runs
 - Credentials or short-lived authorization for a connection you set up
 
-**What Happier stores.** Happier stores your sessions end-to-end encrypted, so we cannot read them, and never decrypts them to pass them to a provider. If you choose plaintext mode instead, the sync server can read that content, as described in [Synchronized Content and Encryption Modes](#synchronized-content-and-encryption-modes).
+**What Happier stores.** Happier stores your sessions end-to-end encrypted, so we cannot read them. We never decrypt them to pass them to a provider, except where you turn on a hosted service that needs the content, as listed in [Hosted services you turn on](#hosted-services-you-turn-on). If you choose plaintext mode instead, the sync server can read that content, as described in [Synchronized Content and Encryption Modes](#synchronized-content-and-encryption-modes).
 
 Each provider's own privacy, storage, feedback, diagnostic and retention practices apply to what it receives. A provider may keep data in its own threads, logs or other systems, which Happier does not control and cannot delete. Their privacy policies:
 
@@ -271,6 +294,25 @@ Each provider's own privacy, storage, feedback, diagnostic and retention practic
 - [ElevenLabs](https://elevenlabs.io/privacy-policy)
 
 For any other agent, model or voice provider you choose, including an OpenAI-compatible endpoint you configure, that provider's own privacy policy applies.
+
+## Hosted services you turn on
+
+These services process some data on Happier's side. Each one is off until you turn it on.
+
+- **Always-On** (webhooks, Telegram, Slack, Discord and email channels, schedules):
+  - Inbound events and messages are received in readable form, then sealed for your account.
+  - Secrets you delegate for Always-On are readable by Happier Cloud, encrypted at rest, and used only for the service and purpose you consented to.
+- **Cloud machines:**
+  - **On your provider account:** Happier Cloud uses the key you delegate to create, stop and delete machines there. Your agent and your code run on that machine, under your provider's terms.
+  - **Provided by Happier Cloud:** your agent and your code run on a machine Happier rents from the provider shown when you choose a size, in the region shown. Machines are deleted after the retention period shown in the app.
+- **Team credentials:**
+  - **Brokered mode:** the key stays on the owner's machine and requests pass through it.
+  - **Direct sharing in readable mode:** the credential is stored on the server, encrypted at rest, for each member it is shared with.
+- **Hosted analytics:** events your website or app sends are stored in readable form so we can count and chart them. You control the snippet and what it sends.
+- **Growth and social tools:** pages we crawl for you, data from Search Console you connect, and media for posts you schedule are processed so the tool can work. Social platforms receive the posts you publish.
+- **Monitoring and managed servers:** we store the results of the checks you set up, and the actions taken on servers you put under Happier Cloud's management.
+- **Backup Vault:** backups are encrypted on your device before upload, and Happier cannot read them. We store the encrypted data and its size.
+- **Previews:** traffic to a preview passes through the tunnel provider. Anyone with the link can open a public preview.
 
 ## Your Rights
 

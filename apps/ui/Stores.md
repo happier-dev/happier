@@ -65,7 +65,7 @@ Your code. Your privacy. Your Claude Code companion.
 ## URLs
 
 ### Privacy Policy
-https://github.com/happier-dev/happier/blob/main/apps/ui/PRIVACY.md
+https://docs.happier.dev/legal/privacy
 
 ### Support / Contact
 https://github.com/happier-dev/happier/issues
