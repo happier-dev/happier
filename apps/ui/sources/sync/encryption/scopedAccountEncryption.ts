@@ -71,6 +71,13 @@ export function readScopedAccountEncryption(serverId: string): Encryption | null
     return owner && isOwnerCurrent(owner) ? owner.encryption : null;
 }
 
+/** Enrollment borrows the admitted identity for this exact stored credential. */
+export function readScopedAccountEncryptionIdentity(serverId: string, credentials: AuthCredentials): AccountEncryptionIdentity | null {
+    const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    if (!owner || owner.identityInvalidated || !isOwnerCurrent(owner) || !areCredentialsEqual(owner.material, credentials)) return null;
+    return owner.identity;
+}
+
 /** Historical keys can convert an owned Machine without becoming an active plain-Account cipher. */
 export async function resolveScopedMachineContentKeyPreparation(params: Parameters<typeof resolveScopedAccountEncryption>[0]): Promise<Readonly<{
     accountMode: AccountEncryptionIdentity['mode'];

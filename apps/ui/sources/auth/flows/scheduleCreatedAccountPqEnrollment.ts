@@ -14,6 +14,7 @@ export function scheduleCreatedAccountPqEnrollment(
 ): void {
     if (!pqcWriterActivationEnabled) return;
     fireAndForget(whenLaunchUsable().then(async () => {
+        if (home.isCurrent?.() === false) return;
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
         try {

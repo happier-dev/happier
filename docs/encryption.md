@@ -3254,12 +3254,13 @@ once local credentials are committed and the app has painted. Recovery-key
 sign-in for an existing E2EE Account also queues enrollment after local commit
 when the Home accepts the original Ed25519 recovery proof. On its first run,
 an upgraded CLI uses its existing authenticated Account currentness read to
-identify an unenrolled E2EE Account. It can enroll only with the original
-recovery credential held locally for that Home. If the Home's cohort changes
-while either client signs, it can prepare and sign the current cohort using
-the same still-current credential. Plain Accounts keep enrollment unavailable.
-Ordinary app startup adds no enrollment request. These writes are held during
-0.3 development until the composed activation gate passes.
+identify an unenrolled E2EE Account. The app uses the Account identity already
+admitted during cold restore and schedules enrollment after first paint. Both
+clients can enroll only with the original recovery credential held locally for
+that Home. If the Home's cohort changes while either client signs, it can
+prepare and sign the current cohort using the same still-current credential.
+Plain Accounts keep enrollment unavailable. These writes are held during 0.3
+development until the composed activation gate passes.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,

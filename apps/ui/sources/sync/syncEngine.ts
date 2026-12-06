@@ -66,11 +66,13 @@ import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
 import {
     TokenStorage,
     areCredentialsEqual,
+    isLegacyAuthCredentials,
     isTokenOnlyAuthCredentials,
     subscribeHomeCredentialMutations,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
-import { readScopedAccountEncryption, resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
+import { readScopedAccountEncryption, readScopedAccountEncryptionIdentity, resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { Encryption, captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -3238,15 +3240,34 @@ class Sync {
         assertSyncServerTargetCurrent(appliedServerTarget);
         await this.#init();
         assertSyncServerTargetCurrent(appliedServerTarget);
-        fireAndForget(
-            refreshAuthenticatedServerFeaturesSnapshot({
-                credentials,
-                force: true,
-                serverId: appliedServerTarget.serverId,
-                scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
-            }),
-            { tag: 'Sync.refreshAuthenticatedServerFeatures.restore' },
-        );
+        const { serverId, serverUrl, runtimeOrigin, homeCarrier } = appliedServerTarget;
+        const features = refreshAuthenticatedServerFeaturesSnapshot({
+            credentials, force: true, serverId,
+            scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
+        });
+        fireAndForget(features, { tag: 'Sync.refreshAuthenticatedServerFeatures.restore' });
+
+        if (!pqcWriterActivationEnabled || !isLegacyAuthCredentials(credentials)
+            || credentials.custody === 'historical' || credentials.recoveryLocator) return;
+        const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
+        if (identity?.mode !== 'e2ee' || identity.pqEnrollmentAvailable || identity.rotatedContentKeyFingerprint) return;
+
+        const isScopeCurrent = this.createAppliedTransportScopeGuard(appliedServerTarget);
+        const schedule = (serverIdentityId: string | null | undefined) => {
+            if (!serverIdentityId || !isScopeCurrent() || this.credentials !== credentials) return;
+            scheduleCreatedAccountPqEnrollment({
+                canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
+                ...(runtimeOrigin ? { runtimeOrigin } : {}),
+                ...(homeCarrier ? { homeCarrier } : {}),
+                isCurrent: () => isScopeCurrent() && this.credentials === credentials
+                    && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
+            }, credentials.token);
+        };
+        const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
+        if (pinnedHomeId) schedule(pinnedHomeId);
+        else fireAndForget(features.then(snapshot => {
+            if (snapshot.status === 'ready') schedule(snapshot.serverIdentityId);
+        }), { tag: 'Sync.restoreAccountPqEnrollment' });
     }
 
     /**

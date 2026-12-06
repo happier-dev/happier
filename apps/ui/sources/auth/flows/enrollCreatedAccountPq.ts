@@ -17,13 +17,14 @@ export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpo
         canonicalServerUrl: string;
         serverId: string;
         serverIdentityId: string;
+        isCurrent?: () => boolean;
     }>;
 
 /** Enrolls the persisted original recovery credential after the launch gate. */
 export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<void> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });
     const credentials = await readCredential();
-    if (credentials?.token !== token || !('secret' in credentials)
+    if (home.isCurrent?.() === false || credentials?.token !== token || !('secret' in credentials)
         || credentials.custody === 'historical' || credentials.recoveryLocator) return;
 
     const accountId = parseToken(token);
@@ -50,7 +51,7 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
             homeId: home.serverIdentityId, accountId, recoverySecret, randomBytes: getRandomBytes, mutate,
             credentialIsCurrent: async () => {
                 const current = await readCredential();
-                return current?.token === token && 'secret' in current
+                return home.isCurrent?.() !== false && current?.token === token && 'secret' in current
                     && current.secret === credentials.secret && current.custody !== 'historical' && !current.recoveryLocator;
             },
         });
