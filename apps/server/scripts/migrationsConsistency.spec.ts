@@ -515,6 +515,13 @@ describe("migrations (released set and provider parity)", () => {
                     expect(sql).not.toMatch(/ALTER TABLE|CREATE TABLE|DROP /);
                     return false;
                 }
+                if (name === "20261201030000_discussion_attention_open_proposals") {
+                    // This partial index serves the PostgreSQL lateral query with a literal jsonb
+                    // predicate. SQLite and MySQL use the non-lateral attention query.
+                    const sql = readText(join(root, ...MIGRATION_PROVIDER_DIRS.postgres, name, "migration.sql"));
+                    expect(sql.trim()).toMatch(/^CREATE INDEX "DiscussionMessage_openProposalAttention_idx"\s+ON "DiscussionMessage" \("discussionId", "createdAt" DESC, "id" DESC\)\s+WHERE "docEditProposalDispositionV1" = '\{"state":"open"\}'::jsonb;$/u);
+                    return false;
+                }
                 return true;
             });
             expect(missing, `${provider} tree is missing PostgreSQL migrations`).toEqual([]);

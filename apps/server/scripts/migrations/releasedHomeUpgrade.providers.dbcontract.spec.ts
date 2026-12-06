@@ -49,6 +49,15 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     await client.$executeRawUnsafe(`INSERT INTO ${quote('SessionSystemRecord')}
         (${columns('id', 'accountId', 'sessionId', 'namespace', 'kind', 'localId', 'content', 'updatedAt')})
         VALUES ('released-record', 'released-owner', 'released-session', 'fixture', 'note', 'one', '{"text":"retained record"}', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('SupporterRecord')}
+        (${columns('id', 'accountId', 'code', 'publicNameSource', 'discordUserId', 'updatedAt')})
+        VALUES ('released-supporter', 'released-owner', 'supporter-code', 'custom', '123456789', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('ContributorRecord')}
+        (${columns('number', 'code', 'githubLogin', 'updatedAt')})
+        VALUES (7, 'detached-contributor-code', 'original-contributor', CURRENT_TIMESTAMP)`);
+    await client.$executeRawUnsafe(`INSERT INTO ${quote('AccountPushToken')}
+        (${columns('id', 'accountId', 'token', 'androidActionPresentationV1', 'updatedAt')})
+        VALUES ('released-push-token', 'released-owner', 'test-push-token', TRUE, CURRENT_TIMESTAMP)`);
     const readLedger = () => client.$queryRawUnsafe<{ migration_name: string; checksum: string }[]>(
         'SELECT migration_name, checksum FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
@@ -69,6 +78,15 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     expect(await client.sessionSystemRecord.findUniqueOrThrow({ where: { id: 'released-record' }, select: {
         sessionId: true, ownerKind: true, version: true, content: true,
     } })).toEqual({ sessionId: 'released-session', ownerKind: 'host', version: 1, content: { text: 'retained record' } });
+    expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'publicNameSource', 'discordUserId')}
+        FROM ${quote('SupporterRecord')} WHERE ${quote('id')} = 'released-supporter'`))
+        .toEqual([{ accountId: 'released-owner', publicNameSource: 'custom', discordUserId: '123456789' }]);
+    expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'code', 'githubLogin')}
+        FROM ${quote('ContributorRecord')} WHERE ${quote('number')} = 7`))
+        .toEqual([{ accountId: null, code: 'detached-contributor-code', githubLogin: 'original-contributor' }]);
+    expect(await client.$queryRawUnsafe(`SELECT ${columns('accountId', 'token')}
+        FROM ${quote('AccountPushToken')} WHERE ${quote('id')} = 'released-push-token' AND ${quote('androidActionPresentationV1')} = TRUE`))
+        .toEqual([{ accountId: 'released-owner', token: 'test-push-token' }]);
     await deploy();
     expect(await readLedger()).toEqual(upgradedLedger);
 }
@@ -155,8 +173,11 @@ for (const provider of ['postgres', 'mysql'] as const) {
     (databaseUrl ? it : it.skip)(`upgrades a populated released Home through native ${provider} deploy and preserves its data`, async () => {
         const stage = await mkdtemp(join(tmpdir(), 'happier-released-home-' + provider + '-'));
         const name = 'released_home_' + randomUUID().replaceAll('-', '');
-        const admin = await createDbMaintenanceClient(provider, databaseUrl);
-        const scoped = new URL(databaseUrl!);
+        const fixtureUrl = new URL(databaseUrl!);
+        // The sequential fixture can have several maintenance pools open against the same MySQL server.
+        if (provider === 'mysql') fixtureUrl.searchParams.set('connection_limit', '1');
+        const admin = await createDbMaintenanceClient(provider, fixtureUrl.toString());
+        const scoped = new URL(fixtureUrl);
         if (provider === 'postgres') scoped.searchParams.set('schema', name);
         else scoped.pathname = '/' + name;
         const client = await createDbMaintenanceClient(provider, scoped.toString());
