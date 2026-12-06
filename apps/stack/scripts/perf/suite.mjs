@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { summarizeAdemark } from './ademark.mjs';
+import { checkJustifications } from './justification.mjs';
 import { journeys, registeredBudgets } from './journeys/registry.mjs';
 import {
   budgetsFromRuns, checkCensusBudgets, formatBytesTable, formatCensusBudgetBreach,
@@ -164,9 +165,11 @@ export async function runSuite(args, cwd = process.cwd()) {
     const missing = values.budgets ? names.filter(name => !Object.hasOwn(flows, name)) : [];
     run.budgets = { ok: result.ok && !missing.length, failures: result.failures, notRun: [...result.notRun, ...missing] };
   }
+  const justification = requireCensus ? checkJustifications(run, journeys) : null;
   const output = resolve(cwd, values.out ?? join(runs, run.at.replace(/[:.]/gu, '-') + '-' + process.pid + '.json'));
   await mkdir(dirname(output), { recursive: true });
   await writeFile(output, JSON.stringify(run, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  if (justification?.output) console.log(justification.output);
   console.log('| Flow | Status | HTTP requests | Window ms | ADE p50 ms | ADE p90 ms |');
   console.log('| --- | --- | ---: | ---: | ---: | ---: |');
   for (const [name, row] of Object.entries(run.flows)) {
@@ -189,6 +192,6 @@ export async function runSuite(args, cwd = process.cwd()) {
     }
   }
   console.log(output);
-  if (run.comparison?.failures.length || run.budgets?.failures.length) return 1;
-  return incomplete || run.comparison?.ok === false || run.budgets?.ok === false ? 2 : 0;
+  if (justification?.failed || run.comparison?.failures.length || run.budgets?.failures.length) return 1;
+  return incomplete || justification?.incomplete || run.comparison?.ok === false || run.budgets?.ok === false ? 2 : 0;
 }

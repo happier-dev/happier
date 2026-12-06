@@ -1,0 +1,54 @@
+{
+  "basis": "Warm A-to-B and B-to-A switch, with one missing first viewport and a current retained source. Byte targets cover the target Session header and first transcript page.",
+  "operations": [
+    {
+      "id": "target",
+      "consumer": "Session header and composer",
+      "reason": "security",
+      "why": "Fetch the exact visible Session if the client lacks its current authorized metadata.",
+      "http": [
+        {
+          "endpoint": "GET /v2/sessions/:id",
+          "count": 1,
+          "bytes": 4096
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v2/sessions/:id",
+          "verb": "SELECT",
+          "table": "Session",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "viewport",
+      "consumer": "Session transcript",
+      "reason": "feature",
+      "why": "Read the first visible transcript page if missing and keep subsequent updates on the existing subscription.",
+      "http": [
+        {
+          "endpoint": "GET /v1/sessions/:id/messages",
+          "count": 1,
+          "bytes": 32768
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v1/sessions/:id/messages",
+          "verb": "SELECT",
+          "table": "Session",
+          "count": 1
+        },
+        {
+          "endpoint": "GET /v1/sessions/:id/messages",
+          "verb": "SELECT",
+          "table": "SessionMessage",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "responseBytes": "decodedBytes"
+}

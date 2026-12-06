@@ -1,4 +1,10 @@
 import { readFile } from 'node:fs/promises';
+import coldMinimum from './cold.minimum.json' with { type: 'json' };
+import switchMinimum from './switch.minimum.json' with { type: 'json' };
+import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { type: 'json' };
+import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
+import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
+import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
 import { buildUsageJourney, usageJourneys } from './usage.mjs';
 
 const phases = (start, end) => ({ start, end });
@@ -20,7 +26,7 @@ const surfaceOpen = (metric, browser) => ({
 // process boundaries or needs a provisioned resource.
 export const journeys = Object.freeze({
   ...usageJourneys,
-  cold: { core: true, browser: { operation: 'cold' },
+  cold: { justification: coldMinimum, core: true, browser: { operation: 'cold' },
     ade: { metric: 'A1-web-cold', ...phases('navigationStartMs', 'firstSessionRowPaintMs') } },
   revisit: { browser: { operation: 'revisit' } },
   idle60: { browser: { operation: 'idle60' } },
@@ -164,14 +170,14 @@ export const journeys = Object.freeze({
   transcriptScrollOlder: { browser: { definition: true, fixtureOverride: true } },
   transcriptFindOlder: { browser: { definition: true, fixtureOverride: true } },
   sessionForkFromHeader: { browser: { definition: true, fixtureOverride: true } },
-  switch: { core: true, browser: { operation: 'switch', option: 'session-2' },
+  switch: { justification: switchMinimum, core: true, browser: { operation: 'switch', option: 'session-2' },
     ade: { metric: 'A11-warm-switch', ...phases('switchStartMs', 'sessionContentPaintedMs') } },
-  sessionBirthSmall: { core: true, fixture: 'small', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
+  sessionBirthSmall: { justification: sessionBirthSmallMinimum, core: true, fixture: 'small', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
     ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
-  sessionBirthPopulated: { core: true, fixture: 'large', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
+  sessionBirthPopulated: { justification: sessionBirthPopulatedMinimum, core: true, fixture: 'large', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
     ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
-  workflowCreate: { core: true, steps: ['create Workflow', 'read back saved Workflow'] },
-  workflowExecute: { core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
+  workflowCreate: { justification: workflowCreateMinimum, core: true, steps: ['create Workflow', 'read back saved Workflow'] },
+  workflowExecute: { justification: workflowExecuteMinimum, core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
   workflowApprovalControl: { steps: ['request approval or pause Workflow Run', 'approve or retry Workflow Run', 'observe durable terminal outcome'] },
   botTemplates: { browser: route('/plugins/bots') },
   automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },

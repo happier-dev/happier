@@ -14,6 +14,7 @@ import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
+import { readSqlStatementFingerprints } from './justification.mjs';
 import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journeys, readJourneyDefinition, registeredBudgets } from './journeys/registry.mjs';
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
@@ -177,9 +178,11 @@ function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usab
     const purpose = origin?.purpose ?? 'unattributed';
     const callSite = origin?.callSite ?? 'unattributed';
     if (includeRequests) {
+      const sqlFingerprints = readSqlStatementFingerprints(request.sqlFingerprints);
       requestDetails.push({ order: requestDetails.length + 1, endpoint, process, owner, purpose, callSite,
         phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator),
         initiatorStack: Array.isArray(request.initiatorStack) ? request.initiatorStack.filter(frame => typeof frame === 'string').map(compactInitiatorFrame).filter(Boolean) : [],
+        ...(sqlFingerprints && { sqlFingerprints }),
         ...Object.fromEntries(requestMeasurements.filter(metric => observedMetric(request, metric)).map(metric => [metric, request[metric]])) });
     }
     const key = JSON.stringify([flow, endpoint, process, owner, purpose, callSite]);

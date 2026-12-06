@@ -503,6 +503,31 @@ load and gaps before treating any comparison as a performance result.
 
 ## Running the suites
 
+For flows that declare a `justification` in `journeys/registry.mjs`, census
+suites print minimum, observed, and signed excess before the other tables.
+The adjacent `*.minimum.json` file declares the fixture basis and the user or
+system consumer served by each operation. Each operation records the feature,
+correctness, or security obligation and the smallest request, RPC, and SQL
+budgets that satisfy it. Review changes against the obligation and use the
+fixture's representative payload for the byte budget.
+
+HTTP and RPC limits match the normalized census endpoint. SQL limits match the
+endpoint, physical verb, and schema table. HTTP bytes sum the request body and
+the response metric selected by the ledger. RPC bytes cover the captured
+outgoing frame. The usual census reports continue to show asset, preflight,
+and push traffic. An out-of-budget or unmatched row exits with status 1 and
+names the row and its best available call site. Unknown coverage or a SQL count
+without matching fingerprints is incomplete and exits with status 2 when no
+unjustified row is already proven. Timing-only runs use their normal marks.
+
+On a dev/QA Home, enable `HAPPIER_SQL_TELEMETRY=1` and
+`HAPPIER_SQL_TELEMETRY_FINGERPRINTS=1` to emit grouped physical statement
+fingerprints on the existing `[sql-telemetry]` request log. The event includes
+the server request ID, statement verb, known schema table, count, and source
+site when available. Digests are scoped to one process. A correlated
+`--observations` request can carry `sqlStatements` and `sqlFingerprints` from
+that event. The regular SQL count response header carries only the count.
+
 Run against a signed-in disposable browser that you own. Start it with the
 Stack browser owner and supply its CDP endpoint and page ID. For named cuts,
 verify the loaded Home and daemon revision and the served export before and
