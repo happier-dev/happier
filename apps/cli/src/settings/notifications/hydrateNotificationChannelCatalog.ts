@@ -11,7 +11,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 
 function readBorrowedEmptyCatalog(token: string, serverHttpBaseUrl: string): NotificationChannelCatalogSnapshotV1 | undefined {
   const revision = readAccountDeliveryPresence({ token, serverHttpBaseUrl })?.emptyNotificationChannelCatalogRevision;
-  if (revision != null) return { status: 'ready', revision, channels: [], diagnostics: [] };
+  if (revision == null) return undefined;
+  return { status: 'ready', revision, channels: [], diagnostics: [] };
 }
 
 /** The invocation holder, not the process-global Account, owns runner delivery. */
