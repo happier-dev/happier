@@ -925,16 +925,16 @@ jobs:
             if [ "$PRODUCT" = happier ]; then
               NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
             fi
-            node scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
             VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
-            node scripts/pipeline/release/node-archive.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
               --extract-archive-path "$ARCHIVE" \
               --extract-dir "$VERIFY_DIR"
-            node scripts/pipeline/release/notarize-standalone-binary.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
               --verify-evidence \
               --payload "${VERIFY_DIR}/${PAYLOAD}" \
               --evidence "$EVIDENCE"
-            node --input-type=module -e '
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$ARCHIVE"
@@ -1001,16 +1001,16 @@ jobs:
             if [ "$PRODUCT" = happier ]; then
               NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
             fi
-            node scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
             VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
-            node scripts/pipeline/release/node-archive.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
               --extract-archive-path "$ARCHIVE" \
               --extract-dir "$VERIFY_DIR"
-            node scripts/pipeline/release/notarize-standalone-binary.mjs \
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
               --verify-evidence \
               --payload "${VERIFY_DIR}/${PAYLOAD}" \
               --evidence "$EVIDENCE"
-            node --input-type=module -e '
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$ARCHIVE"

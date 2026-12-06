@@ -479,16 +479,16 @@ jobs:
           ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/stack/hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}.tar.gz"
           PAYLOAD="hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}"
           EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.hstack.json"
-          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
             --archive "${ARCHIVE}" \
             --expected-payload "${PAYLOAD}" \
             --identity "${APPLE_SIGNING_IDENTITY}" \
             --out "${EVIDENCE}"
           VERIFY_DIR="${RUNNER_TEMP}/hstack-verify-${PLATFORM_KEY}"
-          node scripts/pipeline/release/node-archive.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
             --extract-archive-path "${ARCHIVE}" \
             --extract-dir "${VERIFY_DIR}"
-          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
             --verify-evidence \
             --payload "${VERIFY_DIR}/${PAYLOAD}" \
             --evidence "${EVIDENCE}"
@@ -525,16 +525,16 @@ jobs:
           ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/stack/hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}.tar.gz"
           PAYLOAD="hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}"
           EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.hstack.json"
-          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
             --archive "${ARCHIVE}" \
             --expected-payload "${PAYLOAD}" \
             --identity "${APPLE_SIGNING_IDENTITY}" \
             --out "${EVIDENCE}"
           VERIFY_DIR="${RUNNER_TEMP}/hstack-verify-${PLATFORM_KEY}"
-          node scripts/pipeline/release/node-archive.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/node-archive.mjs \
             --extract-archive-path "${ARCHIVE}" \
             --extract-dir "${VERIFY_DIR}"
-          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/pipeline/release/notarize-standalone-binary.mjs \
             --verify-evidence \
             --payload "${VERIFY_DIR}/${PAYLOAD}" \
             --evidence "${EVIDENCE}"

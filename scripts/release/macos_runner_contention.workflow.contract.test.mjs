@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
@@ -31,4 +31,24 @@ test('nightly admission consumes the release API result and propagates transport
     assert.equal(outputs.admitted,String(count===0));
   }
   await assert.rejects(execute({rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}},{repo:{}},{}),/unavailable/);
+});
+
+test('credential-bearing signing tooling uses the repository frozen dependency lock', () => {
+  const action=readFileSync(`${root}/.github/actions/install-signing-dependencies/action.yml`,'utf8');
+  const installerPath=`${root}/scripts/pipeline/release/install-signing-dependencies.mjs`;
+  const source=action+(existsSync(installerPath)?readFileSync(installerPath,'utf8'):'');
+  assert.match(source,/--frozen-lockfile/);
+  assert.doesNotMatch(source,/execFileSync\('npm'/);
+  for (const name of ['publish-cli-binaries.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) {
+    const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
+    for (const step of job.steps.filter(step=>step.name?.includes('Sign, notarize'))) {
+      assert.equal(step.env?.NODE_OPTIONS,undefined,'artifact smoke children must not inherit the control source loader');
+      const commands=step.run.split('\n').filter(line=>/^\s*node\s/.test(line));
+      assert.ok(commands.length>0);
+      for (const command of commands) {
+        assert.match(command,/node --conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs /,
+          `${name} must load trusted signing tools from the frozen source closure`);
+      }
+    }
+  }
 });

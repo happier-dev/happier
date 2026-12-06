@@ -7,8 +7,8 @@ import YAML from 'yaml';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// @happier-dev/release-runtime exports resolve to an untracked dist, so a trusted release script that statically
-// imports it fails to load unless its job installed dependencies and built release-runtime first.
+// Default release-runtime exports use untracked dist. Trusted scripts need a built
+// runtime, or the signing action's frozen source closure and explicit source loader.
 function staticallyImportsReleaseRuntime(entry, seen = new Set()) {
   if (seen.has(entry) || !existsSync(entry)) return false;
   seen.add(entry);
@@ -41,7 +41,7 @@ function providesReleaseRuntime(step) {
   return !/--ignore-scripts/.test(String(step.with?.args ?? '--frozen-lockfile'));
 }
 
-test('every job that runs a trusted release script importing release-runtime installs and builds it first', () => {
+test('every job that runs a trusted release script importing release-runtime provisions it first', () => {
   const missing = [];
   for (const file of readdirSync(join(repoRoot, '.github', 'workflows')).filter((name) => name.endsWith('.yml'))) {
     const workflow = YAML.parse(readFileSync(join(repoRoot, '.github', 'workflows', file), 'utf8'));
