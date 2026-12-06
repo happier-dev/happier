@@ -64,7 +64,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const presentation = useWidgetPresentation();
   const phone = useDeviceType() === 'phone';
   const rowMetrics = usePageRowMetrics('list');
-  const { summary, format, cell, datum, projectLabel, projectPlace, sessionLabel, openSession } = useUsageWork(
+  const { summary, format, cell, datum, projectLabel, projectPlace, sessionLabel, navigateSession } = useUsageWork(
     props.slice,
     props.query,
     props.serverId,
@@ -209,7 +209,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
       cell={cell}
       datum={datum}
       sessionLabel={sessionLabel}
-      openSession={openSession}
+      navigateSession={navigateSession}
       serverId={props.serverId}
       testID={testID}
     />

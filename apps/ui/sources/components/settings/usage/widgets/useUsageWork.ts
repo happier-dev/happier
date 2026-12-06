@@ -107,7 +107,7 @@ export function useUsageWork(
     query.metric === 'cost' && moneyBasis ? formatUsageCost(value, moneyBasis.currency) : format(value, moneyBasis),
     [format, query.metric]);
   const projectMachineIds = React.useMemo(() => summary?.projects.flatMap(row => row.machineIds) ?? EMPTY_MACHINE_IDS, [summary]);
-  const { machineNames, machinePlace, sessionLabel, openSession } = useUsageWorkSessionNavigation(
+  const { machineNames, machinePlace, sessionLabel, navigateSession } = useUsageWorkSessionNavigation(
     summary?.sessions ?? EMPTY_SESSION_IDENTITIES, query, serverId, projectMachineIds,
   );
   const projectName = projectNames.label;
@@ -120,7 +120,7 @@ export function useUsageWork(
     return [row.projectKey, machinePlace(ids)] as const;
   })), [summary, machinePlace, qualifiedMachineIds]);
   const projectPlace = React.useCallback((projectKey: string | null) => projectPlaces.get(projectKey) ?? '', [projectPlaces]);
-  return { summary, format, cell, datum, basisLabel, captioned, projectLabel: projectName, projectPlace, sessionLabel, openSession, machineNames };
+  return { summary, format, cell, datum, basisLabel, captioned, projectLabel: projectName, projectPlace, sessionLabel, navigateSession, machineNames };
 }
 
 /** Session controls need identity and labels even when an empty body consumes no Work amounts. */
@@ -195,13 +195,18 @@ export function useUsageWorkSessionNavigation(
     },
     [router, serverId, query, metric],
   );
-  const sessionCommands = useCurrentUiContextLocalCommands(sessions.map(row => ({
-      key: row.sessionId,
-      title: `${t('common.open')}: ${sessionLabel(row.sessionId)}`,
-      invoke: () => navigateSession(row.sessionId),
-    })));
-  const openSession = React.useCallback((sessionId: string) => {
-    void sessionCommands.invoke(sessionId);
-  }, [sessionCommands.invoke]);
-  return { sessionLabel, openSession, machinePlace, machineNames: selectedMachineNames };
+  return { sessionLabel, navigateSession, machinePlace, machineNames: selectedMachineNames };
+}
+
+export function useUsageWorkSessionCommands(
+  sessions: readonly Readonly<{ sessionId: string }>[],
+  sessionLabel: (sessionId: string) => string,
+  navigateSession: (sessionId: string) => void,
+) {
+  const { invoke } = useCurrentUiContextLocalCommands(sessions.map(({ sessionId }) => ({
+    key: sessionId,
+    title: `${t('common.open')}: ${sessionLabel(sessionId)}`,
+    invoke: () => navigateSession(sessionId),
+  })));
+  return React.useCallback((sessionId: string) => { void invoke(sessionId); }, [invoke]);
 }

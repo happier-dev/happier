@@ -73,9 +73,17 @@ type UsageWorkAutopsyProps = UsageBodyProps & Readonly<{
   unavailableSaid?: boolean;
 }>;
 
+type UsageWorkAutopsyPresentation = Pick<ReturnType<typeof useUsageWork>, 'summary' | 'format' | 'cell' | 'datum' | 'machineNames'>;
+
 export function UsageWorkAutopsy(props: UsageWorkAutopsyProps) {
   const workPresentation = useUsageWork(props.slice, props.query, props.serverId);
-  return <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} />;
+  return useUsageWorkAutopsyView(props, workPresentation);
+}
+
+export function UsageWorkAutopsyBody({ workPresentation, ...props }: UsageWorkAutopsyProps & Readonly<{
+  workPresentation: UsageWorkAutopsyPresentation;
+}>) {
+  return useUsageWorkAutopsyView(props, workPresentation);
 }
 
 /**
@@ -83,14 +91,12 @@ export function UsageWorkAutopsy(props: UsageWorkAutopsyProps) {
  * phases with the checkpoints that fell in them, then every turn with its own exact amount and
  * evidence. Shared by Work and Recap; only the admitted usage.query slice supplies any of it.
  */
-export function UsageWorkAutopsyBody(props: UsageWorkAutopsyProps & Readonly<{
-  workPresentation: Pick<ReturnType<typeof useUsageWork>, 'summary' | 'format' | 'cell' | 'datum' | 'machineNames'>;
-}>) {
+function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation: UsageWorkAutopsyPresentation) {
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const presentation = useWidgetPresentation();
   const rowMetrics = usePageRowMetrics('list');
-  const { summary, format, cell, datum, machineNames } = props.workPresentation;
+  const { summary, format, cell, datum, machineNames } = workPresentation;
   const accounting = useUsageAnalyticsView(props.slice, props.query);
   const recapTotals = accounting ? readUsageRecapTotals(accounting) : null;
   const cost = accounting?.pageCost;

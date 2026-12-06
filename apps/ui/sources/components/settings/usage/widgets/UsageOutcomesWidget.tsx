@@ -15,7 +15,7 @@ import {
   type UsageBodyProps,
   joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline,
 } from './usageBodyKit';
-import { useUsageWork, useUsageWorkSessionNavigation } from './useUsageWork';
+import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
@@ -61,7 +61,9 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
 }>) {
   const { presentation } = props;
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
-  useUsageWorkSessionNavigation(presentation.sessions, props.query, props.serverId, presentation.machineIds);
+  const { sessionLabel, navigateSession } = useUsageWorkSessionNavigation(presentation.sessions, props.query, props.serverId, presentation.machineIds);
+  // Empty Outcomes preserves the direct Action for known Sessions without a rendered row list.
+  useUsageWorkSessionCommands(presentation.sessions, sessionLabel, navigateSession);
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(presentation.kind === 'unavailable' || presentation.kind === 'partial' || presentation.kind === 'reading' ? joinUsageCaption(period)
     : t('usage.board.page.noneLinkedByEvidence'));
@@ -120,7 +122,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
-  const { summary: projected, format, cell, datum, basisLabel, captioned, sessionLabel, openSession } = useUsageWork(
+  const { summary: projected, format, cell, datum, basisLabel, captioned, sessionLabel, navigateSession } = useUsageWork(
     props.slice, props.query, props.serverId,
   );
   // The presentation owner mounted facts only after admitting this Work population.
@@ -232,7 +234,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
                       cell={cell}
                       datum={datum}
                       sessionLabel={sessionLabel}
-                      openSession={openSession}
+                      navigateSession={navigateSession}
                       serverId={props.serverId}
                       testID={`${testID}.session`}
                     />

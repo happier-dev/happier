@@ -253,8 +253,18 @@ describe('Work and Coach widget bodies', () => {
   });
 
   it('opens a Work Session through its mounted command and withdraws its address on unmount', async () => {
-    const hook = await renderHook(() => ({ work: useUsageWork(slice, query, 'home'), reader: useOptionalCurrentUiContextReader() }));
-    const command = hook.getCurrent().reader!.readCurrentUiContext()!.commands.find(row => row.title === `${t('common.open')}: ${hook.getCurrent().work.sessionLabel('s1')}`);
+    const reader = React.createRef<ReturnType<typeof useOptionalCurrentUiContextReader>>();
+    function Value() {
+      reader.current = useOptionalCurrentUiContextReader();
+      return <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />;
+    }
+    const screen = await renderScreen(<Value />);
+    const contextReader = reader.current!;
+    const button = screen.findByTestId('value.open.s1');
+    const label = button.props.accessibilityLabel;
+    const prefix = `${t('common.open')}: `;
+    const command = contextReader.readCurrentUiContext()!.commands.find(row => row.title.startsWith(prefix)
+      && label === t('usage.board.work.openSession', { title: row.title.slice(prefix.length) }));
     expect(command).toBeDefined();
     await act(async () => {
       expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: command!.id },
@@ -275,9 +285,8 @@ describe('Work and Coach widget bodies', () => {
     expect(openedRead.dateRange).toEqual({ endMs: 1000 });
     expect(openedRead.filters?.sessionIds).toEqual(['s1']);
     expect(usagePeriodPhrase(openedQuery)).toBe(t('usage.board.page.thisSession'));
-    const reader = hook.getCurrent().reader!;
-    await hook.unmount();
-    expect(reader.resolveCurrentUiCommand(command!.id)).toBeNull();
+    await screen.unmount();
+    expect(contextReader.resolveCurrentUiCommand(command!.id)).toBeNull();
   });
   it('publishes each Session command once when Work value embeds the autopsy', async () => {
     const reader = React.createRef<ReturnType<typeof useOptionalCurrentUiContextReader>>();
@@ -497,7 +506,7 @@ describe('Work and Coach widget bodies', () => {
       expect.soft(workRenders - before, 'Work renders for 10 unrelated Session rows').toBe(0);
       await act(async () => { setScreenSharingPrivacyActive(true); });
       expect(hook.getCurrent().sessionLabel('s1')).toBe(t('session.untitled'));
-      await act(async () => { hook.getCurrent().openSession('s1'); });
+      await act(async () => { hook.getCurrent().navigateSession('s1'); });
       expect(vi.mocked(router.push).mock.calls.at(-1)?.[0]).toContain('/session/s1/usage');
       await act(async () => { setScreenSharingPrivacyActive(false); });
       expect(hook.getCurrent().sessionLabel('s1')).toBe('Private usage project');
@@ -2068,12 +2077,21 @@ describe('Work and Coach widget bodies', () => {
         evidence: [evidence('s0', 't0', 2493)],
         branchEvidence: [{ sessionId: 's1', turnId: 't1', repositoryKey: 'repo', checkpointRef: 'checkpoint/s1/t1',
           checkpointCommitSha: 'a'.repeat(40), commitSha: 'd'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed', branch }] });
+      const reader = React.createRef<ReturnType<typeof useOptionalCurrentUiContextReader>>();
+      function Ledger() {
+        reader.current = useOptionalCurrentUiContextReader();
+        return <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: complete })} id="usage_project_ledger" testID="ledger" />;
+      }
+      const sessionCommands = () => reader.current!.readCurrentUiContext()!.commands
+        .filter(row => row.title.startsWith(`${t('common.open')}: `));
       const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'small', footprint: { columns: 2, columnSpan: 1, rowSpan: 1, width: 'half', height: 'compact' }, geometry: { width: 320, height: 96 } }}>
-        <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: complete })} id="usage_project_ledger" testID="ledger" />
+        <Ledger />
       </WidgetPresentationProvider>);
       expect(screen.findByTestId('ledger.project.p1.detail')).toBeFalsy();
+      expect.soft(sessionCommands(), 'a collapsed Ledger has no Session row to open').toHaveLength(0);
       await screen.pressByTestIdAsync('ledger.project.p1.toggle');
       expect(screen.findByTestId('ledger.project.p1.detail')).toBeTruthy();
+      expect(sessionCommands(), 'the opened project publishes one command per displayed Session').toHaveLength(7);
       for (let index = 0; index < 7; index += 1) expect(screen.findByTestId(`ledger.project.p1.session.open.s${index}`)).toBeTruthy();
       expect(screen.findByTestId('ledger.project.p1.prs')).toBeTruthy();
       expect(screen.findByTestId('ledger.project.p1.branches')).toBeTruthy();

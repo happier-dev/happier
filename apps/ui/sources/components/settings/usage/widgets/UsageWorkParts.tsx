@@ -17,6 +17,7 @@ import { UsageWorkProviderMark, usageWorkProviderIdentities, usageWorkProviderNa
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { usageWorkLinksNotice } from './usageWorkPresentation';
+import { useUsageWorkSessionCommands } from './useUsageWork';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import type {
   UsageWorkIdentities,
@@ -275,7 +276,7 @@ export function UsageWorkSessionRows(
     cell: (value: number | null, moneyBasis: UsageWorkMoneyBasis | null) => number | string;
     datum: (label: string, value: number | null, moneyBasis: UsageWorkMoneyBasis | null) => HappierChartDatum | null;
     sessionLabel: (sessionId: string) => string;
-    openSession: (sessionId: string) => void;
+    navigateSession: (sessionId: string) => void;
     serverId: string;
     testID: string;
   }>,
@@ -287,6 +288,7 @@ export function UsageWorkSessionRows(
   );
   const [expanded, setExpanded] = React.useState(false);
   const shown = leadingUsageRows(props.parts, expanded);
+  const openSession = useUsageWorkSessionCommands(shown.rows, props.sessionLabel, props.navigateSession);
   const linked = (sessionId: string) => (bySession.get(sessionId)?.outcomes.length ?? 0) > 0;
   const anyLinked = props.parts.some(part => linked(part.sessionId));
   const outcomeOnce = props.title !== undefined && props.outcomesRead === true && props.parts.length > 0 && !anyLinked;
@@ -327,7 +329,7 @@ export function UsageWorkSessionRows(
             accessibilityLabel={t('usage.board.work.openSession', {
               title: props.sessionLabel(part.sessionId),
             })}
-            onPress={() => props.openSession(part.sessionId)}
+            onPress={() => openSession(part.sessionId)}
           >
             {visual}
           </HappierPressable>

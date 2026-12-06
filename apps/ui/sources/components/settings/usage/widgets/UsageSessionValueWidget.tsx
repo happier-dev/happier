@@ -29,7 +29,7 @@ import {
   usageQuerySingleSession,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
-import { useUsageWork } from './useUsageWork';
+import { useUsageWork, useUsageWorkSessionCommands } from './useUsageWork';
 import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, type UsageWorkSessionRow } from './usageWorkPresentation';
 import { UsageOutsideSessions } from './UsageExternalSessionCandidates';
 import { UsageWorkAutopsyBody } from './UsageWorkAutopsy';
@@ -61,7 +61,32 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
   const outside = <UsageOutsideSessions serverId={props.serverId} query={props.query} testID={`${props.testID}.outside`} />;
   const workPresentation = useUsageWork(props.slice, props.query, props.serverId);
-  const { summary, format, datum, basisLabel, captioned, sessionLabel, openSession } = workPresentation;
+  const { summary, format, datum, basisLabel, captioned, sessionLabel, navigateSession } = workPresentation;
+  const merged = (row: UsageWorkSessionRow) =>
+    row.outcomes.filter((outcome) => outcome.pullRequest.state === 'merged')
+      .length;
+  const groups = summary && !props.query.session ? [
+    {
+      id: 'merged',
+      title: t('usage.board.work.linkedMergedTitle'),
+      rows: summary.sessions.filter((row) => merged(row) > 0),
+    },
+    {
+      id: 'linked',
+      title: t('usage.board.work.linkedOpenTitle'),
+      rows: summary.sessions.filter(
+        (row) => row.outcomes.length > 0 && merged(row) === 0,
+      ),
+    },
+    {
+      id: 'unlinked',
+      title: t('usage.board.work.unlinkedTitle'),
+      rows: summary.sessions.filter((row) => row.outcomes.length === 0),
+    },
+  ].flatMap(group => partitionUsageWorkMoneyRows(group.rows, props.query.metric)
+    .map(part => ({ ...group, ...part, key: `${group.id}:${part.key}`, scaleKey: part.key,
+      lead: leadingUsageRows(part.rows, expandedGroups.includes(group.id)) }))) : [];
+  const openSession = useUsageWorkSessionCommands(groups.flatMap(group => group.lead.rows), sessionLabel, navigateSession);
   // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
   // and holds no line for one (fix 19).
   const { period } = useUsageCardCaptionFacts(props.query);
@@ -107,30 +132,6 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         reason={t('usage.board.work.emptyReason')}
       />}{outside}<UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} /></View>
     );
-  const merged = (row: UsageWorkSessionRow) =>
-    row.outcomes.filter((outcome) => outcome.pullRequest.state === 'merged')
-      .length;
-  const groups = [
-    {
-      id: 'merged',
-      title: t('usage.board.work.linkedMergedTitle'),
-      rows: summary.sessions.filter((row) => merged(row) > 0),
-    },
-    {
-      id: 'linked',
-      title: t('usage.board.work.linkedOpenTitle'),
-      rows: summary.sessions.filter(
-        (row) => row.outcomes.length > 0 && merged(row) === 0,
-      ),
-    },
-    {
-      id: 'unlinked',
-      title: t('usage.board.work.unlinkedTitle'),
-      rows: summary.sessions.filter((row) => row.outcomes.length === 0),
-    },
-  ].flatMap(group => partitionUsageWorkMoneyRows(group.rows, props.query.metric)
-    .map(part => ({ ...group, ...part, key: `${group.id}:${part.key}`, scaleKey: part.key,
-      lead: leadingUsageRows(part.rows, expandedGroups.includes(group.id)) })));
   // One bar scale for every group of one unit, so a small PR-linked Session never draws the full bar a far larger
   // unlinked one draws beneath it (r230 #82). Every row counts, shown or behind Show all, so expanding keeps the scale.
   const barScales = new Map<string, number>();
