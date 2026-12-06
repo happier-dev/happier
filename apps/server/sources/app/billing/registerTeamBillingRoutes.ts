@@ -23,6 +23,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
+import { readAccountReferral } from "./accountReferralAttribution";
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
 import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
 
@@ -194,7 +195,9 @@ export function registerTeamBillingRoutes(
             return reply.code(status).send({ error: admission.error });
         }
         try {
-            const checkout = await input.polar.createTeamCheckout({ ...admission, teamId, customerIp: request.ip });
+            const affonsoReferral = await readAccountReferral(request.userId);
+            const checkout = await input.polar.createTeamCheckout({ ...admission, teamId,
+                customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined });
             return reply.send(checkout);
         } catch (error) {
             if (error instanceof PolarRequestError) return reply.code(502).send({ error: "provider_unavailable" });

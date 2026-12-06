@@ -21,6 +21,7 @@ datasource db {
 
 model Account {
     signIns AccountSignIn[]
+    referralAttribution AccountReferralAttribution?
     billingRevenueEntries BillingRevenueEntry[]
     planGrants PlanGrant[]
     usageGrants UsageGrant[]
@@ -1144,6 +1145,13 @@ model AccountSettingsSnapshot {
 
     @@unique([accountId, version])
     @@index([createdAt])
+}
+
+model AccountReferralAttribution {
+    accountId String @id
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    referralCode String
+    createdAt DateTime @default(now())
 }
 
 model AccountSignIn {

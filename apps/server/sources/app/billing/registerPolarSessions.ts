@@ -10,10 +10,12 @@ import { log } from "@/utils/logging/log";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { isMonthlySubscription } from "./reconcileBilling";
+import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -111,6 +113,10 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
         try {
+            const affonsoReferral = isPlan && returnUrl && isWebDestination
+                && isServerFeatureEnabledForRequest('plans', requestEnv)
+                ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
+                : undefined;
             if (isPlan && plansConfig) {
                 const planIds = new Set(plansConfig.plans.map(plan => plan.id));
                 const planProductIds = new Set(plansConfig.plans.flatMap(plan => plan.prices.map(price => price.polarProductId).filter(Boolean)));
@@ -128,7 +134,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                     return reply.header("cache-control", "no-store").send({ url: successUrl });
                 }
             }
-            const url = await polar.createCheckout({ accountId: request.userId, productId, successUrl, amountCents });
+            const url = await polar.createCheckout({ accountId: request.userId, productId, successUrl, amountCents, affonsoReferral: affonsoReferral ?? undefined });
             return reply.header("cache-control", "no-store").send({ url });
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;

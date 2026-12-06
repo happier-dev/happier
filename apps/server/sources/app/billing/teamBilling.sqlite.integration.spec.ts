@@ -243,7 +243,8 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
                 expect(JSON.parse(String(init.body))).toMatchObject({
-                    products: [productId], units: 2, metadata: { team_id: team.id },
+                    products: [productId], units: 2,
+                    metadata: { team_id: team.id, affonso_referral: 'first-team-cookie' },
                 });
                 return Response.json({ url: "https://buy.polar.sh/team-fixture" });
             }
@@ -292,6 +293,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
 
             const url = `/v1/teams/${team.id}/billing/checkout`;
             const checkout = (accountId: string) => app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId } });
+            expect((await app.inject({ method: 'POST', url: '/v1/account/referral-attribution',
+                headers: { 'x-test-user-id': owner.id }, payload: { referralCode: 'first-team-cookie' },
+            })).statusCode).toBe(200);
             expect((await checkout(teammate.id)).statusCode).toBe(403);
             expect(fetchImpl).not.toHaveBeenCalled();
             const created = await checkout(owner.id);
