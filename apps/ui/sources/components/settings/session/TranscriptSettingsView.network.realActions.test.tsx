@@ -77,6 +77,11 @@ describe('Transcript preferences through Actions', () => {
         await vi.waitFor(() => expect(saved.agentHtmlNetworkPolicy).toBe('ask'));
         await screen.pressByTestIdAsync('settings-session-transcript-show-turn-duration');
         await vi.waitFor(() => expect(saved.transcriptShowTurnDuration).toBe(false));
+        const hideSuggestedRepliesId = 'settings-session-transcript-hide-suggested-replies';
+        expect(storage.getState().settings.transcriptHideSuggestedRepliesAfterReply).toBe(true);
+        await screen.pressByTestIdAsync(hideSuggestedRepliesId);
+        await vi.waitFor(() => expect(saved.transcriptHideSuggestedRepliesAfterReply).toBe(false));
+        expect(settingsParse(saved).transcriptHideSuggestedRepliesAfterReply).toBe(false);
         expect(saved.transcriptShowToolCalls).toBe(false);
     });
 });
