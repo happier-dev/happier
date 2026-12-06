@@ -178,6 +178,18 @@ export type PlansActionResultById = {
             recurringSince: null | number;
         };
         supporterRing: boolean;
+        quota?: undefined | {
+            period: string;
+            expiresAt: string;
+            meters: {
+                metric: 'analytics_events' | 'growth_crawl_pages' | 'growth_gsc_syncs' | 'growth_social_jobs' | 'hosted_ingress_events' | 'voice_seconds';
+                used: number;
+                baseLimit: null | number;
+                granted: number;
+                limit: null | number;
+                remaining: null | number;
+            }[];
+        };
         nextSupporterNumber?: number | undefined;
         supporterKind?: 'github_sponsor' | 'plan' | 'supporter_monthly' | 'supporter_once' | null | undefined;
         contributor?: null | undefined | {

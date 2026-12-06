@@ -3,6 +3,8 @@ import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema,
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
+import { z } from 'zod/mini';
 
 import type { Fastify } from "@/app/api/types";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
@@ -29,6 +31,9 @@ import { registerTeamCredentialResourceRoutes } from "./credentials/registerTeam
 import { readTeamOperationAuthenticationFromRequest } from "./actorContext";
 import { createTeamRouteApp } from "./teamRouteApp";
 import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
+import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
 
 /**
  * The Team lifecycle transports.
@@ -89,6 +94,28 @@ export function registerTeamRoutes(
     // feature gate. Register them on the base app so the Team-domain denial
     // projection cannot overwrite that distinct transport contract.
     registerTeamCredentialResourceRoutes(app, env);
+
+    teamsApp.get('/v1/teams/:teamId/usage', {
+        preHandler: app.authenticate,
+        schema: { params: z.object({ teamId: z.string() }),
+            response: { 200: TeamUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        const requestEnv = await readRequestHomeEnv(request);
+        if (readServerEnabledBit(resolveServerFeaturesForGating(requestEnv), 'plans') !== true) {
+            return sendTeamError(reply, 'team_not_found');
+        }
+        const result = await inReadSnapshot(async tx => {
+            const access = await readTeamSummaryForActorInTx(tx, {
+                teamId: request.params.teamId, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request, requestEnv),
+            });
+            if (!access.ok) return access;
+            const usage = await readTeamQuotaSnapshotInTx(tx, { teamId: request.params.teamId, env: requestEnv });
+            return usage ? { ok: true as const, usage } : { ok: false as const, error: 'team_not_found' as const };
+        });
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.usage);
+    });
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,

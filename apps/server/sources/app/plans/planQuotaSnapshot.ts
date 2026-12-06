@@ -1,0 +1,96 @@
+import type { AccountLimitsV1, AccountPlanQuotaV1 } from '@happier-dev/protocol';
+
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
+import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx } from './accountPlanEntitlement';
+import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
+    utcUsagePeriodExpiresAt } from './hostedUsageBucket';
+
+type BucketMetric = typeof RESETTABLE_HOSTED_USAGE_BUCKET_METRICS[number];
+
+function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
+    if (selfHosted) return null;
+    switch (metric) {
+        case 'hosted_ingress_events': return limits.hostedIngressEventsPerMonth ?? limits.webhookDeliveriesPerMonth ?? 0;
+        case 'growth_crawl_pages': return limits.growthCrawlPagesPerMonth ?? 0;
+        case 'growth_gsc_syncs': return limits.growthGscSyncsPerMonth ?? 0;
+        case 'growth_social_jobs': return limits.growthSocialJobsPerMonth ?? 0;
+        case 'analytics_events': return limits.hostedAnalyticsEventsPerMonth ?? 0;
+    }
+}
+
+async function readBucketMetersInTx(tx: Tx, input: Readonly<{
+    ownerKind: 'account' | 'team'; ownerId: string; limits: AccountLimitsV1; selfHosted: boolean; now: Date;
+}>) {
+    const period = formatUtcUsagePeriod(input.now);
+    const [buckets, grants] = await Promise.all([
+        tx.hostedUsageBucket.findMany({ where: { ownerKind: input.ownerKind, ownerId: input.ownerId, period,
+            metric: { in: [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS] } },
+            select: { metric: true, reserved: true, settled: true } }),
+        tx.usageGrant.groupBy({ by: ['meter'], where: { ownerKind: input.ownerKind, ownerId: input.ownerId,
+            period, meter: { in: [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS] },
+            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: input.now } }, _sum: { amount: true } }),
+    ]);
+    const usedByMetric = new Map(buckets.map(row => [row.metric, row.reserved + row.settled]));
+    const grantedByMetric = new Map(grants.map(row => [row.meter, row._sum.amount ?? 0]));
+    return RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
+        const baseLimit = bucketLimit(input.limits, metric, input.selfHosted);
+        const granted = grantedByMetric.get(metric) ?? 0;
+        const limit = baseLimit === null ? null : Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, baseLimit + granted);
+        const used = usedByMetric.get(metric) ?? 0;
+        return { metric, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
+    });
+}
+
+/** Demand-only Account quota projection; ordinary plan reads never call it. */
+export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
+    accountId: string; env: NodeJS.ProcessEnv; now?: Date;
+}>): Promise<AccountPlanQuotaV1 | null> {
+    const now = input.now ?? new Date();
+    const entitlement = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
+    if (!entitlement.ok) return null;
+    const ownerKind = entitlement.team ? 'team' : 'account';
+    const ownerId = entitlement.team?.id ?? input.accountId;
+    const teamLimits = entitlement.team
+        ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
+    if (teamLimits && !teamLimits.ok) return null;
+    const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
+    const [meters, voice] = await Promise.all([
+        readBucketMetersInTx(tx, { ownerKind, ownerId, limits, selfHosted: entitlement.selfHosted, now }),
+        readHostedVoiceQuota(tx, input.accountId, input.env, now),
+    ]);
+    if (!voice.ok) return null;
+    const granted = voice.monthlyGrantSeconds;
+    const limit = entitlement.selfHosted ? null : voice.balance.monthlyIncludedSeconds;
+    return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
+        meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,
+            baseLimit: limit === null ? null : Math.max(0, limit - granted), granted, limit,
+            remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds) }] };
+}
+
+export async function getPlanQuotaSnapshot(input: Readonly<{ accountId: string; env: NodeJS.ProcessEnv; now?: Date }>) {
+    return inReadSnapshot(tx => readAccountQuotaSnapshotInTx(tx, input));
+}
+
+export async function readTeamQuotaSnapshotInTx(tx: Tx, input: Readonly<{
+    teamId: string; env: NodeJS.ProcessEnv; now?: Date;
+}>) {
+    const now = input.now ?? new Date();
+    const entitlement = await readHostedTeamLimitsInTx(tx, input.teamId, input.env, now);
+    if (!entitlement.ok) return null;
+    const period = formatUtcUsagePeriod(now);
+    const [meters, attribution] = await Promise.all([
+        readBucketMetersInTx(tx, { ownerKind: 'team', ownerId: input.teamId,
+            limits: entitlement.value.pooledLimits, selfHosted: false, now }),
+        tx.hostedUsageAttribution.findMany({ where: { ownerKind: 'team', ownerId: input.teamId, period },
+            select: { accountId: true, metric: true, reserved: true, settled: true } }),
+    ]);
+    const members = new Map<string, { accountId: string; meters: Array<{ metric: string; reserved: number; settled: number }> }>();
+    for (const row of attribution) {
+        const member = members.get(row.accountId) ?? { accountId: row.accountId, meters: [] };
+        member.meters.push({ metric: row.metric, reserved: row.reserved, settled: row.settled });
+        members.set(row.accountId, member);
+    }
+    return { quota: { period, expiresAt: utcUsagePeriodExpiresAt(now).toISOString(), meters },
+        members: [...members.values()] };
+}

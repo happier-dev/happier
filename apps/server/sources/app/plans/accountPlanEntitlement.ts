@@ -23,7 +23,8 @@ import {
     type ResolvedAllowance,
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
-import { MAX_HOSTED_USAGE_BUCKET_UNITS, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
+import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
+    reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 
 export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucketMetric, type HostedUsageBucketRecord } from './hostedUsageBucket';
@@ -750,19 +751,23 @@ export async function admitHostedIngressEventInTx(
     const { limits } = entitlement.resolved;
     const allowance = resolveAccountAllowances(limits, { selfHosted: table.plans.size === 0 }).hostedIngressEventsPerMonth;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
-    if (allowance.kind === 'disabled') return { ok: false, error: 'hosted_ingress_events_limit', limit: 0, current: 0 };
     const owner = entitlement.team
         ? { ownerKind: 'team', ownerId: entitlement.team.id } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
+    const baseLimit = allowance.kind === 'limited' ? allowance.value : 0;
     const limit = entitlement.team
-        ? poolTeamLimitsBySeats(limits, entitlement.team.paidSeats).hostedIngressEventsPerMonth ?? allowance.value
-        : allowance.value;
+        ? poolTeamLimitsBySeats(limits, entitlement.team.paidSeats).hostedIngressEventsPerMonth ?? baseLimit
+        : baseLimit;
     const usage = await reserveHostedUsageBucketInTx(tx, {
-        ...owner, metric: 'hosted_ingress_events', now, limit,
+        ...owner, accountId: input.accountId, metric: 'hosted_ingress_events', now, limit,
         delta: Math.max(1, input.requestedEvents ?? 1), settleImmediately: true,
     });
     return usage.ok
-        ? { ok: true, allowance }
+        ? { ok: true, allowance: allowance.kind === 'disabled'
+            ? { kind: 'limited' as const, value: await readHostedUsageEffectiveLimitInTx(tx, {
+                ...owner, period: formatUtcUsagePeriod(now), metric: 'hosted_ingress_events',
+            }, limit, now) }
+            : allowance }
         : { ok: false, error: 'hosted_ingress_events_limit', limit: usage.limit, current: usage.used };
 }
 
@@ -861,7 +866,8 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
         : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
     const owner = hosted.team ? { ownerKind: 'team', ownerId: hosted.team.id } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
-    return reserveHostedUsageBucketInTx(tx, { ...owner, metric: input.metric, delta: input.units, limit, now: input.now });
+    return reserveHostedUsageBucketInTx(tx, { ...owner, accountId: input.accountId,
+        metric: input.metric, delta: input.units, limit, now: input.now });
 }
 
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */
@@ -879,17 +885,29 @@ export async function admitHostedAnalyticsEventsInTx(
     if (typeof owner !== 'string') {
         const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
         if (!hosted.ok) return hosted;
-        return checkFiniteAllowance(hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth,
+        const base = hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth;
+        const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'team', ownerId: owner.teamId,
+            period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
+            base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
+        const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
+        const admission = checkFiniteAllowance(allowance,
             currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
+        return admission.ok ? { ok: true as const, allowance: base } : admission;
     }
     const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
     if (!hosted.ok) return hosted;
-    return checkFiniteAllowance(
-        hosted.allowances.hostedAnalyticsEventsPerMonth,
+    const base = hosted.allowances.hostedAnalyticsEventsPerMonth;
+    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'account', ownerId: owner,
+        period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
+        base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
+    const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
+    const admission = checkFiniteAllowance(
+        allowance,
         currentMonthEvents,
         Math.max(1, requestedEvents),
         'hosted_analytics_events_limit',
     );
+    return admission.ok ? { ok: true as const, allowance: base } : admission;
 }
 
 /** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */

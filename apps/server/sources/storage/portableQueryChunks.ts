@@ -2,6 +2,19 @@
 const PORTABLE_SQL_MAX_BOUND_PARAMETERS = 999;
 const PORTABLE_SQL_MAX_COMPOUND_SELECTS = 500;
 
+export function portableQueryMaxChunkSize(params: Readonly<{
+    bindingsPerValue: number;
+    fixedBindings?: number;
+    compoundSelectsPerValue?: number;
+}>): number {
+    const availableBindings = PORTABLE_SQL_MAX_BOUND_PARAMETERS - (params.fixedBindings ?? 0);
+    const compoundSize = params.compoundSelectsPerValue === undefined ? Infinity
+        : Math.floor(PORTABLE_SQL_MAX_COMPOUND_SELECTS / params.compoundSelectsPerValue);
+    const size = Math.min(Math.floor(availableBindings / params.bindingsPerValue), compoundSize);
+    if (size < 1) throw new Error("Query shape exceeds the portable SQL bind boundary");
+    return size;
+}
+
 /**
  * Split an unbounded product collection only at the provider transport seam.
  * `bindingsPerValue` and `fixedBindings` describe the concrete Prisma query;
@@ -19,8 +32,7 @@ export function portableQueryChunks<T>(params: Readonly<{
         : Math.floor(PORTABLE_SQL_MAX_COMPOUND_SELECTS / compoundSelectsPerValue);
     const result: T[][] = [];
     if (typeof bindingsPerValue === 'number') {
-        const size = Math.min(Math.floor(availableBindings / bindingsPerValue), compoundSize);
-        if (size < 1) throw new Error("Query shape exceeds the portable SQL bind boundary");
+        const size = portableQueryMaxChunkSize({ bindingsPerValue, fixedBindings, compoundSelectsPerValue });
         for (let index = 0; index < values.length; index += size) {
             result.push(values.slice(index, index + size));
         }

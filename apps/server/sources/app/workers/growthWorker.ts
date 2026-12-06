@@ -244,7 +244,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 }
                 try {
                     await inTx(tx => settleHostedUsageBucketInTx(tx, {
-                        ...bucket.bucket, reservedDelta: 1, settledDelta: settledUnits,
+                        ...bucket.bucket, accountId: claim.requesterAccountId,
+                        reservedDelta: 1, settledDelta: settledUnits,
                     }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
                 } catch {
                     return { ...result, usageSettlementError: 'usage_settlement_failed' };
@@ -335,7 +336,8 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     }
     try {
         await inTx(tx => settleHostedUsageBucketInTx(tx, {
-            ...reservation.bucket, reservedDelta: 1, settledDelta: settled,
+            ...reservation.bucket, accountId: job.requesterAccountId,
+            reservedDelta: 1, settledDelta: settled,
         }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
     } catch {
         return { ...result, usageSettlementError: 'usage_settlement_failed' };
@@ -380,7 +382,8 @@ async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal:
     }
     try {
         await inTx(tx => settleHostedUsageBucketInTx(tx, {
-            ...reservation.bucket, reservedDelta: parsed.data.maxPages, settledDelta: used,
+            ...reservation.bucket, accountId: job.requesterAccountId,
+            reservedDelta: parsed.data.maxPages, settledDelta: used,
         }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
     } catch {
         return { ...result, usageSettlementError: 'usage_settlement_failed' };

@@ -7,10 +7,12 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import { createServiceAccountTokenIdentityFields } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
-import { NO_TEAM_CAPABILITIES_V1 } from "@happier-dev/protocol";
+import { NO_TEAM_CAPABILITIES_V1, TeamUsageResponseV1Schema } from "@happier-dev/protocol";
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 } from "@happier-dev/protocol/teams";
 import { readPublicFile } from "@/storage/blob/files";
 import { db } from "@/storage/db";
+import { inTx } from '@/storage/inTx';
+import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerTeamRoutes } from "./registerTeamRoutes";
@@ -75,6 +77,38 @@ describe("Team routes (SQLite integration)", () => {
     it("requires authentication on every Team route", async () => {
         const unauthenticated = await post("/v1/teams/list", null, { v: 1, scope: "member", archived: "active" });
         expect(unauthenticated.statusCode).toBe(401);
+    });
+
+    it("returns only an authorized Team's current usage and member attribution", async () => {
+        const owner = await account();
+        const stranger = await account();
+        const team = await db.team.create({ data: { name: `Usage ${crypto.randomUUID()}`, paidSeats: 1,
+            memberships: { create: { accountId: owner.id, role: 'owner' } } }, select: { id: true } });
+        const cloudApp = createAuthenticatedTestApp();
+        const priorPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_PLANS__CONFIG: 'cloud' });
+        try {
+            const key = { ownerKind: 'team' as const, ownerId: team.id, accountId: owner.id,
+                metric: 'growth_social_jobs' as const };
+            const reserved = await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 2, limit: 3 }));
+            expect(reserved.ok).toBe(true);
+            await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 2, settledDelta: 1 }));
+            const url = `/v1/teams/${team.id}/usage`;
+            const denied = await cloudApp.inject({ method: 'GET', url, headers: { 'x-test-user-id': stranger.id } });
+            expect(denied.statusCode).toBe(404);
+            const response = await cloudApp.inject({ method: 'GET', url, headers: { 'x-test-user-id': owner.id } });
+            expect(response.statusCode).toBe(200);
+            const body = TeamUsageResponseV1Schema.parse(response.json());
+            expect(body.quota.period).toMatch(/^\d{4}-\d{2}$/);
+            expect(body.members).toEqual([{ accountId: owner.id, meters: [{
+                metric: 'growth_social_jobs', reserved: 0, settled: 1,
+            }] }]);
+        } finally {
+            await cloudApp.close();
+            if (priorPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = priorPlansConfig;
+        }
     });
 
     it("allows one active Team Free workspace per owner on Cloud", async () => {

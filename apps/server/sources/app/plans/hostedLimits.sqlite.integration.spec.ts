@@ -124,6 +124,66 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(refused).toMatchObject({ ok: false, error: "hosted_analytics_events_limit" });
     });
 
+    it("extends only the granted UTC month and attributes Team reservations to the requester", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const team = await db.team.create({ data: { name: `Quota ${randomUUID()}` }, select: { id: true } });
+        const december = new Date("2026-12-31T23:59:00.000Z");
+        await db.usageGrant.create({ data: {
+            ownerKind: "account", ownerId: account.id, accountId: account.id,
+            meter: "hosted_ingress_events", period: "2026-12", amount: 2,
+            expiresAt: new Date("2027-01-01T00:00:00.000Z"), status: "applied",
+        } });
+        const key = { ownerKind: "account" as const, ownerId: account.id, metric: "hosted_ingress_events" as const };
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 3, limit: 1, now: december }))).ok).toBe(true);
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 1, limit: 1, now: december }))).ok).toBe(false);
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 2, limit: 1,
+            now: new Date("2027-01-01T00:00:00.000Z") }))).ok).toBe(false);
+
+        for (const metric of ['growth_crawl_pages', 'growth_gsc_syncs', 'growth_social_jobs', 'analytics_events'] as const) {
+            await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: account.id, accountId: account.id,
+                meter: metric, period: '2026-12', amount: 2, status: 'applied',
+                expiresAt: new Date('2027-01-01T00:00:00.000Z') } });
+            expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, {
+                ownerKind: 'account', ownerId: account.id, metric, delta: 3, limit: 1, now: december,
+            }))).ok).toBe(true);
+        }
+        await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: account.id, accountId: account.id,
+            meter: 'server_monitor_probes', period: '2026-12', amount: 2, status: 'applied',
+            expiresAt: new Date('2027-01-01T00:00:00.000Z') } });
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ownerKind: 'account', ownerId: account.id,
+            metric: 'server_monitor_probes', delta: 2, limit: 1, now: december }))).ok).toBe(false);
+
+        const teamKey = { ownerKind: "team" as const, ownerId: team.id, metric: "growth_social_jobs" as const,
+            accountId: account.id, now: december };
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ...teamKey, delta: 2, limit: 3 }))).ok).toBe(true);
+        await inTx(tx => settleHostedUsageBucketInTx(tx, { ...teamKey, reservedDelta: 2, settledDelta: 1 }));
+        expect(await db.hostedUsageAttribution.findUnique({ where: {
+            ownerKind_ownerId_period_metric_accountId: {
+                ownerKind: "team", ownerId: team.id, period: "2026-12", metric: "growth_social_jobs", accountId: account.id,
+            },
+        } })).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it("admits a reset from zero base allowance at hosted ingress and analytics entry", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const env = { ...CLOUD_ENV, HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '0' };
+        for (const meter of ['hosted_ingress_events', 'analytics_events']) {
+            await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: account.id, accountId: account.id,
+                meter, amount: 2, period: '2026-12', status: 'applied',
+                expiresAt: new Date('2027-01-01T00:00:00.000Z') } });
+        }
+        expect((await inTx(tx => admitHostedIngressEventInTx(tx, { accountId: account.id, env, now, requestedEvents: 2 }))).ok).toBe(true);
+        expect(await inTx(tx => admitHostedIngressEventInTx(tx, { accountId: account.id, env, now, requestedEvents: 1 }))).toMatchObject({
+            ok: false, error: 'hosted_ingress_events_limit', limit: 2,
+        });
+        expect((await inTx(tx => admitHostedAnalyticsEventsInTx(tx, account.id, 0, 2, env, now))).ok).toBe(true);
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ownerKind: 'account', ownerId: account.id,
+            metric: 'analytics_events', delta: 2, limit: 0, now }))).ok).toBe(true);
+        expect((await inTx(tx => reserveHostedUsageBucketInTx(tx, { ownerKind: 'account', ownerId: account.id,
+            metric: 'analytics_events', delta: 1, limit: 0, now }))).ok).toBe(false);
+    });
+
     it("bounds Cloud Voice sessions when no operator session setting is supplied", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
             plan: "pro", planSource: "manual" }, select: { id: true } });
@@ -161,11 +221,11 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(await reserve(pro.id, "growth_crawl_pages", 1)).toMatchObject({
             ok: true, bucket: { ownerKind: "account", ownerId: pro.id, reserved: 1 },
         });
-        expect(await reserve(pro.id, "growth_gsc_syncs", 61)).toEqual({
-            ok: false, error: "bucket_limit_exceeded", limit: 60, used: 0,
+        expect(await reserve(pro.id, "growth_gsc_syncs", 32)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 31, used: 0,
         });
-        expect(await reserve(pro.id, "growth_social_jobs", 301)).toEqual({
-            ok: false, error: "bucket_limit_exceeded", limit: 300, used: 0,
+        expect(await reserve(pro.id, "growth_social_jobs", 63)).toEqual({
+            ok: false, error: "bucket_limit_exceeded", limit: 62, used: 0,
         });
 
         const team = await db.team.create({ data: { name: "Growth Team", paidSeats: 2 } });
@@ -249,6 +309,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         });
         expect(liteMatch).toBe(0);
         expect(proMatch).toBe(1);
+
     });
 
     it("fails closed on malformed config or unknown plan for hosted limits while staying unlimited on unset self-hosted config", async () => {

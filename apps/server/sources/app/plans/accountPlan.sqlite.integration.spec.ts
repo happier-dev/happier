@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -14,6 +15,8 @@ import { accountTierWhere } from "./accountPlanEntitlement";
 import { writeVerifiedAccountPlanAddOnsInTx } from "./accountPlanAddOns";
 import { writeAccountPlanStateInTx } from "./accountPlanState";
 import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
+import { readAccountPlanInTx } from './readAccountPlan';
+import { redeemUsageResetTokenInTx } from './usageGrants';
 
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 
@@ -53,17 +56,87 @@ describe("Account plan state on a real database", () => {
         await harness.close();
     });
 
-    async function getPlan(accountId: string): Promise<{ statusCode: number; body: string; json: () => unknown }> {
+    async function getPlan(accountId: string, query = ""): Promise<{ statusCode: number; body: string; json: () => unknown }> {
         let response: { statusCode: number; body: string; json: () => unknown } | undefined;
         await withAuthenticatedTestApp(
             (app) => registerAccountPlanRoute(app),
             async (app) => {
-                response = await app.inject({ method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId } });
+                response = await app.inject({ method: "GET", url: `/v1/account/plan${query}`, headers: { "x-test-user-id": accountId } });
             },
         );
         if (!response) throw new Error("no response");
         return response;
     }
+
+    it("loads current-month quota only when the person requests it", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const lean = (await getPlan(account.id)).json() as Record<string, unknown>;
+        expect(lean.quota).toBeUndefined();
+
+        const requested = (await getPlan(account.id, "?includeQuota=1")).json() as Record<string, unknown>;
+        expect(requested.quota).toMatchObject({
+            period: expect.stringMatching(/^\d{4}-\d{2}$/),
+            meters: expect.arrayContaining([expect.objectContaining({ metric: "hosted_ingress_events", used: 0 })]),
+        });
+    });
+
+    it("makes zero quota meter reads on the default plan projection", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient('sqlite', undefined, {
+            log: [{ emit: 'event', level: 'query' }],
+        });
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        const params = { accountId: account.id, env: process.env, bits: { plans: true, supporter: false },
+            authentication: { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined } };
+        try {
+            statements.length = 0;
+            await client.$transaction(tx => readAccountPlanInTx(tx, params));
+            expect(statements.filter(query => /HostedUsageBucket|UsageGrant|VoiceConversation|VoiceSessionLease/.test(query))).toEqual([]);
+            statements.length = 0;
+            await client.$transaction(tx => readAccountPlanInTx(tx, { ...params, includeQuota: true }));
+            expect(statements.some(query => /HostedUsageBucket|UsageGrant/.test(query))).toBe(true);
+        } finally { await client.$disconnect(); }
+    });
+
+    it("redeems a one-person reset token once into the current UTC month", async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const stranger = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const token = `reset-${randomUUID()}`;
+        const row = await db.usageGrant.create({ data: {
+            ownerKind: "account", ownerId: owner.id, accountId: owner.id, meter: "hosted_ingress_events",
+            amount: 5, status: "unredeemed", expiresAt: new Date(Date.now() + DAY_MS),
+            tokenHash: createHash("sha256").update(token).digest("hex"),
+        } });
+        async function redeem(accountId: string) {
+            let response: { statusCode: number; json: () => unknown } | undefined;
+            await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+                response = await app.inject({ method: "POST", url: "/v1/account/plan/resets/redeem",
+                    headers: { "x-test-user-id": accountId }, payload: { token } });
+            });
+            if (!response) throw new Error("no response");
+            return response;
+        }
+        expect((await redeem(stranger.id)).statusCode).toBe(404);
+        expect((await redeem(owner.id)).statusCode).toBe(200);
+        expect((await redeem(owner.id)).statusCode).toBe(200);
+        expect(await db.usageGrant.count({ where: { ownerId: owner.id, status: "redeemed" } })).toBe(1);
+        expect(await db.usageGrant.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+            status: "redeemed", period: expect.stringMatching(/^\d{4}-\d{2}$/),
+        });
+        const boundaryToken = `reset-${randomUUID()}`;
+        await db.usageGrant.create({ data: {
+            ownerKind: 'account', ownerId: owner.id, accountId: owner.id, meter: 'growth_crawl_pages',
+            amount: 7, status: 'unredeemed', expiresAt: new Date('2027-03-01T00:00:00.000Z'),
+            tokenHash: createHash('sha256').update(boundaryToken).digest('hex'),
+        } });
+        const boundary = await inTx(tx => redeemUsageResetTokenInTx(tx, {
+            accountId: owner.id, token: boundaryToken, now: new Date('2027-01-01T00:00:00.000Z'),
+        }));
+        expect(boundary).toMatchObject({ ok: true, period: '2027-01',
+            expiresAt: new Date('2027-02-01T00:00:00.000Z') });
+    });
 
     it("writes a real change once and a replay writes and publishes nothing", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
@@ -310,4 +383,18 @@ describe("Account plan state on a real database", () => {
         expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
             balance: { remainingSeconds: expect.any(Number), status: "ready" } });
         if (quota.ok) expect(quota.balance.remainingSeconds).toBeGreaterThanOrEqual(quota.maxSessionSeconds);
-    });});
+    });
+
+    it("keeps Voice reset seconds in the UTC month and paid pack seconds outside it", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        await db.usageGrant.create({ data: { ownerKind: "account", ownerId: account.id, accountId: account.id,
+            meter: "voice_seconds", amount: 120, period: "2026-12", status: "applied",
+            expiresAt: new Date("2027-01-01T00:00:00.000Z") } });
+        await db.voicePackCreditEntry.create({ data: { key: `test-pack:${account.id}`, accountId: account.id, seconds: 30 } });
+        const december = await inTx(tx => readHostedVoiceQuota(tx, account.id, process.env, new Date("2026-12-31T23:59:00.000Z")));
+        const january = await inTx(tx => readHostedVoiceQuota(tx, account.id, process.env, new Date("2027-01-01T00:00:00.000Z")));
+        expect(december).toMatchObject({ ok: true, balance: { monthlyIncludedSeconds: 120, packRemainingSeconds: 30 } });
+        expect(january).toMatchObject({ ok: true, balance: { monthlyIncludedSeconds: 0, packRemainingSeconds: 30 } });
+    });
+});

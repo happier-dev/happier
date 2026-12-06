@@ -3,11 +3,12 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
-import { inReadSnapshot } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 import { readAccountPlanInTx } from "./readAccountPlan";
+import { redeemUsageResetTokenInTx } from './usageGrants';
 
 /**
  * `GET /v1/account/plan`: the session's plan, limits, usage, supporter facts and offers.
@@ -18,6 +19,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
     app.get("/v1/account/plan", {
         preHandler: app.authenticate,
         schema: {
+            querystring: z.object({ includeQuota: z.optional(z.literal('1')) }),
             response: {
                 200: AccountPlanResponseV1Schema,
                 404: z.object({ error: z.literal("not_found") }),
@@ -34,8 +36,33 @@ export function registerAccountPlanRoute(app: Fastify): void {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
             accountId: request.userId, env, bits, authentication,
+            includeQuota: request.query.includeQuota === '1',
         }));
         if (!response) return reply.code(404).send({ error: "not_found" });
         return reply.send(response);
+    });
+
+    app.post('/v1/account/plan/resets/redeem', {
+        preHandler: app.authenticate,
+        schema: {
+            body: z.object({ token: z.string().check(z.minLength(1)) }),
+            response: {
+                200: z.object({ amount: z.number(), meter: z.string(), period: z.string(), expiresAt: z.string() }),
+                404: z.object({ error: z.literal('reset_token_not_found') }),
+                410: z.object({ error: z.literal('reset_token_expired') }),
+            },
+        },
+    }, async (request, reply) => {
+        const env = await readRequestHomeEnv(request);
+        const features = resolveServerFeaturesForGating(env);
+        if (readServerEnabledBit(features, 'plans') !== true) {
+            return reply.code(404).send({ error: 'reset_token_not_found' });
+        }
+        const result = await inTx(tx => redeemUsageResetTokenInTx(tx, {
+            accountId: request.userId, token: request.body.token, now: new Date(),
+        }));
+        if (!result.ok) return reply.code(result.error === 'reset_token_expired' ? 410 : 404).send({ error: result.error });
+        return reply.send({ amount: result.amount, meter: result.meter,
+            period: result.period, expiresAt: result.expiresAt.toISOString() });
     });
 }

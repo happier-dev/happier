@@ -280,6 +280,34 @@ export type PlansConfigV1 = z.infer<typeof PlansConfigV1Schema>;
 
 export const AccountPlanViaV1Schema = lazyZodSchema(() => z.enum(['account', 'team']));
 
+/** Demand-loaded UTC-month hosted allowances. A null limit is unmetered. */
+export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
+  period: z.string(),
+  expiresAt: z.iso.datetime(),
+  meters: z.array(z.object({
+    metric: z.enum(['hosted_ingress_events', 'growth_crawl_pages', 'growth_gsc_syncs', 'growth_social_jobs', 'analytics_events', 'voice_seconds']),
+    used: z.int().check(z.minimum(0)),
+    baseLimit: z.nullable(z.int().check(z.minimum(0))),
+    granted: z.int().check(z.minimum(0)),
+    limit: z.nullable(z.int().check(z.minimum(0))),
+    remaining: z.nullable(z.int().check(z.minimum(0))),
+  })),
+}));
+export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
+
+export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
+  quota: AccountPlanQuotaV1Schema,
+  members: z.array(z.object({
+    accountId: z.string(),
+    meters: z.array(z.object({
+      metric: z.string(),
+      reserved: z.int().check(z.minimum(0)),
+      settled: z.int().check(z.minimum(0)),
+    })),
+  })),
+}));
+export type TeamUsageResponseV1 = z.infer<typeof TeamUsageResponseV1Schema>;
+
 /** `GET /v1/account/plan`. Open objects: an old client drops what it does not know. */
 export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   plan: z.nullable(z.object({
@@ -302,6 +330,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     managedServers: z.optional(z.int().check(z.minimum(0))),
     serverMonitors: z.optional(z.int().check(z.minimum(0))),
   }),
+  /** Present only for an explicit quota request, never on launch reads. */
+  quota: z.optional(AccountPlanQuotaV1Schema),
   /**
    * Read from the Account's `SupporterRecord`. False and null once revoked by a refund.
    * Never carries the supporter code: this response reaches agents.

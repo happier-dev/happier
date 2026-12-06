@@ -42,9 +42,16 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // Self-hosted Voice has no monthly plan meter. Expose one renewable session's
     // budget through the finite balance contract used by mint admission.
     const selfHostedDefault = entitlement.selfHosted && env.VOICE_FREE_MINUTES_PER_MONTH === undefined;
-    const monthlyIncludedSeconds = selfHostedDefault ? maxSessionSeconds
-        : Number.isSafeInteger(included) && included > 0 ? included : 0;
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
+    const reset = selfHostedDefault || entitlement.voiceBillingBlocked ? null : await tx.usageGrant.aggregate({
+        where: { ownerKind: 'account', ownerId: accountId, meter: 'voice_seconds', period: periodKey,
+            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
+        _sum: { amount: true },
+    });
+    const monthlyGrantSeconds = reset?._sum.amount ?? 0;
+    const monthlyIncludedSeconds = selfHostedDefault ? maxSessionSeconds
+        : Number.isSafeInteger(included) && included >= 0
+            ? included + monthlyGrantSeconds : 0;
     const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
     const monthlyWhere: Prisma.VoiceConversationWhereInput = { accountId, OR: [
@@ -123,5 +130,5 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             : remainingSeconds < maxSessionSeconds && remainingSeconds < monthlyIncludedSeconds ? "low" : "ready",
     };
     return { ok: true as const, balance, periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions,
-        activeSessions, monthlyRemainingSeconds, monthlySessionLimitReached };
+        activeSessions, monthlyGrantSeconds, monthlyUsedSeconds, monthlyRemainingSeconds, monthlySessionLimitReached };
 }

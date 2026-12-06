@@ -12,6 +12,7 @@ import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScr
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { defaultSupporterOffer } from "./plansConfig";
+import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
 
 export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
 
@@ -34,11 +35,12 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     bits: PlanDisplayBits;
     authentication: SessionAccessAuthentication;
     now?: Date;
+    includeQuota?: boolean;
 }>): Promise<AccountPlanResponseV1 | null> {
     const now = params.now ?? new Date();
     const table = resolveLimitTable(params.env);
     const [entitlement, pinnedSessions, record] = await Promise.all([
-        readAccountPlanEntitlementInTx(tx, params.accountId, table, now),
+        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: false }),
         countAccountPinsInTx(tx, params.accountId, params.authentication),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
@@ -65,6 +67,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const { billingReference, revenueCat } = readBillingConfig(params.env);
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
+    const quota = params.includeQuota && params.bits.plans
+        ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now })
+        : null;
 
     return {
         plan: resolved.plan
@@ -88,6 +93,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         usage: { pinnedSessions, artifactStorageBytes: artifactUsage?.usedBytes ?? null,
             ...(managedServers !== undefined && { managedServers }),
             ...(serverMonitors !== undefined && { serverMonitors }) },
+        ...(quota && { quota }),
         supporter: {
             active: supporterActive,
             since: supporterActive ? record.grantedAt?.getTime() ?? null : null,

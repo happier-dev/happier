@@ -11,6 +11,31 @@ export type HostedUsageBucketMetric =
     | 'growth_social_jobs'
     | 'analytics_events';
 
+export const RESETTABLE_HOSTED_USAGE_BUCKET_METRICS = [
+    'hosted_ingress_events', 'growth_crawl_pages', 'growth_gsc_syncs', 'growth_social_jobs', 'analytics_events',
+] as const satisfies readonly HostedUsageBucketMetric[];
+
+export function utcUsagePeriodExpiresAt(now: Date): Date {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/** Current-period grant amount for the bucket and entitlement preflight. */
+export async function readHostedUsageGrantAmountInTx(tx: Tx, key: HostedUsageBucketKey, now: Date): Promise<number> {
+    if (key.metric === 'server_monitor_probes') return 0;
+    const grant = await tx.usageGrant.aggregate({
+        where: { ownerKind: key.ownerKind, ownerId: key.ownerId, meter: key.metric, period: key.period,
+            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
+        _sum: { amount: true },
+    });
+    return grant._sum.amount ?? 0;
+}
+
+export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsageBucketKey,
+    baseLimit: number, now: Date): Promise<number> {
+    return Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS,
+        Math.max(0, Math.floor(baseLimit)) + await readHostedUsageGrantAmountInTx(tx, key, now));
+}
+
 export type HostedUsageBucketKey = Readonly<{
     ownerKind: 'account' | 'team';
     ownerId: string;
@@ -83,11 +108,12 @@ export async function reserveHostedUsageBucketInTx(
         settleImmediately?: true;
         now?: Date;
         period?: string;
+        accountId?: string;
     }>,
 ): Promise<HostedUsageBucketReserveResult> {
     const now = input.now ?? new Date();
     const delta = Math.max(0, Math.floor(input.delta));
-    const limit = Math.max(0, Math.floor(input.limit));
+    const baseLimit = Math.max(0, Math.floor(input.limit));
     const period = input.period ?? formatUtcUsagePeriod(now);
     const key: HostedUsageBucketKey = {
         ownerKind: input.ownerKind,
@@ -95,12 +121,13 @@ export async function reserveHostedUsageBucketInTx(
         period,
         metric: input.metric,
     };
+    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, key, baseLimit, now);
     if (delta === 0) {
         return { ok: true, bucket: await readHostedUsageBucketInTx(tx, key) };
     }
-    if (delta > limit) {
+    if (delta > effectiveLimit) {
         const current = await readHostedUsageBucketInTx(tx, key);
-        return { ok: false, error: 'bucket_limit_exceeded', limit, used: current.reserved + current.settled };
+        return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: current.reserved + current.settled };
     }
 
     const { sql, identifier: id, mysql } = storageSql();
@@ -129,12 +156,20 @@ export async function reserveHostedUsageBucketInTx(
           AND ${id('ownerId')} = ${key.ownerId}
           AND ${id('period')} = ${key.period}
           AND ${id('metric')} = ${key.metric}
-          AND (${id('reserved')} + ${id('settled')} + ${delta}) <= ${limit}
+          AND (${id('reserved')} + ${id('settled')} + ${delta}) <= ${effectiveLimit}
     `);
 
     const bucket = await readHostedUsageBucketInTx(tx, key);
     if (updatedCount === 0) {
-        return { ok: false, error: 'bucket_limit_exceeded', limit, used: bucket.reserved + bucket.settled };
+        return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: bucket.reserved + bucket.settled };
+    }
+    if (input.ownerKind === 'team' && input.accountId) {
+        await tx.hostedUsageAttribution.upsert({
+            where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
+            create: { ...key, accountId: input.accountId,
+                reserved: input.settleImmediately ? 0 : delta, settled: input.settleImmediately ? delta : 0 },
+            update: { [input.settleImmediately ? 'settled' : 'reserved']: { increment: delta } },
+        });
     }
     return { ok: true, bucket };
 }
@@ -154,6 +189,7 @@ export async function settleHostedUsageBucketInTx(
         settledDelta: number;
         now?: Date;
         period?: string;
+        accountId?: string;
     }>,
 ): Promise<HostedUsageBucketRecord> {
     const now = input.now ?? new Date();
@@ -168,7 +204,7 @@ export async function settleHostedUsageBucketInTx(
     };
 
     const { sql, identifier: id } = storageSql();
-    await tx.$executeRaw(sql.sql`
+    const updatedCount = await tx.$executeRaw(sql.sql`
         UPDATE ${id('HostedUsageBucket')}
         SET ${id('reserved')} = CASE WHEN ${id('reserved')} > ${reservedDelta} THEN ${id('reserved')} - ${reservedDelta} ELSE 0 END,
             ${id('settled')} = ${id('settled')} + ${settledDelta},
@@ -179,6 +215,14 @@ export async function settleHostedUsageBucketInTx(
           AND ${id('metric')} = ${key.metric}
           AND ${id('reserved')} > 0
     `);
+
+    if (updatedCount > 0 && input.ownerKind === 'team' && input.accountId) {
+        await tx.hostedUsageAttribution.upsert({
+            where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
+            create: { ...key, accountId: input.accountId, reserved: 0, settled: settledDelta },
+            update: { reserved: { decrement: reservedDelta }, settled: { increment: settledDelta } },
+        });
+    }
 
     return await readHostedUsageBucketInTx(tx, key);
 }
@@ -193,6 +237,7 @@ export async function releaseHostedUsageBucketInTx(
         reservedDelta: number;
         now?: Date;
         period?: string;
+        accountId?: string;
     }>,
 ): Promise<HostedUsageBucketRecord> {
     return await settleHostedUsageBucketInTx(tx, { ...input, settledDelta: 0 });

@@ -163,7 +163,7 @@ export function createHostedAnalyticsService(
             const source = sourceFromRow(environment.projectSource);
             if (!source.success) return invalidKey;
             const owner = sourceOwner(source.data);
-            return { admitted: true as const, owner,
+            return { admitted: true as const, owner, accountId: source.data.createdByAccountId,
                 partition: hostedPartition(owner, source.data.createdByAccountId, environment.id) };
         });
     }
@@ -180,12 +180,12 @@ export function createHostedAnalyticsService(
         if (!store) return unavailable;
         const admission = await admitPublic(input);
         if (!admission.admitted) return admission.response;
-        const response = await ingestAdmitted(input, admission.owner, admission.partition, store);
+        const response = await ingestAdmitted(input, admission.owner, admission.accountId, admission.partition, store);
         return { ...response, origin: input.origin };
     }
 
     async function ingestAdmitted(
-        input: EventRequest, owner: ProjectSourceOwnerV1, partition: string,
+        input: EventRequest, owner: ProjectSourceOwnerV1, accountId: string, partition: string,
         clickhouse: ReturnType<typeof createClickHouseAnalyticsStore>,
     ) {
         if (input.privacyOptOut) return { status: 200, body: { ok: true, accepted: 0, skipped: 'dnt' } };
@@ -245,12 +245,12 @@ export function createHostedAnalyticsService(
                 }
                 const limit = allowance.allowance.kind === 'unlimited' ? Infinity
                     : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-                const reserved = await reserveHostedUsageBucketInTx(tx, { ...key, delta, limit, now });
+                const reserved = await reserveHostedUsageBucketInTx(tx, { ...key, accountId, delta, limit, now });
                 return reserved.ok ? undefined : refuse(429, 'hosted_analytics_events_limit', { limit: reserved.limit, current: reserved.used });
             }, usageTx);
             if (reservation) return reservation;
 
-            const settlement = { ...key, now, reservedDelta: delta };
+            const settlement = { ...key, accountId, now, reservedDelta: delta };
             let accepted: number;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, events));
