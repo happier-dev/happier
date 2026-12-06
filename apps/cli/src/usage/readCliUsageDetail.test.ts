@@ -253,6 +253,31 @@ describe('CLI Usage Session evidence demand', () => {
         expect(result.work[0]?.evidence).toBeUndefined();
     });
 
+    it('preserves the typed Session request failure on every requested Coach evidence phase', async () => {
+        const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: 'coach-session',
+            includeWorkEvidence: false, includeSessionEvidence: true, includeTranscriptEvidence: true, includeCoach: true });
+        const summary = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
+        const queries = [query, summary];
+        const errorCode = 'session_evidence_unavailable';
+        vi.spyOn(axios, 'post').mockResolvedValue(batchResponse({ error: errorCode }, 503));
+        const detail = await readCliUsageDetail({ queries, accounting: [],
+            credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
+            accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
+            resolveHeaders: () => ({ Authorization: 'Bearer token' }),
+        });
+        const { results } = UsageQueryBatchResultSchema.parse(resolveUsagePageAggregation({ queries, nowMs: 200,
+            howYouWork: detail.howYouWork, howYouWorkProgress: detail.howYouWorkProgress }, bundledUsageModelPriceCatalog));
+        for (const [index, result] of results.entries()) {
+            expect(result.sources.filter(source => source.source.startsWith('how_you_work:'))).toEqual([
+                { source: 'how_you_work:sessions', status: 'error', errorCode },
+                index === 0 ? { source: 'how_you_work:transcripts', status: 'error', errorCode }
+                    : { source: 'how_you_work:transcripts', status: 'not_loaded' },
+            ]);
+            expect(result.coach?.sessionCoverage).toBeUndefined();
+        }
+        expect(results).toHaveLength(2);
+    });
+
     it('keeps failed empty discovery records out of the accounting population consumed by Actions', async () => {
         const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeTranscriptEvidence: false,
             includeWorkEvidence: false, includeCoach: true, includeQuota: false });

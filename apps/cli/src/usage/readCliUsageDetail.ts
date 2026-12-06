@@ -365,7 +365,15 @@ export async function readCliUsageDetail(input: Readonly<{
             ? projectUsageSessionEvidenceCoverage(query, ids.length, opened, row => query.includeTranscriptEvidence && row.messagesComplete)
             : undefined;
         const sessionCoverage = coverage?.sessionCoverage;
-        if (canPublishEvidence) {
+        if (requestFailure) {
+            const { errorCode, updateRequired } = requestFailure;
+            const failed = { status: 'error' as const, errorCode, ...(updateRequired ? { updateRequired } : {}) };
+            howYouWorkProgress.set(key, { pending: false, sources: [
+                { source: 'how_you_work:sessions', ...failed },
+                query.includeTranscriptEvidence ? { source: 'how_you_work:transcripts', ...failed }
+                    : { source: 'how_you_work:transcripts', status: 'not_loaded' },
+            ] });
+        } else if (canPublishEvidence) {
             const sessionsCovered = sessionCoverage !== undefined && sessionCoverage.admitted === sessionCoverage.selected;
             const transcriptsCovered = sessionsCovered && sessionCoverage.notRead === 0;
             howYouWorkProgress.set(key, { pending: false, sources: [
