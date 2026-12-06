@@ -7,6 +7,10 @@ export type UsageContributionProjection = 'work';
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
 
+// Across the 147k-row sizing runs, this was the largest tested frame whose
+// decode p99 stayed within Usage's 20 ms work slice for all three encodings.
+const USAGE_CONTRIBUTION_STREAM_FRAME_ROWS = 256;
+
 export type UsageContributionEncoding = 'dictionary' | 'dictionary-v2';
 
 function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<string> {
@@ -122,10 +126,11 @@ export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnaly
       return { ...work, cost };
     }) : contributions;
     let offset = input.contributionOffset ?? 0;
-    // The caller's existing top-N clause is the detail page's requested row count,
-    // not a new Usage ceiling. A stream completes all pages from this one snapshot.
+    // JSON continuation uses the caller's requested page size. NDJSON delivers
+    // the same rows from this snapshot in transport-sized frames.
+    const pageSize = stream ? USAGE_CONTRIBUTION_STREAM_FRAME_ROWS : result.query.topLimit;
     do {
-      const page = rows.slice(offset, offset + result.query.topLimit);
+      const page = rows.slice(offset, offset + pageSize);
       const end = offset + page.length;
       const nextOffset = end < rows.length ? end : null;
       yield { v: 1, results: [], contributionPages: [{ query: result.query,

@@ -336,7 +336,10 @@ describe("accountRoutes v2 usage", () => {
             const streamedBody: string = streamed.body;
             const chunks = streamedBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
-            expect(chunks.flatMap(chunk => chunk.contributionPages ?? []).map(page => page.rows.length)).toEqual([2, 2, 1]);
+            const streamedPages = chunks.flatMap(chunk => chunk.contributionPages ?? []);
+            expect(streamedPages).toHaveLength(1);
+            expect(streamedPages[0]).toMatchObject({ query: { topLimit: query.topLimit }, offset: 0, totalCount: 5, nextOffset: null });
+            expect(streamedPages[0]?.rows.map(row => row.id)).toEqual(rows);
             const aggregate = { ...query, topLimit: 3 };
             let captures = 0;
             databaseFault.onSnapshot = reader => { captures++; return reader; };

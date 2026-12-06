@@ -76,6 +76,38 @@ it('sends shared contribution fields once per page while preserving ordered deta
   expect(wire.map(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(chunk)))).toEqual(pages);
 });
 
+it('frames the remaining NDJSON rows independently of ranking and preserves JSON page size', () => {
+  const contributionOffset = 17;
+  const read = (topLimit: number, stream: boolean) => {
+    const requested = { ...query, topLimit };
+    return [...projectUsageAnalyticsBatchDelivery({ ...batch, results: [{ query: requested, value }] },
+      { ...input, queries: [requested], contributionQueries: [requested], contributionOffset }, stream)];
+  };
+  const json = read(query.topLimit, false).flatMap(chunk => chunk.contributionPages ?? []);
+  expect(json).toEqual([{ query, offset: contributionOffset, totalCount: rows.length,
+    nextOffset: contributionOffset + query.topLimit, rows: rows.slice(contributionOffset, contributionOffset + query.topLimit) }]);
+
+  const stream = read(query.topLimit, true);
+  const expected = rows.slice(contributionOffset);
+  const chunks = stream.flatMap(chunk => chunk.contributionPages ?? []);
+  expect(chunks.map(page => page.rows.length)).toEqual([...Array.from({ length: 22 }, () => 256), 95]);
+  expect(read(1, true).flatMap(chunk => chunk.contributionPages ?? [])).toHaveLength(chunks.length);
+  for (const encoding of [undefined, 'dictionary', 'dictionary-v2'] as const) {
+    const pages = stream.flatMap(chunk => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(JSON.stringify(
+      encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk))).contributionPages ?? []);
+    expect(pages.flatMap(page => page.rows)).toEqual(expected);
+    let offset = contributionOffset;
+    for (const page of pages) {
+      expect(page.query).toEqual(query);
+      expect(page.offset).toBe(offset);
+      expect(page.totalCount).toBe(rows.length);
+      expect(page.rows.length).toBeGreaterThan(0);
+      offset += page.rows.length;
+      expect(page.nextOffset).toBe(offset === rows.length ? null : offset);
+    }
+  }
+});
+
 it('checks and expands each dictionary row in one pass while admitting its full contribution', () => {
   const page = { query, offset: 0, totalCount: 1, nextOffset: null, rows: rows.slice(0, 1) };
   const encoded = encodeUsageAnalyticsBatchDelivery({ v: 1, results: [], contributionPages: [page] });
