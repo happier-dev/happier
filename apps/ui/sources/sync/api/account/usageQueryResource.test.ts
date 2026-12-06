@@ -4172,6 +4172,30 @@ describe('usage query captured Resource adapter', () => {
     }
   });
 
+  it('revalidates a matching accounting change during the first Usage read', async () => {
+    const first = Promise.withResolvers<Response>();
+    let reads = 0;
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads++;
+      return reads === 1 ? first.promise : Response.json({ ...value, totals: { ...value.totals, eventCount: 2 } });
+    });
+    const query = normalizeUsageQuery({ includeQuota: false, includeComparison: false, includeQuotaHistory: false,
+      includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: false, includeModelTimeline: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await expect.poll(() => reads).toBe(1);
+      publishHomeAccountChange(captured.accountLifetime.scope.serverId, [], { usageAccountingChange: { sessionId: null } });
+      first.resolve(Response.json({ ...value, totals: { ...value.totals, eventCount: 1 } }));
+      await expect.poll(() => {
+        const content = entry.getSnapshot().value;
+        return content && decodeUsageQueryResource(content).results[0]?.accounting?.totals.eventCount;
+      }).toBe(2);
+    } finally { first.resolve(Response.json(value)); release(); }
+  });
+
   it('revisits the same resolved accounting demand without reads when only its presentation changes after an unrelated push', async () => {
     let now = Date.UTC(2026, 10, 12, 12);
     vi.spyOn(Date, 'now').mockImplementation(() => now);
