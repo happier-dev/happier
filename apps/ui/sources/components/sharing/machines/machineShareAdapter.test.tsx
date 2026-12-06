@@ -8,6 +8,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { MachineAdminPowerSection } from '@/components/machines/security/MachineAdminPowerSection';
 import { Item } from '@/components/ui/lists/Item';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createMachineShareAdapter } from './machineShareAdapter';
 import { describeMachineRemovalConsequences, useMachineShareController } from './useMachineShareController';
 import { t } from '@/text';
@@ -80,6 +81,40 @@ describe('Machine removal consequences', () => {
 });
 
 describe('Machine sharing through the canonical controller and sheet', () => {
+    it('coalesces Home wakes while the Sharing tab is hidden and refreshes once on reveal', async () => {
+        let snapshot = initial;
+        const path = '/v1/machines/machine/access';
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-retained.test', accountId: 'alice' }],
+            route: request => request.path === path && request.method === 'GET' ? Response.json(snapshot) : undefined });
+        const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+        let latest: ReturnType<typeof useMachineShareController> | undefined;
+        function Sharing() {
+            latest = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+            return null;
+        }
+        const tab = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <Sharing />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const reads = () => home.requests.filter(request => request.path === path && request.method === 'GET').length;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            screen = await renderScreen(tab(true));
+            await vi.waitFor(() => expect(latest?.model.grants[0]?.level.value).toBe('view'));
+            expect(reads()).toBe(1);
+            await screen.update(tab(false));
+            snapshot = { ...initial, grants: initial.grants.map(grant => ({ ...grant, level: 'admin' })) };
+            await act(async () => { publishHomeAccountChange(scope.serverId, ['machine']); });
+            await act(async () => { publishHomeAccountChange(scope.serverId, ['machine']); });
+            expect(reads()).toBe(1);
+            await screen.update(tab(true));
+            await vi.waitFor(() => expect(latest?.model.grants[0]?.level.value).toBe('admin'));
+            expect(reads()).toBe(2);
+            await screen.update(tab(false));
+            await screen.update(tab(true));
+            expect(reads()).toBe(2);
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
     it('keeps an inactive resource audience unread and withdraws it when its accepted Account closes', async () => {
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-audience-demand.test', accountId: 'alice' }],
             route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });

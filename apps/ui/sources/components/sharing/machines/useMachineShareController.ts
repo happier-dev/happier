@@ -28,6 +28,7 @@ import type { ShareGrantRowModel, ShareOperationModel, ShareSheetActions,
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { describeMachineShareTrust } from './machineShareTrust';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -99,6 +100,7 @@ export function describeMachineRemovalConsequences(input: Readonly<{ machine: st
 /** One Machine's permission projection; all reads and writes use canonical Actions. */
 export function useMachineShareController(input: Readonly<{ machineId: string; machineName: string; scope: ServerAccountScope | null; online?: boolean | null }>) {
     const { machineId, machineName, scope, online } = input;
+    const presentation = useLayoutPresentationSignal();
     const viewerProfile = useShareViewerProfile(scope);
     const principal = (ref: PrincipalRefV1, name: string | null) => presentSharePrincipal({ ref, name,
         viewerAccountId: scope?.accountId, profile: ref.kind === 'account' && ref.accountId === scope?.accountId ? viewerProfile : null });
@@ -219,11 +221,19 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         // Setup owns the lifetime: replayed effects must not reuse a retired signal.
         let lifetime = new AbortController();
         lifetimeRef.current = lifetime;
-        // Observe the existing catch-up wake, including roster-only edits whose Machine
-        // DTO is unchanged. Keep draft/selection state while replacing only the safe census.
+        // A retained sheet keeps its draft, but only the presented sheet needs a refreshed census.
+        let refreshOnReveal = false;
+        const refreshCensus = () => {
+            refreshOnReveal = !presentation.get();
+            if (!refreshOnReveal) void load();
+        };
+        const stopPresentation = presentation.subscribe(() => {
+            if (refreshOnReveal && presentation.get()) refreshCensus();
+        });
+        // Observe the existing catch-up wake, including roster-only edits whose Machine DTO is unchanged.
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!lifetime.signal.aborted && areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)
-                && (event.entityIds === undefined || event.entityIds.includes(machineId))) void load();
+                && (event.entityIds === undefined || event.entityIds.includes(machineId))) refreshCensus();
         }, { reconnect: 'refresh' });
         const stopCredentials = subscribeHomeCredentialChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
@@ -238,12 +248,12 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                     lifetime = new AbortController();
                     lifetimeRef.current = lifetime;
                 }
-                void load();
+                refreshCensus();
             }
         });
-        void load();
-        return () => { unsubscribe(); stopCredentials(); lifetime.abort(); pending.current?.abort(); };
-    }, [load, scope?.serverId, scope?.accountId, machineId, machineName, clearProjection]);
+        refreshCensus();
+        return () => { unsubscribe(); stopCredentials(); stopPresentation(); lifetime.abort(); pending.current?.abort(); };
+    }, [load, presentation, scope?.serverId, scope?.accountId, machineId, machineName, clearProjection]);
     // A read that failed while the Home was still being reached (right after a restart) has not settled into a
     // failure: it reads as loading, and is read again once the Home answers.
     const homeSettling = useActiveHomeSettling(scope?.serverId);
