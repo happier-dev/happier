@@ -621,6 +621,22 @@ describe('native Agent current-session interactions', () => {
         await expect(pending).resolves.toMatchObject({ kind: 'approval', status: 'approved', persistence: 'once' });
     });
 
+    it('waits for a provider-required answer even in a full-access Session', async () => {
+        const fixture = createFixture({}, { mode: 'yolo' });
+        const request = {
+            ...approvalRequest,
+            allowSessionPersistence: false,
+            subject: { ...approvalRequest.subject, toolCallId: 'provider-required-sdk-tool' },
+        };
+        const options = { signal: new AbortController().signal, requireExplicitApproval: true } as const;
+        const pending = fixture.public.requestApproval(request, options);
+        const { id, request: published } = await fixture.publishedRequest();
+        expect(id).toBe('provider-required-sdk-tool');
+        expect(published).toMatchObject({ source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE });
+        await expect(fixture.respond({ id, approved: false, decision: 'denied' }, 'permission')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ kind: 'approval', status: 'declined' });
+    });
+
     it('projects questions and maps exact real RPC answers without splitting comma-bearing values', async () => {
         const fixture = createFixture();
         const pending = fixture.public.askQuestions(questionsRequest);

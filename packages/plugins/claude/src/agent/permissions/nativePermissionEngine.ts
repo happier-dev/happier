@@ -165,11 +165,12 @@ export async function requestClaudeNativePermissionDecision(
 ): Promise<ClaudePermissionDecision> {
   const toolInput = AgentRuntimeJsonValueSchema.safeParse(isRecord(input) ? input : {});
   if (!toolInput.success) return { decision: 'denied', rationale: 'Claude supplied invalid tool input' };
-  const toolCallId = options.toolUseId ?? options.requestId;
-  const requirementId = options.requestId ?? toolCallId ?? randomUUID();
+  const toolCallId = readString(options.toolUseId) ?? readString(options.requestId);
+  const requirementId = toolCallId ?? randomUUID();
+  const requireExplicitApproval = options.requireExplicitApproval === true;
+  const allowSessionPersistence = !requireExplicitApproval && allowsClaudeNativeSessionPersistence(toolName);
   let nativeChoices = buildClaudePermissionChoices({
-    requestId: requirementId, toolName, toolInput: input,
-    allowSessionPersistence: allowsClaudeNativeSessionPersistence(toolName),
+    requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
   });
   const result = await context.services.interactions.requestApproval({
     kind: 'approval', title: 'Claude permission', nativeChoices,
@@ -177,11 +178,12 @@ export async function requestClaudeNativePermissionDecision(
       ...(toolCallId ? { toolCallId } : {}),
     },
     // Session grants stay with the host; next-mode operations carry explicit setMode updates.
-    ...(allowsClaudeNativeSessionPersistence(toolName) ? { allowSessionPersistence: true } : {}),
+    ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
   }, { ...(options.signal ? { signal: options.signal } : {}),
+    ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
     buildNativeChoices: ({ mcpTool }) => {
       nativeChoices = buildClaudePermissionChoices({ requestId: requirementId, toolName, toolInput: input,
-        allowSessionPersistence: allowsClaudeNativeSessionPersistence(toolName), mcpTool });
+        allowSessionPersistence, mcpTool });
       return nativeChoices;
     },
   });

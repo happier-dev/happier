@@ -149,6 +149,10 @@ For the full guide, see [Model and engine selection](/agents/model-and-engine-se
 
 Claude supports both normal Happier **permission modes** and **Mode = Plan**. While in plan mode, Claude can still request permissions and Happier surfaces **Exit Plan Mode** as a user-action request with plan-specific approval choices.
 
+In 0.3 development builds, when Claude's SDK requires a fresh answer for a tool
+call, Happier asks for approval for that call only, even if a Session grant
+already covers the tool.
+
 ### Codex
 
 Codex can run via **App Server** (default, resumable), **ACP** (optional, resumable), or **MCP** (fresh sessions only). Permissions remain the primary control: Happier maps your selected permission intent to the closest native approval and sandbox policy for the active Codex backend. If model selection is not shown in the app for your Codex session, you can still set it via the CLI when supported.

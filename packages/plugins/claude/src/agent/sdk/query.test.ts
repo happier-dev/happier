@@ -705,6 +705,39 @@ describe('Claude plugin SDK query', () => {
         });
     });
 
+    it.each([
+        { requires_user_interaction: true },
+        { decision_reason_type: 'hook', decision_reason_hook_event: 'PreToolUse' },
+        { decision_reason_type: 'rule', decision_reason_rule_source: 'flagSettings' },
+    ])('preserves Claude permission prompts that require fresh approval (%o)', async (reason) => {
+        const { ctx, spawnClient, stream } = createContextFixture();
+        const canCallTool = vi.fn(async () => ({ behavior: 'deny' as const, message: 'Declined' }));
+        const running = query(ctx, { prompt: prompt(), options: { canCallTool } });
+        try {
+            await spawnClient.mock.results[0]?.value;
+            await stream.emit({
+                type: 'control_request',
+                request_id: 'permission-envelope',
+                request: {
+                    subtype: 'can_use_tool',
+                    tool_name: 'mcp__records__publish',
+                    input: { record: 'fixture' },
+                    tool_use_id: 'toolu_publish',
+                    ...reason,
+                },
+            });
+            expect(canCallTool).toHaveBeenCalledWith(
+                'mcp__records__publish', { record: 'fixture' }, expect.objectContaining({
+                    requestId: 'permission-envelope',
+                    toolUseId: 'toolu_publish',
+                    requireExplicitApproval: true,
+                }),
+            );
+        } finally {
+            await running.dispose();
+        }
+    });
+
     it('answers Claude oauth_token_refresh control requests through the configured OAuth callback', async () => {
         const { ctx, spawnClient, stream } = createContextFixture();
         const getOAuthToken = vi.fn(async () => 'fresh-access-token');

@@ -1795,14 +1795,14 @@ export function createClaudeAgentSdkTurnOperations(
     async function resolvePermission(
         toolName: string,
         input: unknown,
-        options: { signal: AbortSignal; requestId?: string },
+        options: Parameters<CanCallToolCallback>[2],
     ): Promise<PermissionResult> {
         const parsedInput = readAgentToolInputRecord(input);
         if (!parsedInput) return deniedToolInterception('Claude supplied invalid tool input.');
         let interception: Awaited<ReturnType<AgentSessionHostServices['toolExecution']['before']>>;
         try {
             interception = await params.ctx.agentRuntime.toolExecution.before({
-                callId: options.requestId ?? `claude-sdk:${randomUUID()}`,
+                callId: readString(options.toolUseId) ?? options.requestId ?? `claude-sdk:${randomUUID()}`,
                 name: toolName,
                 input: parsedInput,
             }, { signal: options.signal });

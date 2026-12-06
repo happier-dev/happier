@@ -27,7 +27,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ProviderEnforcedPermissionHandler, PermissionResult } from '@/agent/permissions/providerEnforced/handler';
 import type { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
-import { applyNativePermissionImmediateDecision, observedPermissionResultMatches, resolveNativePermissionChoice, resolveNativePermissionImmediateDecision } from '@/agent/permissions/nativePermissionChoice';
+import { applyNativePermissionImmediateDecision, filterAutomaticPermissionDecision, observedPermissionResultMatches, resolveNativePermissionChoice, resolveNativePermissionImmediateDecision } from '@/agent/permissions/nativePermissionChoice';
 import { isAgentStructuredQuestionRequest, isHostOccurrenceQuestion, resolveStructuredQuestionRequestMetadata } from '@/agent/permissions/requestKind';
 import { normalizePermissionRequestOwner, permissionRequestOwnersEqual } from '@/agent/permissions/permissionRequestOwner';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
@@ -118,7 +118,8 @@ function resolveExecutionRunImmediateDecision(args: Readonly<{
   const effectiveMode = effective.effectiveMode;
   const mcpPolicy = args.context?.mcpToolPolicy;
   const mcpContext = mcpPolicy ? mcpPolicy.readContext() : args.getMcpToolContext?.() ?? null;
-  if (!mcpPolicy?.selectedTool && isManagedMcpTransportTool(args.toolName, mcpContext)) {
+  if (args.context?.requireExplicitApproval !== 'provider'
+    && !mcpPolicy?.selectedTool && isManagedMcpTransportTool(args.toolName, mcpContext)) {
     return resolveNativePermissionImmediateDecision({ decision: 'approved' }, args.context?.nativeChoices, 'managed_mcp_transport');
   }
   const mcpTool = resolveMcpToolIdentity({ toolName: args.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
@@ -358,7 +359,8 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
         : {}),
       ...(context ? { context } : {}),
     });
-    return resolveNativePermissionImmediateDecision(immediate, context?.nativeChoices);
+    return resolveNativePermissionImmediateDecision(
+      filterAutomaticPermissionDecision(immediate, context?.requireExplicitApproval === 'provider'), context?.nativeChoices);
   }
 
   return {

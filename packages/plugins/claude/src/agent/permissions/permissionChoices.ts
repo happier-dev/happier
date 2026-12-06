@@ -14,10 +14,10 @@ export function isClaudeExternalMcpTool(toolName: string): boolean {
 export function buildClaudePermissionChoices(input: Readonly<{
     requestId: string; toolName: string; toolInput: unknown; allowSessionPersistence?: boolean;
     mcpTool?: ResolvedMcpToolIdentityV1 | null;
-}>): NativePermissionChoicesV1 {
+}>) {
     const { toolName } = input;
     const exitPlan = toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode';
-    const choices: NativePermissionChoicesV1['choices'][number][] = exitPlan ? [] : [{
+    const choices: NativePermissionChoicesV1['choices'][number][] = exitPlan && input.allowSessionPersistence !== false ? [] : [{
         id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once',
         response: { approved: true, decision: 'approved' },
     }];
@@ -28,7 +28,7 @@ export function buildClaudePermissionChoices(input: Readonly<{
                     updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] } });
         }
     }
-    if (isClaudeExternalMcpTool(toolName) && input.mcpTool) {
+    if (input.allowSessionPersistence !== false && isClaudeExternalMcpTool(toolName) && input.mcpTool) {
         const catalogChoice = createMcpCatalogPermissionChoiceV1({ mcpTool: input.mcpTool, existingChoices: choices,
             grant: { id: 'always_allow', label: 'Allow for this session', decision: 'approved', scope: 'session',
                 response: { approved: true, decision: 'approved', allowedTools: [toolName],
@@ -66,5 +66,5 @@ export function buildClaudePermissionChoices(input: Readonly<{
     }
     choices.push({ id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', ...(exitPlan ? { allowsFeedback: true } : {}), response: { approved: false, decision: 'denied' } },
         { id: 'stop', label: 'Stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } });
-    return { requirementId: input.requestId, source: 'claude', choices };
+    return { requirementId: input.requestId, source: 'claude', choices } satisfies NativePermissionChoicesV1;
 }

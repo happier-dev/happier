@@ -93,8 +93,10 @@ export type PermissionResult =
 export interface CanCallToolCallback {
     (toolName: string, input: unknown, options: {
         requestId?: string;
+        toolUseId?: string;
         agentId?: string;
         signal: AbortSignal;
+        requireExplicitApproval?: true;
     }): Promise<PermissionResult>;
 }
 

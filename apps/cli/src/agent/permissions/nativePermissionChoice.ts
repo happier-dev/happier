@@ -8,6 +8,14 @@ import type { PermissionResult } from './BasePermissionHandler';
 import type { HappierActionPermissionDecision } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { deepEqual } from '@/utils/deterministicJson';
 
+/** A required answer can be refused by host policy, but host policy cannot supply an approval. */
+export function filterAutomaticPermissionDecision(
+    decision: PermissionResult | null,
+    requiresAnswer: boolean,
+): PermissionResult | null {
+    return requiresAnswer && decision?.decision !== 'denied' && decision?.decision !== 'abort' ? null : decision;
+}
+
 /** Omitted fields in a native observation are unobserved, never an invented vendor answer. */
 export function observedPermissionResultMatches(accepted: unknown, observed: unknown): boolean {
     if (!accepted || !observed || typeof accepted !== 'object' || typeof observed !== 'object'

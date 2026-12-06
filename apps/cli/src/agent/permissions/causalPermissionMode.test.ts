@@ -23,4 +23,14 @@ describe('resolveCausalPermissionMode', () => {
       effectiveMode: 'yolo',
     });
   });
+
+  it('keeps the turn authority checks for provider-required approval', () => {
+    expect(resolveCausalPermissionMode({
+      currentPermissionMode: 'yolo',
+      context: { causalPermissionAuthority: null, requireExplicitApproval: 'provider' },
+    })).toEqual({
+      ok: false,
+      reason: 'causal_permission_authority_invalid',
+    });
+  });
 });

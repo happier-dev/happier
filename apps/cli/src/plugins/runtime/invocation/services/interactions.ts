@@ -210,10 +210,13 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
     const operationOptions = (options?: ApprovalInteractionOptions): HostSessionInteractionOptions => {
         const signal = options?.signal;
         const activeTurnPermissionContext = readActiveTurnPermissionContext(params);
-        const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined || options?.lifetime !== undefined
+        const requireExplicitApproval = options?.requireExplicitApproval === true;
+        const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
+            || options?.lifetime !== undefined || requireExplicitApproval
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(options?.lifetime ? { lifetime: options.lifetime } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval: 'provider' as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
                     ? {
                         turnId: activeTurnPermissionContext.turnId,
@@ -240,7 +243,7 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
             interactionOptions?: ApprovalInteractionOptions,
         ): Promise<InteractionTransientApprovalResultV1> {
             const fallbackRequestId = createOperationId();
-            if (params.reviewedParent && request.nativeChoices === undefined) {
+            if (params.reviewedParent && request.nativeChoices === undefined && interactionOptions?.requireExplicitApproval !== true) {
                 if (params.signal.aborted || interactionOptions?.signal?.aborted) {
                     return Object.freeze({ requestId: fallbackRequestId, kind: 'approval', status: 'requesterAborted' });
                 }

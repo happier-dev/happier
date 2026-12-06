@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { InteractionsService } from '@happier-dev/plugin-sdk/interactions';
 
 import { createClaudeNativePermissionEngine } from './nativePermissionEngine.js';
 
@@ -34,6 +35,26 @@ describe('createClaudeNativePermissionEngine', () => {
     } } } as unknown as AgentSessionRuntimeContext); // The SDK host approval transport is the external boundary.
     await expect(engine.canCallTool('mcp__docs__mutate', {})).resolves.toEqual({ behavior: 'allow', updatedInput: {} });
   });
+
+  it('asks the host for one answer when Claude requires an MCP tool approval', async () => {
+    const requestApproval = vi.fn<InteractionsService['requestApproval']>(async () => ({
+      requestId: 'native-tool', kind: 'approval', status: 'approved', persistence: 'once',
+    }));
+    const context = { services: { interactions: { requestApproval } } } as unknown as AgentSessionRuntimeContext;
+    const result = await createClaudeNativePermissionEngine(context).canCallTool('mcp__docs__mutate', {}, {
+      requestId: 'control-envelope', toolUseId: 'native-tool', requireExplicitApproval: true,
+    });
+
+    const [request, options] = requestApproval.mock.calls[0]!;
+    expect(request.subject.toolCallId).toBe('native-tool');
+    expect(request.allowSessionPersistence).toBeUndefined();
+    expect(options).toMatchObject({ requireExplicitApproval: true });
+    expect(request.nativeChoices?.choices.filter(choice => choice.response.approved)).toEqual([
+      expect.objectContaining({ id: 'allow', scope: 'once' }),
+    ]);
+    expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
+  });
+
   it('routes AskUserQuestion through the canonical interactions service and preserves every provider-native answer', async () => {
     const askQuestions = vi.fn(async () => ({
       requestId: 'questions-1',

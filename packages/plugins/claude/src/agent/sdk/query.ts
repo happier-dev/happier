@@ -93,6 +93,10 @@ type ControlRequestRecord = Readonly<{
         input?: unknown;
         callback_id?: string;
         tool_use_id?: string;
+        requires_user_interaction?: boolean;
+        suppress_always_allow_rule?: boolean;
+        decision_reason_type?: string;
+        decision_reason_hook_event?: string;
     }>;
 }>;
 
@@ -928,10 +932,18 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }
             const toolName = typeof record.request.tool_name === 'string' ? record.request.tool_name : '';
             const agentId = readSessionHookSidechainAgentId(record.request);
+            const toolUseId = typeof record.request.tool_use_id === 'string' ? record.request.tool_use_id : undefined;
+            const requireExplicitApproval = record.request.requires_user_interaction === true
+                || record.request.suppress_always_allow_rule === true
+                || record.request.decision_reason_type === 'rule'
+                || (record.request.decision_reason_type === 'hook'
+                    && record.request.decision_reason_hook_event === 'PreToolUse');
             return canCallTool(toolName, normalizeToolInput(record.request.input), {
                 requestId: record.request_id,
                 signal,
+                ...(toolUseId ? { toolUseId } : {}),
                 ...(agentId ? { agentId } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
             });
         }
         throw new Error(`Unsupported control request subtype: ${record.request.subtype}`);

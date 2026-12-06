@@ -1814,6 +1814,11 @@ permission engine when the HTTP hook expires or disconnects. The
 [runtime cancellation owner](runtime-core.md) keeps finite transport deadlines
 and exact request retirement separate.
 
+In unreleased 0.3, the Claude SDK bridge carries provider-required answers into
+the existing Session and Run permission owners. Those prompts offer one approval
+for the current tool call. Existing causal and workspace refusals still apply,
+and the selected answer returns through the existing native callback.
+
 ### 4) App agents catalog: `apps/ui/sources/agents/catalog/catalog.ts`
 
 This is the app’s single public surface for screens:

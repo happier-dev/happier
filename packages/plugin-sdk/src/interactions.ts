@@ -1,6 +1,6 @@
 export { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { PluginActionInputById, PluginInvocableActionId } from './actions/service.js';
-import type { SessionPermissionChoicesProducerV1 } from '@happier-dev/agents';
+import type { SessionPermissionChoicesProducerV1, SessionPermissionDecisionRequestV1 } from '@happier-dev/agents';
 import type {
     InteractionTransientApprovalAuthorRequestV1,
     InteractionTransientApprovalResultV1,
@@ -67,6 +67,8 @@ export type InteractionOptions = PluginCancellationOptions & Readonly<{
 /** Local producer callback; only its returned choices enter the persisted request. */
 export type ApprovalInteractionOptions = InteractionOptions & Readonly<{
     buildNativeChoices?: SessionPermissionChoicesProducerV1;
+    /** Require a current answer even if host policy would normally approve the tool. */
+    requireExplicitApproval?: SessionPermissionDecisionRequestV1['requireExplicitApproval'];
 }>;
 
 export type UiWidget = Readonly<{

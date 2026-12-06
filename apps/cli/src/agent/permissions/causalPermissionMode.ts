@@ -28,7 +28,7 @@ export function resolveCausalPermissionMode(params: Readonly<{
   supportedModes?: readonly string[];
 }>): CausalPermissionModeResolution {
   const context = params.context;
-  if (context?.requireExplicitApproval) {
+  if (context?.requireExplicitApproval === true) {
     const resolved = resolveEffectivePermissionMode({
       currentMode: params.currentPermissionMode,
       admittedPermissionCeiling: 'default',

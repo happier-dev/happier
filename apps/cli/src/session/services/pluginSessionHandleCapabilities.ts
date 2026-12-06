@@ -142,6 +142,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
     request.input ?? Object.freeze({}), {
       owner: params.owner,
       ...params.permissionContext,
+      ...(request.requireExplicitApproval === true ? { requireExplicitApproval: 'provider' } : {}),
       ...(isAgentStructuredQuestionToolName(toolName)
         ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),
       ...(request.source?.trim() ? { source: request.source.trim() } : {}),

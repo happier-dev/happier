@@ -1,7 +1,8 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
-import type {
-    SessionPermissionDecisionResult as SessionPermissionDecisionResultV1,
-    SessionPermissionsService,
+import {
+    NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+    type SessionPermissionDecisionResult as SessionPermissionDecisionResultV1,
+    type SessionPermissionsService,
 } from '@happier-dev/plugin-sdk/sessions';
 
 import type { PermissionResult } from '../sdk/types.js';
@@ -23,6 +24,7 @@ export type ClaudePermissionEngine = Readonly<{
             requestId?: string | null;
             signal?: AbortSignal;
             toolUseId?: string | null;
+            requireExplicitApproval?: true;
         }>,
     ): Promise<PermissionResult>;
 }>;
@@ -64,11 +66,11 @@ function resolveAllowedToolInput(
     return answers ? { ...baseInput, answers } : baseInput;
 }
 
-function resolveRequestId(toolName: string, requestId?: string | null, toolUseId?: string | null): string {
-    const request = typeof requestId === 'string' ? requestId.trim() : '';
-    if (request) return request;
+function resolveRequestId(toolName: string, toolUseId?: string | null, requestId?: string | null): string {
     const explicit = typeof toolUseId === 'string' ? toolUseId.trim() : '';
     if (explicit) return explicit;
+    const request = typeof requestId === 'string' ? requestId.trim() : '';
+    if (request) return request;
     return `claude:${toolName}:${Date.now().toString(36)}`;
 }
 
@@ -135,19 +137,26 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const publishedInput = normalizeToolInput(
                 normalizeAskUserQuestionInputForPublication(toolName, normalizedInput),
             );
-            const requestId = resolveRequestId(toolName, options.requestId, options.toolUseId);
+            const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
+            const requireExplicitApproval = options.requireExplicitApproval === true
+                && !isAskUserQuestionToolName(toolName);
+            const allowSessionPersistence = !requireExplicitApproval;
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
                 toolCallId: requestId,
                 toolName,
                 input: publishedInput,
+                ...(requireExplicitApproval ? {
+                    requireExplicitApproval: true,
+                    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+                } : {}),
                 ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput,
+                    requestId, toolName, toolInput: publishedInput, allowSessionPersistence,
                 }) } : {}),
             }, { signal: options.signal,
                 ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices: ({ mcpTool }) => buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput, mcpTool,
+                    requestId, toolName, toolInput: publishedInput, mcpTool, allowSessionPersistence,
                 }) } : {}),
             });
             if (

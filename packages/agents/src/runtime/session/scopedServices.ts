@@ -291,6 +291,8 @@ export type SessionPermissionChoicesProducerV1 = (
 
 export type SessionPermissionDecisionRequestV1 = Readonly<{
   nativeChoices?: NativePermissionChoicesV1;
+  /** A provider prompt that must wait for an explicit answer to the current tool call. */
+  requireExplicitApproval?: true;
   provider?: string;
   /**
    * Runtime-owned provenance for the published request. This is carried separately from tool

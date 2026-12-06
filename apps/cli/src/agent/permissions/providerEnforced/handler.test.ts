@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE } from '@happier-dev/protocol/agents/claude';
 
 import { ProviderEnforcedPermissionHandler } from './handler';
-import { createPluginSessionHandleCapabilitiesFactory } from '@/session/services/pluginSessionHandleCapabilities';
+import { createPluginSessionHandleCapabilitiesFactory, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
@@ -423,6 +424,25 @@ describe('native Agent tool approval policy', () => {
 
     await expect(services.interactions.requestApproval(request)).resolves.toMatchObject({ status: 'approved', persistence: 'once' });
     expect(Object.keys(session.agentState.requests)).toEqual([]);
+
+    const required = requestNativePermissionDecision({
+      permissionHandler: handler,
+      owner: { kind: 'plugin', pluginId: 'happier.agent.claude', runtimeId: 'claude' },
+      request: {
+        requestId: 'provider-requires-answer', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+        toolName: request.subject.name, input: request.subject.input, requireExplicitApproval: true,
+      },
+    });
+    void required.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['provider-requires-answer']).toBeDefined());
+      handler.setPermissionMode('yolo');
+      expect(await settledState(required)).toBe('pending');
+      await session.rpcHandlerManager.handlers.get('permission')?.({
+        id: 'provider-requires-answer', approved: false, decision: 'denied',
+      });
+      await expect(required).resolves.toMatchObject({ decision: 'denied' });
+    } finally { await handler.reset(); }
   });
 
   it('rejects reusable grants before settling a once-only native tool approval', async () => {

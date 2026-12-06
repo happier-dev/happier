@@ -41,7 +41,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
-import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { applyNativePermissionImmediateDecision, filterAutomaticPermissionDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 export type { PermissionResult, PendingRequest };
 
@@ -228,6 +228,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   }
 
   private resolveManagedMcpTransportDecision(toolName: string, context?: AcpPermissionCallContext): PermissionResult | null {
+    if (context?.requireExplicitApproval === 'provider') return null;
     if (context?.mcpToolPolicy?.selectedTool || !isManagedMcpTransportTool(toolName, this.readMcpToolPolicyContext(context))) return null;
     return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
   }
@@ -241,8 +242,8 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const managedTransportDecision = this.resolveManagedMcpTransportDecision(toolName, context);
     if (managedTransportDecision) return managedTransportDecision;
     const decision = this.resolveImmediateDecision(toolCallId, toolName, input, context);
-    if (context?.requireExplicitApproval && decision?.decision !== 'denied' && decision?.decision !== 'abort') return null;
-    return resolveNativePermissionImmediateDecision(decision, context?.nativeChoices);
+    return resolveNativePermissionImmediateDecision(
+      filterAutomaticPermissionDecision(decision, Boolean(context?.requireExplicitApproval)), context?.nativeChoices);
   }
 
   private resolveImmediateDecision(

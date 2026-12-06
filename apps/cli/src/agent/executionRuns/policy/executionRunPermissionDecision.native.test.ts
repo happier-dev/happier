@@ -1,8 +1,12 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { createNativeAgentCurrentExecutionRunUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
+import { requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
 import { createDeferred } from '@/testkit/async/deferred';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createExecutionRunPermissionHandler } from './executionRunPermissionDecision';
 
 const nativeChoices: NativePermissionChoicesV1 = { source: 'native-fixture', requirementId: 'requirement-current', choices: [
@@ -32,6 +36,47 @@ function fixture(permissionMode = 'default') {
   });
   return { handler, store, state: () => state };
 }
+
+it.each(['permissions', 'interactions'] as const)('waits for provider-required approval through Run %s', async surface => {
+  const f = fixture('read-only');
+  const requestId = 'provider-required-discovery';
+  const input = { query: 'scm' };
+  const owner = { kind: 'plugin' as const, pluginId: 'happier.agent.claude' };
+  const lifetime = new AbortController();
+  const currentSession = createNativeAgentCurrentExecutionRunUiServices({
+    executionRunId: 'required-approval-run', pluginId: owner.pluginId, contributionId: 'native-agent',
+    occurrenceId: 'required-approval-occurrence', runtimeId: 'required-approval-runtime',
+    permissionHandler: f.handler, isCurrent: () => true, signal: lifetime.signal,
+  });
+  const interactions = createPluginInteractionsService({
+    currentSession, isOccurrenceCurrent: () => true, signal: lifetime.signal,
+  });
+  const request = {
+    requestId, toolName: 'mcp__happier__action_spec_search', input, nativeChoices,
+    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, requireExplicitApproval: true as const,
+  };
+  const options = { signal: lifetime.signal, requireExplicitApproval: true } as const;
+  const pending = surface === 'permissions'
+    ? requestNativePermissionDecision({ permissionHandler: f.handler, owner, request })
+    : interactions.requestApproval({
+      kind: 'approval', title: 'Provider approval', nativeChoices,
+      subject: { kind: 'tool', name: request.toolName, input, toolCallId: requestId },
+    }, options);
+  try {
+    await vi.waitFor(() => expect(f.state().requests?.[requestId]).toMatchObject({ nativeChoices }));
+    const oneAnswer = {
+      decision: 'approved' as const,
+      nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' },
+    };
+    expect(await f.handler.respondToPermissionRequest(requestId, oneAnswer)).toEqual(oneAnswer);
+    await expect(pending).resolves.toMatchObject(surface === 'permissions'
+      ? oneAnswer : { status: 'approved', persistence: 'once', nativeChoice: oneAnswer.nativeChoice });
+  } finally {
+    lifetime.abort();
+    await f.handler.abortPendingRequestsAndFlush?.('test cleanup');
+    await pending;
+  }
+});
 
 it('publishes the exact offered native requirement through the existing Run pending owner', async () => {
   const f = fixture();
