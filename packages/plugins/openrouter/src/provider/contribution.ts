@@ -29,6 +29,17 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
         reasoningControls: 'supported',
       },
     },
+    {
+      id: 'openrouter-anthropic',
+      protocol: 'anthropic',
+      baseUrl: 'https://openrouter.ai/api',
+      capabilities: {
+        streaming: 'supported',
+        toolRoundTrips: 'supported',
+        statefulResponses: 'unsupported',
+        reasoningControls: 'unknown',
+      },
+    },
   ],
   credential: {
     kind: 'apiKey',
@@ -37,7 +48,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     keyUrl: 'https://openrouter.ai/keys',
     transports: [{
       id: 'openrouter-http-bearer',
-      protocols: ['openai-chat', 'openai-responses'],
+      protocols: ['openai-chat', 'openai-responses', 'anthropic'],
       uses: ['probe', 'runtime'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }],

@@ -2650,6 +2650,11 @@ the worker custodian's Account.
 The CLI preserves a typed Home target refusal instead of reporting unavailable
 authentication.
 
+In unreleased 0.3 development source, OpenRouter declares an Anthropic Messages
+destination for Claude Code alongside its OpenAI endpoints. Adding that
+destination changes the connection consent fingerprint. The existing grant
+flow asks for renewed consent before using a previously confirmed connection.
+
 The consumer's published loopback base path comes from the admitted hub runtime
 endpoint, through the same signed application's private metadata operation. It
 does not infer `/v1` from the protocol or disclose the hub origin or credentials.

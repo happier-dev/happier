@@ -579,6 +579,10 @@ export default {
           'Yes, in 0.3, through a subscription gateway. It speaks each agent’s API for it, starts when a session needs it on that machine or one you choose, and never hands your sign-in tokens to the session.',
         ],
         [
+          'Can Claude Code and Codex use the same OpenRouter connection?',
+          'In 0.3, both agents can use compatible OpenRouter models with the same saved connection key. Pick your agent, then choose its OpenRouter model in the session picker.',
+        ],
+        [
           'What happens if a provider, local server, or team broker goes offline mid-session?',
           'Happier never quietly switches to billing your own login. The session stops and tells you why, such as a deleted connection or a team source that is offline, so you can fix it or pick another source.',
         ],
