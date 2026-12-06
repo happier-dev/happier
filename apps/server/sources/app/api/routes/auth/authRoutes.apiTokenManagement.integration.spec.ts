@@ -92,6 +92,21 @@ describe("authRoutes (API-token management) (integration)", () => {
         if (harness) await harness.close();
     });
 
+    it("returns the label mode refusal from the API token route", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(token), payload: { tokenId: randomUUID(), label: plainPrivateLabel('Wrong mode') } });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toEqual({ error: 'api_token_label_mode_mismatch' });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("issues a session-scoped credential through HTTP and admits only its stored grant at transcript ingress", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

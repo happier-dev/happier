@@ -119,6 +119,13 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (
+                    error.code === "api_token_label_invalid"
+                    || error.code === "api_token_label_mode_mismatch"
+                    || error.code === "api_token_label_recipient_envelope_rejected"
+                )) {
+                    return await reply.code(400).send({ error: error.code });
+                }
+                if (error instanceof ApiTokenOperationError && (
                     error.code === "api_token_id_conflict"
                     || error.code === "api_token_encryption_not_ready"
                     || error.code === "credential_authentication_evidence_limit"
