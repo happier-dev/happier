@@ -34,6 +34,22 @@ export const journeys = Object.freeze({
   },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
   notifications: { browser: route('/settings/notifications') },
+  providers: {
+    browser: route('/settings/providers', '[data-testid="settings-providers-screen"]'),
+    steps: ['open Providers', 'observe the Account Provider list settle'],
+    ade: { metric: 'providers-list-open', ...phases('navigationStartMs', 'readyAtMs') },
+  },
+  connectedAccounts: {
+    browser: route('/settings/connected-services',
+      '[data-testid="connected-services-index:search"], [data-testid="connected-services-first-run"], [data-testid="connected-services-empty"]'),
+    steps: ['open Connected services', 'observe the populated index or its first-run state'],
+    ade: { metric: 'connected-accounts-open', ...phases('navigationStartMs', 'readyAtMs') },
+  },
+  pluginsSettings: {
+    browser: route('/settings/plugins', '[data-testid="settings.plugins.page"]'),
+    steps: ['open Plugins settings', 'observe the installed and available Plugins page'],
+    ade: { metric: 'plugins-settings-open', ...phases('navigationStartMs', 'readyAtMs') },
+  },
   store: { browser: route('/plugins') },
   projects: { browser: route('/projects') },
   inbox: { browser: route('/inbox') },
