@@ -1956,8 +1956,18 @@ describe('ApiMachineClient machine admission transport', () => {
     expect(verifyExternalActionMachineRpcRequestV1({ ...signatureInput, params: { ...parsedRequest, localId: 'tampered' } })).toBe(false);
     identityStore.identity = null;
     emitWithAck.mockClear();
+    // The local cause is named: this host has no installation key to sign the root's event.
     await expect(client.enqueueSessionPendingByMachine(parsedRequest, { callerInputAuthorization: authorization }))
-      .resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+      .resolves.toMatchObject({ status: 'rejected', code: 'session_input_unauthorized',
+        failureCause: { phase: 'session.message.machine_admission_installation' } });
+    expect(emitWithAck).not.toHaveBeenCalled();
+    // A root signed for another Machine is a different cause under the same published code.
+    identityStore.identity = { version: 1, installationId: authorization.binding.installationId, createdAt: 1,
+      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+    await expect(client.enqueueSessionPendingByMachine(parsedRequest, { callerInputAuthorization: {
+      ...authorization, binding: { ...authorization.binding, machineId: 'another-machine' } } }))
+      .resolves.toMatchObject({ status: 'rejected', code: 'session_input_unauthorized',
+        failureCause: { phase: 'session.message.machine_admission_root_machine' } });
     expect(emitWithAck).not.toHaveBeenCalled();
   });
 

@@ -36,7 +36,7 @@ import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
@@ -5686,7 +5686,9 @@ export class ApiMachineClient {
         const authorization = options?.callerInputAuthorization;
         const installation = authorization ? readInstallationIdentityIfExistsSync() : null;
         if (authorization && (!installation || authorization.binding.machineId !== this.machine.id)) {
-            return { status: 'rejected', code: 'session_input_unauthorized' };
+            // Two local causes share the published code; the phase names which one refused.
+            return { status: 'rejected', code: 'session_input_unauthorized', failureCause: projectActionFailureCauseV1(undefined,
+                installation ? 'session.message.machine_admission_root_machine' : 'session.message.machine_admission_installation') };
         }
         const target = { kind: 'session' as const, sessionId: unsignedPayload.sessionId };
         const externalAction = authorization && installation ? {
