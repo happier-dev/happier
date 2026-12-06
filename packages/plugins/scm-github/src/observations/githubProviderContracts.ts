@@ -2,7 +2,7 @@ import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountR
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
-export { GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID } from '@happier-dev/protocol/identity/githubApps';
+export { GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID } from '@happier-dev/plugin-sdk/protocol';
 
 export { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
 export const GITHUB_PLUGIN_ID = GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId;

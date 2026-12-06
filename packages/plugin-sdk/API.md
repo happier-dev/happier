@@ -2871,6 +2871,10 @@
 | `./protocol` | `ForgeCiStepRefV1` | type | any |
 | `./protocol` | `ForgeCiStepRefV1JsonSchema` | value | any |
 | `./protocol` | `ForgeCiStepRefV1Schema` | value | any |
+| `./protocol` | `GITHUB_CHANNEL_ACTION_IDS` | value | any |
+| `./protocol` | `GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID` | value | any |
+| `./protocol` | `GITHUB_WEBHOOK_ACTION_ID` | value | any |
+| `./protocol` | `GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID` | value | any |
 | `./protocol` | `INTERNAL_TASK_SOURCE_V1` | value | any |
 | `./protocol` | `LaunchProfileCheckoutPreferenceV1` | type | any |
 | `./protocol` | `LaunchProfilePlacementPreferenceV1` | type | any |
@@ -3048,6 +3052,7 @@
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
+| `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
 | `./providers` | `AgentProviderRequirementsV1` | type | any |
 | `./providers` | `BundledProviderCatalogParserId` | type | any |
 | `./providers` | `BundledProviderWireProtocol` | type | any |

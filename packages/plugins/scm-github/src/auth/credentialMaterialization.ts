@@ -1,6 +1,6 @@
 import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_TOKEN_CREDENTIAL_KEY, isGithubCopilotCompatibleToken } from './tokenKinds.js';
 import { githubPortableAuthentication } from './authentication.js';
 

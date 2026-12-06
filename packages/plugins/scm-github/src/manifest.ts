@@ -201,7 +201,7 @@ import {
   type GithubWebhookActionHandlerV1,
 } from './webhookAction.js';
 import { GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID } from './observations/githubProviderContracts.js';
-import { GITHUB_CHANNEL_ACTION_IDS, GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_CHANNEL_ACTION_IDS, GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/plugin-sdk/protocol';
 
 export const GITHUB_BRAND_RESOURCE_ID = 'brand-icon';
 

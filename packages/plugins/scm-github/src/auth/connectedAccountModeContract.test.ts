@@ -5,7 +5,7 @@ import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/plugin-sdk/protocol';
 import { githubConnectedAccountRuntime } from './connectedAccountRuntime.js';
 import { beginGithubAccountRequestOccurrenceV1, getGithubAccountRequestOwnerV1 } from '../observations/githubApiClient.js';
 import * as processBoundary from '@happier-dev/cli-common/process';

@@ -6,8 +6,8 @@ import type {
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 import {
   GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
-  GitHubChannelRepositoryCredentialSelectionV1Schema,
-} from '@happier-dev/protocol/identity/githubApps';
+  tryReadGitHubChannelRepositoryCredentialSelectionV1,
+} from '@happier-dev/plugin-sdk/protocol';
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
 import { getGithubAccountRequestOwnerV1 } from '../observations/githubApiClient.js';
 import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
@@ -168,18 +168,18 @@ export const githubPortableAuthentication = {
     [GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID]: {
       kind: 'manual',
       async complete(input, context) {
-        const selection = GitHubChannelRepositoryCredentialSelectionV1Schema.safeParse({
+        const selection = tryReadGitHubChannelRepositoryCredentialSelectionV1({
           installationId: input.fields.installationId,
           repositoryId: /^[1-9][0-9]*$/u.test(input.fields.repositoryId ?? '') ? Number(input.fields.repositoryId) : undefined,
         });
-        if (!selection.success) return { status: 'rejected', diagnostic: diagnostic(
+        if (!selection) return { status: 'rejected', diagnostic: diagnostic(
           'github_app_selection_invalid', 'Select a GitHub App installation and enter its numeric repository ID.',
         ) };
         if (!context.stageAccountConfiguration) return { status: 'unavailable', diagnostic: diagnostic(
           'github_app_configuration_unavailable', 'GitHub App installation configuration is unavailable.',
         ) };
-        await context.stageAccountConfiguration({ values: selection.data });
-        return { status: 'connected', displayName: `GitHub App · repository ${selection.data.repositoryId}`, scopes: [] };
+        await context.stageAccountConfiguration({ values: selection });
+        return { status: 'connected', displayName: `GitHub App · repository ${selection.repositoryId}`, scopes: [] };
       },
     },
     'copilot-token': manualTokenMode(true),

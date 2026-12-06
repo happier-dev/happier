@@ -5,6 +5,13 @@
  * entrypoint so the two public owners remain disjoint.
  */
 export {
+    GITHUB_CHANNEL_ACTION_IDS,
+    GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
+    GITHUB_WEBHOOK_ACTION_ID,
+    GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+    tryReadGitHubChannelRepositoryCredentialSelectionV1,
+} from './githubChannels.js';
+export {
     AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1,
     CONVERSATION_CORE_PLUGIN_ID_V1,
     CONVERSATION_DELIVERY_ARCHIVE_RECOVERY_KINDS_V1,
