@@ -53,17 +53,19 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     admittedTargets?: readonly AdmittedWorkflowMachineTarget[];
 }>) {
     const targets = params.admittedTargets ?? await readWorkflowRunMachineTargetsInTx(tx, params);
-    for (const target of targets) {
-        afterTx(tx, () => {
+    if (targets.length === 0) return;
+    afterTx(tx, () => {
+        const cursor = params.cursor.resolveCursor();
+        for (const target of targets) {
             if (params.run.state === 'queued' && !params.workflowControl) log({ event: 'workflow_run_phase', runId: params.run.id, phase: 'dispatch_publication',
                 timestamp: new Date().toISOString(), machineId: target.machineId });
             emitAutomationRunUpdatedToMachineOnly({ accountId: target.custodianAccountId,
-                machineId: target.machineId, run: params.run, cursor: params.cursor.resolveCursor(),
+                machineId: target.machineId, run: params.run, cursor,
                 ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId),
                 ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
             });
-        });
-    }
+        }
+    });
 }
 
 /** Send one claim hint per frozen route after a rule frees capacity. The worker claim still selects the Run. */
@@ -127,7 +129,9 @@ async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly<{
 }>): Promise<AdmittedWorkflowMachineTarget[]> {
     const assignments = await tx.automationRunAssignment.findMany({ where: { runId: params.run.id },
         select: { machineId: true, admittedMachineInstallationId: true } });
-    const machines = await tx.machine.findMany({ where: { id: { in: assignments.map(row => row.machineId) },
+    if (assignments.length === 0) return [];
+    const machineIds = [...new Set(assignments.map(row => row.machineId))];
+    const machines = await tx.machine.findMany({ where: { id: { in: machineIds },
         revokedAt: null, replacedByMachineId: null }, select: { id: true, accountId: true, installationId: true } });
     const machinesById = new Map(machines.map(machine => [machine.id, machine]));
     const targets: AdmittedWorkflowMachineTarget[] = [];

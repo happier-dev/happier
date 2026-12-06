@@ -2127,18 +2127,16 @@ async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams):
             // One visibility snapshot covers both explicit sourceArtifactIds and
             // Automations whose Runs may belong to any visible source or none.
             const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
-            const [sourceRows, automationRows] = await Promise.all([
-                params.sourceArtifactIds.length === 0
-                    ? Promise.resolve([])
-                    : querySourceSummaryRowsInTx(tx, {
-                        accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
-                    }),
-                actualAutomationIds.length === 0
-                    ? Promise.resolve([])
-                    : queryLatestTriggerableRowsInTx(tx, {
-                        accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
-                    }),
-            ]);
+            const sourceRows = params.sourceArtifactIds.length === 0
+                ? []
+                : await querySourceSummaryRowsInTx(tx, {
+                    accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
+                });
+            const automationRows = actualAutomationIds.length === 0
+                ? []
+                : await queryLatestTriggerableRowsInTx(tx, {
+                    accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
+                });
             return { sourceRows, automationRows };
         },
         materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
@@ -2309,10 +2307,8 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                 select: workflowRunProjectionSelect,
             }) as WorkflowRunProjectionRow[];
             const batchRows = rows.slice(0, batchSize);
-            const [invocationAttention, continuation] = await Promise.all([
-                readWorkflowRunInvocationAttentionInTx(tx, batchRows.map(row => row.id)),
-                readWorkflowRunFrontierContinuationsInTx(tx, batchRows),
-            ]);
+            const invocationAttention = await readWorkflowRunInvocationAttentionInTx(tx, batchRows.map(row => row.id));
+            const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, batchRows);
             const candidates = batchRows.map(row => ({ ...row, invocationAttentionRequired: invocationAttention.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }));
             const batchHasMore = rows.length > batchSize;
             const bounded = appendBoundedPage({
@@ -2764,15 +2760,20 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
                 });
                 const examined = slots.slice(0, batchSize);
                 const examinedOrdinals = examined.map((slot) => slot.memberOrdinal);
-                const overallNewest = examinedOrdinals.length === 0 ? [] : await tx.workflowRunInvocation.groupBy({
-                    by: ["memberOrdinal"],
-                    where: {
-                        runId: params.runId,
-                        parentRecordId: params.parentRecordId,
-                        memberOrdinal: { in: examinedOrdinals },
-                    },
-                    _max: { attempt: true },
-                });
+                // Without a lifecycle filter, `slots` already holds the overall max attempt per ordinal.
+                const overallNewest = examinedOrdinals.length === 0
+                    ? []
+                    : params.lifecycles
+                        ? await tx.workflowRunInvocation.groupBy({
+                            by: ["memberOrdinal"],
+                            where: {
+                                runId: params.runId,
+                                parentRecordId: params.parentRecordId,
+                                memberOrdinal: { in: examinedOrdinals },
+                            },
+                            _max: { attempt: true },
+                        })
+                        : examined;
                 const overallAttemptByOrdinal = new Map(overallNewest.map((slot) => [slot.memberOrdinal.toString(), slot._max.attempt]));
                 const newestSelectors = examined.flatMap((slot) => {
                     if (slot._max.attempt === null

@@ -53,9 +53,21 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
     const message = await readDiscussionMessageInTx(tx, { discussionId, messageId: input.origin.messageId,
         actorAccountId: input.accountId, authentication: input.authentication });
     if (!message.ok || message.value.seq !== input.origin.throughSeq) throw new WorkflowRunAccessError('invalid_input');
-    for (const sessionId of new Set(input.targetSessionIds)) {
-        const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: { discussionId, sessionId } },
-            select: { removedAt: true, answerPolicy: true, session: { select: { accountId: true, archivedAt: true } } } });
+    const uniqueTargetSessionIds = [...new Set(input.targetSessionIds)];
+    if (uniqueTargetSessionIds.length === 0) return;
+    const readParticipantChunk = (sessionIds: readonly string[]) => tx.discussionParticipant.findMany({
+        where: { discussionId, sessionId: { in: [...sessionIds] } },
+        select: { sessionId: true, removedAt: true, answerPolicy: true, session: { select: { accountId: true, archivedAt: true } } },
+    });
+    const participantBySessionId = new Map<string, Awaited<ReturnType<typeof readParticipantChunk>>[number]>();
+    for (const sessionIds of portableQueryChunks({ values: uniqueTargetSessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        for (const participant of await readParticipantChunk(sessionIds)) {
+            participantBySessionId.set(participant.sessionId, participant);
+        }
+    }
+    let runtimeChecked = false;
+    for (const sessionId of uniqueTargetSessionIds) {
+        const participant = participantBySessionId.get(sessionId);
         if (!participant?.session || participant.session.accountId !== input.accountId
             || participant.removedAt || participant.session.archivedAt || participant.answerPolicy === 'reads_only') {
             throw new WorkflowRunAccessError('run_access_denied');
@@ -67,9 +79,12 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
             authentication: input.authentication, source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
             destination: { kind: 'session', sessionId } });
         if (!disclosure.ok) throw new WorkflowRunAccessError('run_access_denied');
-        const runtime = await resolveDiscussionContextInTx(tx, { discussionId, accountId: participant.session.accountId,
-            authentication: backgroundDeliveryAuthentication() });
-        if (!runtime?.keyReadiness) throw new WorkflowRunAccessError('content_unavailable');
+        if (!runtimeChecked) {
+            const runtime = await resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId,
+                authentication: backgroundDeliveryAuthentication() });
+            if (!runtime?.keyReadiness) throw new WorkflowRunAccessError('content_unavailable');
+            runtimeChecked = true;
+        }
     }
 }
 

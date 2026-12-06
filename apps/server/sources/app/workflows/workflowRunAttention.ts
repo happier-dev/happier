@@ -73,9 +73,15 @@ export function workflowRunAttentionWhere(viewerAccountId: string): Prisma.Autom
 /** Exact page/control facts, using the same invocation index as attention membership. No content or history. */
 export async function readWorkflowRunInvocationAttentionInTx(tx: Pick<Tx, 'workflowRunInvocation'>, runIds: readonly string[]): Promise<ReadonlySet<string>> {
     if (runIds.length === 0) return new Set();
-    const rows = await tx.workflowRunInvocation.groupBy({ by: ['runId'],
-        where: invocationAttentionWhere(runIds) });
-    return new Set(rows.map(row => row.runId));
+    const attentive = new Set<string>();
+    for (const ids of portableQueryChunks({
+        values: [...new Set(runIds)], bindingsPerValue: 1, fixedBindings: attention.invocations.length + 2,
+    })) {
+        const rows = await tx.workflowRunInvocation.groupBy({ by: ['runId'],
+            where: invocationAttentionWhere(ids) });
+        for (const row of rows) attentive.add(row.runId);
+    }
+    return attentive;
 }
 
 function invocationAttentionWhere(runIds: readonly string[]): Prisma.WorkflowRunInvocationWhereInput {
@@ -85,8 +91,15 @@ function invocationAttentionWhere(runIds: readonly string[]): Prisma.WorkflowRun
 /** Replaces the membership-only index read when a page also needs the first held invocation. */
 export async function readWorkflowRunInvocationHoldIndexInTx(tx: Pick<Tx, 'workflowRunInvocation'>, runIds: readonly string[]) {
     if (runIds.length === 0) return [];
-    return tx.workflowRunInvocation.groupBy({ by: ['runId', 'lifecycle'],
-        where: invocationAttentionWhere(runIds), _min: { sequence: true } });
+    const readChunk = (ids: readonly string[]) => tx.workflowRunInvocation.groupBy({ by: ['runId', 'lifecycle'],
+        where: invocationAttentionWhere(ids), _min: { sequence: true } });
+    const rows: Awaited<ReturnType<typeof readChunk>> = [];
+    for (const ids of portableQueryChunks({
+        values: [...new Set(runIds)], bindingsPerValue: 1, fixedBindings: attention.invocations.length + 2,
+    })) {
+        rows.push(...await readChunk(ids));
+    }
+    return rows;
 }
 
 /** Identifiers are owner-authored, never caller input; values stay bound parameters. */
