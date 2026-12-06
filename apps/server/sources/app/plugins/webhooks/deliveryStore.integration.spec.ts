@@ -878,6 +878,12 @@ describe("plugin webhook durable delivery admission", () => {
             expect(unset.json().routingPolicy).toBeUndefined();
             expect(unset.json().senderPolicyKind).toBe(policy.kind);
             expect((await updatePolicy("another-account", endpoint.revision, policy)).statusCode).toBe(404);
+            const duplicate = await updatePolicy(account.id, endpoint.revision, isSlack
+                ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123", "U123"] }
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["Allowed@example.TEST", "allowed@example.test"] });
+            expect(duplicate.statusCode).toBe(400);
+            expect(duplicate.json()).toMatchObject({ error: "invalid_routing_policy" });
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } })).revision).toBe(endpoint.revision);
             const added = await updatePolicy(account.id, endpoint.revision, policy);
             expect(added.statusCode, added.body).toBe(200);
             expect(added.json()).toMatchObject({ webhookEndpointId: endpoint.id, revision: endpoint.revision + 1 });

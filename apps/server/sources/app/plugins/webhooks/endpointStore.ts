@@ -35,6 +35,7 @@ type TelegramStatusNoticeBindingError = Extract<Awaited<ReturnType<typeof valida
 export class PluginWebhookEndpointStoreError extends Error {
     constructor(readonly code:
         | "idempotency_conflict"
+        | "invalid_routing_policy"
         | "endpoint_unavailable"
         | "route_unavailable"
         | "source_conflict"

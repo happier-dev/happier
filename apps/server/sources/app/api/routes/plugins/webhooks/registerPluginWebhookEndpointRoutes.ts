@@ -44,6 +44,7 @@ function noStore(reply: { header(name: string, value: string): unknown }): void 
 }
 
 function endpointErrorStatus(error: PluginWebhookEndpointStoreError): number {
+    if (error.code === "invalid_routing_policy") return 400;
     if (error.code === "idempotency_conflict" || error.code === "source_conflict" || error.code === "resource_changed") return 409;
     if (error.code === "installation_conflict" || error.code === "hosted_worker_use_not_allowed") return 403;
     if (error.code === "bot_mismatch" || error.code === "bot_unavailable"

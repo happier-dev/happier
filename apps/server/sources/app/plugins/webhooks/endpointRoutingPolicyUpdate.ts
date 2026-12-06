@@ -22,6 +22,9 @@ export async function updatePluginWebhookEndpointRoutingPolicyV1(params: Readonl
     const routingPolicy = PluginWebhookEditableRoutingPolicyV1Schema.parse(requested.kind === 'emailSenderAllowListV1'
         ? { ...requested, allowedSenderIds: requested.allowedSenderIds.map((senderId) => senderId.toLowerCase()) }
         : requested);
+    if (new Set(routingPolicy.allowedSenderIds).size !== routingPolicy.allowedSenderIds.length) {
+        throw new PluginWebhookEndpointStoreError('invalid_routing_policy');
+    }
     return await inTx(async (tx) => {
         const endpoint = await tx.pluginWebhookEndpoint.findFirst({
             where: { id: params.input.webhookEndpointId, accountId: params.accountId },
