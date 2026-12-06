@@ -2,6 +2,7 @@ import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { logger } from '@/ui/logger';
 
 it('admits Run authority once, reuses it at commit, and refuses an explicitly withdrawn preparation', async () => {
@@ -107,6 +108,52 @@ it('identifies the attached Run account scope mismatch before Provider preparati
       scopeKind: 'requester_account' }]);
   } finally {
     diagnostics.mockRestore();
+    if (snapshotId) await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+    await fixture.cleanup();
+  }
+});
+
+it('keeps Run Provider preparation closed while its installed Home feature owner is unready', async () => {
+  const paths: string[] = [];
+  let ownerReads = 0;
+  const fixture = await createAttachedManagedRunFixture({
+    issuedRequester: true,
+    coldProviderCatalog: true,
+    resolveRunAuthority: request => ({ status: 'current', executionRunId: request.executionRunId,
+      occurrenceId: request.expectedOccurrenceId!, parentSessionId: 'parent-session', intent: 'review',
+      runtimeState: 'idle', teamCredentialProviderModel: null }),
+    browserStartup: { resolveServerFeaturesSnapshot: () => { ownerReads++; return undefined; } },
+  });
+  let snapshotId: string | undefined;
+  const originalFetch = globalThis.fetch;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, options) => {
+    const path = new URL(resource instanceof Request ? resource.url : String(resource)).pathname;
+    if (path !== '/v1/features') return await originalFetch(resource, options);
+    paths.push(path);
+    return Response.json(FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }));
+  });
+  try {
+    const backendTarget = { kind: 'backend' as const, backendId: fixture.fixture.agentId };
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Expected real Run snapshot');
+    snapshotId = acquired.result.snapshotId;
+    const readsBeforePrepare = ownerReads;
+    resetServerFeaturesClientForTests();
+    const prepared = await fixture.dispatchRequest({ v: 1,
+      context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId },
+      operation: { kind: 'execution_run.provider.prepare_v1',
+        selection: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' },
+        backendTarget, agentId: fixture.fixture.agentId, runId: fixture.proof.executionRunId,
+        controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
+        expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey } });
+    expect(ownerReads).toBeGreaterThan(readsBeforePrepare);
+    expect(paths).toEqual([]);
+    expect(prepared).toMatchObject({
+      ok: true, result: { kind: 'execution_run.provider.prepared', ok: false },
+    });
+  } finally {
+    fetch.mockRestore();
+    resetServerFeaturesClientForTests();
     if (snapshotId) await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
     await fixture.cleanup();
   }

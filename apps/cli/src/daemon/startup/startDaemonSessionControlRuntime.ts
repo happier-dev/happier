@@ -450,6 +450,7 @@ import {
   readServerIdentityIdFromFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { createSessionHostPlacement } from '../sessionHost/daemonSessionHost';
 import type { LocalServicesRuntimeActionRoutes } from '../local/services/actions/runtimeActionExecutor';
@@ -12860,7 +12861,11 @@ export async function startDaemonSessionControlRuntime(
       if (settings.reason) throw account.refuse(settings.reason);
       const accountSettingsSnapshot = settings.snapshot;
       const serverSnapshot = await traceRunPreparationPhase(request.runId, 'request_features', context.signal,
-        () => params.resolveServerFeaturesSnapshot?.() ?? fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl }));
+        () => readServerFeaturesSnapshotForRead({
+          serverUrl: params.serverBaseUrl,
+          signal: context.signal,
+          readOwner: params.resolveServerFeaturesSnapshot,
+        }));
       const refusal = await readCurrentnessRefusal();
       if (refusal) throw account.refuse(refusal);
       const isCurrent = async () => await readCurrentnessRefusal() === null;
