@@ -1,0 +1,12 @@
+{
+  "id": "open-store",
+  "intent": "Open the Store Discover catalog.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/plugins?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"store.discover.header\"]"] }
+  ]
+}

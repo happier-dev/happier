@@ -12,6 +12,7 @@ import {
 const suites = ['requests', 'bytes', 'ademark', 'timing', 'all', 'core'];
 const string = { type: 'string' };
 const options = Object.fromEntries([
+  'journey',
   'suite', 'flow', 'compare', 'out', 'observations', 'samples', 'platform', 'fixture', 'revision', 'budgets',
   'cdp', 'page-id', 'ui', 'server', 'session', 'session-2', 'session-short',
   'workflow', 'workflow-run', 'triage-entry', 'quiet-ms', 'max-ms', 'boot-ms', 'sql-header',
@@ -87,9 +88,14 @@ function compareSuite(run, baseline) {
 
 export async function runSuite(args, cwd = process.cwd()) {
   const { values } = parseArgs({ args, options });
-  const { suite, flow, observations, samples, cdp } = values;
+  const { flow, observations, samples, cdp } = values;
+  // The bytes suite already emits the request census and its per-request rows.
+  const suite = values.suite === 'requests,bytes' ? 'bytes' : values.suite;
   if (!suites.includes(suite)) throw new Error('Expected --suite ' + suites.join('|'));
   if (flow && !Object.hasOwn(journeys, flow)) throw new Error('Unknown journey ' + flow);
+  if (values.journey && (!cdp || !journeys[flow]?.browser?.definition)) {
+    throw new Error('--journey requires --cdp and one named browser definition');
+  }
   if (cdp && (!values.ui || !values.server)) throw new Error('--cdp requires --ui and --server');
   if (!observations && !samples && !cdp) throw new Error('Provide --cdp, --observations, or --samples');
   const observation = observations ? await load(resolve(cwd, observations)) : null;

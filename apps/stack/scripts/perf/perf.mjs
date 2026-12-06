@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { shouldIncludeLogRecord, compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
 import { readJourneyDefinition } from './journeys/registry.mjs';
+import { runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { startCapture } from './capture.mjs';
 import { evaluateSettledHome } from './profiling.mjs';
 import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
@@ -154,16 +155,9 @@ async function journey(id, options, runtime = {}) {
     phase = step.op;
     marks.push({ phase, atMs: Date.now() });
     if (runtime.runStep && await runtime.runStep(step, { capture, browser, signal: abort.signal })) { /* Fixture action consumed by the existing journey window. */ }
-    else if (step.op === 'open') {
-      const base = new URL(options.url);
-      const destination = step.path ? new URL(step.path, base) : base;
-      if (destination.origin !== base.origin) throw new Error('Journey route left the QA UI origin');
-      if (base.searchParams.has('server')) destination.searchParams.set('server', base.searchParams.get('server'));
-      await browser(['open', destination.href]);
-    }
+    else if (await runBrowserJourneyStep(step, { url: options.url, browser })) { /* Shared browser action. */ }
     else if (step.op === 'home') await browser(['wait', options['home-selector']]);
     else if (step.op === 'idle') await delay(step.ms, undefined, { signal: abort.signal });
-    else if (step.op === 'browser') await browser(step.args);
     else if (step.op === 'restore') {
       if (!options['restore-stdin']) throw new Error('J1 cold requires a fresh QA browser and --restore-stdin');
       await navigateToRestoreInput(browser, capture.evaluate);

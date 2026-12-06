@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile, writeFile } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
+import { runQaBrowserWorker } from '../utils/dev_targets/qa_browser.mjs';
+import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { runSuite } from './suite.mjs';
+
+test('perf run counts the registered journey action and excludes preparation', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'perf-suite-journey-' });
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/v1/')) {
+      res.end('observed response');
+      return;
+    }
+    res.setHeader('content-type', 'text/html');
+    res.end('<script>fetch("/v1/" + (location.pathname === "/" ? "prepare" : "storage-items")).then(r => r.text()).then(() => { document.body.textContent = "ready"; })</script><body></body>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const input = new PassThrough();
+  const { promise: ready, resolve: writeReady } = Promise.withResolvers();
+  const worker = runQaBrowserWorker({ sessionName: `perf-suite-journey-${process.pid}`, input, writeReady });
+  t.after(async () => { input.write('close\n'); try { await worker; } finally { input.destroy(); } });
+  const { port } = await Promise.race([ready, worker.then(() => { throw new Error('Fixture browser closed'); })]);
+  const cdp = `http://127.0.0.1:${port}`;
+  const ui = `http://127.0.0.1:${server.address().port}`;
+  const pages = await (await fetch(cdp + '/json/list')).json();
+  const pageId = pages.find(page => page.type === 'page' && page.url === 'about:blank').id;
+  const definition = fixture.path('storage.json'), out = fixture.path('report.json');
+  const readyStep = { op: 'browser', args: ['wait', '--fn', 'document.body.textContent === "ready"'] };
+  await writeFile(definition, JSON.stringify({
+    id: 'open-storage',
+    prepare: [{ op: 'open', path: '/' }, readyStep],
+    steps: [{ op: 'browser', args: ['eval', 'fetch("/v1/storage-items").then(r => r.text())'] }],
+  }));
+  const status = await runSuite(['--suite', 'requests,bytes', '--flow', 'open-storage', '--journey', definition,
+    '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', out]);
+  assert.equal(status, 0);
+  const flow = JSON.parse(await readFile(out, 'utf8')).flows['open-storage'];
+  assert.equal(flow.requests, 1);
+  assert.deepEqual(flow.requestDetails.map(row => row.endpoint), ['GET /v1/storage-items']);
+  assert.equal(flow.bytes.httpDecoded, Buffer.byteLength('observed response'));
+});

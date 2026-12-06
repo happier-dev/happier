@@ -519,8 +519,8 @@ hstack perf run --suite bytes --flow session --fixture small \
   --session "$QA_SESSION" --revision "$QA_REV" --compare before.json
 ```
 
-`requests` prints the census and individual rows. `bytes` adds the wire
-table. `timing` shows durations and compares available timing metrics.
+`requests` prints the census and individual rows. `bytes` (also accepted as
+`requests,bytes`) adds the wire table. `timing` shows durations and compares available timing metrics.
 `ademark` scores the registry's start and end marks. `all` prints all
 available measurements. `core` selects the core journey set and reports
 missing coverage. Use `--flow` for one run window. Each invocation writes a
@@ -529,6 +529,13 @@ single JSON report. Without `--out` it uses a unique file in
 whose attested report you saved at `.happier/qa/perf/suites/<full-sha>.json`.
 A timing comparison reports deltas. Use paired A/A and A/B to establish a
 noise floor before drawing a timing conclusion.
+
+Browser flows with a JSON definition execute its `prepare` steps before
+recording, then its `steps` in the census window. For `open-discussion` and
+`discussion-thread-reply`, bind the seeded Discussion, root message and
+reply run ID as applicable in a copy of the definition. Pass that copy as
+`--journey PATH` with the matching `--flow`. The requests and byte tables
+come from the same window and use the explicit CDP page when supplied.
 
 The per-request table contains the normalized endpoint, call site, browser
 initiator, available project-relative stack frames, observed trigger, phase,

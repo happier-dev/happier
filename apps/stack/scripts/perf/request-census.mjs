@@ -14,7 +14,8 @@ import { deflateRawSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
-import { browserJourneyNames, controlledIdleWindowMs, journeys } from './journeys/registry.mjs';
+import { browserJourneyNames, controlledIdleWindowMs, journeys, readJourneyDefinition } from './journeys/registry.mjs';
+import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
 // Route classes that materialize collections, including paged reads.
@@ -622,7 +623,8 @@ async function runAttached(options, cdp) {
     await cdp.send('Network.emulateNetworkConditions', { offline: false, ...profile });
   }
   const flows = {};
-  const selected = options.flows ? options.flows.split(',') : browserJourneyNames;
+  const selected = options.flows ? options.flows.split(',') : browserJourneyNames.filter(name => !journeys[name].browser.definition);
+  const definitions = selected.filter(name => journeys[name].browser.definition);
   const quietMs = Number(options['quiet-ms'] ?? 3000), maxMs = Number(options['max-ms'] ?? 60000);
   const appUrl = `${options.ui.replace(/\/$/, '')}/?server=${encodeURIComponent(options.server)}&happier_hmr=0`;
   const measure = async (flow, action) => {
@@ -669,7 +671,7 @@ async function runAttached(options, cdp) {
   };
   // The React probe must be installed before the renderer starts. A named
   // in-app flow needs an authenticated Home load outside its measured window.
-  if (!selected.includes('cold') && !selected.includes('revisit')) await prepare(load);
+  if (selected.length > definitions.length && !selected.includes('cold') && !selected.includes('revisit')) await prepare(load);
   await measure('cold', async () => {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     await cdp.send('Network.clearBrowserCache');
@@ -785,6 +787,26 @@ async function runAttached(options, cdp) {
     await setHidden(cdp, false);
     return { awayMs, ...(await settle()) };
   });
+  if (definitions.length) {
+    const browser = await bindJourneyBrowser(options.cdp, cdp.pageId);
+    const runSteps = async steps => {
+      for (const step of steps) {
+        if (!await runBrowserJourneyStep(step, { url: appUrl, browser })) {
+          throw new Error(`Unsupported census journey operation: ${step.op}`);
+        }
+      }
+    };
+    for (const flow of definitions) {
+      const { fixtureOverride } = journeys[flow].browser;
+      if (fixtureOverride && !options.journey) {
+        flows[flow] = { status: 'failed', reason: 'Bind the disposable fixture with --journey' };
+        continue;
+      }
+      const definition = await readJourneyDefinition(flow, options.journey);
+      await prepare(async () => { await runSteps(definition.prepare ?? []); await settle(); });
+      await measure(flow, async () => { await runSteps(definition.steps); return settle(); });
+    }
+  }
   for (const flow of selected) {
     if (!flows[flow] && options.flows) flows[flow] = { status: 'failed', reason: 'flow prerequisites missing' };
   }
