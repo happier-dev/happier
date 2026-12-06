@@ -385,8 +385,11 @@ export function validateMachineProvisionerContributionsV1(value: Readonly<{ mach
       const options = value.actions.find(action => action.id === descriptor.actions.options);
       const fields = options?.inputHints?.fields.filter(field => field.path === binding.path) ?? [];
       const field = fields.length === 1 ? fields[0] : undefined;
-      const leaves = options?.inputSchema ? resolveDeclaredInputLeaves(options.inputSchema, binding.path) : null;
-      const alternatives = leaves?.flatMap(expandDeclaredInputAlternatives) ?? [];
+      const inputSchema = options?.inputSchema;
+      const leaves = inputSchema ? resolveDeclaredInputLeaves(inputSchema, binding.path) : null;
+      const alternatives = inputSchema && leaves
+        ? leaves.flatMap(leaf => expandDeclaredInputAlternatives(leaf, inputSchema))
+        : [];
       const first = alternatives[0];
       const valid = field !== undefined && field.connectedAccountOptions !== true && field.inputType === undefined
         && (field.widget === 'number' || field.widget === 'integer')
