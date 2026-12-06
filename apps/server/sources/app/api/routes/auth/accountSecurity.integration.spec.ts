@@ -42,7 +42,7 @@ describe("Account Security native password lifecycle", () => {
     it("shares the enrolled password mutation proof suite through authenticated preparation", async () => {
         const signing = tweetnacl.sign.keyPair();
         const account = await db.account.create({ data: {
-            publicKey: privacyKit.encodeHex(signing.publicKey),
+            publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             encryptionMode: "e2ee",
             pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(91))),
         } });

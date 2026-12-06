@@ -68,11 +68,11 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         });
         const account = await db.account.create({
             data: {
-                publicKey: privacyKit.encodeHex(signing.publicKey),
+                publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
                 encryptionMode: "e2ee",
                 contentPublicKey,
                 contentPublicKeySig,
-                pqSigningPublicKey: await deriveAccountMlDsa65PublicKey(signingSeed),
+                pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(signingSeed)),
             },
         });
         const app = createTestApp();

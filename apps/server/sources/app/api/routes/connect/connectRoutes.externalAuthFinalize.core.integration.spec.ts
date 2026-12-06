@@ -46,7 +46,7 @@ function createAuthBody(seedByte = 7) {
     const seed = new Uint8Array(32).fill(seedByte);
     const kp = tweetnacl.sign.keyPair.fromSeed(seed);
     return {
-        publicKeyHex: privacyKit.encodeHex(kp.publicKey),
+        publicKeyHex: privacyKit.encodeHex(new Uint8Array(kp.publicKey)),
         signingKeyPair: kp,
         body: async (pending: string, options: { reset?: true; username?: string } = {}) => {
             const proofSuite = "ed25519";
