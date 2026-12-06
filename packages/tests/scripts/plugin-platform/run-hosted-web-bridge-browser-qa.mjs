@@ -14,13 +14,14 @@
  * Usage: node packages/tests/scripts/plugin-platform/run-hosted-web-bridge-browser-qa.mjs
  */
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+
+import { createTestTempDirectory } from '../../../../scripts/testing/process/temporaryDirectories.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -124,8 +125,7 @@ async function bundle(entry, outfile, options = {}) {
   });
 }
 
-async function main() {
-  const workspace = await mkdtemp(join(tmpdir(), 'happier-hosted-web-bridge-qa-'));
+async function main(workspace) {
   const assetRoot = join(workspace, 'hosted-web', CONTRIBUTION_ID);
   await mkdir(assetRoot, { recursive: true });
 
@@ -394,7 +394,6 @@ export { resolveHostedPluginWebSandboxPolicy } from '${repoRoot}/apps/ui/sources
     await browser.close();
     await new Promise((done) => hostServer.close(done));
     await assetServer.stop();
-    await rm(workspace, { recursive: true, force: true });
   }
 
   if (failures.length > 0) {
@@ -544,4 +543,17 @@ window.probeForgedAncestor = async (assetOrigin) => {
 </script>
 </body></html>`;
 
-await main();
+const { root: workspace, cleanup } = createTestTempDirectory('happier-hosted-web-bridge-qa-');
+const tempVariables = ['TMPDIR', 'TMP', 'TEMP'];
+const previousTemp = tempVariables.map((key) => [key, process.env[key]]);
+try {
+  // Playwright allocates its profile and artifact directories before launch succeeds.
+  for (const key of tempVariables) process.env[key] = workspace;
+  await main(workspace);
+} finally {
+  for (const [key, value] of previousTemp) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  cleanup();
+}
