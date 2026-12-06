@@ -13,6 +13,7 @@ import { writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx, s
     discardAccountPrivateFileCandidate, deleteAccountPrivateFileUpload, deleteAccountPrivateFileUploads,
     discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { log } from '@/utils/logging/log';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readDiscussionMessageWithContextInTx } from './queries';
 import { isDiscussionCredentialCurrentInTx, prepareDiscussionMutationAccounts } from './access';
@@ -182,7 +183,7 @@ export async function readDiscussionAttachment(input: Reader): Promise<Discussio
     } });
 }
 
-/** The message author and the Discussion's storage owner can withdraw its bytes. */
+/** The author and the Discussion's storage owner can withdraw the attachment; private cleanup can be retried. */
 export async function removeDiscussionAttachment(input: DiscussionAttachmentReadRequestV1 &
     Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>): Promise<DiscussionResult<DiscussionAttachmentRemovedV1>> {
     const { actorAccountId, authentication, discussionId, messageId, blobId } = input;
@@ -214,6 +215,9 @@ export async function removeDiscussionAttachment(input: DiscussionAttachmentRead
     if (!result.ok) return result;
     try {
         if (result.value.custody) await deleteAccountPrivateFileUpload(result.value.custody);
-    } catch { return discussionFailure('discussion_content_unavailable'); }
+    } catch {
+        // The committed tombstone blocks reads. The existing custody row keeps the exact private locator for retry.
+        log({ module: 'api', level: 'warn' }, 'Discussion attachment removal committed but private file cleanup failed');
+    }
     return discussionSuccess(result.value.removed);
 }

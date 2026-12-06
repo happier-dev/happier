@@ -244,10 +244,23 @@ export function discussionAttachmentContracts(): void {
             expect(await privateFiles.readPrivateFile(before.storageKey)).toBeDefined();
             actorAccountId = remover === 'owner' ? owner.id : author.id;
             const removed = { blobId, removedByAccountId: actorAccountId };
-            const effect = await app.inject({ method: 'DELETE', url });
-            expect(effect.statusCode, effect.body).toBe(200);
-            expect(effect.json()).toEqual(removed);
-            expect((await app.inject({ method: 'DELETE', url })).json()).toEqual(removed);
+            const deletion = remover === 'owner'
+                ? vi.spyOn(privateFiles, 'deletePrivateFile').mockRejectedValueOnce(new Error('private storage offline'))
+                : undefined;
+            try {
+                const effect = await app.inject({ method: 'DELETE', url });
+                expect(effect.statusCode, effect.body).toBe(200);
+                expect(effect.json()).toEqual(removed);
+                if (deletion) {
+                    expect((await app.inject({ method: 'GET', url })).json()).toEqual(removed);
+                    expect(await privateFiles.readPrivateFile(before.storageKey)).toBeDefined();
+                }
+            } finally {
+                deletion?.mockRestore();
+            }
+            const retried = await app.inject({ method: 'DELETE', url });
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(retried.json()).toEqual(removed);
             actorAccountId = teamReader.id;
             expect((await app.inject({ method: 'GET', url })).json()).toEqual(removed);
             const page = await app.inject({ method: 'GET', url: `/v1/discussions/${discussionId}/messages?messageId=${messageId}` });
