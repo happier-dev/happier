@@ -28,6 +28,7 @@ import { AccountEncryptionCurrentnessResponseSchema } from "@happier-dev/protoco
 import { admitAccountContentKey } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import type { AccountPqEnrollmentMutationRequestV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -508,7 +509,11 @@ describe("accountRoutes (encryption mode integration)", () => {
                 })).accountScopedWriteV2At;
                 const switched = await readSwitch();
                 expect(switched).toEqual(readerSet === "empty" ? expect.any(Date) : null);
-                expect(await inTx(tx => completeAccountContentRootUpgradeInTx(tx, account.id, undefined, true))).toBe(false);
+                const replayed = await inTx(async tx => {
+                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
+                    return completeAccountContentRootUpgradeInTx(tx, account.id);
+                });
+                expect(replayed).toBe(false);
                 expect(await readSwitch()).toEqual(switched);
                 expect(await submit(payload)).toEqual(admitted);
                 expect(await submit({ operation: "prepare_pq_enrollment" })).toEqual(admitted);

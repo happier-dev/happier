@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
 import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
@@ -16,6 +15,9 @@ const { createToken, linkFindUnique, linkFindFirst } = vi.hoisted(() => ({
     createToken: vi.fn(),
     linkFindUnique: vi.fn(),
     linkFindFirst: vi.fn(),
+}));
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    pqcWriterActivationEnabled: true,
 }));
 vi.mock("@/storage/db", () => {
     const transaction = {
@@ -54,7 +56,7 @@ describe("Account Directory Home redemption security", () => {
         vi.mocked(db.account.findUnique).mockResolvedValue({ id: "account-1", status: "active" } as never);
     });
 
-    it.skipIf(!pqcWriterActivationEnabled)("never issues an Account token from the Account Service redemption path", async () => {
+    it("never issues an Account token from the Account Service redemption path", async () => {
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
         const requesterBoxKeyPair = await createXWingDraft11Recipient(new Uint8Array(32).fill(93));
         const assertion = {
