@@ -28,7 +28,8 @@ export async function changePolarAccountPlanSubscription(
     config: PlansConfigV1,
     productId: string,
     effectiveAt: 'now' | 'renewal' = 'now',
-): Promise<Readonly<{ status: 'none' | 'ambiguous' }> | Readonly<{ status: 'changed' | 'unchanged'; subscriptionId: string }>> {
+): Promise<Readonly<{ status: 'none' }> | Readonly<{ status: 'ambiguous' }>
+    | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config);
     if (found.status !== 'single') return found;
     if (found.subscription.product_id === productId) return { status: 'unchanged', subscriptionId: found.subscription.id };
@@ -44,7 +45,8 @@ export async function cancelPolarAccountPlanSubscription(
     accountId: string,
     config: PlansConfigV1,
     timing: 'now' | 'period_end',
-): Promise<Readonly<{ status: 'none' | 'ambiguous' }> | Readonly<{ status: 'revoked' | 'scheduled'; subscriptionId: string }>> {
+): Promise<Readonly<{ status: 'none' }> | Readonly<{ status: 'ambiguous' }>
+    | Readonly<{ status: 'revoked'; subscriptionId: string }> | Readonly<{ status: 'scheduled'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config);
     if (found.status !== 'single') return found;
     if (timing === 'period_end') {
