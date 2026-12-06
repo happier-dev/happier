@@ -606,7 +606,7 @@ export async function machinePluginUiTargetedContributionsRead(
                     pending: projectionReadAdmission(scope, payload),
                     retain: value => (opts.readMode === 'sourceDeclarations'
                         ? isSourceDeclarationsAnswer(value, payload.pluginId)
-                        : isCurrentTargetedContributionsAnswer(value, payload.pluginId)) ? value : undefined,
+                        : isRetainableTargetedContributionsAnswer(value, payload.pluginId)) ? value : undefined,
                     onAnswer: () => {},
                 }),
                 decodeResult: decodeTargetedContributionsReadResponse,
@@ -652,9 +652,13 @@ export async function machinePluginUiTargetedContributionsRead(
         }
 }
 
-/** Only a current answer for the asked plugin is kept; refusals and another plugin's slice are not. */
-function isCurrentTargetedContributionsAnswer(value: unknown, pluginId: string): boolean {
-    if (!value || typeof value !== 'object' || (value as { status?: unknown }).status !== 'current') return false;
+/** Registry absence stays authoritative until the same revision that owns a present target changes. */
+function isRetainableTargetedContributionsAnswer(value: unknown, pluginId: string): boolean {
+    if (!value || typeof value !== 'object' || !('status' in value)) return false;
+    if (value.status === 'unavailable') {
+        return 'code' in value && value.code === 'plugin_targeted_contributions_target_unavailable';
+    }
+    if (value.status !== 'current') return false;
     const target = (value as { targetedContributions?: { target?: { pluginId?: unknown } } }).targetedContributions?.target;
     return target?.pluginId === pluginId;
 }

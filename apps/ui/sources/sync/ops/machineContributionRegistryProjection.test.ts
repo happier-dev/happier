@@ -773,6 +773,31 @@ describe('machine contribution registry projection ops', () => {
         });
     });
 
+    it('shares an absent Machine target across Account surface mounts until the registry changes', async () => {
+        const {
+            machinePluginUiTargetedContributionsRead,
+            publishMachineContributionRegistryProjectionInvalidation,
+        } = await import('./machineContributionRegistryProjection');
+        const scope = { machineId: 'machine-1', serverId: serverAId };
+        const read = () => machinePluginUiTargetedContributionsRead(scope.machineId, {
+            serverId: scope.serverId, pluginId: mountedTarget.pluginId,
+        });
+        const unavailable = { status: 'unavailable', code: 'plugin_targeted_contributions_target_unavailable' };
+        const expected = { supported: false, reason: 'unavailable', code: unavailable.code };
+        machineRpcWithServerScopeMock.mockResolvedValue(unavailable);
+        await expect(read()).resolves.toEqual(expected);
+        await expect(read()).resolves.toEqual(expected);
+        await expect(read()).resolves.toEqual(expected);
+        expect(network.requests).toHaveLength(1);
+
+        machineRpcWithServerScopeMock.mockResolvedValue({
+            status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
+        });
+        publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh');
+        await expect(read()).resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+        expect(network.requests).toHaveLength(2);
+    });
+
     it('coalesces concurrent projection reads for the same current scope', async () => {
         let resolveRpc!: (value: unknown) => void;
         machineRpcWithServerScopeMock.mockImplementationOnce(async () => await new Promise((resolve) => {

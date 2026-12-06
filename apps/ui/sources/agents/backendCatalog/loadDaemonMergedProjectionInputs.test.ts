@@ -414,12 +414,12 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             renders = 0;
             snapshot = snapshotFor(2, true);
             await act(async () => { await loadDaemonMergedProjectionCacheEntry({ ...projectionScope,
-                accountLifetime: account.lifetime, sections: ['agentsById', 'familiesById.accessProviders'] }); });
+                accountLifetime: account.lifetime, sections: ['agentsById', 'familiesById.accessProviders'], reuseFreshReady: false }); });
             expect(renders).toBe(0);
             expect(hook.getCurrent().access).toBe(initial);
             snapshot = snapshotFor(3, false);
             await act(async () => { await loadDaemonMergedProjectionCacheEntry({ ...projectionScope,
-                accountLifetime: account.lifetime, sections: ['familiesById.accessProviders'] }); });
+                accountLifetime: account.lifetime, sections: ['familiesById.accessProviders'], reuseFreshReady: false }); });
             expect(hook.getCurrent().access?.privateNetworkJoin)
                 .toEqual({ kind: 'unavailable', reason: 'provider_catalog_unavailable' });
             expect(renders).toBe(1);
@@ -841,7 +841,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
 
         let complete!: (value: ReturnType<typeof projectionForHome>) => void;
         projectionDescribeMock.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
-        const pending = loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'shared-machine', serverId: homeB.id, accountLifetime: lifetimeB.lifetime });
+        const pending = loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'shared-machine', serverId: homeB.id, accountLifetime: lifetimeB.lifetime, reuseFreshReady: false });
         await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
         lifetimeB.retire();
         complete(projectionForHome(homeB.id));
@@ -1488,7 +1488,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
     it('rejects an unchanged reply without the exact held digest and degrades to full replies from older daemons', async () => {
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const account = createAccountLifetime('account-a');
-        const params = { ...projectionScope, accountLifetime: account.lifetime };
+        const params = { ...projectionScope, accountLifetime: account.lifetime, reuseFreshReady: false };
         projectionDescribeMock.mockResolvedValueOnce({ supported: true, unchanged: true, projectionDigest: 'a'.repeat(64) });
         expect(await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...params })).toMatchObject({ kind: 'error', reason: 'invalid-response' });
         projectionDescribeMock.mockResolvedValueOnce({ supported: true, projection: daemonProjection(7), projectionDigest: 'a'.repeat(64) });
@@ -2078,15 +2078,19 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                 bytes: new TextEncoder().encode(JSON.stringify(reply)).length });
             return { ok: true, result: reply };
         });
-        const read = (machineId: string, sections: DaemonProjectionSectionDemand = 'complete') => loadDaemonMergedProjectionCacheEntry({ machineId,
-            sections, serverId: 'server-1', accountLifetime: account.lifetime });
+        const read = (machineId: string, sections: DaemonProjectionSectionDemand = 'complete', reuseFreshReady?: boolean) => loadDaemonMergedProjectionCacheEntry({ machineId,
+            sections, serverId: 'server-1', accountLifetime: account.lifetime, reuseFreshReady });
         expect(await read('machine-1', ['agentsById'])).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 7 } } });
         // Explicit fresh callers must ask current authority even when this is
         // their first demand for a previously unacquired section.
         generations.set('machine-1', 8);
-        expect(await read('machine-1')).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 8 } } });
+        expect(await read('machine-1', 'complete', false)).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 8 } } });
         for (const target of generations.keys()) expect(await read(target)).toMatchObject({ kind: 'ready' });
         replies.length = 0;
+        for (let mount = 0; mount < 144; mount += 1) {
+            expect(await read('machine-1')).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 8 } } });
+        }
+        expect(replies).toHaveLength(0);
         for (const target of generations.keys()) publishMachineContributionRegistryProjectionInvalidation({ machineId: target, serverId: 'server-1' }, 'authority');
         await Promise.all([...generations.keys()].flatMap(target => Array.from({ length: 32 }, () => read(target))));
         expect(replies).toHaveLength(2);

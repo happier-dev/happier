@@ -504,10 +504,12 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     // Only an authority invalidation changes what admits this projection. A
     // same-authority refresh re-reads (requestKey) while the last-good answer
     // stays current; an equal answer is retained by the adoption below.
+    const reloadRevision = params.reloadRevision ?? 0;
+    const requestEndpointEpoch = usesFocusedEndpoint ? endpointLastConnectedAt : 'routed';
     const authorityKey = targetKey && online && accountLifetimeCurrent
         ? [
             targetKey,
-            params.reloadRevision ?? 0,
+            reloadRevision,
             projectionAuthorityRevision,
             locale,
             params.includeConnectedAccountPurposes === true ? 'purposes' : params.sections?.join(',') ?? 'ui',
@@ -515,12 +517,17 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         : null;
     // Each new connection re-reads what its gap may have missed; the admitted answer stays current meanwhile.
     const requestKey = authorityKey === null ? null
-        : `${authorityKey}:${projectionInvalidationRevision}:${usesFocusedEndpoint ? endpointLastConnectedAt : 'routed'}`;
+        : `${authorityKey}:${projectionInvalidationRevision}:${requestEndpointEpoch}`;
     const currentRequestKeyRef = React.useRef(requestKey);
     currentRequestKeyRef.current = requestKey;
     // A real reload/reconnect starts a fresh attempt; a newly mounted sibling
     // instead joins the shared owner's existing failure/recovery cadence.
-    const lastRequestedAuthorityKeyRef = React.useRef<string | null>(null);
+    const lastProjectionRequestRef = React.useRef<{
+        requestKey: string | null;
+        targetKey: string | null;
+        reloadRevision: number;
+        endpointEpoch: typeof requestEndpointEpoch;
+    } | null>(null);
     const currentAccountLifetimeRef = React.useRef(accountLifetime);
     currentAccountLifetimeRef.current = accountLifetime;
     const currentRuntimeProjectionRef = React.useRef<PluginUiProjectionModel | null>(null);
@@ -606,9 +613,13 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         let retryTimer: ReturnType<typeof setTimeout> | null = null;
         let detachActiveWait: (() => void) | null = null;
         let nextRetryEntry: Awaited<ReturnType<typeof loadDaemonMergedProjectionCacheEntry>> = null;
-        let shareRetryCadence = lastRequestedAuthorityKeyRef.current === null
-            || lastRequestedAuthorityKeyRef.current === requestKey;
-        lastRequestedAuthorityKeyRef.current = requestKey;
+        const previousRequest = lastProjectionRequestRef.current;
+        let shareRetryCadence = previousRequest === null || previousRequest.requestKey === requestKey;
+        // The shared loader admits sections and registry revisions. Explicit
+        // reloads and connection gaps still require a fresh read of this target.
+        let reuseFreshReady = previousRequest === null || previousRequest.targetKey !== targetKey
+            || (previousRequest.reloadRevision === reloadRevision && previousRequest.endpointEpoch === requestEndpointEpoch);
+        lastProjectionRequestRef.current = { requestKey, targetKey, reloadRevision, endpointEpoch: requestEndpointEpoch };
 
         const isRequestCurrent = (): boolean => (
             !cancelled
@@ -672,6 +683,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             if (!isRequestCurrent()) return;
             nextRetryEntry = entry;
             shareRetryCadence = true;
+            reuseFreshReady = true;
             if (!entry || entry.kind === 'error') {
                 // Cancellation is not a transient transport failure. A fresh
                 // presented demand may try again, but this mount must not poll.
@@ -772,7 +784,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 serverId: target.serverId,
                 accountLifetime,
                 signal: abort.signal,
-                reuseFreshReady: shareRetryCadence,
+                reuseFreshReady,
                 shareRetryCadence,
             }).then(adoptProjection).catch(() => {
                 scheduleRetry();
@@ -787,7 +799,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             if (retryTimer !== null) clearTimeout(retryTimer);
             detachActiveWait?.();
         };
-    }, [accountLifetime, authorityKey, requestKey, params.load, platform, sections, selection, target, targetKey]);
+    }, [accountLifetime, authorityKey, requestKey, params.load, platform, reloadRevision, requestEndpointEpoch, sections, selection, target, targetKey]);
 
     const hasLoadedCurrentScope = Boolean(
         targetKey

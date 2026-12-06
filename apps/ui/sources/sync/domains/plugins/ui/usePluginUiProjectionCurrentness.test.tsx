@@ -3630,6 +3630,36 @@ describe('usePluginUiProjectionCurrentness', () => {
         } finally { vi.useRealTimers(); }
     });
 
+    it('reuses the current Describe when a mounted reader changes covered sections', async () => {
+        projectionRuntime.describe.mockResolvedValue(supportedProjection('Current presentation'));
+        let sections = ['agentsById'];
+        let reloadRevision = 0;
+        const rendered = await renderHook(() => usePluginUiProjectionCurrentness({
+            machineId: 'machine-1', serverId: serverIdentityId, sections, reloadRevision,
+        }));
+        try {
+            await waitForHomeGovernance(() => expect(rendered.getCurrent().phase).toBe('current'));
+            expect(projectionRuntime.describe).toHaveBeenCalledTimes(1);
+
+            sections = ['familiesById.pluginUi'];
+            await rendered.rerender();
+            await flushHookEffects();
+            expect(rendered.getCurrent().phase).toBe('current');
+            expect(projectionRuntime.describe).toHaveBeenCalledTimes(1);
+
+            projectionRuntime.describe.mockResolvedValue(supportedProjection('Published change'));
+            await act(async () => invalidateProjection('refresh'));
+            await waitForHomeGovernance(() => expect(rendered.getCurrent().pluginUiProjection?.translationsByPluginId['acme.preview']?.bundles)
+                .toEqual({ en: { title: 'Published change' } }));
+            expect(projectionRuntime.describe).toHaveBeenCalledTimes(2);
+
+            reloadRevision += 1;
+            await rendered.rerender();
+            await flushHookEffects();
+            expect(projectionRuntime.describe).toHaveBeenCalledTimes(3);
+        } finally { await rendered.unmount(); }
+    });
+
     it('resets a failed projection recovery on explicit refresh and reconnect', async () => {
         vi.useFakeTimers();
         try {

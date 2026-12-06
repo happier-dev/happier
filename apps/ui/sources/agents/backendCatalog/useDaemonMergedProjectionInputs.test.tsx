@@ -202,7 +202,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...scope, accountLifetime });
         if (failRefresh) {
             daemonDescribe.mockRejectedValueOnce(new Error('Transport unavailable'));
-            await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...scope, accountLifetime });
+            await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', ...scope, accountLifetime, reuseFreshReady: false });
         }
         daemonDescribe.mockClear();
     }
@@ -1223,7 +1223,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         daemonDescribe.mockResolvedValueOnce(readyResponse(2));
         await act(async () => {
             await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'machine-1', serverId,
-                accountLifetime: captureActiveServerAccountScopeLifetime() });
+                accountLifetime: captureActiveServerAccountScopeLifetime(), reuseFreshReady: false });
         });
         await vi.waitFor(() => {
             expect(hook.getCurrent().inputs?.pluginProjectionV2?.generation).toBe(2);
@@ -1241,7 +1241,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         daemonDescribe.mockRejectedValueOnce(new RpcError('Private transport details', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE));
         await act(async () => {
             await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'machine-1', serverId,
-                accountLifetime: captureActiveServerAccountScopeLifetime() });
+                accountLifetime: captureActiveServerAccountScopeLifetime(), reuseFreshReady: false });
         });
         expect(hook.getCurrent()).toMatchObject({
             phase: 'error', failureReason: 'transport-unavailable',

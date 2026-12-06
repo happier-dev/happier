@@ -298,7 +298,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     serverId?: string | null;
     /** Exact routed Account lifetime; required for background descriptor publication. */
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
-    /** App-shell readers may reuse a fresh Account-qualified answer, including unsupported. */
+    /** Set false to explicitly revalidate an Account-qualified answer. */
     reuseFreshReady?: boolean;
     /** Automatic recovery: share its cadence, or false to refresh its authority.
      * Omit for an explicit one-shot read with ordinary fresh/rejection semantics. */
@@ -319,6 +319,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     const machineCacheKey = buildCacheKey(params.machineId, params.serverId, params.selection);
     const selected = params.mountedActions;
     const full = !selected && !params.selection;
+    const reuseFreshReady = params.reuseFreshReady ?? (full || selected !== undefined);
     const questionKey = selected ? stableJsonStringify({
         callers: selected.callers.map(caller => stableJsonStringify(caller)).sort(),
         actions: selected.actions.map(action => stableJsonStringify(action)).sort(),
@@ -383,7 +384,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         if (params.signal?.aborted || (accountLifetime && !accountLifetime.isCurrent())) return null;
         return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
     }
-    if (selected && params.reuseFreshReady !== false) {
+    if (selected && reuseFreshReady) {
         const cached = currentProjectionCacheEntry(cacheKey);
         // Mounted demand has no age-based refresh or automatic failure retry.
         // Its existing currentness revision and explicit Retry own re-admission.
@@ -398,7 +399,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         if (accountLifetime) previousAttempt.accountCurrentness?.retainReader(accountLifetime);
         return previousAttempt;
     }
-    if (!selected && params.reuseFreshReady === true) {
+    if (!selected && reuseFreshReady) {
         const cached = readReusableDaemonMergedProjectionCacheEntry({
             machineId: params.machineId,
             serverId: params.serverId,
@@ -635,7 +636,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             onManifest: revealManifest,
             ...(inFlightManifest ? { deferredProjection: { manifest: inFlightManifest, loadedSections: [] }, reuseManifest: true }
             : held?.deferredProjection && heldInputs ? { deferredProjection: held.deferredProjection,
-                reuseManifest: params.reuseFreshReady === true && matchesRequest(held) && held.kind === 'ready'
+                reuseManifest: reuseFreshReady && matchesRequest(held) && held.kind === 'ready'
                     && !daemonProjectionHasSections(held, sections) } : {}),
             ...(sectionCache && routedAccount ? { sectionCache,
                 sectionStore: openDaemonProjectionSectionStore(routedAccount.scope, pluginUiProjectionAdmissionTargetKey(projectionScope)) } : {}),
