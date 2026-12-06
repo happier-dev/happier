@@ -25,19 +25,21 @@ const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) }
 
 describe('B page projection', () => {
   it.each([
-    { labels: ['Pro', 'Basic', undefined], conflict: true },
-    { labels: [undefined, 'Pro', 'Basic'], conflict: true },
-    { labels: ['Pro', undefined, 'Basic'], conflict: true },
-    { labels: ['Pro', undefined, 'Pro'], conflict: false },
-    { labels: ['Pro', 'Pro', undefined], conflict: false },
-  ])('keeps the witnessed plan verdict with labels $labels', ({ labels, conflict }) => {
+    { labels: ['Pro', 'Basic', undefined], reason: 'entitlement_changed' },
+    { labels: [undefined, 'Pro', 'Basic'], reason: 'entitlement_changed' },
+    { labels: ['Pro', undefined, 'Basic'], reason: 'entitlement_changed' },
+    { labels: ['Pro', undefined, 'Pro'], reason: null },
+    { labels: ['Pro', 'Pro', undefined], reason: null },
+    { labels: ['Pro', 'Pro', 'Pro'], reason: 'counter_reset' },
+  ])('keeps the witnessed pace verdict with labels $labels and reason $reason', ({ labels, reason }) => {
     const dayMs = 86_400_000;
     const snapshotAt = (day: number, used: number, planLabel: string | undefined, resetDay = 7) => {
       const base = sample(day * dayMs, used);
       return ProviderAccountUsageSnapshotV1Schema.parse({ ...base, planLabel,
         meters: [{ ...base.meters[0], resetsAt: resetDay * dayMs, windowDurationMs: 7 * dayMs }] });
     };
-    const snapshots = [10, 34, 40].map((used, i) => snapshotAt(i + 1, used, labels[i]));
+    const readings = reason === 'counter_reset' ? [70, 40, 80] : [10, 34, 40];
+    const snapshots = readings.map((used, i) => snapshotAt(i + 1, used, labels[i]));
     const current = snapshots[2]!;
     const source = { ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId: 'account' }, bindingKind: 'account' as const };
     const entries = { entries: snapshots.map((snapshot, i) => ({
@@ -50,18 +52,18 @@ describe('B page projection', () => {
         recordId: current.recordId, dayStartAtMs: snapshot.fetchedAtMs, snapshots: [snapshot],
       })), nowMs: current.observedAtMs });
     for (const projection of [exact, retained]) {
-      expect.soft(projection.pace).toMatchObject([{ meterId: 'week', value: conflict
-        ? { status: 'unavailable', reason: 'entitlement_changed' }
+      expect.soft(projection.pace).toMatchObject([{ meterId: 'week', value: reason
+        ? { status: 'unavailable', reason }
         : { status: 'available', sampleCount: 3 } }]);
     }
     const next = snapshotAt(8, 10, undefined, 14);
     const ended = projectProviderAccountUsageQuotaReadV1({ input: { source }, current: next,
       history: entries, recentHistory: { entries: [], nextCursor: null }, nowMs: next.observedAtMs });
-    expect.soft(ended.unusedCapacity.windows).toMatchObject([{ value: conflict
-      ? { status: 'insufficient_basis', reason: 'entitlement_changed' }
+    expect.soft(ended.unusedCapacity.windows).toMatchObject([{ value: reason
+      ? { status: 'insufficient_basis', reason }
       : { status: 'available', sampleCount: 3 } }]);
-    expect(ended.pageFacts?.earlierCurves[0]?.value).toMatchObject(conflict
-      ? { status: 'available', curves: [], excluded: [{ reason: 'entitlement_changed' }] }
+    expect(ended.pageFacts?.earlierCurves[0]?.value).toMatchObject(reason
+      ? { status: 'available', curves: [], excluded: [{ reason }] }
       : { status: 'available', curves: [{ points: [{ usedFraction: 0.1 }, { usedFraction: 0.34 }, { usedFraction: 0.4 }] }], excluded: [] });
   });
 

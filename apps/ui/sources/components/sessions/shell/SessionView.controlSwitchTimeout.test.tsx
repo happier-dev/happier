@@ -71,9 +71,9 @@ vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
   Octicons: 'Octicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () => (
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 0, bottom: 0, left: 0, right: 0 })
+));
 
 const themeColors = {
   text: '#000',
@@ -891,7 +891,7 @@ describe('SessionView (control switch timeout)', () => {
     const futureResetAtMs = Date.now() + 60_000;
     sessionUsageLimitWaitResumeEnableSpy.mockResolvedValueOnce({
       ok: false,
-      error: 'temporary control failure',
+      errorCode: 'session_unreachable',
     });
     resetSession({
       latestTurnStatus: 'failed' as any,
@@ -913,6 +913,9 @@ describe('SessionView (control switch timeout)', () => {
     });
 
     const screen = await renderSessionView();
+    await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
+      usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' },
+    } }));
     if (disabled) {
       await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
         actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.usageLimit.waitResume.enable': { disabledSurfaces: ['ui'] } } }),
@@ -925,12 +928,18 @@ describe('SessionView (control switch timeout)', () => {
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
 
-    if (disabled) expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
-    else expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
-      // The recovery is armed for this exact failure (agent, turn, occurrence and reset).
-      sessionId: 's1', issueFingerprint: `usage-limit:unknown-agent:unknown-turn:1700000000000:${futureResetAtMs}`,
-    }));
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.operationFailed', undefined);
+    if (disabled) {
+      expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.unsupported', undefined);
+    } else {
+      expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 's1',
+        issueFingerprint: `usage-limit:unknown-agent:unknown-turn:1700000000000:${futureResetAtMs}`,
+        // A true value would overwrite a newer Account preference at the runner.
+        remember: false,
+      }));
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.session_unreachable', undefined);
+    }
     expect(getWarningActionBannerProps().actionTestID).toBe('session-usageLimit-recovery-enable');
 
     await screen.unmount();

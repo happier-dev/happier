@@ -1,5 +1,6 @@
 import type { ProviderAccountUsageSnapshotV1 } from '../../connect/providerAccountUsagePrimitives.js';
-import { readProviderAccountUsageWindowComparabilityReason, resolveProviderAccountUsagePaceWindow } from '../../connect/deriveProviderAccountUsagePace.js';
+import { deriveProviderAccountUsagePaceWindowIdentity, readProviderAccountUsageWindowComparabilityReason,
+  resolveProviderAccountUsagePaceWindow, sameProviderAccountUsagePaceWindow } from '../../connect/deriveProviderAccountUsagePace.js';
 import { isConnectedServiceQuotaObservationFresh } from '../../connect/quotaObservationTime.js';
 import type { PendingResetStartBindingV1 } from './pendingRequestedActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -53,8 +54,7 @@ export function evaluatePendingResetStartReadinessV1(input: Readonly<{
   const reason = readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId: input.reset.meterId });
   if (reason) return wait(reason);
   if (nextCheckAtMs !== undefined) {
-    if (next.windowStartAtMs !== window.windowStartAtMs || next.resetAtMs !== window.resetAtMs
-      || next.windowDurationMs !== window.windowDurationMs) return wait('window_changed');
+    if (!sameProviderAccountUsagePaceWindow(next, window)) return wait('window_changed');
     return wait('before_reset');
   }
   if (current.observedAtMs < window.resetAtMs) return wait('reset_not_observed');
@@ -62,7 +62,9 @@ export function evaluatePendingResetStartReadinessV1(input: Readonly<{
   // A device may miss the originally witnessed reset. The same admitted hold
   // can release in a later fresh comparable window, never before that window
   // has actually been observed or with a changed window duration.
-  if (next.windowStartAtMs < window.resetAtMs || current.observedAtMs < next.windowStartAtMs
+  const nextIdentity = deriveProviderAccountUsagePaceWindowIdentity(next);
+  const previousIdentity = deriveProviderAccountUsagePaceWindowIdentity(window);
+  if (nextIdentity.windowStartAtMs < previousIdentity.resetAtMs || current.observedAtMs < next.windowStartAtMs
     || next.windowDurationMs !== window.windowDurationMs) return wait('window_changed');
   return { status: 'ready' };
 }

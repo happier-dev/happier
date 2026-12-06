@@ -12,6 +12,33 @@ function snapshot(at = 250): ProviderAccountUsageSnapshotV1 {
 }
 
 describe('accepted provider usage pace', () => {
+  it('withholds pace and unused capacity when a counter drops and then recovers within the same window', () => {
+    const reading = (at: number, used: number) => {
+      const value = snapshot(at);
+      value.meters[0] = { ...value.meters[0]!, used, utilizationPct: used };
+      return value;
+    };
+    const early = reading(300, 70);
+    const drop = reading(500, 40);
+    const current = reading(900, 80);
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 900, history: [drop, early] }))
+      .toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    expect(deriveProviderAccountUsageUnusedCapacity({ history: [drop, current, early], nowMs: 1_000 }).windows)
+      .toMatchObject([{ value: { status: 'insufficient_basis', reason: 'counter_reset' } }]);
+  });
+  it('preserves evidence of a drop when two earlier readings share a provider clock', () => {
+    const high = snapshot(200);
+    high.meters[0] = { ...high.meters[0]!, used: 70, utilizationPct: 70 };
+    const low = snapshot(200);
+    const current = snapshot(900);
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 900, history: [high, low] }))
+      .toEqual({ status: 'unavailable', reason: 'counter_reset' });
+    current.meters[0] = { ...current.meters[0]!, used: 80, utilizationPct: 80 };
+    const nextWindow = snapshot(1_200);
+    nextWindow.meters[0] = { ...nextWindow.meters[0]!, resetsAt: 2_000 };
+    expect(deriveProviderAccountUsageEarlierWindowCurves({ current: nextWindow, meterId: 'weekly', history: [high, low, current] }))
+      .toMatchObject({ status: 'available', curves: [{ points: [{ usedFraction: .5 }, { usedFraction: .8 }] }], excluded: [] });
+  });
   it('preserves a historical reset conflict hidden by a later backward provider clock', () => {
     const day = 86_400_000;
     const current = snapshot(20 * day + 9500);

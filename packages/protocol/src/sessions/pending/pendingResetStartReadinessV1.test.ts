@@ -19,6 +19,18 @@ function readinessInput() {
 }
 
 describe('Pending reset start readiness', () => {
+  it('uses the witnessed reset clock for waking and canonical windows for jittered observations', () => {
+    const input = readinessInput();
+    const witness = snapshot(500, 1_100);
+    const current = snapshot(750, 1_020);
+    expect(evaluatePendingResetStartAdmissionV1({ ...input, witness, current, nowMs: 750 })).toEqual({ status: 'available' });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current, nowMs: 750 }))
+      .toEqual({ status: 'waiting', reason: 'before_reset', nextCheckAtMs: 1_100 });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: snapshot(1_100, 1_900), nowMs: 1_100 }))
+      .toEqual({ status: 'ready' });
+    expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: snapshot(1_100, 1_200), nowMs: 1_100 }))
+      .toEqual({ status: 'waiting', reason: 'window_changed' });
+  });
   it('admits a new hold only for a current witnessed future window, never stale or elapsed input', () => {
     const input = readinessInput();
     expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750 })).toEqual({ status: 'available' });

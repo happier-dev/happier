@@ -420,8 +420,9 @@ describe('Usage settings UI Action admission', () => {
         let refreshes = 0;
         harness.answer(serverId, 'POST /v1/account/usage/prices/refresh', { select: () => {
             refreshes++;
-            return { body: { v: 1, models: { reference: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
-                provenance: { source: 'litellm', origin: 'bundled', asOfMs: 100, revision: 'refreshed', fetchStatus: 'ready' } } };
+            const fetchStatus = refreshes === 1 ? 'ready' : 'error';
+            return { body: { v: 1, models: { 'qa-private-model': { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
+                provenance: { source: 'litellm', origin: 'bundled', asOfMs: 100, revision: 'refreshed', fetchStatus } } };
         } });
         await harness.requireUiApproval(serverId, 'usage.prices.refresh');
         raw = { ...storage.getState().settings };
@@ -444,13 +445,36 @@ describe('Usage settings UI Action admission', () => {
         await waitForHomeGovernance(() => {
             expect(refreshes).toBe(1);
             expect(screen.findByTestId(refreshId)?.props.accessibilityState?.disabled).toBe(false);
+            expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
+        });
+        await act(async () => { screen.pressByTestId(refreshId); });
+        await confirm(screen);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(t('usage.board.page.pricesFetchFailed'));
+            expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
         });
         const retiredPress = screen.findByTestId(refreshId)!.props.onPress;
         await act(async () => { await harness.switchAccount(serverId, 'other-account'); });
         const beforeRetiredPress = harness.artifacts(serverId).list().map(artifact => artifact.id);
         await act(async () => { retiredPress(); });
-        expect(refreshes).toBe(1);
+        expect(refreshes).toBe(2);
         expect(harness.artifacts(serverId).list().map(artifact => artifact.id)).toEqual(beforeRetiredPress);
+        await screen.unmount();
+    });
+    it('shows unpriced token coverage alongside a partial model tariff', async () => {
+        const { slice } = priceSlice();
+        const contribution = slice.accounting.contributions[0]!;
+        const modelId = contribution.modelId;
+        const partial = { ...slice, accounting: { ...slice.accounting,
+            contributions: [{ ...contribution, tokens: { ...contribution.tokens, cacheRead: 2 } }],
+            priceCatalog: { ...bundledUsageModelPriceCatalog, models: {
+                [modelId]: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 },
+            } },
+        } };
+        const screen = await renderScreen(<UsageModelPricesEditor slice={partial} serverId={serverId} testID="prices" />);
+        expect(screen.getTextContent()).toContain(t('usage.board.page.priceCatalog'));
+        expect(screen.getTextContent()).toContain(t('usage.board.page.costRowPartUnpriced'));
+        expect(screen.getTextContent()).toContain('15');
         await screen.unmount();
     });
     it('shows the typed refusal when the Home denies model-price Refresh', async () => {

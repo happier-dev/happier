@@ -2,7 +2,8 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import type { UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { UsageModelPriceReadResultSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -75,10 +76,11 @@ const USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX = 640;
  */
 export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
   const overrides = useSetting('usageModelPriceOverridesV1');
+  const [refreshedCatalog, setRefreshedCatalog] = React.useState<UsageModelPriceCatalog>();
   // The opening commit draws only the rows the sheet can show; the rest follow in React's deferred, interruptible render,
   // so the sheet's entrance never waits on rows below its fold, and no row the reader can see is ever a placeholder (R138).
   const firstScreen = Math.ceil(USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX / usePageRowMetrics().minHeightPx);
-  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides), [props.slice, overrides]);
+  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides, refreshedCatalog), [props.slice, overrides, refreshedCatalog]);
   const rows = React.useMemo(() => [...model.rows].filter(row => row.modelId !== null)
     // What needs a decision first: unpriced, then the viewer's own prices, then the catalog.
     .sort((left, right) => rank(left) - rank(right)), [model.rows]);
@@ -86,7 +88,8 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
   const rowInset = useModelPriceRowInset();
   return (
     <View style={styles.body} testID={props.testID}>
-      <UsagePriceProvenance provenance={model.provenance} serverId={props.serverId} testID={`${props.testID}.provenance`} />
+      <UsagePriceProvenance provenance={model.provenance} onCatalog={setRefreshedCatalog}
+        serverId={props.serverId} testID={`${props.testID}.provenance`} />
       {/* A read that recorded no model yet: say where models come from, so Refresh is not read as the way to get them. */}
       {rows.length === 0 && props.slice.accounting ? <View style={rowInset}>
         <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" layout="inline"
@@ -237,6 +240,7 @@ function rank(row: UsagePriceEditorRow): number {
 function UsagePriceProvenance(
   props: Readonly<{
     provenance: ReturnType<typeof buildUsagePriceEditorModel>['provenance'];
+    onCatalog: (catalog: UsageModelPriceCatalog) => void;
     serverId: string;
     testID: string;
   }>,
@@ -267,6 +271,10 @@ function UsagePriceProvenance(
       try {
         const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, {});
         if (execution.isCurrent()) {
+          if (result.ok) {
+            const delivered = UsageModelPriceReadResultSchema.parse(result.result);
+            if ('models' in delivered) props.onCatalog(delivered);
+          }
           setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)
             ? 'idle'
             : { failureMessage: resolveActionExecutionFailureMessage(result, fallback) ?? fallback });
@@ -351,6 +359,9 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
         : price.source === 'override'
           ? t('usage.board.page.priceYours')
           : t('usage.board.page.priceCatalog');
+  const coverage = unpricedTokens === null || unpricedTokens > 0
+    ? [price && t('usage.board.page.costRowPartUnpriced'), formatTokenCount(unpricedTokens)].filter(Boolean).join(' · ')
+    : null;
   return (
     <ExpandableItem
       testID={props.testID}
@@ -362,7 +373,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
           {...state.headerProps}
           testID={`${props.testID}.set`}
           title={usageDimensionLabel('model', modelId)}
-          subtitle={price === null && (unpricedTokens === null || unpricedTokens > 0) ? `${source} · ${formatTokenCount(unpricedTokens)}` : source}
+          subtitle={coverage ? `${source} · ${coverage}` : source}
           {...(price === null ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
           {...(price ? { detail: t('usage.board.page.priceRates', {
             input: formatUsageCost(price.rates.inputUsdPerMillion, 'USD'),

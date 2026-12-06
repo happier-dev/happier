@@ -204,6 +204,29 @@ function fraction(meter: ConnectedServiceQuotaMeterV1): number | null {
   return null;
 }
 
+type UsageCurveObservations = Map<number, { usedFraction: number; min: number; max: number }>;
+
+function addUsageCurveObservation(observations: UsageCurveObservations, observedAtMs: number, usedFraction: number): void {
+  const sameClock = observations.get(observedAtMs);
+  observations.set(observedAtMs, {
+    usedFraction,
+    min: Math.min(sameClock?.min ?? usedFraction, usedFraction),
+    max: Math.max(sameClock?.max ?? usedFraction, usedFraction),
+  });
+}
+
+function readMonotonicUsageCurve(observations: UsageCurveObservations): { observedAtMs: number; usedFraction: number }[] | null {
+  const points = [];
+  let priorHigh = Number.NEGATIVE_INFINITY;
+  for (const [observedAtMs, observed] of [...observations].sort(([left], [right]) => left - right)) {
+    // Equal provider clocks give no ordering, but each reading is evidence for later clocks.
+    if (observed.min < priorHigh) return null;
+    priorHigh = observed.max;
+    points.push({ observedAtMs, usedFraction: observed.usedFraction });
+  }
+  return points;
+}
+
 function hasInconsistentCounters(meter: ConnectedServiceQuotaMeterV1): boolean {
   if (meter.remaining == null || meter.limit == null || meter.used == null) return false;
   const total = meter.used + meter.remaining;
@@ -323,7 +346,7 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
   if (usedFraction == null) return unavailable('unknown_utilization');
   if (hasInconsistentCounters(meter)) return unavailable('inconsistent_counters');
   const rates = new Map<string, number>();
-  const observedCurve = new Map<number, number>();
+  const observations: UsageCurveObservations = new Map();
   const compare = compareWindowObservations(snapshot, meterId, operands);
   for (const previous of input.history ?? []) {
     if (previous.recordId !== snapshot.recordId || previous.observedAtMs >= snapshot.observedAtMs || previous.observedAtMs < window.windowStartAtMs) continue;
@@ -338,22 +361,23 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
     const incompatible = compare(previous);
     if (incompatible) return unavailable(incompatible);
     if (!previousWindow) return unavailable('unknown_window');
-    if (!previousWindow || !sameProviderAccountUsagePaceWindow(previousWindow, window)) return unavailable('reset_changed');
+    if (!sameProviderAccountUsagePaceWindow(previousWindow, window)) return unavailable('reset_changed');
     if (hasInconsistentCounters(previousMeter)) return unavailable('inconsistent_counters');
     const previousFraction = fraction(previousMeter);
     if (previousFraction == null) continue;
-    if (previousFraction > usedFraction) return unavailable('counter_reset');
-    observedCurve.set(previous.observedAtMs, previousFraction);
+    addUsageCurveObservation(observations, previous.observedAtMs, previousFraction);
     const previousElapsed = (previous.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
     if (previousElapsed > 0 && previousElapsed <= 1) rates.set(JSON.stringify([previous.observedAtMs, previousFraction]), previousFraction / previousElapsed);
   }
   const pace = usedFraction / elapsedFraction;
   rates.set(JSON.stringify([snapshot.observedAtMs, usedFraction]), pace);
-  observedCurve.set(snapshot.observedAtMs, usedFraction);
+  addUsageCurveObservation(observations, snapshot.observedAtMs, usedFraction);
+  const observedCurve = readMonotonicUsageCurve(observations);
+  if (!observedCurve) return unavailable('counter_reset');
   const depletesAtMs = pace > 1 ? Math.round(window.windowStartAtMs + window.windowDurationMs / pace) : null;
   const values = [...rates.values()];
   return { status: 'available', window, usedFraction, elapsedFraction, evenPaceFraction: elapsedFraction, pace, projectedResetUtilizationFraction: pace, qualification: snapshot.confidence === 'confirmed' && meter.status === 'ok' ? 'confirmed' : 'estimated', sampleCount: values.length, ...(values.length > 1 ? { empiricalRange: { min: Math.min(...values), max: Math.max(...values) } } : {}),
-    observedCurve: [...observedCurve].sort(([left], [right]) => left - right).map(([observedAtMs, usedFraction]) => ({ observedAtMs, usedFraction })),
+    observedCurve,
     depletesAtMs: depletesAtMs !== null && depletesAtMs < window.resetAtMs ? depletesAtMs : null,
   };
 }
@@ -425,22 +449,23 @@ export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ 
     const compare = compareWindowObservations(input.current, input.meterId, operands);
     const incompatible = samples.map(compare).find(Boolean);
     if (incompatible) { exclude(incompatible); continue; }
-    const points = new Map<number, number>();
-    let previous: number | undefined;
+    const observations: UsageCurveObservations = new Map();
     let failure: (typeof excluded)[number]['reason'] | null = null;
-    for (const sample of [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs)) {
+    for (const sample of samples) {
       const meter = sample.meters.find(value => value.meterId === input.meterId)!;
       if (hasInconsistentCounters(meter)) { failure = 'inconsistent_counters'; break; }
       const used = fraction(meter);
       const elapsedFraction = (sample.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
       if (used == null || elapsedFraction < 0 || elapsedFraction > 1) continue;
-      if (previous !== undefined && used < previous) { failure = 'counter_reset'; break; }
-      points.set(elapsedFraction, used);
-      previous = used;
+      addUsageCurveObservation(observations, sample.observedAtMs, used);
     }
     if (failure) { exclude(failure); continue; }
-    if (points.size < 2) { exclude('single_reading'); continue; }
-    curves.push({ window, points: [...points].map(([elapsedFraction, usedFraction]) => ({ elapsedFraction, usedFraction })) });
+    const points = readMonotonicUsageCurve(observations);
+    if (!points) { exclude('counter_reset'); continue; }
+    if (points.length < 2) { exclude('single_reading'); continue; }
+    curves.push({ window, points: points.map(({ observedAtMs, usedFraction }) => ({
+      elapsedFraction: (observedAtMs - window.windowStartAtMs) / window.windowDurationMs, usedFraction,
+    })) });
   }
   return { status: 'available', curves, excluded };
 }

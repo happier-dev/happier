@@ -225,9 +225,9 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     try {
       await emit(null, usageSnapshot(500, 40));
       expect(sent).toEqual([]);
-      await emit(usageSnapshot(500, 40), usageSnapshot(600, 70));
-      expect(sent).toMatchObject([{ topic: 'connected_service_usage', kind: 'pace', evidence: { meterId: 'weekly', resetAtMs: 1000,
-        windowStartAtMs: 0, observedAtMs: 600, previousObservedAtMs: 500, usedFraction: 0.7 } }]);
+      await emit(usageSnapshot(500, 40), usageSnapshot(600, 70, 1_020));
+      expect(sent).toMatchObject([{ topic: 'connected_service_usage', kind: 'pace', evidence: { meterId: 'weekly', resetAtMs: 1_020,
+        windowStartAtMs: 20, observedAtMs: 600, previousObservedAtMs: 500, usedFraction: 0.7 } }]);
       await emit(usageSnapshot(600, 70), usageSnapshot(700, 80));
       expect(sent.map(event => event.kind)).toEqual(['pace']);
       // Zero elapsed has no pace ratio, but the provider still witnessed the exact rollover.

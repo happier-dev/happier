@@ -2631,7 +2631,6 @@ export function useSessionComposerController({
                 const result = await executeUsageLimitRecoveryAction('session.usageLimit.waitResume.enable', {
                     sessionId,
                     issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
-                    remember: true,
                     resumePromptMode: usageLimitRecoverySettings.resumePromptMode ?? 'standard',
                 });
                 if (!result.ok) {
@@ -2710,7 +2709,6 @@ export function useSessionComposerController({
                             : await executeUsageLimitRecoveryAction('session.usageLimit.waitResume.enable', {
                                 sessionId,
                                 issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
-                                remember: usageLimitRecoverySettings.mode === 'auto_wait',
                                 resumePromptMode: usageLimitRecoverySettings.resumePromptMode ?? 'standard',
                             });
             if (!result.ok) {
@@ -2751,7 +2749,6 @@ export function useSessionComposerController({
         usageLimitRecoveryCredits,
         canCheckUsageLimitNow,
         usageLimitRecoveryPresentation,
-        usageLimitRecoverySettings.mode,
         usageLimitRecoverySettings.resumePromptMode,
         usageLimitRecoverySettings.customResumePrompt,
     ]);
