@@ -51,7 +51,7 @@ import {
   buildHomeLoginApprovalDecisionHttpPathV1,
 } from './accountDirectory.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { xWingDraft11Vectors } from '../crypto/fixtures/xWingDraft11Vectors.js';
+import xWingFixture from '../crypto/fixtures/xWingDraft11Vectors.json';
 import { encodeBase64 } from '../crypto/base64.js';
 
 const HTTPS_DESCRIPTOR = {
@@ -86,7 +86,7 @@ const MIXED_DESCRIPTOR = {
   ],
 };
 
-const REQUESTER_PUBLIC_KEY = encodeBase64(new Uint8Array(Buffer.from(xWingDraft11Vectors[0].pk, 'hex')));
+const REQUESTER_PUBLIC_KEY = encodeBase64(new Uint8Array(Buffer.from(xWingFixture.kem[0].pk, 'hex')));
 
 const ASSERTION = {
   v: 1 as const,

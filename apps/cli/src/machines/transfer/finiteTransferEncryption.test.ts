@@ -1,11 +1,11 @@
 import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { xWingDraft11Vectors } from '../../../../../packages/protocol/src/crypto/fixtures/xWingDraft11Vectors';
+import xWingDraft11Fixture from '../../../../../packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json';
 import * as node from '@happier-dev/transfers/node';
 import * as ui from '../../../../../apps/ui/sources/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
 
-const vector = xWingDraft11Vectors[0];
+const vector = xWingDraft11Fixture.kem[0];
 const fromHex = (hex: string) => new Uint8Array(Buffer.from(hex, 'hex'));
 const context = {
   homeId: 'home-fixture', accountId: 'account-fixture', transferId: 'transfer-fixture',

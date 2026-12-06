@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { xWingDraft11Vectors } from './fixtures/xWingDraft11Vectors.js';
+import xWingFixture from './fixtures/xWingDraft11Vectors.json';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import {
@@ -53,7 +53,7 @@ const GOLDEN = {
 } as const;
 
 const QR_SECRET = new Uint8Array(32).fill(7);
-const REQUESTER_PUBLIC_KEY = new Uint8Array(Buffer.from(xWingDraft11Vectors[0].pk, 'hex'));
+const REQUESTER_PUBLIC_KEY = new Uint8Array(Buffer.from(xWingFixture.kem[0].pk, 'hex'));
 
 const BINDING_CONTEXT = {
   pairId: 'pair-1',

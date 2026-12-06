@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
-import { xWingDraft11Vectors } from './fixtures/xWingDraft11Vectors.js';
+import xWingFixture from './fixtures/xWingDraft11Vectors.json';
 import { openHomeEnrollmentTokenOther, sealHomeEnrollmentTokenOther } from './homeEnrollmentTokenOther.js';
 import { createXWingDraft11Recipient } from './xWingDraft11.js';
 
 const fromHex = (hex: string) => new Uint8Array(Buffer.from(hex, 'hex'));
-const vector = xWingDraft11Vectors[0];
+const vector = xWingFixture.kem[0];
 const admission = { homeId: 'srv_fixture', accountId: 'account_fixture', admissionId: 'exchange_fixture' };
 const maxPlaintextBytes = 128;
 const profiles = [
@@ -30,7 +30,7 @@ describe('Home enrollment OTHER token profile', () => {
 
   it('refuses another admitted Home, Account, exchange, recipient, or purpose and never opens a legacy tag', async () => {
     const recipient = await createXWingDraft11Recipient(fromHex(vector.seed));
-    const anotherRecipient = await createXWingDraft11Recipient(fromHex(xWingDraft11Vectors[1].seed));
+    const anotherRecipient = await createXWingDraft11Recipient(fromHex(xWingFixture.kem[1].seed));
     const plaintext = new TextEncoder().encode('fixture-home-token');
     const envelope = await sealHomeEnrollmentTokenOther({
       purpose: 'qr-token', admission, plaintext, maxPlaintextBytes,
