@@ -3,6 +3,11 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -10,9 +15,11 @@ import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './
 import { materializeSessionAccessGrantEnvelope, prepareSessionRecipientEnvelopes } from './sessionAccessGrantEnvelopeHost';
 
 const homeUrl = 'https://share-home.test';
+const homeIdentity = 'srv_share_home';
+const contentRoot = new Uint8Array(32).fill(45);
 const sessionKey = new Uint8Array(32).fill(71);
 const holder = tweetnacl.box.keyPair();
-const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
+const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
 const teamGrant = { sessionId: 'shared-session', subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false };
 const directGrant = { sessionId: 'shared-session', subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view', canApprovePermissions: false };
 const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
@@ -24,7 +31,7 @@ const unrelatedCiphertext = encodeBase64(encrypt(new Uint8Array(32).fill(1), 'da
 function serveSession(overrides: Readonly<{
   encryptionMode?: 'e2ee' | 'plain'; envelopeRecipient?: Uint8Array; patchStatus?: number;
   /** The key the Home names in the caller's envelope, and the metadata it serves with it. */
-  servedKey?: Uint8Array; metadata?: string; metadataLayoutVersion?: 0 | 1;
+  servedKey?: Uint8Array; metadata?: string; metadataLayoutVersion?: 0 | 1; protectedEnvelope?: Uint8Array;
 }> = {}) {
   const opened = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'holder' } });
   if (!opened.ok) throw new Error('Expected owner metadata fixture');
@@ -35,8 +42,10 @@ function serveSession(overrides: Readonly<{
     // Layout-0 rows carry no owner envelope.
     ...(metadataLayoutVersion === 1 ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
       material: { type: 'dataKey', machineKey: holder.secretKey }, ownerMetadata: opened.ownerMetadata, randomBytes: getRandomBytes }) } : {}),
-    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: overrides.servedKey ?? sessionKey,
-      recipientPublicKey: overrides.envelopeRecipient ?? holder.publicKey, randomBytes: getRandomBytes })) };
+    dataEncryptionKey: encodeBase64(overrides.protectedEnvelope ?? sealEncryptedDataKeyEnvelopeV1({
+      dataKey: overrides.servedKey ?? sessionKey, recipientPublicKey: overrides.envelopeRecipient ?? holder.publicKey,
+      randomBytes: getRandomBytes,
+    })) };
   vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
     const { pathname } = new URL(url);
     if (pathname === '/v2/sessions/shared-session') return { status: 200, data: { session } };
@@ -59,7 +68,7 @@ const materializeTeamGrant = () => materializeSessionAccessGrantEnvelope({
   token: 'token', credentials, serverHttpBaseUrl: homeUrl, input: teamGrant,
 });
 const materializeDirectGrant = () => materializeSessionAccessGrantEnvelope({
-  token: 'token', credentials, serverHttpBaseUrl: homeUrl, input: directGrant,
+  token: 'token', credentials, serverHttpBaseUrl: homeUrl, serverIdentityId: homeIdentity, input: directGrant,
 });
 const openedByRecipient = (input: unknown) => {
   const envelope = (input as { accountEnvelopeInput?: { encryptedDataKey: string } }).accountEnvelopeInput;
@@ -75,6 +84,65 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
     const result = await materializeDirectGrant();
     expect(result.retainedEnvelopeFallback).toBe(false);
     expect(openedByRecipient(result.input)).toEqual(sessionKey);
+  });
+
+  it.each(['owner', 'manager', 'foreign Home'] as const)('uses the exact rotated recipient proof for a protected grant from %s', async role => {
+    const kem = await loadXWingDraft11();
+    const protectedEnvelope = role === 'manager'
+      ? sealEncryptedDataKeyEnvelopeV1({
+        suite: 'other', purpose: 'session', dataKey: sessionKey, kem, randomBytes: getRandomBytes,
+        recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey,
+      })
+      : sealEncryptedDataKeyEnvelopeV1({
+        suite: 'self', purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes: getRandomBytes,
+      });
+    serveSession({ protectedEnvelope });
+    const rotated = await createXWingDraft11Recipient(new Uint8Array(32).fill(63));
+    const signingSeed = new Uint8Array(32).fill(64);
+    const binding = {
+      v: 2 as const, homeId: role === 'foreign Home' ? 'srv_foreign_home' : homeIdentity, accountId: 'recipient',
+      ed25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(rotated.publicKey, 'base64url'),
+      previousBindingDigest: encodeBase64(new Uint8Array(32).fill(65), 'base64url'),
+      historyDigest: encodeBase64(new Uint8Array(32).fill(66), 'base64url'),
+      expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+    };
+    const signingInput = createAccountRecoveryRotationPossessionSigningInputV1(binding);
+    const pqEnrollment = {
+      binding,
+      possessionSignature: encodeBase64(await signAccountMlDsa65(signingInput, signingSeed, getRandomBytes), 'base64url'),
+    };
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({
+      status: 200, data: { recipientAccountId: 'recipient', recipientEd25519Pk: binding.ed25519Pk, pqEnrollment },
+    });
+
+    const grant = materializeDirectGrant();
+    if (role === 'foreign Home') {
+      await expect(grant).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
+      return;
+    }
+    const result = await grant;
+    expect(openedByRecipient(result.input)).toBeNull();
+    expect(post).toHaveBeenCalledWith(`${homeUrl}/v2/sessions/access-grants/list`, {
+      sessionId: 'shared-session', recipientAccountId: 'recipient', prepareRecipientEnvelope: true,
+    }, expect.any(Object));
+    const envelope = result.input.accountEnvelopeInput;
+    if (!envelope || !('recipientContentPublicKeyFingerprint' in envelope)) {
+      throw new Error('Expected the protected recipient envelope and its binding fingerprint');
+    }
+    expect(envelope.recipientContentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(signingInput));
+    expect(openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope.encryptedDataKey), recipient: rotated, kem, purpose: 'session',
+    })).toEqual(sessionKey);
+  });
+
+  it('does not fall back to the predecessor key when Home refuses protected preparation', async () => {
+    serveSession({ protectedEnvelope: sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes: getRandomBytes,
+    }) });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'recipient_key_unavailable' } });
+    await expect(materializeDirectGrant()).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
   });
 
   it.each([

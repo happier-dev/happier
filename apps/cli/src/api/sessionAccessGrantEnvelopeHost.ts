@@ -1,13 +1,28 @@
 import axios from '@/api/client/credentialAxios';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import {
+  PrepareSessionGrantRecipientRequestV1Schema,
+  PrepareSessionGrantRecipientResponseV1Schema,
+  SessionAccessErrorCodeV1Schema,
+} from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import {
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  ENCRYPTED_DATA_KEY_SELF_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import {
+  prepareVerifiedOtherResourceRecipientEnvelopeV1,
+  projectVerifiedOtherResourceRecipientV1,
+} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { addSessionTeamsToShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
-import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
+import { openRecipientSessionDataEncryptionKeyForReseal, openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
@@ -162,6 +177,8 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   serverHttpBaseUrl: string;
   /** Exact Home feature projection; only an explicit current-access decision may widen detail. */
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  /** Verified identity of the captured Home. */
+  serverIdentityId?: string;
   input: unknown;
   isCurrent?: () => boolean | Promise<boolean>;
   signal?: AbortSignal;
@@ -226,7 +243,14 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   }
 
   // The Home names this key; only one that opens this Session's metadata is sealed onward.
-  const sessionDataKey = openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession })?.dataKey;
+  const envelopeTag = typeof rawSession.dataEncryptionKey === 'string'
+    ? readEncryptedDataKeyEnvelopeV1Base64Tag(rawSession.dataEncryptionKey)
+    : null;
+  const keyHolder = { credential: params.credentials, session: rawSession };
+  const opened = envelopeTag === ENCRYPTED_DATA_KEY_OTHER_TAG
+    ? await openRecipientSessionDataEncryptionKeyForReseal(keyHolder)
+    : openSessionDataEncryptionKeyForReseal(keyHolder);
+  const sessionDataKey = opened?.dataKey;
   if (!sessionDataKey) {
     return rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
       ? { input: logical, retainedEnvelopeFallback: true }
@@ -234,14 +258,43 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   }
   await assertCurrent();
 
+  const requestConfig = {
+    headers: authorizationHeaders(params.token),
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    ...(params.signal ? { signal: params.signal } : {}),
+    validateStatus: () => true,
+  };
+  if (envelopeTag === ENCRYPTED_DATA_KEY_SELF_TAG || envelopeTag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+    if (!params.serverIdentityId) throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
+    const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
+      sessionId: logical.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
+    });
+    const response = await axios.post<unknown>(
+      `${params.serverHttpBaseUrl}/v2/sessions/access-grants/list`, body, requestConfig,
+    );
+    await assertCurrent();
+    if (response.status !== 200) {
+      throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
+    }
+    const projection = PrepareSessionGrantRecipientResponseV1Schema.safeParse(response.data);
+    if (!projection.success || projection.data.recipientAccountId !== recipientAccountId) {
+      throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
+    }
+    const verified = await verifyAccountPqCurrentBinding(projection.data.pqEnrollment, {
+      homeId: params.serverIdentityId, accountId: recipientAccountId, ed25519Pk: projection.data.recipientEd25519Pk,
+    });
+    if (!verified) throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
+    const kem = await loadXWingDraft11();
+    await assertCurrent();
+    const accountEnvelopeInput = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+      recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
+      dataKey: sessionDataKey, kem, purpose: 'session', randomBytes: getRandomBytes,
+    });
+    return { input: { ...logical, accountEnvelopeInput: { v: 1, ...accountEnvelopeInput } }, retainedEnvelopeFallback: false };
+  }
+
   const recipientResponse = await axios.get<unknown>(
-    `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(recipientAccountId)}`,
-    {
-      headers: authorizationHeaders(params.token),
-      timeout: configuration.sessionControlHttpTimeoutMs,
-      ...(params.signal ? { signal: params.signal } : {}),
-      validateStatus: () => true,
-    },
+    `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(recipientAccountId)}`, requestConfig,
   );
   await assertCurrent();
   if (recipientResponse.status !== 200) {

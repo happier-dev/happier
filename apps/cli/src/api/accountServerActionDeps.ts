@@ -1868,11 +1868,16 @@ export function createAccountServerActionDeps(input: Readonly<{
             // Feature discovery failure must not widen an older or unknown Home.
             serverFeaturesSnapshot = undefined;
           }
+          const grantHomeIdentity = serverIdentityId ?? (serverFeaturesSnapshot?.status === 'ready'
+            && serverFeaturesSnapshot.provenance === 'authenticated'
+            ? normalizeServerIdentityIdCapability(serverFeaturesSnapshot.features.capabilities.serverIdentity?.serverIdentityId)
+            : undefined);
           const materialized = await materializeSessionAccessGrantEnvelope({
             token: input.token,
             credentials: input.credentials,
             serverHttpBaseUrl,
             ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
+            ...(grantHomeIdentity ? { serverIdentityId: grantHomeIdentity } : {}),
             input: actionInput,
             ...(input.isCredentialCurrent ? { isCurrent: input.isCredentialCurrent } : {}),
             ...(signal ? { signal } : {}),
