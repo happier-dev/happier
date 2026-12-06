@@ -1,12 +1,14 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { getAccountScopedBlobCiphertextLengthV2 } from '../../crypto/accountScopedCipherEnvelope.js';
 import {
   openAccountScopedBlobCiphertext,
+  openAccountScopedPredecessorCiphertext,
   sealAccountScopedBlobCiphertext,
   usesAccountScopedV2Writes,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import { resealAccountSettingsSecrets } from '../../crypto/settingsSecretStringsV1.js';
@@ -87,7 +89,8 @@ export type AccountSettingsStoredContentEnvelope = z.infer<typeof AccountSetting
 /** Prepare only the selected Settings snapshot, including a snapshot returned after CAS loss. */
 export function prepareAccountSettingsReseal(params: Readonly<{
   snapshot: Readonly<{ version: number; content: AccountSettingsStoredContentEnvelope | null }>;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  history?: RecoverySelectedResealHistory;
   randomBytes: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy):
     | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
@@ -101,14 +104,14 @@ export function prepareAccountSettingsReseal(params: Readonly<{
   const { version, content } = params.snapshot;
   if (!content || content.t === 'plain') return { status: 'current' };
 
-  const opened = openAccountScopedBlobCiphertext({
-    kind: 'account_settings', source: 'trusted_stored_field', material: params.material, ciphertext: content.c,
-  });
+  const target = { kind: 'account_settings', source: 'trusted_stored_field', ciphertext: content.c } as const;
+  const current = openAccountScopedBlobCiphertext({ ...target, material: params.material });
+  const opened = current ?? (params.history && openAccountScopedPredecessorCiphertext(target, params.history));
   const document = AccountSettingsPersistedObjectSchema.safeParse(opened?.value);
   if (!opened || !document.success) return { status: 'unreadable' };
   const inner = resealAccountSettingsSecrets(document.data, params);
   if (!inner.complete) return { status: 'unreadable' };
-  if (opened.format === 'account_scoped_v2' && !inner.changed) return { status: 'current' };
+  if (current?.format === 'account_scoped_v2' && !inner.changed) return { status: 'current' };
 
   return {
     status: 'replace',

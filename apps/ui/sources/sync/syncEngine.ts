@@ -11740,14 +11740,17 @@ class Sync {
 
         const key = JSON.stringify([scope.serverId, scope.accountId]);
         if (this.accountReseals.has(key)) return;
-        const refs = profile.connectedAccountsV4.map(account => account.ref);
+        const connectedAccounts = profile.connectedAccountsV4;
+        const encryption = this.encryption;
         const isCurrent = this.createAppliedTransportScopeGuard(target);
         const job = whenLaunchUsable().then(async () => {
             if (!isCurrent() || this.credentials !== credentials) return;
             const witness = await observation.readWitness();
             if (witness.accountScopedResealComplete || witness.accountScopedWriteV2At == null) return;
             const { runSelectedAccountReseal } = await import('./engine/settings/runSelectedAccountReseal');
-            if (isCurrent() && this.credentials === credentials) await runSelectedAccountReseal(scope, refs);
+            if (isCurrent() && this.credentials === credentials && this.encryption === encryption) {
+                await runSelectedAccountReseal(scope, connectedAccounts.map(account => account.ref), encryption);
+            }
         }).finally(() => this.accountReseals.delete(key));
         this.accountReseals.set(key, job);
         fireAndForget(job, { tag: 'Sync.selectedAccountReseal' });

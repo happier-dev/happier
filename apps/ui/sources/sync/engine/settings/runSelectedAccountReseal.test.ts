@@ -1,9 +1,13 @@
 import { expect, it } from 'vitest';
 import { AccountScopedResealCompletionRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import { Encryption } from '@/sync/encryption/encryption';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -65,6 +69,131 @@ it('re-seals one Settings snapshot, preserves its alert policy, and accepts a cu
         await runSelectedAccountReseal({ serverId: homes.homes.target!.id, accountId }, []);
         expect(operations).toEqual(['read', 'replace', 'complete']);
     } finally {
+        await homes.dispose();
+    }
+});
+
+it.each([
+    { predecessorFormat: 'outgoing C2', unreadableCredential: false },
+    { predecessorFormat: 'released raw Settings', unreadableCredential: false },
+    { predecessorFormat: 'outgoing C2', unreadableCredential: true },
+] as const)('resumes selected re-seal for $predecessorFormat (unreadable credential: $unreadableCredential)', async ({
+    predecessorFormat, unreadableCredential,
+}) => {
+    const original = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+    const outgoing = { type: 'legacy', secret: original, contentRoot: deriveAccountContentRootV2(original) } as const;
+    const secret = new Uint8Array(32).fill(19);
+    const root = deriveAccountContentRootV2(secret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+    const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+    const writePolicy = { accountScopedWriteV2At: 12 };
+    const currentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: original }),
+        ...writePolicy, rotatedContentKeyFingerprint };
+    const current = { type: 'contentRoot', contentRoot: root } as const;
+    const document = { current: true };
+    const ciphertext = predecessorFormat === 'released raw Settings'
+        ? 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs='
+        : sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material: outgoing, payload: document, ...writePolicy,
+            randomBytes: length => new Uint8Array(length).fill(23),
+        });
+    const ref = { service: { pluginId: 'happier', localId: 'mcp-sign-in' }, accountId: 'credential-a' };
+    const previousRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const currentRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+    const credential = { v: 1, values: { token: 'fixture-only-credential' } };
+    const credentialMaterial = unreadableCredential
+        ? { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(99) }
+        : outgoing;
+    const credentialCiphertext = sealAccountScopedBlobCiphertext({
+        kind: 'connected_service_credential', material: credentialMaterial, payload: credential, ...writePolicy,
+        randomBytes: length => new Uint8Array(length).fill(24),
+    });
+    const trace: string[] = [];
+    const encryption = Encryption.createForRotatedAccount({
+        readContentRoot: async () => root.slice(),
+        contentKeyFingerprint: rotatedContentKeyFingerprint,
+        readHistory: {
+            readContent: async () => { throw new Error('This job needs both predecessor representations'); },
+            readSelected: async borrowedRoot => {
+                trace.push('history');
+                expect(borrowedRoot).toEqual(root);
+                return { legacyContentKey: resolveAccountContentSecretKey(outgoing),
+                    predecessorContentRoots: [outgoing.contentRoot.slice()], legacySecretboxKey: original.slice() };
+            },
+        },
+    });
+    const accountId = 'rotated-reseal';
+    const homes = await serveAccountHomes({
+        homes: [{
+            key: 'target', serverUrl: 'http://rotated-reseal.test', accountId, accountMode: 'e2ee',
+            credentials: { token: createServedHomeAccountToken(accountId, true), secret: Buffer.from(secret).toString('base64url') },
+            encryptionCurrentness: () => currentness,
+        }, {
+            key: 'focused', serverUrl: 'http://focused.test', accountId: 'foreground-account',
+        }],
+        route: () => undefined,
+    });
+    try {
+        setRuntimeFetch(async (url, init) => {
+            const { origin, pathname: path } = new URL(String(url));
+            if (origin === 'http://rotated-reseal.test' && path === '/v2/account/settings') {
+                if (init?.method !== 'POST') {
+                    trace.push('read');
+                    return Response.json({ content: { t: 'encrypted', c: ciphertext }, version: 5 });
+                }
+                trace.push('replace');
+                const body = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
+                expect(body.expectedVersion).toBe(5);
+                if (body.content?.t !== 'encrypted') throw new Error('Expected encrypted Settings');
+                expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: current, ciphertext: body.content.c }))
+                    .toMatchObject({ format: 'account_scoped_v2', value: document });
+                return Response.json({ success: true, version: 6 });
+            }
+            if (origin === 'http://rotated-reseal.test' && path === '/v4/connect/qualified/credential') {
+                if (init?.method !== 'POST') {
+                    trace.push('credential-read');
+                    return Response.json(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                        ref, authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: previousRevision,
+                        configurationRevision: null, content: { t: 'encrypted', c: credentialCiphertext }, metadata: { scopes: [] },
+                    }));
+                }
+                trace.push('credential-replace');
+                const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body)));
+                expect(mutation).toMatchObject({ ref, expectedCredentialRevision: previousRevision,
+                    authenticationModeId: 'manual', metadata: { scopes: [] } });
+                if (mutation.content.t !== 'encrypted') throw new Error('Expected encrypted credential');
+                expect(openAccountScopedBlobCiphertext({ kind: 'connected_service_credential', material: current, ciphertext: mutation.content.c }))
+                    .toMatchObject({ format: 'account_scoped_v2', value: credential });
+                return Response.json({ success: true, credentialRevision: currentRevision, configurationRevision: null });
+            }
+            if (origin === 'http://rotated-reseal.test' && path === '/v4/connect/qualified/credential/health') {
+                trace.push('credential-reconnect');
+                expect(init?.method).toBe('PATCH');
+                const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(JSON.parse(String(init?.body)));
+                expect(patch).toEqual({ ref, expectedCredentialRevision: previousRevision, expectedConfigurationRevision: null,
+                    health: { v: 1, status: 'needs_reauth', reconnectRequired: true } });
+                return Response.json({ success: true, credentialRevision: previousRevision, configurationRevision: null });
+            }
+            if (origin === 'http://rotated-reseal.test' && path === '/v1/account/encryption/reseal/complete') {
+                trace.push('complete');
+                const body = AccountScopedResealCompletionRequestSchema.parse(JSON.parse(String(init?.body)));
+                expect(body).toMatchObject({ expectedSettingsVersion: 6, credentials: [{ ref, revision: currentRevision }],
+                    accountXWingPk: Buffer.from(recipient.publicKey).toString('base64url') });
+                return Response.json({ accountScopedResealComplete: true });
+            }
+            return homes.fetch(url, init);
+        });
+        const attempt = runSelectedAccountReseal({ serverId: homes.homes.target!.id, accountId }, [ref], encryption);
+        if (unreadableCredential) {
+            await expect(attempt).rejects.toThrow('account_scoped_reseal_credential_unreadable');
+            expect(trace).toEqual(['read', 'history', 'replace', 'credential-read', 'credential-reconnect']);
+        } else {
+            await attempt;
+            expect(trace).toEqual(['read', 'history', 'replace', 'credential-read', 'credential-replace', 'complete']);
+        }
+    } finally {
+        encryption.retireAccountMaterial();
+        recipient.secretKey.fill(0);
         await homes.dispose();
     }
 });

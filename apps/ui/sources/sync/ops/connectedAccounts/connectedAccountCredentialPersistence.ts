@@ -1,6 +1,7 @@
 import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
-    QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+    QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
+    type QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -49,8 +50,13 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         if (!response.ok) await throwConnectedServiceApiError(response);
         return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
     };
+    const mutateCredentialHealth = async (patch: ReturnType<typeof QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse>) => {
+        const response = await request('/v4/connect/qualified/credential/health', 'PATCH', patch);
+        if (!response.ok) await throwConnectedServiceApiError(response);
+        QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
+    };
     return {
-        content, readCredential, readConfiguration, mutateCredential,
+        content, readCredential, readConfiguration, mutateCredential, mutateCredentialHealth,
         async readSelectedSecrets(selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>, selectedSignal?: AbortSignal) {
             const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
             const read = await readSavedSecretReferencesInContext(account, Object.values(selections).map(selection => selection.ref), selectedSignal);
@@ -91,11 +97,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
                 return 'applied';
             },
             mutateCredential,
-            mutateCredentialHealth: async patch => {
-                const response = await request('/v4/connect/qualified/credential/health', 'PATCH', patch);
-                if (!response.ok) await throwConnectedServiceApiError(response);
-                QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
-            },
+            mutateCredentialHealth,
             readHttpStatus: error => error instanceof ConnectedServiceApiError ? error.status : null,
             readFailureCode: error => error instanceof ConnectedServiceApiError ? error.code ?? null : null,
             readFailureReason: error => error instanceof ConnectedServiceApiError ? error.reason : null,

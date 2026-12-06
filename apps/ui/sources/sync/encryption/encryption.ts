@@ -32,7 +32,7 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCR
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -439,19 +439,22 @@ export class Encryption {
     }
 
     openStoredAccountSettings(ciphertext: string) {
+        if (!this.isAccountMaterialCurrent()) return null;
         const settingsMaterial = this.accountScopedCryptoMaterial;
-        if (!settingsMaterial) return null;
-        const open = (material: AccountScopedCryptoMaterial) => openAccountScopedBlobCiphertext({
+        const open = (material: AccountScopedContentCryptoMaterial) => openAccountScopedBlobCiphertext({
             kind: 'account_settings',
             source: 'trusted_stored_field',
             material,
             ciphertext,
         });
         if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
-            const opened = this.deriveFromContentRoot(contentRoot => open({ ...settingsMaterial, contentRoot }));
+            const rotatedRoot = this.rotatedContentRoot instanceof Uint8Array ? this.rotatedContentRoot : undefined;
+            const opened = this.deriveFromContentRoot(contentRoot => open(
+                settingsMaterial ? { ...settingsMaterial, contentRoot } : { type: 'contentRoot', contentRoot },
+            ), rotatedRoot);
             if (opened !== undefined) return opened;
         }
-        return open(settingsMaterial);
+        return settingsMaterial ? open(settingsMaterial) : null;
     }
 
     openActionOperationSnapshotRaw(ciphertext: string): unknown | null {
@@ -1133,6 +1136,19 @@ export class Encryption {
         if (this.rotatedContentKeyFingerprint !== fingerprint) return undefined;
         const root = await this.readRotatedContentRoot();
         return this.isAccountMaterialCurrent() ? root : undefined;
+    }
+
+    async readAdmittedAccountResealHistory(fingerprint: string, signal: AbortSignal) {
+        const readSelected = this.readRecoveryHistory?.readSelected;
+        if (!readSelected || signal.aborted) return null;
+        const root = await this.borrowAdmittedRotatedContentRoot(fingerprint);
+        if (!root || signal.aborted) return null;
+        const history = await readSelected(root, signal);
+        if (this.isAccountMaterialCurrent() && !signal.aborted) return history;
+        history?.legacyContentKey.fill(0);
+        history?.legacySecretboxKey?.fill(0);
+        for (const predecessor of history?.predecessorContentRoots ?? []) predecessor.fill(0);
+        return null;
     }
 
     private deriveFromContentRoot<T>(

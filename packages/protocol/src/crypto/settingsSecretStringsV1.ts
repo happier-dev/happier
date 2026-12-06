@@ -1,5 +1,7 @@
 import tweetnacl from 'tweetnacl';
 
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
   AccountScopedContentRootRequiredError,
@@ -366,12 +368,14 @@ export function resealAccountSettingsSecrets<T>(
   input: T,
   params: AccountSettingsSecretStringWrite & Readonly<{
     localReadKeys?: readonly (Uint8Array | null | undefined)[];
+    history?: RecoverySelectedResealHistory;
   }>,
 ): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
   if (!usesAccountScopedV2Writes(params)) return { value: input, changed: false, complete: false };
 
   let currentKey: Uint8Array | undefined;
   let previousKeys: readonly (Uint8Array | null | undefined)[] | undefined;
+  let previousV2Keys: readonly Uint8Array[] | undefined;
   let complete = true;
   const readCurrentKey = () => currentKey ??= resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
   const value = replaceSettingsSecretStrings(input, entry => {
@@ -382,13 +386,28 @@ export function resealAccountSettingsSecrets<T>(
     }
     if (isPlainObject(encryptedValue) && encryptedValue.t === 'enc-v2') {
       const parsed = EncryptedStringV2Schema.safeParse(encryptedValue);
-      if (!parsed.success || openSecretString(parsed.data.c, readCurrentKey()) === null) complete = false;
+      if (!parsed.success) {
+        complete = false;
+        return entry;
+      }
+      if (openSecretString(parsed.data.c, readCurrentKey()) !== null) return entry;
+      previousV2Keys ??= params.history?.predecessorContentRoots
+        .map(root => deriveAccountScopedCipherKeyV2(root, 'settings_secret_string')) ?? [];
+      for (const key of previousV2Keys) {
+        const opened = openSecretString(parsed.data.c, key);
+        if (opened !== null) {
+          return { ...rest, encryptedValue: { t: 'enc-v2', c: sealSecretString(opened, readCurrentKey(), params.randomBytes) } };
+        }
+      }
+      complete = false;
       return entry;
     }
     const parsed = EncryptedStringV1Schema.safeParse(encryptedValue);
     if (parsed.success) {
       previousKeys ??= [
         ...(params.localReadKeys ?? []),
+        params.history && deriveSettingsSecretsKeyV1(params.history.legacyContentKey),
+        params.history?.legacySecretboxKey && deriveSettingsSecretsKeyV1(params.history.legacySecretboxKey),
         ...(params.material.type === 'contentRoot' ? [] : deriveSettingsSecretsKeySetV1(params.material).readKeys),
       ];
     }

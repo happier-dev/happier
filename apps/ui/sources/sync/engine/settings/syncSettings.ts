@@ -631,7 +631,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         const sealMaterial = { ...writeMaterial.writePolicy, material: writeMaterial.material, randomBytes: getRandomBytes };
         let sealedRaw = raw;
         if (usesAccountScopedV2Writes(sealMaterial)) {
-            const sealed = resealAccountSettingsSecrets(raw, sealMaterial);
+            const sealed = resealAccountSettingsSecrets(raw, { ...sealMaterial, localReadKeys: settingsSecretsReadKeys });
             if (!sealed.complete) throw new AccountSettingsStoredContentUnavailableError(
                 'account_settings_content_unreadable', 'Account settings contain an unreadable sealed secret');
             sealedRaw = sealed.value;

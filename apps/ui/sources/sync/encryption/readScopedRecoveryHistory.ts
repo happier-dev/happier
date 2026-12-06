@@ -5,13 +5,16 @@ import {
     computeAccountRecoveryHistoryDigestV1,
     verifyAccountRecoveryRotationBindingV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import {
+    openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1, type RecoverySelectedResealHistory,
+} from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { decodeBase64 } from '@/encryption/base64';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 
 export type ScopedRecoveryHistoryReader = Readonly<{
     readContent: (currentRoot: Uint8Array, signal?: AbortSignal) => Promise<ReturnType<typeof openAccountRecoveryHistoryV1>>;
     readSecretbox?: (signal: AbortSignal) => Promise<Uint8Array | null>;
+    readSelected?: (currentRoot: Uint8Array, signal: AbortSignal) => Promise<RecoverySelectedResealHistory | null>;
 }>;
 
 /** The captured Home supplies the existing fetch authority. Current local custody opens the capsule. */
@@ -47,6 +50,14 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
         });
     };
     const recovery = input.recovery;
+    const openLegacySecretbox = (admitted: NonNullable<Awaited<ReturnType<typeof readVerifiedCapsule>>>, encoded: string) => {
+        const recoverySecret = decodeBase64(encoded, 'base64url');
+        try {
+            return openAccountRecoveryHistoryLegacySecretV1({ ...admitted, recoverySecret });
+        } finally {
+            recoverySecret.fill(0);
+        }
+    };
     return {
         readContent: async (contentRoot, signal) => {
             const admitted = await readVerifiedCapsule(signal);
@@ -56,12 +67,15 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             readSecretbox: async (signal: AbortSignal) => {
                 const admitted = await readVerifiedCapsule(signal);
                 if (!admitted || signal.aborted || !input.isCurrent()) return null;
-                const recoverySecret = decodeBase64(recovery.secret, 'base64url');
-                try {
-                    return openAccountRecoveryHistoryLegacySecretV1({ ...admitted, recoverySecret });
-                } finally {
-                    recoverySecret.fill(0);
-                }
+                return openLegacySecretbox(admitted, recovery.secret);
+            },
+            readSelected: async (contentRoot, signal) => {
+                const admitted = await readVerifiedCapsule(signal);
+                if (!admitted || signal.aborted || !input.isCurrent()) return null;
+                const history = openAccountRecoveryHistoryV1({ ...admitted, contentRoot });
+                if (!history) return null;
+                const legacySecretboxKey = openLegacySecretbox(admitted, recovery.secret);
+                return legacySecretboxKey ? { ...history, legacySecretboxKey } : history;
             },
         } : {}),
     };

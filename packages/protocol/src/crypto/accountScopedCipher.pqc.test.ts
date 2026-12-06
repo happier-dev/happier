@@ -8,9 +8,12 @@ import {
   deriveReviewCommentPublicationIdentityV1,
   openAccountScopedBlobCiphertext,
   readAccountScopedCiphertextKindByte,
+  resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
 } from './accountScopedCipher.js';
 import { encodeBase64 } from './base64.js';
+import { prepareAccountSettingsReseal } from '../account/settings/accountSettingsStoredContentEnvelope.js';
+import { decryptSecretValueForAccount, encryptSecretStringForAccount } from './settingsSecretStringsV1.js';
 
 const secret = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const legacy = { type: 'legacy', secret } as const;
@@ -53,6 +56,53 @@ describe('Account-scoped ciphertext dispatch', () => {
     expect(openAccountScopedBlobCiphertext({
       ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, material: legacy }),
     })).toBeNull();
+  });
+
+  it('reseals an exact rotated Settings revision and its predecessor SecretStrings', () => {
+    const current = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(0x43) } as const;
+    const history = { legacyContentKey: resolveAccountContentSecretKey(legacy), predecessorContentRoots: [material.contentRoot] };
+    const previous = {
+      current: true,
+      released: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('released', { material, randomBytes }) },
+      outgoing: { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('outgoing', {
+        material, randomBytes, accountScopedWriteV2At: 1,
+      }) },
+    };
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, payload: previous, randomBytes, accountScopedWriteV2At: 1,
+    });
+    const selection = {
+      snapshot: { version: 5, content: { t: 'encrypted' as const, c: ciphertext } },
+      material: current, randomBytes, accountScopedWriteV2At: 1,
+    };
+    expect(prepareAccountSettingsReseal(selection)).toEqual({ status: 'unreadable' });
+    const replacement = prepareAccountSettingsReseal({ ...selection, history });
+    expect(replacement).toMatchObject({ status: 'replace', expectedVersion: 5 });
+    if (replacement.status !== 'replace') throw new Error('Expected selected replacement');
+    const opened = openAccountScopedBlobCiphertext({ kind: 'account_settings', material: current, ciphertext: replacement.content.c });
+    expect(opened?.value).toEqual(replacement.document);
+    expect(opened?.value).toMatchObject({ current: true });
+    const { released, outgoing } = opened?.value as typeof previous;
+    expect(decryptSecretValueForAccount(released, current)).toBe('released');
+    expect(decryptSecretValueForAccount(outgoing, current)).toBe('outgoing');
+    expect(prepareAccountSettingsReseal({
+      ...selection, snapshot: { ...selection.snapshot, content: replacement.content },
+    })).toEqual({ status: 'current' });
+  });
+
+  it('reseals released raw Settings only with the separately authenticated recovery secretbox key', () => {
+    const current = { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(0x43) } as const;
+    const selection = {
+      snapshot: { version: 5, content: {
+        t: 'encrypted' as const,
+        c: 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs=',
+      } },
+      material: current, randomBytes, accountScopedWriteV2At: 1,
+    };
+    const history = { legacyContentKey: resolveAccountContentSecretKey(legacy), predecessorContentRoots: [material.contentRoot] };
+    expect(prepareAccountSettingsReseal({ ...selection, history })).toEqual({ status: 'unreadable' });
+    expect(prepareAccountSettingsReseal({ ...selection, history: { ...history, legacySecretboxKey: secret } }))
+      .toMatchObject({ status: 'replace', expectedVersion: 5, document: payload });
   });
 
   it('keeps the predecessor writer until the Account policy switches', () => {

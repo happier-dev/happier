@@ -2,7 +2,7 @@ import {
     AccountSettingsStoredContentEnvelopeSchema,
     type AccountSettingsStoredContentEnvelope,
 } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
-import { openAccountScopedBlobCiphertext, type AccountScopedCiphertextFormat, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openAccountScopedBlobCiphertext, type AccountScopedCiphertextFormat, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import type { Encryption } from '@/sync/encryption/encryption';
 import {
@@ -52,7 +52,7 @@ type OpenAccountSettingsStoredContentParams = Readonly<{
     content: unknown;
     expectedMode?: AccountSettingsStorageMode;
 }> & (Readonly<{ encryption: Encryption | null; material?: never }>
-    | Readonly<{ material: AccountScopedCryptoMaterial | null; encryption?: never }>);
+    | Readonly<{ material: AccountScopedContentCryptoMaterial | null; encryption?: never }>);
 
 export function openAccountSettingsStoredContent(
     params: OpenAccountSettingsStoredContentParams & Readonly<{ content: AccountSettingsStoredContentEnvelope }>,

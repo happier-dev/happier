@@ -17,9 +17,13 @@ type RecoveryHistoryScope = Readonly<{
   locator: Uint8Array;
 }>;
 
-type RecoveryContentHistory = Readonly<{
+export type RecoveryContentHistory = Readonly<{
   legacyContentKey: Uint8Array;
   predecessorContentRoots: readonly Uint8Array[];
+}>;
+
+export type RecoverySelectedResealHistory = RecoveryContentHistory & Readonly<{
+  legacySecretboxKey?: Uint8Array;
 }>;
 
 function hasHistoryScope(scope: RecoveryHistoryScope): boolean {

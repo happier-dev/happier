@@ -2,6 +2,7 @@ import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
   usesAccountScopedV2Writes,
+  type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
   type AccountScopedOpenResult,
   type AccountScopedWritePolicy,
@@ -9,7 +10,7 @@ import {
 import type { SealedConnectedServiceCredentialV1 } from './connectedServiceSchemas.js';
 
 export function sealConnectedServiceCredentialCiphertext(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy): string {
@@ -20,7 +21,7 @@ export function sealConnectedServiceCredentialCiphertext(params: Readonly<{
 }
 
 export function openConnectedServiceCredentialCiphertext(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): AccountScopedOpenResult {
   return openAccountScopedBlobCiphertext({

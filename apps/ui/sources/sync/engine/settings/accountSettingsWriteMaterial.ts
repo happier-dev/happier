@@ -1,4 +1,4 @@
-import { usesAccountScopedV2Writes, type AccountScopedCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { usesAccountScopedV2Writes, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionCurrentness, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -15,7 +15,7 @@ type AccountSettingsMaterial = Readonly<{
     identity: AccountEncryptionIdentity;
     writePolicy: AccountScopedWritePolicy;
     settingsVersion: number | undefined;
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
     assertCurrent: () => void;
 }>;
 
@@ -80,6 +80,14 @@ async function readAccountSettingsMaterial(
     if ((expectedIdentity && !sameAccountEncryptionIdentity(identity, expectedIdentity))
         || (params.expectedMode && identity.mode !== params.expectedMode)) throw unavailable();
     if (identity.mode === 'plain') return { identity, writePolicy, settingsVersion, material: null, assertCurrent };
+    if (identity.rotatedContentKeyFingerprint) {
+        if (!usesAccountScopedV2Writes(writePolicy)) throw unavailable();
+        const contentRoot = await params.encryption?.borrowAdmittedRotatedContentRoot(identity.rotatedContentKeyFingerprint);
+        assertCurrent();
+        params.signal?.throwIfAborted();
+        if (!contentRoot) throw unavailable();
+        return { identity, writePolicy, settingsVersion, material: { type: 'contentRoot', contentRoot }, assertCurrent };
+    }
     const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({
         credentials: params.credentials,
         accountCurrentness: identity,

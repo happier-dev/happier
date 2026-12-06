@@ -20,6 +20,7 @@ import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited }
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 import { deriveAccountScopedCipherKeyV2, deriveKey, type AccountScopedCipherKindV2 } from './keyDerivation.js';
 import { parseSerializedJsonValue } from './serializedJsonValue.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 
 export {
@@ -485,6 +486,22 @@ export function openAccountScopedBlobCiphertext(params: {
   return createAccountScopedBlobOpener(params)(params.ciphertext);
 }
 
+/** Retry an exact selected row with recovery custody after its current key failed. */
+export function openAccountScopedPredecessorCiphertext(
+  params: Omit<Parameters<typeof openAccountScopedBlobCiphertext>[0], 'material'>,
+  history: RecoverySelectedResealHistory,
+): AccountScopedOpenResult {
+  if (!params.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+    const material = { type: 'dataKey', machineKey: history.legacyContentKey } as const;
+    return createAccountScopedBlobOpener({ ...params, material, legacySecretboxKey: history.legacySecretboxKey })(params.ciphertext);
+  }
+  for (const contentRoot of history.predecessorContentRoots) {
+    const opened = openAccountScopedBlobCiphertext({ ...params, material: { type: 'contentRoot', contentRoot } });
+    if (opened) return opened;
+  }
+  return null;
+}
+
 /**
  * One reader's opener for many blobs of one kind under one material. The
  * Account machine key and per-kind secretbox key are pure functions of the
@@ -498,6 +515,7 @@ export function createAccountScopedBlobOpener(params: {
   kind: AccountScopedBlobKind;
   material: AccountScopedContentCryptoMaterial;
   source?: 'trusted_stored_field';
+  legacySecretboxKey?: Uint8Array;
 }): (ciphertext: string) => AccountScopedOpenResult {
   const kind = params.kind;
   const material = params.material;
@@ -514,7 +532,7 @@ export function createAccountScopedBlobOpener(params: {
     return openWithKindKey(kind, ciphertext, () => v1Key ??= deriveAccountScopedSecretboxKey({
       machineKey: resolveSharedAccountContentSecretKey(material),
       kind,
-    }), params.source === 'trusted_stored_field' ? material : undefined);
+    }), params.source === 'trusted_stored_field' ? material : undefined, params.legacySecretboxKey);
   };
 }
 
@@ -523,6 +541,7 @@ function openWithKindKey(
   ciphertext: string,
   readKey: () => Uint8Array,
   trustedMaterial: AccountScopedCryptoMaterial | undefined,
+  legacySecretboxKey?: Uint8Array,
 ): AccountScopedOpenResult {
   const kindByte = getAccountScopedBlobKindByte(kind);
   if (!Number.isFinite(kindByte)) {
@@ -558,7 +577,8 @@ function openWithKindKey(
     return null;
   }
   const machineKey = resolveSharedAccountContentSecretKey(trustedMaterial);
-  const keys = trustedMaterial.type === 'legacy' ? [machineKey, trustedMaterial.secret] : [machineKey];
+  const rawLegacyKey = trustedMaterial.type === 'legacy' ? trustedMaterial.secret : legacySecretboxKey;
+  const keys = rawLegacyKey ? [machineKey, rawLegacyKey] : [machineKey];
   for (const key of keys) {
     const parsed = openAccountScopedSecretboxJson(bytes, key);
     if (parsed) return { format: 'legacy_secretbox', kindTag: 'untagged_legacy', value: parsed.value };

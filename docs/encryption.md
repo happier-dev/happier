@@ -3219,9 +3219,13 @@ credentials, preserving their current revisions and metadata through each CAS.
 The Home accepts completion only under the Account transition fence when the
 X-Wing recipient, Settings revision and complete inventory of live encrypted
 credential revisions still match and the stored ciphertext uses the current
-domain framing. It publishes one completion fact on the Account witness. An
-unreadable selected value remains outstanding. Ordinary KV opens preserve the
-observed revision and perform no write.
+domain framing. It publishes one completion fact on the Account witness.
+After recovery rotation, the selected job borrows the admitted current root
+and reads the existing authenticated recovery history only when a selected
+value cannot be opened with current material. A revisioned credential that
+also fails the recovery attempt stays intact and outstanding and is marked for
+the existing Reconnect action at that credential's exact revision. Ordinary
+KV opens preserve the observed revision and perform no write.
 
 The ordinary Settings writer reads the Account policy when it admits its write
 material. With switched policy it uses the held C2 for the outer Settings record
