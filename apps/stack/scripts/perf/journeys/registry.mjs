@@ -103,7 +103,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'connected-account-resource-ready', ...phases('setupStartMs', 'resourceReadMs') },
   },
   newSessionBorrowedModelPicker: {
-    browser: { definition: true, fixtureOverride: true },
+    browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open New Session for the fixture Agent', 'open its Model picker', 'observe the borrowed Team model offer'],
     ade: { metric: 'borrowed-model-picker-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
@@ -149,9 +149,9 @@ export const journeys = Object.freeze({
   automations: { browser: route('/automations') },
   automation: { browser: { path: '/automations/', option: 'automation' } },
   channels: {
-    browser: { definition: true, fixtureOverride: true },
+    browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open the seeded connection', 'open its conversation', 'observe its seeded messages'],
-    ade: { metric: 'channels-conversation-hydrated', ...phases('startTapMs', 'messagesVisibleMs') },
+    ade: { metric: 'channels-conversation-hydrated', ...phases('navigationStartMs', 'messagesVisibleMs') },
   },
   channelsSettings: { browser: route('/settings/plugins/happier.channels/connections') },
   triage: { browser: route('/plugins/happier.triage/triage', '[data-testid="triage-shell-list-region"]') },
