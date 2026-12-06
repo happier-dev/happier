@@ -228,7 +228,7 @@ export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId:
     const bindings = await readManagedWakeTargetBindingsInTx(tx, rows.map(({ machineId }) => ({
         actorAccountId: accountId, machineId,
     })));
-    return rows.map(({ machineId }, index) => ({ machineId, canControlPower: bindings[index]?.controllerRole === 'manage' }));
+    return rows.map(({ machineId }, index) => ({ machineId, canControlPower: bindings[index]?.canControlPower === true }));
 }
 
 /** Count distinct Machines with active enrollment, independent of their DeploymentEnvironments. */

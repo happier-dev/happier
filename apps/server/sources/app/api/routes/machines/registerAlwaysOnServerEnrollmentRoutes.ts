@@ -28,7 +28,7 @@ export function registerAlwaysOnServerEnrollmentRoutes(app: Fastify): void {
             if (failure?.error === 'deployment_access_denied') return { ok: false as const, error: 'machine_unavailable' as const };
             if (failure) return failure;
             const power = await readManagedWakeTargetBindingInTx(tx, { machineId, actorAccountId: accountId });
-            return { ok: true as const, machineId, enabled, canControlPower: power?.controllerRole === 'manage' };
+            return { ok: true as const, machineId, enabled, canControlPower: power?.canControlPower === true };
         });
         return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 409).send(result);
     });

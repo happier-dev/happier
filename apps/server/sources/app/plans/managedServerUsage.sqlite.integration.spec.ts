@@ -83,9 +83,9 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             for (const machineId of machines.slice(0, 3)) {
                 const enabled = await set(machineId, true);
                 expect(enabled.statusCode, enabled.body).toBe(200);
-                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: machineId === first });
+                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
             }
-            await expectEnrollments(machines.slice(0, 3).map(machineId => ({ machineId, canControlPower: machineId === first })));
+            await expectEnrollments(machines.slice(0, 3).map(machineId => ({ machineId, canControlPower: false })));
             expect((await readPlan(outsider.id)).offers?.alwaysOn?.managedServers.enrolledMachines).toEqual([]);
             const full = await set(fourth, true);
             expect(full.statusCode, full.body).toBe(409);

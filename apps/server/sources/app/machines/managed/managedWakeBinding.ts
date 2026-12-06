@@ -13,7 +13,7 @@ import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, readManagedController,
+import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerAction, projectManagedMachine, readManagedController,
     requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
@@ -45,10 +45,11 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
     const runtime = resolveManagedMachineRuntimeV1(projected, target.machineId,
         guest !== undefined && isMachineReachableV1({ machine: serializeMachinePresence(guest) }));
     if (!runtime.available) return undefined;
+    const role = resolveManagedMachineRole(row, target.actorAccountId, controllerRole, guestRole);
     return { binding: { homeId, managedId: row.id, enrolledMachineId: target.machineId,
         expectedIntentRevision: row.intentRevision, controller: controllerBinding, reason: 'admitted-work' as const },
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
-        controllerRole: resolveManagedMachineRole(row, target.actorAccountId, controllerRole, guestRole),
+        controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
         observedPower: projected.observation?.power };
 }

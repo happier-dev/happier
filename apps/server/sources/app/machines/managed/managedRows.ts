@@ -325,6 +325,11 @@ function readRetainedManagedRowDeclaration(row: StoredManagedMachine): ManagedDe
         : readManagedReviewedDeclaration(row.reviewedFacts);
 }
 
+/** A management role alone cannot start or stop a provider resource. */
+export function hasManagedProviderPowerAction(row: StoredManagedMachine): boolean {
+    return !!readRetainedManagedRowDeclaration(row)?.actions.power;
+}
+
 /** An admitted row keeps its native schema across controller publication changes. */
 export async function resolveManagedRowDeclarationInTx(tx: Tx, row: StoredManagedMachine, declarationBodies?: ManagedDeclarationBodies) {
     // Preset declaration lives in the opaque content envelope. The server
