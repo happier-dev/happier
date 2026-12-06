@@ -92,6 +92,11 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 const created = await auth.createApiToken({
                     accountId: request.userId,
                     tokenId: request.body.tokenId,
+                    signedCredential: {
+                        tokenEpoch: request.authTokenEpoch,
+                        signInId: request.authSignInId,
+                        legacySignIn: request.authLegacySignIn,
+                    },
                     label: request.body.label,
                     expiresAt,
                     grant: request.body.grant,

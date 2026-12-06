@@ -4192,7 +4192,9 @@ and its current ML-DSA-65 key authorize the exact replacement. The successor sig
 its own binding. A successful mutation keeps the original locator, advances the
 current signing and content binding, preserves the existing password verifier while
 rewrapping the recovery secret if a password is configured, and retires earlier
-sign-ins. A concurrent password change or a stale binding rejects the mutation.
+sign-ins and Account API tokens, including delegated children. Automation needs
+a new API token after rotation. A concurrent password change or a stale binding
+rejects the mutation.
 The same Account transaction records the Account-scoped write-policy transition.
 The Settings transaction checks the signed credential epoch under the Account
 fence. A request authenticated before rotation cannot commit under its retired
@@ -7668,7 +7670,8 @@ For browser-prepared onboarding, the existing private Pending admission has an
 own Machine opens the Session DEK with its local content root. The descriptor
 contains no key material and is available only through the existing installed
 Pending admission. Home rejects the predecessor startup bootstrap for an existing
-SELF owner tuple. These writers remain inactive until the shared PQC activation.
+SELF owner tuple. While the writer is held, the legacy Pending admission bypasses
+the protected owner-envelope lookup.
 
 After the Account write policy switches, ordinary layout-1 birth and private metadata
 updates use the current Account root for the owner metadata and owner display
@@ -7898,6 +7901,10 @@ Sharing rules:
 - Decrypting an E2EE Session or public share requires a valid encrypted data-key
   envelope; a direct grant may remain pending while its recipient completes
   Account encryption setup.
+
+Once protected sharing is active, a rotated recipient's old classical key is
+ineligible for both initial and later Session grants. Grant admission checks
+the current recipient under the existing Account fence.
 
 Direct Account sharing keeps key authority inside trusted clients. The public
 `session.access.grant.set` Action and New Session access draft describe only the

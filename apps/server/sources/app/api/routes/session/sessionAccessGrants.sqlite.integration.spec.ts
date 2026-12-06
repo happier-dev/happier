@@ -989,6 +989,47 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         });
     });
 
+    it("skips the protected owner tuple on the held grant writer", async () => {
+        const { owner, recipient } = await fixture();
+        const keys = tweetnacl.box.keyPair();
+        const binding = createSignedAccountContentBinding(keys.publicKey);
+        await db.account.update({ where: { id: recipient.id }, data: {
+            encryptionMode: "e2ee", publicKey: binding.publicKey,
+            contentPublicKey: Buffer.from(binding.contentPublicKey),
+            contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
+        } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: "held-grant", encryptionMode: "e2ee",
+            metadata: "{}", currentStorageState: "hosted",
+        } });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({
+            dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey,
+            randomBytes: tweetnacl.randomBytes,
+        });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const reads: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === "SessionDataKeyEnvelope" && action === "findUnique") reads.push(JSON.stringify(args));
+            } });
+            try {
+                const prepare = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id),
+                    payload: { sessionId: session.id, recipientAccountId: recipient.id, prepareRecipientEnvelope: true },
+                });
+                expect(prepare.json()).toMatchObject({ error: "recipient_key_unavailable" });
+                const grant = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id),
+                    payload: { sessionId: session.id, subject: { kind: "account", accountId: recipient.id },
+                        accessLevel: "view", canApprovePermissions: false,
+                        accountEnvelopeInput: { v: 1, encryptedDataKey: Buffer.from(envelope).toString("base64") } },
+                });
+                expect(grant.statusCode, grant.body).toBe(200);
+                expect(reads.filter(read => read.includes(owner.id))).toHaveLength(0);
+                expect(reads.filter(read => read.includes(recipient.id))).toHaveLength(1);
+            } finally { stop(); }
+        });
+    });
+
     it("commits a ready recipient's openable Session DEK envelope with the fresh Session", async () => {
         const { owner, recipient } = await fixture();
         const recipientKeys = tweetnacl.box.keyPair();

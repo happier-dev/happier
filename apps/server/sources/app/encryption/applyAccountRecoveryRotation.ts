@@ -133,7 +133,7 @@ export async function applyAccountRecoveryRotationInTx(
     await tx.authPairingSession.deleteMany({ where: { accountId, flow: 'direct_qr' } });
     await tx.accountAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
     await tx.terminalAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
-    await auth.signOutEverywhereInTx(tx, accountId);
+    await auth.revokeAllAccountCredentialsInTx(tx, accountId);
     // The Q11 owner linearizes write-mode admission against the same Account fence.
     if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, undefined, 'recovery_rotation')) {
         throw new AccountRecoveryRotationRevisionConflict();

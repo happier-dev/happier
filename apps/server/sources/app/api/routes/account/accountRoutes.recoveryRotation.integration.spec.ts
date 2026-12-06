@@ -1,11 +1,14 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 
 import { ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { buildE2eeAccountPasswordChangeRequestV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
-import { createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import {
+    createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
+    type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
+} from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
@@ -24,7 +27,7 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -43,6 +46,7 @@ import { auth } from '@/app/auth/auth';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
@@ -50,6 +54,10 @@ import { registerNativeEmailPasswordRoutes } from '../auth/registerNativeEmailPa
 import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthRoute';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    pqcWriterActivationEnabled: true,
+}));
 
 const rotationPath = '/v1/account/encryption/recovery/rotation';
 const homeId = 'srv_recovery_rotation';
@@ -246,6 +254,12 @@ describe('Account recovery key rotation', () => {
                 } }], randomBytes });
             labelDataKey.fill(0);
 
+            const apiTokenId = randomUUID();
+            const apiToken = await auth.createApiToken({
+                accountId, tokenId: apiTokenId,
+                label: await prepareE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
+            });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
             const pendingBeforeRotation = await issue();
             const nextSecret = new Uint8Array(32).fill(58);
             await rotate({ token: fixture.token, currentSecret: recoverySecret,
@@ -262,8 +276,10 @@ describe('Account recovery key rotation', () => {
                         headers: headers(fixture.token), payload: change });
                     expect(edited.statusCode, edited.body).toBe(200);
                 } });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
             const first = await rotate({ token: fixture.token, currentSecret: recoverySecret,
                 newSecret: nextSecret, roots: [contentRoot], expectedRevision: 2 });
+            expect((await auth.verifyPat(apiToken.token)).ok).toBe(false);
             const staleProof = await signIn(pendingBeforeRotation, recoverySecret);
             expect(staleProof.statusCode, staleProof.body).toBe(401);
 
@@ -292,30 +308,40 @@ describe('Account recovery key rotation', () => {
             expect(prepareOldWrapper.statusCode, prepareOldWrapper.body).toBe(409);
             expect(prepareOldWrapper.json()).toEqual({ error: 'credential_inconsistent' });
 
-            const { authenticateCliAccountService, parseCliAccountServiceRecoveryKey } = await import(
-                '../../../../../../cli/src/auth/accountService/cliAccountServiceAuth'
-            );
-            const { openCliPrivateLabel } = await import('../../../../../../cli/src/api/privateLabels');
-            const endpoint = 'https://rotation.example.test';
-            const cli = await authenticateCliAccountService({
-                service: { endpoint, canonicalServerUrl: endpoint, serverIdentityId: homeId,
-                    advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } },
-                method: { kind: 'key' },
-                key: parseCliAccountServiceRecoveryKey(formatRecoveryKey(newestSecret, locator)) ?? undefined,
-            }, {
-                // The CLI's real clients and cryptography speak HTTP to the actual Fastify routes.
+            // The test runner loads the CLI fixture with its own aliases. The Server
+            // compiler sees only the parity contracts at this process boundary.
+            const cliTestkitPath = '../../../../../../cli/src/auth/accountService/testkit/recoveryRotationParity';
+            const cli = await import(cliTestkitPath) as {
+                readDirectoryLabelAfterRecoveryRotation(input: {
+                    endpoint: string;
+                    homeId: string;
+                    recoveryKey: string;
+                    binding: PrivateLabelBindingV1;
+                    label: PrivateLabelReadV1 | null;
+                    request: (path: string, init?: RequestInit) => Promise<Response>;
+                }): Promise<{ token: string; label: string | null }>;
+                createReplacementPasswordAfterRecoveryRotation(input: {
+                    password: string;
+                    secret: Uint8Array;
+                    homeId: string;
+                    accountId: string;
+                    locator: Uint8Array;
+                }): Promise<{ authKey: string; envelope: PasswordWrappedRecoverySecret }>;
+                openPasswordAfterRecoveryRotation(password: string, envelope: PasswordWrappedRecoverySecretV2): Promise<Uint8Array>;
+            };
+            const directory = await cli.readDirectoryLabelAfterRecoveryRotation({
+                endpoint: 'https://rotation.example.test', homeId,
+                recoveryKey: formatRecoveryKey(newestSecret, locator), binding: stableLabel,
+                label: projectPrivateLabelForRecipientV1({ stored: oldLabel, recipientAccountId: accountId }),
                 request: async (url, init) => {
                     const response = await app.inject({ method: 'POST', url,
                         headers: Object.fromEntries(new Headers(init?.headers).entries()), payload: String(init?.body) });
                     return new Response(response.body, { status: response.statusCode });
                 },
             });
-            expect(cli.kind).toBe('authenticated');
-            if (cli.kind !== 'authenticated') throw new Error('Expected Directory authentication from the saved backup');
-            expect(openCliPrivateLabel({ binding: stableLabel, label: projectPrivateLabelForRecipientV1({ stored: oldLabel, recipientAccountId: accountId }),
-                readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' }, accountKey: cli.credential.accountContentPrivateKey })).toBe(labelValue);
+            expect(directory.label).toBe(labelValue);
             const directoryRead = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
-                headers: headers(cli.credential.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
+                headers: headers(directory.token), payload: { homeId, accountId, locator: accountSigningPublicKey } });
             expect(directoryRead.statusCode, directoryRead.body).toBe(403);
 
             const pairedTerminal = tweetnacl.box.keyPair();
@@ -367,8 +393,7 @@ describe('Account recovery key rotation', () => {
             const terminalLogin = await signIn(await issue(), parsed.bytes, 'terminal');
             expect(terminalLogin.statusCode, terminalLogin.body).toBe(200);
             const terminalToken = terminalLogin.json().token;
-            const { readAccountSignInIdFromToken } = await import('../../../../../../cli/src/cloud/decodeJwtPayload');
-            const signInId = readAccountSignInIdFromToken(terminalToken);
+            const signInId = (await auth.verifyToken(terminalToken))?.signIn?.id;
             if (!signInId) throw new Error('Expected fresh terminal sign-in provenance');
             const installation = tweetnacl.sign.keyPair();
             const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
@@ -395,7 +420,7 @@ describe('Account recovery key rotation', () => {
             const currentAcknowledgement = await acknowledge(parsed.bytes);
             expect(currentAcknowledgement.statusCode, currentAcknowledgement.body).toBe(200);
             expect(currentAcknowledgement.json()).toEqual({ phase: 'ready' });
-            const pairedSignInId = readAccountSignInIdFromToken(pairedWire.token);
+            const pairedSignInId = (await auth.verifyToken(pairedWire.token))?.signIn?.id;
             if (!pairedSignInId) throw new Error('Expected claimed terminal sign-in provenance');
             const pairedMachineId = `paired-rotated-machine-${accountId}`;
             const pairedInstallationId = `paired-rotated-installation-${accountId}`;
@@ -453,12 +478,9 @@ describe('Account recovery key rotation', () => {
             expect(unwrapped).toEqual(newestSecret);
             expect(await signIn(password.challenge, unwrapped)).toMatchObject({ statusCode: 200 });
 
-            const { prepareNativeEmailPasswordCredential, deriveNativeEmailPasswordKeys, openRotatedNativeEmailPasswordEnvelope } = await import(
-                '../../../../../../cli/src/auth/nativeEmailPasswordCrypto'
-            );
             const replacementPassword = 'new password after recovery rotation';
-            const replacement = await prepareNativeEmailPasswordCredential({ password: replacementPassword, secret: parsed.bytes }, {
-                homeId, accountId, locator: parsed.locator,
+            const replacement = await cli.createReplacementPasswordAfterRecoveryRotation({
+                password: replacementPassword, secret: parsed.bytes, homeId, accountId, locator: parsed.locator,
             });
             const preparedReplacement = await app.inject({ method: 'POST', url: ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
                 headers: headers(currentToken), payload: { v: 1, action: 'recover', expectedCredentialRevision: 4,
@@ -478,8 +500,7 @@ describe('Account recovery key rotation', () => {
             expect(freshPasswordUnlock.statusCode, freshPasswordUnlock.body).toBe(200);
             const updated = NativeEmailPasswordUnlockResponseV1Schema.parse(freshPasswordUnlock.json());
             if (updated.envelope.v !== 2) throw new Error('Expected the current binding after password recovery');
-            const updatedKeys = await deriveNativeEmailPasswordKeys({ password: replacementPassword, kdf: updated.envelope.kdf });
-            const unlockedRecovery = await openRotatedNativeEmailPasswordEnvelope(updated.envelope, updatedKeys.wrapKey);
+            const unlockedRecovery = await cli.openPasswordAfterRecoveryRotation(replacementPassword, updated.envelope);
             expect(unlockedRecovery).toEqual(newestSecret);
             expect(await signIn(updated.challenge, unlockedRecovery)).toMatchObject({ statusCode: 200 });
 

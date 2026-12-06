@@ -1143,11 +1143,10 @@ async function enqueuePendingMessageWithAdmission(
             }
             if (requesterBootstrap) {
                 const usesOwnRoot = requesterBootstrap.kind === 'own_content_root_v1';
-                const hasProtectedOwner = session.encryptionMode === 'e2ee' && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+                const hasProtectedOwner = pqcWriterActivationEnabled && session.encryptionMode === 'e2ee' && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
                     sessionId, ownerAccountId: session.accountId,
                 });
-                if (usesOwnRoot !== hasProtectedOwner || (usesOwnRoot && (!pqcWriterActivationEnabled
-                    || !transactionAdmittedTarget || await readOwnSessionContentRootTargetInTx(tx, transactionAdmittedTarget) !== 'ready'))) {
+                if (usesOwnRoot !== hasProtectedOwner || (usesOwnRoot && (!transactionAdmittedTarget || await readOwnSessionContentRootTargetInTx(tx, transactionAdmittedTarget) !== 'ready'))) {
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_target_unavailable' } as const;
                 }
             }

@@ -2,7 +2,8 @@ import type { SessionGrant } from '@prisma/client';
 import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { readClassicalSessionRecipientForEnvelopeWriteInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
 import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
@@ -361,13 +362,11 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                     return { ok: false, error: "data_key_not_required" };
                 }
             } else {
-                const recipient = await tx.account.findUniqueOrThrow({
-                    where: { id: subject.subject.accountId },
-                    select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-                });
+                const recipientReadiness = await readClassicalSessionRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
+                if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
                 const admission = admitDirectSessionRecipientEnvelope({
                     sessionEncryptionMode,
-                    recipientReadiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient),
+                    recipientReadiness,
                     hasExistingEnvelope: false,
                     input: accountEnvelopeInput,
                 });
@@ -705,7 +704,7 @@ export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<
         select: { accountId: true, primaryTeamId: true, encryptionMode: true },
     });
     if (!session) return { ok: false, error: "session_access_session_not_found" };
-    if (session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+    if (!pqcWriterActivationEnabled || session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
         sessionId: params.sessionId,
         ownerAccountId: session.accountId,
     })) return { ok: false, error: "recipient_key_unavailable" };
@@ -851,7 +850,7 @@ export async function putSessionAccessGrantInTx(
             sessionId: params.sessionId,
             recipientAccountId: subject.accountId,
         });
-        const protectedOwner = await hasProtectedSessionOwnerEnvelopeInTx(tx, {
+        const protectedOwner = pqcWriterActivationEnabled && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
             sessionId: params.sessionId, ownerAccountId: session.accountId,
         });
         if (!protectedOwner && storedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(storedEnvelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
@@ -870,13 +869,9 @@ export async function putSessionAccessGrantInTx(
                 : null;
             envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, verifiedOtherRecipientFingerprint });
         } else {
-            const recipient = await tx.account.findUniqueOrThrow({
-                where: { id: subject.accountId },
-                select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-            });
-            envelopeAdmission = admitDirectSessionRecipientEnvelope({
-                ...envelopeInput, recipientReadiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient),
-            });
+            const recipientReadiness = await readClassicalSessionRecipientForEnvelopeWriteInTx(tx, subject.accountId);
+            if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
+            envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, recipientReadiness });
         }
         if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
         if (envelopeAdmission.outcome === "write") {

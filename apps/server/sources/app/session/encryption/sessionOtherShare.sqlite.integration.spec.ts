@@ -11,7 +11,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/prot
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
@@ -25,6 +25,8 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { readSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
+
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 describe("protected Session share", () => {
     let harness: LightSqliteHarness;
@@ -180,6 +182,18 @@ describe("protected Session share", () => {
                 pqRecoveryRotationProofV1: rotatedProof, pqRecoveryHistoryCapsule: Buffer.from(history),
                 pqSigningPublicKey: Buffer.from(rotatedMlDsaKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
             } });
+            const retained = await db.session.create({ data: {
+                accountId: owner.id, tag: "legacy-session-other-share", metadata: "{}",
+                encryptionMode: "e2ee", currentStorageState: "hosted",
+            } });
+            const legacyRegrant = await post("set", { ...grant, sessionId: retained.id, accountEnvelopeInput: {
+                v: 1, encryptedDataKey: encodeBase64(v0, "base64"),
+            } });
+            expect(legacyRegrant.statusCode, legacyRegrant.body).toBe(400);
+            expect(legacyRegrant.json()).toStrictEqual({ error: "recipient_key_unavailable" });
+            await expect(db.sessionDataKeyEnvelope.count({ where: {
+                sessionId: retained.id, recipientAccountId: recipient.id,
+            } })).resolves.toBe(0);
             const staleAfterRotation = await post("set", { ...grant, accountEnvelopeInput: seal() });
             expect(staleAfterRotation.statusCode, staleAfterRotation.body).toBe(409);
             expect(staleAfterRotation.json()).toEqual({ error: "recipient_changed" });

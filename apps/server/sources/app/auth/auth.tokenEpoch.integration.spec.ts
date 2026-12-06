@@ -209,7 +209,13 @@ describe("auth (token epoch)", () => {
         const account = await db.account.create({ data: { publicKey: "credential-revocation-commit" } });
         const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Revoked automation") });
-        await expect(auth.verifyToken(signed)).resolves.not.toBeNull();
+        const authenticated = await auth.verifyToken(signed);
+        if (!authenticated) throw new Error("Expected the current signed credential");
+        const signedMint = {
+            accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "In-flight mint"),
+            signedCredential: { tokenEpoch: authenticated.tokenEpoch },
+        };
 
         await inTx(async (tx) => {
             await tx.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
@@ -221,7 +227,13 @@ describe("auth (token epoch)", () => {
         })).resolves.toEqual({ seq: account.seq + 1, tokenEpoch: 1 });
         await expect(auth.verifyToken(signed)).resolves.toBeNull();
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
+        await expect(auth.createApiToken(signedMint)).rejects.toMatchObject({ code: "credential_scope_denied" });
         await expect(auth.listApiTokens(account.id)).resolves.toEqual([]);
+        const freshBearer = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const fresh = await auth.verifyToken(freshBearer);
+        if (!fresh) throw new Error("Expected the replacement signed credential");
+        const replacement = await auth.createApiToken({ ...signedMint, signedCredential: { tokenEpoch: fresh.tokenEpoch } });
+        await expect(auth.verifyPat(replacement.token)).resolves.toMatchObject({ ok: true, accountId: account.id });
     });
 
     it("rolls back Account mutation, signed revocation and complete PAT rows together", async () => {

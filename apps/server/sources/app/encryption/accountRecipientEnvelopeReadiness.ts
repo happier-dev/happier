@@ -5,6 +5,10 @@ import {
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+
 import type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -109,4 +113,22 @@ export function deriveAccountRecipientEnvelopeReadinessFromRow(
     return isAccountContentKeyBindingRecoveryRequired(account, currentness)
         ? { status: "unavailable", reason: "encryption_setup_required" }
         : { status: "unavailable", reason: "encryption_inconsistent" };
+}
+
+
+/** Read the classical recipient only while its Account still admits predecessor writes. */
+export async function readClassicalSessionRecipientForEnvelopeWriteInTx(
+    tx: Tx,
+    recipientAccountId: string,
+): Promise<AccountRecipientEnvelopeReadiness | null> {
+    const recipient = await tx.account.findUnique({
+        where: {
+            id: recipientAccountId,
+            ...(pqcWriterActivationEnabled
+                ? { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } }
+                : {}),
+        },
+        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    return recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
 }

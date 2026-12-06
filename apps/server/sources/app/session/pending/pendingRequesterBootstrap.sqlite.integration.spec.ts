@@ -19,8 +19,35 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
+
+async function countOwnerEnvelopeReads<T>(read: () => Promise<T>) {
+    const transaction = db.$transaction;
+    let reads = 0;
+    // Instrument the real database transport; every query and internal admission still runs.
+    db.$transaction = new Proxy(transaction, { apply(target, receiver: unknown, args: unknown[]) {
+        const [callback, options] = args;
+        if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+        return Reflect.apply(target, receiver, [(tx: Tx) => Reflect.apply(callback, undefined, [new Proxy(tx, {
+            get(target, property, receiver) {
+                const model = Reflect.get(target, property, receiver);
+                if (property !== 'sessionDataKeyEnvelope') return model;
+                return new Proxy(model, {
+                    get(delegate, operation) {
+                        const query = Reflect.get(delegate, operation);
+                        if (operation !== 'findUnique') return query;
+                        return (input: unknown) => {
+                            reads++;
+                            return Reflect.apply(query, delegate, [input]);
+                        };
+                    },
+                });
+            },
+        })]), options]);
+    } });
+    try { return { result: await read(), reads }; } finally { db.$transaction = transaction; }
+}
 
 describe('admitted Pending requester bootstrap custody', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -30,7 +57,11 @@ describe('admitted Pending requester bootstrap custody', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each(['consume', 'discard'] as const)('retains asleep birth custody privately for only its admitted installation and clears it on %s', async ending => {
+    it.each([
+        { ending: 'consume', encryptionMode: 'plain' },
+        { ending: 'discard', encryptionMode: 'plain' },
+        { ending: 'consume', encryptionMode: 'e2ee' },
+    ] as const)('retains $encryptionMode birth custody for its admitted installation until $ending', async ({ ending, encryptionMode }) => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const installation = tweetnacl.sign.keyPair();
@@ -45,7 +76,7 @@ describe('admitted Pending requester bootstrap custody', () => {
             machineId: machine.id, principal: { kind: 'account', accountId: requester.id }, level: 'view' })))
             .toMatchObject({ kind: 'saved', readiness: 'ready' });
         const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(),
-            metadata: '{}', encryptionMode: 'plain' } });
+            metadata: '{}', encryptionMode } });
         await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id,
             sessionId: session.id, data: 'opaque-session-machine-binding' } });
         const homeId = await getOrCreateServerIdentityId();
@@ -63,16 +94,21 @@ describe('admitted Pending requester bootstrap custody', () => {
         const localId = `plugin-input-v1:${encodeBase64(randomBytes(32), 'base64url')}`;
         const request = { v: 1, sessionId: session.id, targetMachineId: machine.id, localId,
             requesterBootstrap: sealed.requesterBootstrap,
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
+            content: encryptionMode === 'e2ee'
+                ? { t: 'encrypted', c: encodeBase64(randomBytes(128), 'base64') }
+                : { t: 'plain', v: { role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
                 meta: { ...onboarding.meta, source: 'ui', [SESSION_MESSAGE_PROVENANCE_META_KEY]: onboarding.inputAdmission.provenance,
                     [SESSION_INPUT_REQUEST_META_KEY]: onboarding.inputAdmission.request } } },
             requestedAction: { v: 1, kind: 'send_now' } };
 
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/template-onboarding`,
-                headers: { authorization: `Bearer ${token}` }, payload: { request } });
+            const { result: response, reads } = await countOwnerEnvelopeReads(() => app.inject({
+                method: 'POST', url: `/v2/sessions/${session.id}/pending/template-onboarding`,
+                headers: { authorization: `Bearer ${token}` }, payload: { request },
+            }));
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual({ v: 1, result: { status: 'accepted', localId } });
+            expect(reads).toBe(0);
             const ordinary = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending`,
                 headers: { authorization: `Bearer ${token}` } });
             expect(ordinary.statusCode).toBe(200);

@@ -475,6 +475,7 @@ function projectApiTokenSummary(
 
 type CreateApiTokenParams = Readonly<{
     accountId: string; tokenId: string; label: PrivateLabelStoredV1; expiresAt?: Date | null;
+    signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'>;
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
@@ -1562,6 +1563,9 @@ class AuthModule {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, child ? "content" : "exclusive");
             const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, encryptionMode: true } });
             assertAccountActive(admission.status);
+            if (params.signedCredential && !await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential })) {
+                throw new ApiTokenOperationError("credential_scope_denied");
+            }
             const label = requireAdmittedApiTokenLabel(await admitAccountPrivateLabelWriteInTx(tx, {
                 accountId,
                 mode: requireApiTokenLabelMode(admission),
