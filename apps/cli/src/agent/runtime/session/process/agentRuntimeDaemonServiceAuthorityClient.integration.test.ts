@@ -111,6 +111,34 @@ describe('current Agent runtime daemon service authority client', () => {
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_DAEMON_RESPONSE_BODY');
   });
 
+  it('reports a failed Grok Team binding as before the native effect, with its daemon response status', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-grok-team-binding-refusal-'));
+    roots.push(happyHomeDir);
+    const command = 'node /probe/.runner-snapshots/runner-a/index.mjs';
+    const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
+      processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:runner-a' };
+    processIdentityMock.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    const { resolveSessionRunnerEntrypointIdentityFromProcessCommand } = await vi.importActual<
+      typeof import('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity')
+    >('@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity');
+    runnerIdentityMock.mockImplementation(resolveSessionRunnerEntrypointIdentityFromProcessCommand);
+    const authority = await createTestAuthority({ happyHomeDir, runner });
+    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability: 'A'.repeat(43) });
+    // The failed daemon HTTP hop is outside the runner; the binding and runtime issue owners stay real.
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ statusCode: 500, error: 'Internal Server Error',
+      message: 'PRIVATE_DAEMON_RESPONSE_BODY' }, { status: 500 })));
+    const refusal = await openCurrentRunnerTeamCredentialProviderBinding({ authority,
+      operation: { kind: 'provider_broker.binding.open', resourceId: 'resource-1', expectedResourceRevision: 3,
+        agentTargetKey: 'agent:happier.agent.grok/grok', modelId: 'muse-spark-1.3-contributor' },
+    }).then(() => null, (error: unknown) => sanitizeNativeAgentSessionBoundaryError(error, true));
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal,
+      occurredAt: runner.processStartTimeMs + 1 });
+    expect(issue).toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
+      failureCause: { code: 'native_agent_privileged_effect_authority_unavailable', phase: 'turn_start',
+        actionCause: { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', httpStatus: 500 } } });
+    expect(JSON.stringify(issue)).not.toContain('PRIVATE_DAEMON_RESPONSE_BODY');
+  });
+
   it.each([
     ['connected_service_credential_reconnect_required', 'team_credential'],
     ['provider_compatibility_unverified', 'agent_session_error'],

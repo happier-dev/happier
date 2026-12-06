@@ -21,6 +21,8 @@ import { AGENT_STATE_SHARING_DESCRIPTOR as CLAUDE_STATE_SHARING } from '../../..
 import { geminiConnectedServiceStateSharingDescriptor as GEMINI_STATE_SHARING } from '../../../../../packages/plugins/gemini/src/agent/connectedServices/descriptor';
 import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/kimi/src/agent/connectedAccount';
 import { createKimiWireSource } from '../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
+import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/grok/src/agent/connectedAccount';
+import { GROK_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/grok/src/agent/providerBinding';
 import { createAcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -34,6 +36,45 @@ import {
 } from './compose';
 
 describe('provider binding host materialization', () => {
+  it('uses the broker-selected Grok config without applying Connected Account auth to it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-grok-team-provider-home-'));
+    const nativeHome = join(root, 'native-grok');
+    const endpointUrl = 'http://127.0.0.1:41800/v1';
+    const agentTargetKey = 'agent:happier.agent.grok/grok';
+    const model = 'muse-spark-1.3-contributor';
+    const bindingKey = 'team_resource:resource-1:revision:3:route:brokered';
+    const transport = { id: 'team-provider-broker-local-capability-v1', protocols: ['openai-chat'], uses: ['runtime'],
+      destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+    try {
+      await mkdir(nativeHome);
+      await writeFile(join(nativeHome, 'config.toml'), '[auth]\npreferred_method = "oidc"\n');
+      await writeFile(join(nativeHome, 'AGENTS.md'), 'Fixture instructions');
+      const materialization = await GROK_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1,
+        prepared: GROK_PROVIDER_BINDING_ADAPTER_V1.prepare(),
+        binding: { v: 1, agentTargetKey, selection: { bindingKey, model: { id: model, name: model } }, contributionKey: null,
+          endpoint: { endpointTemplateId: 'openai-chat', normalizedUrl: endpointUrl, protocol: 'openai-chat', publicHeaders: {} },
+          runtimeCredentialTransport: transport, compatibilityFingerprint: 'fixture' },
+        credential: { kind: 'apiKey', transport, value: 'fixture-broker-capability' },
+      });
+      const result = await composeProviderBindingMaterialization({ materialization,
+        materializationBaseDir: join(root, 'materialized'), sessionId: 'session',
+        nativeHome: { descriptor: { providerId: 'grok', ...GROK_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor },
+          sourceEnvironment: { HAPPIER_GROK_NATIVE_HOME: nativeHome }, homeDir: root },
+      });
+      try {
+        if (result.launchMaterialization.kind !== 'configFile') throw new Error('Expected Grok config files');
+        const selectedHome = result.launchMaterialization.rootPath;
+        const config = await readFile(join(selectedHome, 'config.toml'), 'utf8');
+        expect(config).toContain(`default = "${model}"`);
+        expect(config).toContain(`base_url = "${endpointUrl}"`);
+        expect(config).toContain('preferred_method = "api_key"');
+        expect(config).not.toContain('oidc');
+        expect(await readFile(join(selectedHome, 'AGENTS.md'), 'utf8')).toBe('Fixture instructions');
+        expect(await readFile(join(nativeHome, 'config.toml'), 'utf8')).toContain('preferred_method = "oidc"');
+      } finally { result.cleanup?.(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.skipIf(process.platform !== 'linux').each([
     { agentId: 'fx', descriptor: FX_STATE_SHARING, environmentKey: 'FX_HOME', config: '.fx/settings.json', profile: '.fx' },
     { agentId: 'kimi', descriptor: KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor,

@@ -184,14 +184,19 @@ function responseCause(httpStatus: number): ActionFailureCauseV1 {
 }
 
 /**
- * A refusal collapsed to authority-unavailable keeps the boundary that failed.
- * Synthesized responses carry their own cause; a typed daemon result keeps only
- * its closed result code (this host's daemon vocabulary, never response prose).
+ * Project a daemon preparation refusal before the native effect starts. An
+ * uncertain daemon request can block preparation without dispatching that effect.
  */
 export function projectDaemonServiceRefusalCause(
   error: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'],
 ) {
-  return projectSessionRuntimeFailureCause(error.failureCause !== undefined ? error : { failureCause: {
+  if (error.failureCause !== undefined) {
+    const code = error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
+      ? NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE
+      : error.code;
+    return projectSessionRuntimeFailureCause({ code, failureCause: error.failureCause }, 'turn_start');
+  }
+  return projectSessionRuntimeFailureCause({ failureCause: {
     phase: 'agent_runtime.daemon_result', errorClass: 'Error', errorCode: readActionErrorCodeV1(error), httpStatus: null,
   } }, 'turn_start');
 }

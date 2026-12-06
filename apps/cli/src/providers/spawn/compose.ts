@@ -215,11 +215,17 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
             ...context.descriptor.config.entries.map(entry => entry.path)].map(path => path.replaceAll('\\', '/')))],
         });
       }
+      // A replacement file already contains the Provider's complete config.
+      // Native copy transforms only apply to entries the launch still inherits.
+      const replacedConfigPaths = new Set(materialization.files.filter(file => !file.merge)
+        .map(file => file.relativePath.replaceAll('\\', '/')));
       const stateSharing = await applyConnectedServiceStateSharingDescriptor({
         descriptor: context.descriptor,
         nativeSourceContext: { sourceRoot, sourceEnv: Object.fromEntries(Object.entries(sourceEnvironment).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) },
         target: { targetMaterializedRoot: nativeHomeRoot, targetMaterializedEnv: { [declaration.environmentKey]: nativeHomeRoot } },
         configMode: context.descriptor.config.supported ? 'copied' : 'isolated',
+        configEntryNames: context.descriptor.config.entries.map(entry => entry.path)
+          .filter(path => !replacedConfigPaths.has(path.replaceAll('\\', '/'))),
         requestedStateMode: 'shared', effectiveStateMode: 'shared', cwd: sessionWorkingDirectory(),
         // Real directories already retained here are the native authority.
         // Import the user's history once; never overwrite later native writes
