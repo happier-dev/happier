@@ -18,24 +18,30 @@ describe('local capture background lifecycle', () => {
   const projectScope = { serverId: 'home', machineId: 'machine', projectId: 'selected' };
   let headroom = false;
   let initialized = false;
+  let databaseOpens = 0;
+  let checkpointReads = 0;
   const running = owner.run({ signal: lifetime.signal, services: {
    storage: { daemon: { async database(_name, options) {
+    databaseOpens++;
     if (!headroom) throw new PluginError({ code: 'daemon_database_quota_exceeded' });
     if (!initialized) {
      for (const migration of options.migrations ?? []) await migration.up(fixture.db);
      initialized = true;
     }
     return fixture.db;
-   } } }, events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } },
+   }, async get() { checkpointReads++; return null; } } },
+   events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } },
   } });
   const input = { enabled: true, projectScope, ownerAccountId: 'account', physicalRootIdentity: '/selected',
    partition: 'selected', urls: [], signal: lifetime.signal, otlpPort: 0 };
   let capture: Awaited<ReturnType<typeof owner.acquireLocalCapture>> | undefined;
   try {
    await Promise.race([ready.promise, running]);
+   expect({ databaseOpens, checkpointReads }).toEqual({ databaseOpens: 0, checkpointReads: 0 });
    await expect(owner.acquireLocalCapture(input)).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
    headroom = true;
    capture = await owner.acquireLocalCapture(input);
+   expect(databaseOpens).toBe(2);
    expect(capture.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:/);
    const response = await fetch(`${capture.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: '1700000000000000000', body: { stringValue: 'recovered' } }] }] }] }) });
@@ -82,17 +88,20 @@ describe('local capture background lifecycle', () => {
   const fixture = createCaptureSqliteFixture();
   const lifetime = new AbortController();
   const ready = Promise.withResolvers<void>();
-  const settlement = owner.run({ signal: lifetime.signal, services: {
-   storage: { daemon: { async database(_name, options) {
+  const daemon: DaemonDatabaseService = { async database(_name, options) {
     for (const migration of options.migrations ?? []) await migration.up(fixture.db);
     return fixture.db;
-   } } }, events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } },
+  } };
+  const settlement = owner.run({ signal: lifetime.signal, services: {
+   storage: { daemon }, events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } },
   } });
+  let earlier: Awaited<ReturnType<typeof owner.acquireRuntime>> | undefined;
   let capture: ReturnType<typeof owner.acquireLocalCapture> | undefined;
   let held: ReturnType<typeof fixture.holdNextCommit> | undefined;
   try {
    await Promise.race([ready.promise, settlement]);
-   const runtime = owner.readRuntime()!;
+   earlier = await owner.acquireRuntime({ signal: lifetime.signal, services: { storage: { daemon } } });
+   const { runtime } = earlier;
    held = fixture.holdNextCommit();
    runtime.ingest.offer([{ id: 'earlier', worktree: 'other', kind: 'log', source: 'otlp', at: 1 }]);
    await held.entered;
@@ -144,6 +153,7 @@ describe('local capture background lifecycle', () => {
   } finally {
    held?.release();
    if (capture) await capture.then(lease => lease.release(), () => {});
+   await earlier?.release();
    lifetime.abort();
    await settlement;
    fixture.close();

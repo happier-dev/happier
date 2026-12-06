@@ -45,9 +45,9 @@ describe('settled worktree removal identity', () => {
    await f.db.execute('INSERT INTO captureDetails(id,worktree,at,body) VALUES (?,?,?,?)', ['legacy', 'unmapped', 1, JSON.stringify({ body: 'retained before physical-root capture' })]);
    for (const migration of captureMigrations.filter(migration => migration.version > 2)) await migration.up(f.db);
    running = first.run({ signal: lifetime.signal, services });
-   await vi.waitFor(() => expect(first.readRuntime()).not.toBeNull());
-   const runtime = first.readRuntime()!;
-   await runtime.store.write(['selected', 'alias', 'sibling'].map(worktree => ({ id: 'event', worktree,
+   await vi.waitFor(() => expect(receive).toBeTypeOf('function'));
+   const store = createCaptureStore(database, () => {});
+   await store.write(['selected', 'alias', 'sibling'].map(worktree => ({ id: 'event', worktree,
     physicalRootIdentity: worktree === 'sibling' ? '/physical/project-other' : '/physical/project',
     kind: 'log' as const, source: 'otlp' as const, at: 1, detail: { body: worktree } })));
    lifetime.abort(); await running;

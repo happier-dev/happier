@@ -1,5 +1,4 @@
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier-dev/plugin-sdk/background-services';
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -158,6 +157,7 @@ export function createCaptureBackgroundOwner() {
   events: { host: HostEvents; plugin?: BackgroundServiceContext['services']['events']['plugin'] };
   logger?: BackgroundServiceContext['services']['logger'];
  } }): Promise<void> => {
+  if (context.signal.aborted) return;
   const { plugin } = context.services.events;
   const { logger } = context.services;
   let opening: Promise<CaptureRuntimeLease> | undefined;
@@ -188,12 +188,7 @@ export function createCaptureBackgroundOwner() {
    await lease?.runtime.ingest.settled();
    await lease?.release();
   };
-  try { await state.openRuntime(); }
-  catch (error) {
-   // Startup below reserve leaves Workspaces active so the next reviewed launch can open the store.
-   if (!isPluginError(error) || error.code !== 'daemon_database_quota_exceeded') throw error;
-  }
-  if (context.signal.aborted) { await releaseRuntime(); return; }
+  // A launch or a settled worktree removal opens the store on demand.
   running = state;
   const removal = context.services.events.host.subscribe({ eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, scope: { kind: 'machine' } },
    async ({ payload }) => (await state.openRuntime()).runtime.removeWorktree(payload.physicalRoot));

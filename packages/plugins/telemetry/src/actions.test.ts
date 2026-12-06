@@ -269,7 +269,6 @@ describe('capture Action producer bindings', () => {
         const bindRequested = Promise.withResolvers<void>();
         let pending: ReturnType<typeof owner.acquireLocalCapture> | undefined;
         try {
-            await vi.waitFor(() => expect(owner.readRuntime()).not.toBeNull());
             await host.invokeAction(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1), { project, enabled: true }, caller);
             if (outcome === 'failed') {
                 occupied.listen(0, '127.0.0.1');
@@ -340,7 +339,6 @@ describe('capture Action producer bindings', () => {
             partition: captureSourcePartition(selected, caller.requesterAccount.accountId), urls: [], otlpPort, signal: lifetime.signal });
         let selected: Awaited<ReturnType<typeof launch>> | undefined, withoutBinding: Awaited<ReturnType<typeof launch>> | undefined;
         try {
-            await vi.waitFor(() => expect(owner.readRuntime()).not.toBeNull());
             await expect(configure(true)).resolves.toMatchObject({ ok: true, enabled: true });
             selected = await launch(source, 0);
             withoutBinding = await launch(other);
