@@ -1,6 +1,7 @@
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
+    type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 import { warn } from "@/utils/logging/log";
 import { inTx } from "@/storage/inTx";
@@ -18,19 +19,25 @@ export type SessionMessageAccountActorSourceRow = Readonly<{
     authorAccountId?: string | null;
 }>;
 
+function projectAccountActor(
+    accountId: string,
+    profile: ReturnType<typeof projectAccountDisplayProfileV1> | null,
+    accessibility?: SessionMessageAccountActorV1['accessibility'],
+): SessionMessageAccountActorV1 {
+    return SessionMessageAccountActorV1Schema.parse({
+        v: 1,
+        accountId,
+        profile,
+        ...(accessibility === undefined ? {} : { accessibility }),
+    });
+}
+
 type AccountDisplayProfileReader = Readonly<{
     account: {
         findMany: (args: {
             where: { id: { in: string[] } };
             select: typeof ACCOUNT_DISPLAY_PROFILE_SELECT;
-        }) => Promise<readonly {
-            id: string;
-            name: string | null;
-            firstName: string | null;
-            lastName: string | null;
-            username: string | null;
-            avatar: unknown;
-        }[]>;
+        }) => Promise<readonly AccountDisplayProfileRow[]>;
     };
 }>;
 
@@ -69,12 +76,22 @@ export async function projectAuthenticatedAccountActorsById(
     );
     return validAccountIds.map((accountId, index) => accountId === null
         ? null
-        : SessionMessageAccountActorV1Schema.parse({
-            v: 1,
-            accountId,
-            profile: profilesByAccountId.get(accountId) ?? null,
-            ...(accessibility[index] === undefined ? {} : { accessibility: accessibility[index] }),
-        }));
+        : projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null, accessibility[index]));
+}
+
+function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
+    const accountId = deriveSessionMessageAuthorAccountIdV1({
+        messageRole: row.messageRole,
+        inputAdmissionReceipt: row.inputAdmissionReceipt,
+    }, 'stored');
+    if (accountId === null) return null;
+    if (row.authorAccountId != null && row.authorAccountId !== accountId) {
+        warn({
+            event: "session_message_author_projection_conflict",
+        }, "Session message author projection disagrees with its admission receipt");
+        return null;
+    }
+    return accountId;
 }
 
 /**
@@ -94,22 +111,7 @@ export async function projectSessionMessageAccountActors(
     reader: AccountDisplayProfileReader,
     rows: readonly SessionMessageAccountActorSourceRow[],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
-    const actorAccountIds = rows.map((row) => {
-        const actorAccountId = deriveSessionMessageAuthorAccountIdV1({
-            messageRole: row.messageRole,
-            inputAdmissionReceipt: row.inputAdmissionReceipt,
-        }, 'stored');
-        if (actorAccountId === null) return null;
-        if (row.authorAccountId != null && row.authorAccountId !== actorAccountId) {
-            warn({
-                event: "session_message_author_projection_conflict",
-            }, "Session message author projection disagrees with its admission receipt");
-            return null;
-        }
-        return actorAccountId;
-    });
-
-    return projectAuthenticatedAccountActorsById(reader, actorAccountIds);
+    return projectAuthenticatedAccountActorsById(reader, rows.map(readSessionMessageActorAccountId));
 }
 
 /**
@@ -119,13 +121,18 @@ export async function projectSessionMessageAccountActors(
  * the same owner instead of diverging per event builder.
  */
 export async function resolveSessionMessageAccountActor(
-    row: SessionMessageAccountActorSourceRow,
+    row: SessionMessageAccountActorSourceRow & Readonly<{ authorAccountProfile?: AccountDisplayProfileRow | null }>,
 ): Promise<SessionMessageAccountActorV1 | null> {
-    // Publication follows commit: a later SQLite writer must not hold the
-    // profile read ahead of the notification. Keep the existing batch projector
-    // and open the storage-owned read snapshot only when an actor needs a profile.
-    const [actor] = await projectSessionMessageAccountActors({
+    const accountId = readSessionMessageActorAccountId(row);
+    if (accountId === null) return null;
+    const profile = row.authorAccountProfile;
+    if (profile !== undefined) {
+        return projectAccountActor(accountId, profile?.id === accountId ? projectAccountDisplayProfileV1(profile) : null);
+    }
+    // Older rows can still need a profile lookup. The read-only snapshot keeps
+    // a later SQLite writer from holding that lookup ahead of delivery.
+    const [actor] = await projectAuthenticatedAccountActorsById({
         account: { findMany: (args) => inTx((tx) => tx.account.findMany(args), { readOnly: true }) },
-    }, [row]);
+    }, [accountId]);
     return actor ?? null;
 }

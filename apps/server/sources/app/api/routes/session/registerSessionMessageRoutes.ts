@@ -555,41 +555,30 @@ export function registerSessionMessageRoutes(app: Fastify) {
             return reply.code(500).send({ error: "Failed to create message" });
         }
 
-        // One evaluation per publication: every recipient of this row sees the
-        // same actor semantics the authenticated page would return.
-        const publishedMessage = {
-            ...result.message,
-            accountActor: await resolveSessionMessageAccountActor(result.message),
-        };
-
-        if (result.didWrite) {
-            await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {
-                const options = result.attentionImpact ? { attentionImpact: result.attentionImpact } : undefined;
+        if (result.didWrite || result.didUpdate) {
+            const publishedMessage = {
+                ...result.message,
+                accountActor: await resolveSessionMessageAccountActor(result.message),
+            };
+            const buildMessageUpdate = result.didWrite ? buildNewMessageUpdate : buildMessageUpdatedUpdate;
+            const options = result.attentionImpact ? { attentionImpact: result.attentionImpact } : undefined;
+            for (const { accountId, cursor } of result.recipientCursors) {
                 const payload = options
-                    ? buildNewMessageUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12), options)
-                    : buildNewMessageUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12));
-                eventRouter.emitUpdate({
+                    ? buildMessageUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12), options)
+                    : buildMessageUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12));
+                void eventRouter.emitUpdate({
                     userId: accountId,
                     payload,
                     recipientFilter: { type: 'all-interested-in-session', sessionId },
+                    deliveryAccess: result.deliveryAccess,
                 });
-            }));
+            }
+        }
+        if (result.didWrite) {
             await publishSessionReadyProjectionUpdate({
                 sessionId,
                 readyProjection: result.readyProjection,
             });
-        } else if (result.didUpdate) {
-            await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {
-                const options = result.attentionImpact ? { attentionImpact: result.attentionImpact } : undefined;
-                const payload = options
-                    ? buildMessageUpdatedUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12), options)
-                    : buildMessageUpdatedUpdate(publishedMessage, sessionId, cursor, randomKeyNaked(12));
-                eventRouter.emitUpdate({
-                    userId: accountId,
-                    payload,
-                    recipientFilter: { type: 'all-interested-in-session', sessionId },
-                });
-            }));
         }
 
         scheduleTrackedSessionBadgeRefresh({

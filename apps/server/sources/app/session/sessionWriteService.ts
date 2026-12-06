@@ -590,6 +590,8 @@ type SessionMessageWriteRow = {
      */
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null;
     authorAccountId: string | null;
+    /** Server-internal display fields captured with the insert's author foreign key. */
+    authorAccountProfile?: import("@/app/account/profile/accountDisplayProfile").AccountDisplayProfileRow | null;
 };
 
 type SessionMessageWriteRowInput = Omit<
@@ -1683,7 +1685,7 @@ async function createSessionMessageAttempt(
                 didUpdate: false,
                 badgeAttentionChanged,
                 attentionImpact,
-                message: toSessionMessageWriteRow(created),
+                message: toSessionMessageWriteRow({ ...created, authorAccountProfile: persisted.authorAccountProfile }),
                 recipientCursors,
                 deliveryAccess: await readSessionDeliveryAccessInTx(tx, { sessionId,
                     recipientAccountIds: recipientCursors.map(cursor => cursor.accountId), known: access.deliveryAccess }),

@@ -22,6 +22,7 @@ import { advanceCaughtUpViewerReadCursorsInTx, stampViewerUnreadEntryInTx } from
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "./sessionTranscriptPublicationPolicy";
 import { resolveMessageAttentionImpact } from "./messageAttentionImpact";
 import { isDeepStrictEqual } from "node:util";
+import { ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
 
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -297,14 +298,22 @@ export type HistoricalSessionMessageItem = Readonly<{
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
 }>;
 
+async function readSurvivingSessionMessageAuthorInTx<Select extends Prisma.AccountSelect>(
+    tx: Tx,
+    actorAccountId: string | null,
+    select: Select,
+) {
+    if (actorAccountId === null) return null;
+    // Erasure clears the relational projection, not the immutable admission.
+    // An already-admitted input can still settle after its Account disappears.
+    return await tx.account.findUnique({ where: { id: actorAccountId }, select });
+}
+
 export async function resolveSurvivingSessionMessageAuthorAccountIdInTx(
     tx: Tx,
     actorAccountId: string | null,
 ): Promise<string | null> {
-    if (actorAccountId === null) return null;
-    // Erasure clears the relational projection, not the immutable admission.
-    // An already-admitted input can still settle after its Account disappears.
-    const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: { id: true } });
+    const account = await readSurvivingSessionMessageAuthorInTx(tx, actorAccountId, { id: true });
     return account?.id ?? null;
 }
 
@@ -390,13 +399,14 @@ export async function writeSessionTranscriptMessageInTx(
         sessionEncryptionMode: params.sessionEncryptionMode, surfaceItemReference: params.surfaceItemReference,
     });
     // A surviving author is derived in the same transaction as the immutable receipt.
-    const authorAccountId = await resolveSurvivingSessionMessageAuthorAccountIdInTx(tx, deriveSessionMessageAuthorAccountIdV1({
+    const admittedAuthorId = deriveSessionMessageAuthorAccountIdV1({
         messageRole: params.messageRole,
         inputAdmissionReceipt: params.inputAdmissionReceipt,
-    }));
+    });
+    const authorAccountProfile = await readSurvivingSessionMessageAuthorInTx(tx, admittedAuthorId, ACCOUNT_DISPLAY_PROFILE_SELECT);
     const message = await tx.sessionMessage.create({
         data: prepareSessionTranscriptMessageInsertData(params, {
-            seq: next.seq, createdAt, toolOutputBytes, surfaceItemReference, authorAccountId,
+            seq: next.seq, createdAt, toolOutputBytes, surfaceItemReference, authorAccountId: authorAccountProfile?.id ?? null,
         }),
         select: SESSION_TRANSCRIPT_WRITE_SELECT,
     }).then(row => decodeStoredSessionMessage(row));
@@ -407,7 +417,7 @@ export async function writeSessionTranscriptMessageInTx(
 
     notifySessionTranscriptMessageInsertAfterCommit(tx, message);
 
-    return { ok: true as const, message, publication: next };
+    return { ok: true as const, message, publication: next, authorAccountProfile };
 }
 
 /** Historical import is deliberately only a command-specific name over the canonical writer. */

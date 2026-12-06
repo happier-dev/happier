@@ -7,10 +7,13 @@ import { scheduleSessionActivityRemoteAlerts } from "@/app/activity/remoteAlerts
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import type { SessionReadyProjectionUpdate } from "@/app/session/sessionWriteService";
 import {
-    loadSessionTranscriptPublicationRecipientProjection,
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
     projectSessionTranscriptPublicationRealtimeProjection,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { inTx } from "@/storage/inTx";
+import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
+import { resolveCurrentSessionRecipientAccountIdsInTx } from "@/app/session/access/sessionRecipients";
+import { readSessionDeliveryAccessInTx } from "@/app/session/access/sessionAccess";
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
@@ -30,13 +33,27 @@ export async function publishSessionReadyProjectionUpdate(params: Readonly<{
     const readyProjection = params.readyProjection;
     if (!readyProjection) return [];
 
-    const { publications, finished } = await inTx(async (tx) => {
+    const committed = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
-        const source = await tx.session.findUnique({ where: { id: params.sessionId }, select: SESSION_FINISHED_TURN_SELECT });
-        const finished = source?.latestTurnId ? await readSessionFinishedTurnInTx(tx, source, Date.now()) : undefined;
+        const source = await tx.session.findUnique({
+            where: { id: params.sessionId },
+            select: withSessionContentSelect({
+                ...SESSION_FINISHED_TURN_SELECT,
+                ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+                account: { select: { status: true } },
+            }),
+        }).then(decodeSessionStoredContent);
+        if (!source) return null;
+        const finished = source.latestTurnId ? await readSessionFinishedTurnInTx(tx, source, Date.now()) : undefined;
+        const recipientAccountIds = await resolveCurrentSessionRecipientAccountIdsInTx(tx, {
+            sessionId: params.sessionId,
+            session: source,
+        });
         const publications = await markSessionProjectionRecipientsChanged({
             tx,
             sessionId: params.sessionId,
+            recipientAccountIds,
+            publication: source,
             usageAccountingChanged: false,
             memoryInputsChanged: false,
             // Pushed below as `update-session` to each recipient.
@@ -46,43 +63,48 @@ export async function publishSessionReadyProjectionUpdate(params: Readonly<{
                 latestReadyEventAt: readyProjection.latestReadyEventAt,
             },
         });
-        return { publications, finished };
+        const deliveryAccess = await readSessionDeliveryAccessInTx(tx, {
+            sessionId: params.sessionId,
+            recipientAccountIds: publications.map(publication => publication.accountId),
+            known: new Map(),
+        });
+        return { publications, finished, source, deliveryAccess };
     });
+    if (!committed) return [];
+    const { publications, finished, source, deliveryAccess } = committed;
     const recipientCursors = resolveSessionAccountChangePublications(publications);
 
-    const session = await loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
-    if (session) {
-        await Promise.all(recipientCursors.map(async ({ accountId, cursor }) => {
-            const projection = projectSessionTranscriptPublicationRealtimeProjection(
-                {
-                    latestReadyEventSeq: readyProjection.latestReadyEventSeq,
-                    latestReadyEventAt: readyProjection.latestReadyEventAt,
-                    ...(readyProjection.latestReadyEventLocalId
-                        ? { latestReadyEventLocalId: readyProjection.latestReadyEventLocalId }
-                        : {}),
-                },
-                session,
-                accountId,
-            );
-            if (projection.kind === "suppress") return;
-            const payload = buildUpdateSessionUpdate(
-                params.sessionId,
-                cursor,
-                randomKeyNaked(12),
-                undefined,
-                undefined,
-                projection.value,
-            );
-            await eventRouter.emitUpdate({
-                userId: accountId,
-                payload,
-                recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
-                ...(params.skipSenderConnection && accountId === params.skipSenderAccountId
-                    ? { skipSenderConnection: params.skipSenderConnection }
+    await Promise.all(recipientCursors.map(async ({ accountId, cursor }) => {
+        const projection = projectSessionTranscriptPublicationRealtimeProjection(
+            {
+                latestReadyEventSeq: readyProjection.latestReadyEventSeq,
+                latestReadyEventAt: readyProjection.latestReadyEventAt,
+                ...(readyProjection.latestReadyEventLocalId
+                    ? { latestReadyEventLocalId: readyProjection.latestReadyEventLocalId }
                     : {}),
-            });
-        }));
-    }
+            },
+            source,
+            accountId,
+        );
+        if (projection.kind === "suppress") return;
+        const payload = buildUpdateSessionUpdate(
+            params.sessionId,
+            cursor,
+            randomKeyNaked(12),
+            undefined,
+            undefined,
+            projection.value,
+        );
+        await eventRouter.emitUpdate({
+            userId: accountId,
+            payload,
+            recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
+            deliveryAccess,
+            ...(params.skipSenderConnection && accountId === params.skipSenderAccountId
+                ? { skipSenderConnection: params.skipSenderConnection }
+                : {}),
+        });
+    }));
 
     // The Activity owner derives owner responsibility from the authenticated
     // exact current publisher authority and its actual sender composition. A
