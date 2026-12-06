@@ -26,7 +26,7 @@ test('channel branches move only after every selected publication and deployment
     for (const effect of effects) {
       assert.ok(dependencies.has(effect), `${id} must wait for ${effect}`);
     }
-    assert.ok(!ancestors('prepare_release_candidate').has(id), 'candidate publication must precede channel promotion');
+    assert.ok(!ancestors('plan').has(id), 'candidate publication must precede channel promotion');
     const needs = Object.fromEntries(Object.keys(jobs).map((name) => [name, { result: 'success', outputs: {} }]));
     assert.equal(evaluate(jobs[id].if, needs, environment), true);
     needs.publish_cli_binaries.result = 'failure';

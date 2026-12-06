@@ -41,22 +41,22 @@ function renderConcurrencyGroup(template, { repository, channel, ref }) {
 
 test('the full hosted release binds one exact candidate SHA and publishes runtime before deploying that exact SHA', () => {
   const release = workflow('release-channel.yml');
-  const candidate = release.jobs.prepare_release_candidate;
+  const candidate = release.jobs.plan;
   assert.ok(candidate, 'release workflow must bind the post-promotion candidate source once');
   assert.ok(candidate.outputs.source_sha);
 
   const publisher = release.jobs.publish_server_runtime;
   const deploy = release.jobs.deploy_server;
-  assert.ok(needs(publisher).includes('prepare_release_candidate'));
-  assert.ok(needs(deploy).includes('prepare_release_candidate'));
+  assert.ok(needs(publisher).includes('plan'));
+  assert.ok(needs(deploy).includes('plan'));
   assert.ok(needs(deploy).includes('promote_server_runtime'));
   assert.equal(
     publisher.with.authorized_sha,
-    '${{ needs.prepare_release_candidate.outputs.source_sha }}',
+    '${{ needs.plan.outputs.source_sha }}',
   );
   assert.equal(
     deploy.with.source_ref,
-    '${{ needs.prepare_release_candidate.outputs.source_sha }}',
+    '${{ needs.plan.outputs.source_sha }}',
   );
 });
 
@@ -217,16 +217,16 @@ test('server runtime publisher exposes a hosted same-version rolling recovery pa
   const parsed = workflow('publish-server-runtime.yml');
   assert.ok(parsed.on.workflow_dispatch.inputs.retry_version);
   assert.ok(parsed.on.workflow_call.inputs.retry_version);
-  assert.match(parsed.jobs.release_actor_guard.steps.at(-1).run, /--phase "\$PHASE"/);
-  assert.match(parsed.jobs.release_actor_guard.steps.at(-1).run, /--version "\$RETRY_VERSION"/);
-  assert.equal(parsed.jobs.build_candidate.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' }}");
-  assert.equal(parsed.jobs.finalize_publish.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' }}");
-  assert.equal(parsed.jobs.promote_existing.if, "${{ inputs.retry_version != '' && inputs.resume_version == '' }}");
+  assert.match(parsed.jobs.prepare.steps.find((step) => /--phase/.test(step.run ?? '')).run, /--phase "\$PHASE"/);
+  assert.match(parsed.jobs.prepare.steps.find((step) => /--phase/.test(step.run ?? '')).run, /--version "\$RETRY_VERSION"/);
+  assert.match(parsed.jobs.build_candidate.if, /inputs\.retry_version == '' && inputs\.resume_version == ''/);
+  assert.match(parsed.jobs.finalize_publish.if, /inputs\.retry_version == '' && inputs\.resume_version == ''/);
+  assert.match(parsed.jobs.promote_existing.if, /inputs\.retry_version != '' && inputs\.resume_version == ''/);
   assert.equal(
     parsed.jobs.promote_existing.outputs.requires_fresh_runner_retry,
     '${{ steps.promote.outputs.requires_fresh_runner_retry }}',
   );
-  const bindSource = parsed.jobs.release_actor_guard.steps.find((step) => step.id === 'source');
+  const bindSource = parsed.jobs.prepare.steps.find((step) => step.id === 'source');
   assert.equal(bindSource.env.RETRY_VERSION, '${{ inputs.retry_version }}');
   assert.match(bindSource.run, /SOURCE_REF="refs\/tags\/server-v\$\{RETRY_VERSION:-\$RESUME_VERSION\}"/);
   assert.doesNotMatch(bindSource.run, /steps\.channel_meta\.outputs\.source_ref.*RETRY_VERSION/s);
@@ -243,11 +243,11 @@ test('server runtime publisher exposes a hosted same-version rolling recovery pa
   const freshRunnerRetry = parsed.jobs.promote_existing_fresh_runner_retry;
   assert.deepEqual(
     freshRunnerRetry.needs,
-    ['trusted_ref_guard', 'release_actor_guard', 'promote_existing'],
+    ['trusted_ref_guard', 'prepare', 'promote_existing'],
   );
-  assert.equal(
+  assert.match(
     freshRunnerRetry.if,
-    "${{ inputs.retry_version != '' && inputs.resume_version == '' && needs.promote_existing.outputs.requires_fresh_runner_retry == 'true' }}",
+    /inputs\.retry_version != '' && inputs\.resume_version == '' && needs\.promote_existing\.outputs\.requires_fresh_runner_retry == 'true'/,
   );
   assert.match(
     freshRunnerRetry.steps.at(-1).run,
@@ -267,7 +267,7 @@ for (const [workflowName, leafScript] of [
     if (workflowName === 'publish-ui-web.yml') {
       assert.equal(parsed.jobs.publish.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' }}");
     } else {
-      for (const jobName of ['prepare', 'build_candidate', 'finalize_darwin', 'finalize_publish']) {
+      for (const jobName of ['build_candidate', 'finalize_darwin', 'finalize_publish']) {
         assert.equal(
           parsed.jobs[jobName].if,
           "${{ inputs.retry_version == '' && inputs.resume_version == '' }}",
@@ -275,7 +275,7 @@ for (const [workflowName, leafScript] of [
         );
       }
     }
-    assert.equal(parsed.jobs.promote_existing.if, "${{ inputs.retry_version != '' && inputs.resume_version == '' }}");
+    assert.match(parsed.jobs.promote_existing.if, /inputs\.retry_version != '' && inputs\.resume_version == ''/);
     const recoverySteps = parsed.jobs.promote_existing.steps;
     const recoveryRun = recoverySteps
       .map((step) => String(step.run ?? ''))
@@ -290,7 +290,7 @@ for (const [workflowName, leafScript] of [
       'publish-hstack-binaries.yml': 'stack-v',
       'publish-ui-web.yml': 'ui-web-v',
     }[workflowName];
-    const identityRun = parsed.jobs.release_actor_guard.steps
+    const identityRun = parsed.jobs.prepare.steps
       .map((step) => String(step.run ?? ''))
       .find((run) => run.includes('resolve-authorized-release-source.mjs'));
     assert.ok(identityRun, 'recovery admission must use the trusted remote source resolver');
@@ -326,7 +326,7 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
   ]) {
     assert.equal(
       release.jobs[jobName].with.authorized_sha,
-      '${{ needs.prepare_release_candidate.outputs.source_sha }}',
+      '${{ needs.plan.outputs.source_sha }}',
       `${jobName} must retain the full release's exact candidate SHA`,
     );
   }
@@ -338,7 +338,7 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
     ['publish-ui-web.yml', 'ui-web-v'],
   ]) {
     const parsed = workflow(workflowName);
-    const firstGuard = parsed.jobs.trusted_ref_guard.steps[0];
+    const firstGuard = parsed.jobs.prepare.steps.find((step) => step.name === 'Validate publisher inputs');
     assert.equal(firstGuard.env.AUTHORIZED_SHA, '${{ inputs.authorized_sha }}');
     assert.match(firstGuard.run, /\[\[\s*!\s+"\$AUTHORIZED_SHA"\s+=~\s+\^\[0-9a-f\]\{40\}\$\s*\]\]/);
     const guardEnv = {
@@ -371,7 +371,7 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
     });
     assert.equal(ordinaryPublish.status, 0, ordinaryPublish.stderr);
 
-    const identitySource = parsed.jobs.release_actor_guard.steps
+    const identitySource = parsed.jobs.prepare.steps
       .map((step) => String(step.run ?? ''))
       .find((run) => run.includes('resolve-authorized-release-source.mjs'));
     assert.ok(identitySource, `${workflowName} must verify recovery identity before mutation`);

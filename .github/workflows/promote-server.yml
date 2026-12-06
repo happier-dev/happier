@@ -121,9 +121,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -145,8 +146,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -164,12 +167,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Capture trusted server release policy
         run: |
           set -euo pipefail
@@ -179,7 +180,6 @@ jobs:
             "$RUNNER_TEMP/resolve-server-promotion-inputs.mjs"
           cp scripts/pipeline/github/resolve-authorized-release-source.mjs \
             "$RUNNER_TEMP/resolve-authorized-release-source.mjs"
-
       - name: Enforce trusted workflow control ref
         env:
           TRUSTED_WORKFLOW_REF: ${{ job.workflow_ref }}
@@ -191,7 +191,6 @@ jobs:
             refs/heads/dev|refs/heads/preview|refs/heads/main) ;;
             *) echo "Refusing untrusted workflow ref '${TRUSTED_WORKFLOW_REF}'." >&2; exit 1 ;;
           esac
-
       - name: Enforce trusted refs for manual dispatch
         run: |
           set -euo pipefail
@@ -200,7 +199,6 @@ jobs:
             dev|preview|main) ;;
             *) echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'." >&2; exit 1 ;;
           esac
-
       - name: Resolve source ref
         id: resolve
         env:
@@ -220,7 +218,6 @@ jobs:
             --allow-cross-promote "$ALLOW_CROSS_PROMOTE" \
             --bump "$BUMP" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Bind exact authorized source SHA
         id: candidate
         env:
@@ -231,7 +228,6 @@ jobs:
             --source-ref "$SOURCE_REF" \
             --remote origin \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact authorized source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -239,7 +235,6 @@ jobs:
           ref: ${{ steps.candidate.outputs.authorized_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Enforce server runtime-activity rollout policy
         run: |
           node "$RUNNER_TEMP/enforce-server-runtime-activity-rollout.mjs" \
@@ -247,7 +242,6 @@ jobs:
             --candidate-sha "$(git rev-parse HEAD)" \
             --minimum-fence-sha "${RUNTIME_ACTIVITY_MINIMUM_FENCE_SHA}" \
             --r2-drained-sha "${RUNTIME_ACTIVITY_R2_DRAINED_SHA}"
-
       - name: Verify authorized source checkout
         run: |
           set -euo pipefail
@@ -256,8 +250,12 @@ jobs:
           test "$(git rev-parse --verify HEAD^{commit})" = "${candidate_sha}"
 
   apply_bump:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","resolve_source","validate_candidate","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - validate_candidate
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -271,10 +269,8 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Capture trusted server bump helper
         run: cp scripts/pipeline/github/prepare-server-release-bump.mjs "$RUNNER_TEMP/prepare-server-release-bump.mjs"
-
       - name: Checkout exact pre-bump source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -282,7 +278,6 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Create bump GitHub App token
         if: inputs.bump != 'none'
         id: bump_token
@@ -293,7 +288,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
       - name: Apply trusted server version bump
         if: inputs.bump != 'none'
         id: bump
@@ -311,7 +305,6 @@ jobs:
             --expected-sha "${{ needs.resolve_source.outputs.candidate_sha }}" \
             --push true \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Select candidate SHA after optional bump
         id: select
         run: |
@@ -321,8 +314,11 @@ jobs:
           echo "candidate_sha=${candidate_sha}" >> "$GITHUB_OUTPUT"
 
   validate_candidate:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","resolve_source","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -335,10 +331,8 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Capture trusted server bump transform
         run: cp scripts/pipeline/github/prepare-server-release-bump.mjs "$RUNNER_TEMP/prepare-server-release-bump.mjs"
-
       - name: Checkout exact authorized candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -346,7 +340,6 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Apply trusted bump transform locally
         if: inputs.bump != 'none'
         env:
@@ -358,15 +351,12 @@ jobs:
             --source-branch "$SOURCE_BRANCH" \
             --expected-sha "${{ needs.resolve_source.outputs.candidate_sha }}" \
             --push false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
@@ -375,17 +365,20 @@ jobs:
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
-
       - name: Verify installer assets are synced
         run: node scripts/pipeline/run.mjs release-sync-installers --check
-
       - name: Run server tests
         if: inputs.run_tests
         run: yarn --cwd apps/server test
 
   finalize_source:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","resolve_source","apply_bump","validate_candidate","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - apply_bump
+      - validate_candidate
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -398,7 +391,6 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.source_ref }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Bind independently verified final source
         id: bind
         env:
@@ -453,8 +445,16 @@ jobs:
       server_version: ${{ needs.publish_runtime_release.outputs.version || inputs.server_version }}
 
   promote_deploy_ref:
-    if: ${{ needs.trusted_ref_guard.result == 'success' && (always() && needs.publish_hosted.result == 'success' && needs.finalize_source.result == 'success' && (needs.publish_runtime_release.result == 'success' || needs.publish_runtime_release.result == 'skipped')) }}
-    needs: ["release_actor_guard","resolve_source","apply_bump","validate_candidate","finalize_source","publish_runtime_release","publish_hosted","trusted_ref_guard"]
+    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (always() && needs.publish_hosted.result == 'success' && needs.finalize_source.result == 'success' && (needs.publish_runtime_release.result == 'success' || needs.publish_runtime_release.result == 'skipped')) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - apply_bump
+      - validate_candidate
+      - finalize_source
+      - publish_runtime_release
+      - publish_hosted
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -470,7 +470,6 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Capture trusted server deploy mutation
         run: |
           set -euo pipefail
@@ -484,7 +483,6 @@ jobs:
             "$RUNNER_TEMP/dispatch-hosted-deploy.mjs"
           cp scripts/pipeline/github/resolve-server-promotion-inputs.mjs \
             "$RUNNER_TEMP/resolve-server-promotion-inputs.mjs"
-
       - name: Enforce trusted server promotion control ref
         env:
           TRUSTED_WORKFLOW_REF: ${{ job.workflow_ref }}
@@ -496,7 +494,6 @@ jobs:
             refs/heads/dev|refs/heads/preview|refs/heads/main) ;;
             *) echo "Refusing untrusted workflow ref '${TRUSTED_WORKFLOW_REF}'." >&2; exit 1 ;;
           esac
-
       - name: Resolve exact authorized server release SHA
         id: trusted_resolve
         env:
@@ -512,7 +509,6 @@ jobs:
             --allow-cross-promote "$ALLOW_CROSS_PROMOTE" \
             --bump "$BUMP" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact authorized server release SHA
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -520,7 +516,6 @@ jobs:
           ref: ${{ steps.trusted_resolve.outputs.source_ref }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Revalidate exact server promotion SHA in trusted job
         id: bind
         run: |
@@ -534,7 +529,6 @@ jobs:
             --r2-drained-sha "${RUNTIME_ACTIVITY_R2_DRAINED_SHA}"
           test "$(git rev-parse HEAD)" = "${candidate_sha}"
           echo "candidate_sha=${candidate_sha}" >> "$GITHUB_OUTPUT"
-
       - name: Create trusted promotion GitHub App token
         id: promotion_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -546,7 +540,6 @@ jobs:
           permission-contents: write
           permission-workflows: write
           permission-actions: write
-
       - name: Resolve exact server deploy ref before promotion
         id: deploy_before
         env:
@@ -561,7 +554,6 @@ jobs:
           sha="${row%%[[:space:]]*}"
           if [ -n "${sha}" ] && ! [[ "${sha}" =~ ^[0-9a-fA-F]{40}$ ]]; then exit 1; fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-
       - name: Promote exact validated SHA to server deploy branch
         id: promote_ref
         env:
@@ -579,7 +571,6 @@ jobs:
             --expected-current-sha "${expected}" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Deploy exact hosted images
         env:
           HOSTED_IMAGES: ${{ needs.publish_hosted.outputs.hosted_images }}

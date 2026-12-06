@@ -95,8 +95,8 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.match(releaseWorkflow.jobs.plan.outputs.publish_ui_web_needed, /steps\.bump_plan\.outputs\.publish_ui_web == 'true'/);
   assert.match(releaseWorkflow.jobs.publish_ui_web.if, /needs\.plan\.outputs\.publish_ui_web_needed == 'true'/);
   assert.match(release, /uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/);
-  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['release_preflight', 'resolve_resume', 'plan', 'prepare_release_candidate', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']);
-  assert.match(release, /authorized_sha:\s*\${{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*}}/);
+  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']);
+  assert.match(release, /authorized_sha:\s*\${{\s*needs\.plan\.outputs\.source_sha\s*}}/);
   assert.match(release, /server_version:\s*\${{\s*needs\.publish_server_runtime\.outputs\.version\s*}}/);
   assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
   assert.match(
@@ -225,7 +225,7 @@ test('Docker candidate source is prepared without release or registry secrets', 
 
 test('Docker publication requires exact artifact versions for every selected image', async () => {
   const workflow = YAML.parse(await loadWorkflow('publish-docker.yml'));
-  const guard = workflow.jobs?.trusted_ref_guard;
+  const guard = workflow.jobs?.prepare_candidate;
   assert.ok(guard, 'expected the secret-free Docker admission guard');
 
   const serialized = JSON.stringify(guard);

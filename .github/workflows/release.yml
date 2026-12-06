@@ -141,12 +141,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  trusted_ref_guard:
-    name: Admit trusted release workflow ref
+  release_preflight:
+    name: Admit release inputs, exact source and actor
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.authorized_sha }}
+      channels: ${{ inputs.environment == 'preview-and-production' && '["preview","production"]' || format('["{0}"]', inputs.environment) }}
+      source_ref: ${{ steps.dispatch.outputs.source_ref }}
+      source_branch: ${{ steps.dispatch.outputs.source_branch }}
+      base_ref: ${{ steps.dispatch.outputs.base_ref }}
+      base_sha: ${{ steps.dispatch.outputs.base_sha }}
+      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
+      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
+      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
+      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
+      validation_profile: ${{ steps.profile.outputs.profile }}
+      checks_profile: ${{ steps.profile.outputs.checks_profile }}
     steps:
       - name: Reject cross-repository or untrusted release control
         env:
@@ -179,50 +193,6 @@ jobs:
             echo "Workflow-control SHA drift: loaded '$WORKFLOW_SHA', expected '$WORKFLOW_CONTROL_SHA'." >&2
             exit 1
           fi
-
-  release_actor_guard:
-    name: Release actor guard
-    needs: [trusted_ref_guard, release_preflight]
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Authorize release actor
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  release_preflight:
-    name: Release preflight (inputs + exact source)
-    needs: [trusted_ref_guard]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      source_sha: ${{ steps.source.outputs.authorized_sha }}
-      channels: ${{ inputs.environment == 'preview-and-production' && '["preview","production"]' || format('["{0}"]', inputs.environment) }}
-      source_ref: ${{ steps.dispatch.outputs.source_ref }}
-      source_branch: ${{ steps.dispatch.outputs.source_branch }}
-      base_ref: ${{ steps.dispatch.outputs.base_ref }}
-      base_sha: ${{ steps.dispatch.outputs.base_sha }}
-      deploy_targets: ${{ steps.dispatch.outputs.deploy_targets }}
-      ui_expo_action: ${{ steps.dispatch.outputs.ui_expo_action }}
-      desktop_mode: ${{ steps.dispatch.outputs.desktop_mode }}
-      publish_ui_web: ${{ steps.dispatch.outputs.publish_ui_web }}
-      validation_profile: ${{ steps.profile.outputs.profile }}
-      checks_profile: ${{ steps.profile.outputs.checks_profile }}
-    steps:
       - name: Checkout trusted release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -249,7 +219,7 @@ jobs:
           RESUME_RUN_ID: ${{ inputs.resume_run_id }}
           HMAINT_OPERATION_ID: ${{ inputs.hmaint_operation_id }}
           HMAINT_ATTEMPT_ID: ${{ inputs.hmaint_attempt_id }}
-          VALIDATION_PROFILE: ${{ needs.resolve_validation_profile.outputs.profile }}
+          VALIDATION_PROFILE: ${{ steps.profile.outputs.profile }}
           HOTFIX_BASE_REF: ${{ inputs.hotfix_base_ref }}
           HOTFIX_PUBLISH_UI_WEB: ${{ inputs.hotfix_publish_ui_web }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
@@ -307,6 +277,12 @@ jobs:
             if [ -n "$WAIVE_VALIDATION_SUITES" ]; then echo "- Validation suites: **WAIVED** ($WAIVE_VALIDATION_SUITES)"; fi
             echo "- Reason: $OVERRIDE_REASON"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Authorize release actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   snapshot_release_issues:
     needs: [release_preflight]
@@ -361,7 +337,8 @@ jobs:
 
   source_validation:
     name: Validate shared exact source once
-    needs: [release_preflight, release_actor_guard]
+    needs:
+      - release_preflight
     uses: ./.github/workflows/release-source-validation.yml
     permissions:
       actions: read
@@ -380,6 +357,7 @@ jobs:
       resume_cli_requested: ${{ inputs.resume_run_id != '' }}
       resume_stack_requested: ${{ inputs.resume_run_id != '' }}
       resume_server_requested: ${{ inputs.resume_run_id != '' }}
+
   release_channels:
     name: Release ${{ matrix.channel }} channel
     strategy:

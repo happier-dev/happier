@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -27,7 +28,7 @@ test('promote-server delegates finalized runtime publishing to the hardened reus
   assert.match(publisher, /secrets:\s*inherit/);
   assert.doesNotMatch(publisher, /RELEASE_BOT_|MINISIGN_|GH_TOKEN|runs-on:|steps:/);
 
-  assert.match(deploy, /needs:\s*\[[^\]]*publish_runtime_release[^\]]*\]/);
+  assert.ok(parse(raw).jobs.promote_deploy_ref.needs.includes('publish_runtime_release'));
   assert.match(
     deploy,
     /if:[^\n]*always\(\)[^\n]*needs\.finalize_source\.result\s*==\s*'success'[^\n]*needs\.publish_runtime_release\.result\s*==\s*'success'[^\n]*needs\.publish_runtime_release\.result\s*==\s*'skipped'/,

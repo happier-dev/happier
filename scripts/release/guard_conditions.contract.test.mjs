@@ -11,7 +11,7 @@ const workflows = Object.fromEntries(readdirSync(directory).filter(file => /\.ym
   .map(file => [file, parse(readFileSync(new URL(file, directory), 'utf8'))]));
 if (process.env.GUARD_DEPLOY_WORKFLOW) workflows['deploy.yml'] = parse(readFileSync(process.env.GUARD_DEPLOY_WORKFLOW, 'utf8'));
 // The existing channel admission owns the supported release control branches.
-const channelGuard = workflows['release-channel.yml'].jobs.trusted_ref_guard.steps.map(step => step.run ?? '').join('\n');
+const channelGuard = workflows['release.yml'].jobs.release_preflight.steps.map(step => step.run ?? '').join('\n');
 const releaseRefs = [...new Set([...channelGuard.matchAll(/workflows\/release.yml@(refs\/heads\/[\w.]+)/g)].map(match => match[1]))];
 assert.ok(releaseRefs.length);
 const deployRefs = ['preview', 'production'].flatMap(environment => ['ui', 'server', 'website', 'docs'].map(component => `refs/heads/deploy/${environment}/${component}`));
@@ -65,7 +65,7 @@ test('every actor-skip condition refuses callers outside the admitted ref, event
     const parents = callers(workflow);
     if (!parents.length) continue;
     const guard = workflow.jobs.release_actor_guard;
-    const expression = guard.if ?? guard.steps.find(step => step.uses === './.github/actions/release-actor-guard').if;
+    const expression = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard')?.if ?? guard.if;
     const { inputs, needs } = contexts(workflow)[0];
     for (const parent of parents) {
       const refs = parent === 'deploy-on-deploy-branch.yml' ? deployRefs : releaseRefs;

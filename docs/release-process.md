@@ -155,6 +155,13 @@ Broader installer, platform, provider, mobile, and historical-version checks
 remain risk-selected deep certification. No suite name emits a general
 compatibility verdict.
 
+The root `release_preflight` runner admits repository, workflow ref,
+workflow-control SHA, actor and exact source once. The channel's `plan` runner
+resolves resume evidence, plans the candidate, projects its release notes,
+admits shared validation evidence and computes deploy intent. Reusable
+descendants inherit the admitted root's GitHub-owned caller identity; direct
+dispatches retain their own ref and actor admission.
+
 The contract is public so callers can select and verify the right evidence;
 the operating procedure is private. Resolve it for an absolute checkout with:
 
@@ -599,6 +606,16 @@ become a second owner of release policy.
 Local `--dry-run` planning uses
 remote-advertised identities and object-only fetches, so it does not update or
 prune local branch, remote-tracking, or tag refs.
+
+Immutable candidate verification reads metadata and asset IDs through the shared
+transfer helper, with three attempts by default for transport or parse failures.
+HTTP 403 and 404 fail immediately. Retries replace partial asset files and retain
+the existing before/after release snapshot and source identity checks.
+
+A successful `npm publish` completes tarball publication without registry/CDN
+readback. Resume still checks existing-version integrity and repairs a stale
+dist-tag when authorized. A failed publish still checks whether its exact tarball
+landed before reporting failure.
 
 When a hosted run fails, use native failed-job rerun if workflow code and
 candidate bytes are unchanged. If workflow control changed, resume the failed
