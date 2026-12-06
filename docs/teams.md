@@ -381,6 +381,8 @@ execution; those admissions return `team_seat_required`. A direct grant can stil
 authorize the guest's limited Team content access. Team Free admits at most three
 active people in total, including guests. Self-hosted Teams keep their configured
 membership limit without Hosted seat billing.
+On a supported browser or desktop client, a Team owner can open paid-seat checkout from
+Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
 
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps

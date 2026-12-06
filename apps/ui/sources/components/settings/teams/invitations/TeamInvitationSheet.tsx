@@ -245,6 +245,8 @@ export function TeamInvitationDraftFooter(
     status: string | null;
     onCancel?: () => void;
     busy: boolean;
+    /** A way on beside the primary that a refusal asks for (its own control, built by the form). */
+    secondary?: React.ReactNode;
     signIn: Readonly<{
       label: string;
       onPress: () => void;
@@ -260,6 +262,7 @@ export function TeamInvitationDraftFooter(
       statusTestID="team-invite-status"
       cancel={props.onCancel ? { onPress: props.onCancel, disabled: props.busy, testID: 'team-invite-cancel' } : undefined}
     >
+      {props.secondary}
       {props.signIn ? (
         <RoundButton
           testID={props.signIn.testID}

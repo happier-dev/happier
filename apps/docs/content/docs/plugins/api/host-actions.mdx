@@ -25360,6 +25360,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `v` (number): V
 
+## `teams.billing.checkout.open`
+
+**Open Team checkout** — Open the Team owner’s paid seats checkout in a connected browser or desktop app.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team
+- `v` (number): V
+- `clientId` (text): Client id
+
 ## `teams.create`
 
 **Create Team** — Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.

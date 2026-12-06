@@ -1,7 +1,8 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 
-import { fetchAccountPlan, fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountPlan, fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
@@ -63,6 +64,18 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
 
     return {
         ...publicAndDeviceActions,
+        [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+            if (!supportsHostedCheckout()) return refusal('checkout_unavailable');
+            try {
+                const { url } = await postTeamBillingCheckout(input.teamId, signal, account.request);
+                account.assertCurrent();
+                if (signal?.aborted) return refusal('checkout_unavailable');
+                return await openExternalUrl(url) ? opened : refusal('checkout_open_failed');
+            } catch (error) {
+                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                throw error;
+            }
+        }),
         'account.plan.get': ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             const active = captureFocusedAccount();
             if (active) {

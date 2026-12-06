@@ -22,6 +22,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
+import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
@@ -107,6 +108,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
   return (
     <>
       <SeatsSummary seats={value} guests={guests.length} context={context} />
+      {value.checkoutAvailable ? <TeamSeatsCheckout context={context} /> : null}
       {value.pendingRequests.length > 0 ? (
         <ItemGroup
           testID="team-seats-requests"

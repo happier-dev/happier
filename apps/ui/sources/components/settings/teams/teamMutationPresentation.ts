@@ -93,6 +93,11 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'teams_unavailable': return t('teams.unavailable.disabled');
         case 'team_authentication_unavailable': return t('teams.credentials.externalApi.authenticationUnavailable');
         case 'team_archived': return t('teams.errors.archived');
+        case 'team_member_limit_reached': return t('teams.seats.memberLimit');
+        case 'team_seats_required': return t('teams.seats.freeLimit');
+        case 'checkout_unavailable':
+        case 'checkout_open_failed':
+        case 'provider_unavailable': return t('teams.seats.checkoutFailed');
         case 'group_archived': return t('teams.groups.archivedReadOnly');
     }
     if (failure.code === 'managed_default_machine_not_member_usable') return t('teams.settings.memberDefaults.machineNotMemberUsable');

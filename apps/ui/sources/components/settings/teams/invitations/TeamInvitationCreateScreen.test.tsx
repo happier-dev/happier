@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 
@@ -131,6 +132,52 @@ describe('TeamInvitationCreateScreen', () => {
         await screen.pressByTestIdAsync('team-invite-refusal-sign-in');
         expect(new URL(routerPush.mock.lastCall?.[0] ?? '', 'https://app.example').pathname).toBe(path);
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
+    });
+
+    it('opens the Team owner’s hosted checkout after a seats-required refusal', async () => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'web';
+        const open = vi.fn();
+        vi.stubGlobal('open', open);
+        try {
+            const serverId = await addManagedHome();
+            harness.answer(serverId, TEAM_GET_PATH, {
+                body: teamSummaryFixture({
+                    capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageOwners: true }),
+                }),
+            });
+            harness.answer(serverId, INVITATION_CREATE_PATH, {
+                status: teamErrorHttpStatusV1('team_seats_required'),
+                body: { error: 'team_seats_required', details: { current: 3, free: 3 } },
+            });
+            const checkoutPath = '/v1/teams/team-1/billing/checkout';
+            const url = 'https://checkout.example/team';
+            harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+
+            const onClose = vi.fn();
+            const screen = await renderScreen(
+                <ModalChromeHost>{(setChrome) => (
+                    <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} setChrome={setChrome} />
+                )}</ModalChromeHost>,
+            );
+            await waitForTestId(screen, 'team-invite-submit');
+            expect(screen.findByTestId('team-invite-checkout')).toBeNull();
+            await screen.pressByTestIdAsync('team-invite-submit');
+            await waitForTestId(screen, 'team-invite-checkout');
+            expect(screen.findByTestId('team-invite-status')).toBeTruthy();
+            expect(harness.requestsFor(checkoutPath)).toHaveLength(0);
+
+            await screen.pressByTestIdAsync('team-invite-checkout');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+            expect(harness.requestsFor(checkoutPath)).toHaveLength(1);
+            expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
+            expect(onClose).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('team-invite-cancel');
+            expect(onClose).toHaveBeenCalledOnce();
+        } finally {
+            Platform.OS = previousPlatform;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('starts a fresh invitation and finishes through the fixed-Team dialog close callback', async () => {

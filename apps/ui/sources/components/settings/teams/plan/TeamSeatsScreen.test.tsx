@@ -132,6 +132,27 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
+  it('opens hosted checkout from the Seats page when the Home offers it', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
+    const checkoutPath = '/v1/teams/team-1/billing/checkout';
+    const url = 'https://checkout.example/team';
+    harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    try {
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-checkout'));
+      expect(harness.requestsFor(checkoutPath)).toHaveLength(0);
+      await screen.pressByTestIdAsync('team-seats-checkout');
+      await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+      expect(harness.requestsFor(checkoutPath)).toHaveLength(1);
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('carries the Home refusal to a viewer it does not answer, with no seats invented', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true });
     harness.answer(serverId, SEATS_PATH, { status: 403, body: { error: 'team_forbidden' } });

@@ -9,9 +9,12 @@ import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTI
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
 const EmptyObjectSchema = z.strictObject({});
+const OpenedSchema = z.strictObject({ opened: z.literal(true) });
 const nonEmpty = z.string().check(z.minLength(1));
 const trimmed = z.string().check(z.trim(), z.minLength(1));
 const natural = z.int().check(z.minimum(0));
@@ -100,7 +103,25 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       { path: 'addOn', title: 'Add-on', widget: 'text', required: true },
       { path: 'units', title: 'Monthly units', widget: 'number', required: true },
     ] },
-  }),  {
+  }),
+  {
+    id: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+    title: 'Open Team checkout',
+    description: 'Open the Team owner’s paid seats checkout in a connected browser or desktop app.',
+    safety: 'safe',
+    sideEffectClass: 'external',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'] },
+    placements: [],
+    executionPlacement: 'client',
+    requiredAuthority: 'account_automation',
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
+    cli: { acceptsServerId: true, commands: [{ path: ['teams', 'billing', 'checkout'], visibility: 'canonical' }] },
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: OpenedSchema,
+    inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
+  },
+  {
     id: 'account.plan.get',
     title: 'Get account plan',
     description: 'Read the account plan, its limits and the offers available on this server.',

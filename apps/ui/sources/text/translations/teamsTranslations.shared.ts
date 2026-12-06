@@ -6,6 +6,12 @@ export type TeamsTranslationRoot = typeof english;
 
 export const english = {
     teams: {
+        seats: {
+            checkout: 'Add paid seats',
+            checkoutFailed: 'Couldn’t open Team checkout. Try again.',
+            memberLimit: 'This Team has reached the Home’s member limit.',
+            freeLimit: 'This Team needs paid seats to add more people.',
+        },
         billing: {
             title: 'Seats',
             description: 'One seat for each member and admin. Guests are free.',

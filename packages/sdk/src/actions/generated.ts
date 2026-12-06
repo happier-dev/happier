@@ -894,6 +894,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "tasks.internal.transition",
   "tasks.internal.unshare",
   "teams.archive",
+  "teams.billing.checkout.open",
   "teams.create",
   "teams.credentials.audience.set",
   "teams.credentials.create",
@@ -3641,6 +3642,11 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly teams: Readonly<{
     readonly archive: (input: PublicActionInputById["teams.archive"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.archive">>;
+    readonly billing: Readonly<{
+      readonly checkout: Readonly<{
+        readonly open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.billing.checkout.open">>;
+      }> ;
+    }> ;
     readonly create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.create">>;
     readonly credentials: Readonly<{
       readonly activity: Readonly<{
@@ -6736,6 +6742,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     },
     teams: {
       archive: (input: PublicActionInputById["teams.archive"], options?: ActionExecutionOptions) => execute("teams.archive", input, options),
+      billing: {
+        checkout: {
+          open: (input: PublicActionInputById["teams.billing.checkout.open"], options?: ActionExecutionOptions) => execute("teams.billing.checkout.open", input, options),
+        },
+      },
       create: (input: PublicActionInputById["teams.create"], options?: ActionExecutionOptions) => execute("teams.create", input, options),
       credentials: {
         activity: {

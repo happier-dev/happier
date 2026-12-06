@@ -9,6 +9,7 @@ import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '../actions/operations/actionI
 export const TEAM_SETUP_RUN_ACTION_ID_V1 = 'teams.setup.run';
 export const TEAM_SEATS_GET_ACTION_ID_V1 = 'teams.seats.get';
 export const TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 = 'teams.seatRequests.decide';
+export const TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'teams.billing.checkout.open';
 export const TEAM_USAGE_GET_ACTION_ID_V1 = 'teams.usage.get';
 export const TEAM_SETUP_RUN_CHILD_ACTION_IDS_V1 = {
   machine: MACHINE_SETUP_APPLY_ACTION_ID_V1,
@@ -90,6 +91,7 @@ export const TEAM_HOME_ACTION_IDS_V1 = [
 ] as const;
 export const TEAM_ACTION_IDS_V1 = [
   TEAM_SETUP_RUN_ACTION_ID_V1,
+  TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
   ...TEAM_HOME_ACTION_IDS_V1,
   ...TEAM_MEMBERSHIP_HISTORY_ACTION_IDS_V1,
   ...TEAM_CREDENTIAL_HOST_ACTION_IDS_V1,

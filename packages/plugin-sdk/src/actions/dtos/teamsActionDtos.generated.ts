@@ -533,6 +533,12 @@ export type TeamsActionInputById = {
     readonly "teams.directory.sources.resume": ActionDtoShape_b8d64f5af4e86e49;
     readonly "teams.directory.sources.remove.preview": ActionDtoShape_b8d64f5af4e86e49;
     readonly "teams.directory.sources.remove": ActionDtoShape_b8d64f5af4e86e49;
+    readonly "teams.billing.checkout.open": {
+        v: 1;
+        teamId: string;
+    } & {
+        clientId?: string | undefined;
+    };
 };
 export type TeamsActionResultById = {
     readonly "teams.credentials.list": {
@@ -1077,5 +1083,8 @@ export type TeamsActionResultById = {
         v: 1;
         status: 'already_absent' | 'removed';
         impact: ActionDtoShape_69ee30b8464cb308;
+    };
+    readonly "teams.billing.checkout.open": {
+        opened: true;
     };
 };
