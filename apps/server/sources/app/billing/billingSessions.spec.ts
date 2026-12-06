@@ -39,9 +39,9 @@ describe("authenticated billing sessions", () => {
             .mockResolvedValueOnce(Response.json({ id: "order-provider", created_at: "2026-12-03T00:00:00Z", status: "paid",
                 metadata: { reference_id: accountId }, customer: { external_id: accountId } }))
             .mockResolvedValueOnce(new Response(null, { status: 503 }));
-        const body = JSON.stringify({ type: "dispute.updated", data: { order_id: "order-provider", status: "lost",
+        const body = JSON.stringify({ type: "dispute.updated", data: { id: "dispute-event", order_id: "order-provider", status: "lost",
             metadata: { reference_id: "untrusted-event-reference" } } });
-        const timestamp = "1796310000";
+        const timestamp = String(Math.floor(Date.now() / 1000));
         const signature = createHmac("sha256", key).update(`dispute-event.${timestamp}.${body}`).digest("base64");
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env: webhookEnv, fetchImpl }), async (app) => {
             const request = { method: "POST", url: "/v1/billing/polar", payload: body, headers: {
@@ -50,7 +50,8 @@ describe("authenticated billing sessions", () => {
             } } as const;
             expect((await app.inject({ ...request, headers: { ...request.headers, "webhook-signature": "v1,invalid" } })).statusCode).toBe(403);
             expect(fetchImpl).not.toHaveBeenCalled();
-            expect((await app.inject(request)).statusCode).toBe(200);
+            const dispute = await app.inject(request);
+            expect(dispute.statusCode, dispute.body).toBe(200);
             expect(fetchImpl.mock.calls[0][0]).toBe("https://api.polar.sh/v1/orders/order-provider");
             const failed = await app.inject(request);
             expect(failed.statusCode).toBe(502);

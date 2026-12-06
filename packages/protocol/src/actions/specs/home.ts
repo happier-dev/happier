@@ -59,6 +59,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
+import { HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema } from '../../home/economics.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { readDefaultsPlacementApprovalReference } from './governanceDefaultsApproval.js';
@@ -226,6 +227,19 @@ function createHomeGovernanceActionSpecs() {
     path: '/v1/home/billing/people/list',
     inputSchema: HomeBillingPeopleListInputV1Schema,
     outputSchema: HomeBillingPeopleListResultV1Schema,
+  }),
+  homeDomainActionRow({
+    id: 'home.economics.period.read', approval: { result: 'required' },
+    title: 'Read Home Economics period',
+    description: 'Read owner-only revenue and cost totals for a selected period and optional Account. The Home checks owner access.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'period', 'read'], path: '/v1/home/economics/period',
+    inputSchema: HomeEconomicsPeriodInputV1Schema, outputSchema: HomeEconomicsPeriodV1Schema,
+    inputHints: { fields: [
+      { path: 'fromDay', title: 'From day', widget: 'text', required: true },
+      { path: 'toDay', title: 'To day', widget: 'text', required: true },
+      { path: 'accountId', title: 'Account ID', widget: 'text' },
+    ] },
   }),
   homeDomainActionRow({
     id: 'home.accounts.search', approval: {result: 'required'},

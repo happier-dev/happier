@@ -27,6 +27,19 @@ import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
+  it('exposes the owner Economics period read to agents through the existing Home route', () => {
+    const spec = getActionSpec('home.economics.period.read');
+    expect(spec).toMatchObject({
+      requiredAuthority: 'account_automation',
+      executionPlacement: 'account',
+      safety: 'safe',
+      sideEffectClass: 'read',
+      approval: { result: 'required' },
+      serverTransport: { method: 'POST', path: '/v1/home/economics/period' },
+    });
+    expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
+    expect(spec.inputSchema.safeParse({ fromDay: '2026-02-01', toDay: '2026-03-01' }).success).toBe(true);
+  });
   it('lets Agents request the same Always-On mutations as the app and holds paid changes for approval', () => {
     for (const id of [HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1] as const) {
       const spec = getActionSpec(id);

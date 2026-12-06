@@ -44,7 +44,7 @@ describe("Voice Pack verified Polar ingestion", () => {
             const body = JSON.stringify({ type, data: { id: order.id, order_id: order.id, status: "lost", metadata,
                 customer: { external_id: other.id } } });
             const id = "event-1";
-            const timestamp = "1796310000";
+            const timestamp = String(Math.floor(Date.now() / 1000));
             const signature = createHmac("sha256", signingKey).update(`${id}.${timestamp}.${body}`).digest("base64");
             return app.inject({ method: "POST", url: "/v1/billing/polar", payload: body,
                 headers: { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp,

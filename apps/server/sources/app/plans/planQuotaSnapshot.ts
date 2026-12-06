@@ -59,7 +59,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
     const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault, resets] = await Promise.all([
         readBucketMetersInTx(tx, { ownerKind, ownerId, limits, selfHosted: entitlement.selfHosted, now }),
-        readHostedVoiceQuota(tx, input.accountId, input.env, now),
+        readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
         tx.machine.count({ where: { accountId: input.accountId, kind: 'persistent', revokedAt: null,
             replacedByMachineId: null } }),
         tx.sessionTurn.count({ where: { status: 'in_progress', workDepth: 0,

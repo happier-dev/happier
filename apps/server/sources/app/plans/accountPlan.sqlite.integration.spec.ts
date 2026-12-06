@@ -18,6 +18,8 @@ import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
 import { readAccountPlanInTx } from './readAccountPlan';
 import { redeemUsageResetTokenInTx } from './usageGrants';
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { countActiveTeamSeats } from '@/app/billing/teamSeats';
+import { registerProviderOfferRoutes } from '@/app/providerOffers/providerOfferRoutes';
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { readVoiceUnsettledRowsInTx, voiceMonthlyUsedSql } from "@/app/voice/voiceMonthlyUsageSql";
@@ -128,6 +130,8 @@ describe("Account plan state on a real database", () => {
             statements.length = 0;
             await client.$transaction(tx => readAccountPlanInTx(tx, { ...params, includeQuota: true }));
             expect(statements.some(query => /HostedUsageBucket|UsageGrant/.test(query))).toBe(true);
+            // The plan projection and hosted quota each need one entitlement read; Voice reuses the hosted result.
+            expect(statements.filter(query => /FROM\s+"Account"\s+account/i.test(query))).toHaveLength(2);
         } finally { await client.$disconnect(); }
     });
 
@@ -199,6 +203,57 @@ describe("Account plan state on a real database", () => {
         expect(first.json()).toMatchObject({ amount: 12, meter: 'analytics_events', period: expect.any(String) });
         expect((await redeem(owner.id)).json()).toEqual(first.json());
         expect(await db.usageGrant.count({ where: { id: grant.id, status: 'redeemed' } })).toBe(1);
+    });
+
+    it("keeps paid Team seats, guest resets, live quota and public offers on their shared Account paths", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const [owner, guest] = await Promise.all(['owner', 'guest'].map(() => db.account.create({
+            data: { publicKey: `pk-${randomUUID()}` }, select: { id: true },
+        })));
+        const team = await db.team.create({ data: { name: 'Cloud journey', paidSeats: 1,
+            planEndsAt: new Date(Date.now() + 30 * DAY_MS) } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: guest.id, role: 'guest' },
+        ] });
+        await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const grant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: guest.id,
+            accountId: guest.id, meter: 'hosted_ingress_events', amount: 5,
+            status: 'unredeemed', expiresAt: new Date(Date.now() + DAY_MS) } });
+        process.env.HAPPIER_PROVIDER_OFFERS__CONFIG = JSON.stringify({ v: 1, offers: [{
+            pluginId: 'happier.machine.vercel', descriptorId: 'vercel-account', kind: 'promo',
+            url: 'https://vercel.com/signup', audience: 'no_connected_account', platformModes: ['web'],
+            approvedAt: new Date(Date.now() - DAY_MS).toISOString(),
+            validUntil: new Date(Date.now() + 30 * DAY_MS).toISOString(),
+            internalNote: 'Private operator note',
+        }] });
+
+        await withAuthenticatedTestApp(app => {
+            registerAccountPlanRoute(app);
+            registerProviderOfferRoutes(app, process.env);
+        }, async app => {
+            const headers = (id: string) => ({ 'x-test-user-id': id });
+            const plan = async (id: string) => AccountPlanResponseV1Schema.parse((await app.inject({
+                method: 'GET', url: '/v1/account/plan?includeQuota=1', headers: headers(id),
+            })).json());
+            const ownerPlan = await plan(owner.id);
+            expect(await countActiveTeamSeats(db, team.id)).toBe(1);
+            expect(ownerPlan.quota?.live?.connectedMachines).toBe(1);
+            expect(ownerPlan.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events')?.limit).toBeGreaterThan(0);
+            const guestPlan = await plan(guest.id);
+            expect(guestPlan.quota?.resets).toMatchObject([{ grantId: grant.id, amount: 5 }]);
+            const offers = await app.inject({ method: 'GET', url: '/v1/provider-offers?region=NL&platformMode=web',
+                headers: headers(guest.id) });
+            expect(offers.statusCode, offers.body).toBe(200);
+            expect(offers.json()).toMatchObject({ offers: [{ pluginId: 'happier.machine.vercel' }] });
+            expect(offers.body).not.toContain('Private operator note');
+            const redeemed = await app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
+                headers: headers(guest.id), payload: { grantId: grant.id } });
+            expect(redeemed.statusCode, redeemed.body).toBe(200);
+            const after = await plan(guest.id);
+            expect(after.quota?.resets).toEqual([]);
+            expect(after.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events')?.granted).toBe(5);
+        });
     });
 
     it("writes a real change once and a replay writes and publishes nothing", async () => {

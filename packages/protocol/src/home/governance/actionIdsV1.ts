@@ -18,6 +18,7 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.governance.claim',
   'home.accounts.list',
   'home.billing.people.list',
+  'home.economics.period.read',
   'home.accounts.search',
   'home.accounts.get',
   'home.accounts.role.set',

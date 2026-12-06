@@ -1,6 +1,6 @@
 import type { HostedVoiceBalance } from "@happier-dev/protocol/voice/hostedVoice";
 import { readPolarConfig } from "@/app/billing/polarClient";
-import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { readHostedAccountLimitsInTx, type HostedAccountLimitsResult } from "@/app/plans/accountPlanEntitlement";
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
@@ -29,8 +29,9 @@ export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: s
     return (completed._sum.durationSeconds ?? 0) + (active._sum.reservedSeconds ?? 0) + (expired._sum.attestedDurationSeconds ?? 0);
 }
 
-export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date) {
-    const entitlement = await readHostedAccountLimitsInTx(tx, accountId, env, now);
+export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
+    admittedEntitlement?: HostedAccountLimitsResult) {
+    const entitlement = admittedEntitlement ?? await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!entitlement.ok) return entitlement;
 
     // Resolve monthly minutes from the effective plan limits, including the base tier during retention grace.

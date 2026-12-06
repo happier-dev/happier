@@ -115,7 +115,8 @@ describe('plan facts', () => {
         const column = (id: string) => rows.map((row) => [row.id, row.value(ladder.find((entry) => entry.id === id)!.limits)]);
         const pro = Object.fromEntries(column('pro'));
         const free = Object.fromEntries(column('free'));
-        expect([pro.machines, pro.agents, pro.servers, pro.alwaysOnEvents, pro.analytics]).toEqual(['50', '250', '3', '25,000/mo', '500,000/mo']);
+        expect([pro.machines, pro.agents, pro.servers, pro.alwaysOnEvents]).toEqual(['50', '250', '3', '25,000/mo']);
+        expect(pro.analytics).toBe(`${catalog.analytics.pro.eventsPerMonth.toLocaleString('en-US')}/mo`);
         // A plan that runs none of a hosted allowance reads self-host, never a zero.
         expect([free.machines, free.agents, free.servers, free.alwaysOnEvents, free.analytics]).toEqual(['15', '30', 'self-host', '1,000/mo', 'self-host']);
 

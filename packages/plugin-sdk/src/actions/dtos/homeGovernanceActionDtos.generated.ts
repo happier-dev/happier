@@ -48,6 +48,11 @@ export type HomeGovernanceActionInputById = {
         cursor?: null | string | undefined;
         limit?: number | undefined;
     };
+    readonly "home.economics.period.read": {
+        fromDay: string;
+        toDay: string;
+        accountId?: string | undefined;
+    };
     readonly "home.accounts.search": {
         query: string;
         scope: ActionDtoShape_f4eaa4ef29dbd0bc;
@@ -237,6 +242,35 @@ export type HomeGovernanceActionResultById = {
             planEndsAt: null | number;
         }[];
         nextCursor: null | string;
+    };
+    readonly "home.economics.period.read": {
+        revenue: {
+            accountId: null | string;
+            currency: string;
+            grossCents: number;
+            feeCents: number;
+            netCents: number;
+            feeEstimated: boolean;
+        }[];
+        costs: {
+            accountId: null | string;
+            voiceCents: number;
+            analyticsCents: number;
+            growthCents: number;
+            alwaysOnCents: number;
+            sandboxCents: number;
+            storageCents: number;
+            relayCents: number;
+            resetsEstimatedCents: number;
+            totalCents: number;
+            measuredMask: number;
+        }[];
+        fixedCosts: {
+            monthKey: string;
+            category: string;
+            amountCents: number;
+            currency: string;
+        }[];
     };
     readonly "home.accounts.search": {
         accounts: {
