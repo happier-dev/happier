@@ -5,6 +5,7 @@ import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/s
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
+import { admitPendingResetWitness, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
@@ -202,7 +203,7 @@ async function readCurrentPendingResetStartTargetsInTx(tx: Tx, inputs: readonly 
 /** Session reconnect needs only IDs whose own Pending queue contains an unreleased reset. */
 export async function listOwnedPendingResetStartReceivers(accountId: string): Promise<{ sessionIds: string[] }> {
     const rows = await db.sessionPendingMessage.findMany({
-        where: { status: 'queued', deliveryState: null, targetExecutionRunId: null,
+        where: { ...queuedPrimaryPendingWhere,
             session: { accountId, archivedAt: null } },
         select: { sessionId: true, requestedAction: true },
     });
@@ -229,8 +230,7 @@ export async function listPendingResetStarts(params: Readonly<{
     return inReadSnapshot(async tx => {
         const accessWhere = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx,
             accountId: params.actorUserId, capability: 'readTranscript', authentication: params.authentication });
-        const rows = await tx.sessionPendingMessage.findMany({ where: { status: 'queued', deliveryState: null,
-            targetExecutionRunId: null, session: accessWhere },
+        const rows = await tx.sessionPendingMessage.findMany({ where: { ...queuedPrimaryPendingWhere, session: accessWhere },
             select: { sessionId: true, localId: true, requestedAction: true, inputAdmissionReceipt: true, messageRole: true, authorAccountId: true,
                 session: { select: { id: true, accountId: true, archivedAt: true } } },
             orderBy: [{ sessionId: 'asc' }, { position: 'asc' }] });
@@ -1237,11 +1237,10 @@ async function enqueuePendingMessageWithAdmission(
                 messageRole, authorAccountId: actorUserId, inputAdmissionReceipt,
             }, actorUserId)) return { ok: false, error: 'invalid-params',
                 admissionRejectionCode: 'session_input_target_update_required' } as const;
-            if (requestedAction.kind === 'reset_start' && !await tx.providerAccountUsageHistory.findFirst({
-                where: { accountId: actorUserId, recordId: requestedAction.reset.recordId,
-                    id: requestedAction.reset.witness.id, observedAt: new Date(requestedAction.reset.witness.observedAtMs) },
-                select: { id: true },
-            })) return { ok: false, error: 'invalid-params' } as const;
+            if (requestedAction.kind === 'reset_start' && !retainedPending
+                && !await admitPendingResetWitness(actorUserId, requestedAction.reset, tx)) {
+                return { ok: false, error: 'invalid-params' } as const;
+            }
             const writeKind: SessionStoredContentKind = content.t === "plain" ? "plain" : "encrypted";
             const policy = readEncryptionFeatureEnv(process.env);
             if (!isStoredContentKindAllowedForSessionByStoragePolicy(policy.storagePolicy, sessionEncryptionMode, writeKind)) {
@@ -3186,6 +3185,11 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     || params.automaticResetReleaseTarget && (target.machineId !== params.automaticResetReleaseTarget.machineId
                         || target.installationId !== params.automaticResetReleaseTarget.installationId)) {
                     return { ok: false, error: "reset-start-unsupported" } as const;
+                }
+                const requested = requestedActionResult.data;
+                if (requested.kind === 'reset_start' && (currentAction.kind !== 'reset_start' || !isDeepStrictEqual(requested.reset, currentAction.reset))
+                    && !await admitPendingResetWitness(actorUserId, requested.reset, tx)) {
+                    return { ok: false, error: 'invalid-params' } as const;
                 }
                 if (params.automaticResetReleaseTarget) {
                     // The installed custodian releases an already admitted requester input;

@@ -21,6 +21,13 @@ import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { createProviderAccountUsageHistoryRetentionRule } from '@/app/retention/rules/providerAccountUsageHistoryRetentionRule';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
+import { writeProviderAccountUsageRecordWithPolicy } from '@/app/api/routes/connect/providerAccountUsage/routeWritePolicy';
+import { readProviderAccountUsageHistoryWitness } from '@/app/api/routes/connect/providerAccountUsage/recordStorage';
+import { readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '@/app/api/routes/connect/providerAccountUsage/daySummaryStorage';
+import { buildProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { deletePendingMessage, enqueuePendingMessage, materializeNextPendingMessage, updatePendingRequestedAction, listPendingResetStartsForSource } from './pendingMessageService';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -61,35 +68,77 @@ describe('Pending reset start custody (real SQLite)', () => {
         if (registration.status !== 'registered') throw new Error('Publisher not registered');
         const claim = { actorUserId: account.id, sessionId: session.id, deliveryState: 'provider', foregroundState: 'ready', deliveryTiming: 'after_foreground_ready',
             publisherAuthority: { ...binding, committedFence: registration.committedFence } } as const;
-        return { params, claim, machine, session };
+        return { params, claim, machine, session, held: { ...held, reset: { ...reset,
+            witness: { ...reset.witness, id: `${reset.witness.id}-${account.id}` } } } };
     }
 
     it('holds the exact admitted input until an exact binding release, without another enqueue', async () => {
         const f = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true, requestedAction: held });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true, requestedAction: f.held });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
         const different = { ...held, reset: { ...reset, witness: { ...reset.witness, id: 'other-window' } } };
         const automaticResetReleaseTarget = { machineId: f.machine.id, installationId: f.machine.installationId! };
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: different })).toMatchObject({ ok: false, error: 'action-conflict' });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: held })).toMatchObject({ ok: false, error: 'action-conflict' });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: held, automaticResetReleaseTarget })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: f.held })).toMatchObject({ ok: false, error: 'action-conflict' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: f.held, automaticResetReleaseTarget })).toMatchObject({ ok: true });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: true, message: { localId: f.params.localId, providerAction: 'send' } });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: f.session.id } })).toBe(1);
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: false, error: 'action-conflict' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: false, error: 'action-conflict' });
         expect(await deletePendingMessage({ ...f.params, withdraw: true })).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+    });
+
+    it('preserves the original reset witness through configured history pruning until the hold releases', async () => {
+        const f = await fixture();
+        const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+        const dayStartAtMs = Math.floor(Date.now() / day) * day - 7 * day;
+        const records = [1000, 2000].map(offset => createUsageSnapshot({ fetchedAt: dayStartAtMs + offset }));
+        const first = records[0]!;
+        const key = { accountId: f.params.actorUserId, recordId: first.recordId };
+        for (const snapshot of records) {
+            await writeProviderAccountUsageRecordWithPolicy({ ...key, recordKey: first.recordKey,
+                payloadMode: 'plain_json_v1', status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, snapshot });
+        }
+        const captured = await db.providerAccountUsageHistory.findFirstOrThrow({ where: key, orderBy: { observedAt: 'asc' } });
+        const witness = { id: captured.id, observedAtMs: captured.observedAt.getTime() };
+        const binding = { ...held, reset: { ...reset, recordId: first.recordId, witness } };
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: binding })).toMatchObject({ ok: true });
+        await inTx(async tx => {
+            const summaries = await readProviderAccountUsageDaySummaries({ ...key,
+                range: { startAtMs: dayStartAtMs, endAtMs: dayStartAtMs + day }, includeMissingDays: true }, tx);
+            expect(await writeProviderAccountUsageDaySummary({ accountId: key.accountId, value: {
+                recordId: key.recordId, dayStartAtMs, payload: { v: 1, coverage: summaries.missingDays[0]!.coverage,
+                    content: { t: 'plain', v: buildProviderAccountUsageDaySummaryV1({ ...key, dayStartAtMs, snapshots: records }) } },
+            } }, tx)).toBe('written');
+        });
+        const policy = readRetentionPolicyFromEnv({});
+        const prune = (rule = createProviderAccountUsageHistoryRetentionRule(), batchSize = 10) => rule.run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, providerAccountUsageHistory: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date(), batchSize, maxDeletesPerRulePerRun: 10, dryRun: false });
+        const rule = createProviderAccountUsageHistoryRetentionRule();
+        expect(await prune(rule, 1)).toMatchObject({ deleted: 0, hasMore: true });
+        expect((await prune(rule, 1)).deleted).toBe(1);
+        expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toMatchObject({ id: witness.id });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' },
+            expectedRequestedAction: binding, automaticResetReleaseTarget: { machineId: f.machine.id, installationId: f.machine.installationId! } }))
+            .toMatchObject({ ok: true });
+        expect((await prune()).deleted).toBe(1);
+        expect(await readProviderAccountUsageHistoryWitness({ ...key, witness })).toBeNull();
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: binding }))
+            .toMatchObject({ ok: false, error: 'invalid-params' });
+        expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ didMaterialize: true, message: { localId: f.params.localId } });
     });
 
     it('withdraws a held input and cannot later release it', async () => {
         const f = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         expect(await deletePendingMessage({ ...f.params, withdraw: true })).toMatchObject({ ok: true, outcome: 'removed' });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: held })).toMatchObject({ ok: false, error: 'not-found' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: { v: 1, kind: 'enqueue' }, expectedRequestedAction: f.held })).toMatchObject({ ok: false, error: 'not-found' });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: false });
     });
 
     it('refuses unsupported reset admission without changing the existing input or activation', async () => {
         const f = await fixture(false);
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
         const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: f.params.localId } } });
         expect(row.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
         expect(row.deliveryState).toBeNull();
@@ -99,7 +148,7 @@ describe('Pending reset start custody (real SQLite)', () => {
     it('refuses a lost Machine binding before changing pending intent', async () => {
         const f = await fixture();
         await db.machine.update({ where: { id: f.machine.id }, data: { installationId: randomUUID() } });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
     });
 
     it('withholds shared Session reset authority without changing ordinary shared input support', async () => {
@@ -110,22 +159,22 @@ describe('Pending reset start custody (real SQLite)', () => {
             accountId: editor.id, accessLevel: 'edit' } });
         const shared = { ...f.params, actorUserId: editor.id };
         expect(await updatePendingRequestedAction({ ...shared, requestedAction: { v: 1, kind: 'steer_now' } })).toMatchObject({ ok: true });
-        expect.soft(await updatePendingRequestedAction({ ...shared, requestedAction: held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect.soft(await updatePendingRequestedAction({ ...shared, requestedAction: f.held })).toMatchObject({ ok: false, error: 'reset-start-unsupported' });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         expect(await listPendingResetStartsForSource({ actorUserId: editor.id, authentication, source: reset.source }))
             .toMatchObject({ entries: [{ localId: f.params.localId, authorityCurrent: false }] });
     });
 
     it('releases a retained requester input through its current foreign custodian without inventing Account authority', async () => {
         const f = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         const custodian = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id } });
         await db.machineGrant.create({ data: { principalKind: 'account' as const, machineId: f.machine.id, accountId: f.params.actorUserId, accessLevel: 'view', createdByAccountId: custodian.id } });
         expect(await enqueuePendingMessage({ ...f.params, localId: randomUUID(), targetMachineId: f.machine.id,
             requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'ordinary shared Machine input' } } } }))
             .toMatchObject({ ok: true });
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         expect(await listPendingResetStartsForSource({ actorUserId: f.params.actorUserId, authentication, source: reset.source }))
             .toMatchObject({ entries: [{ localId: f.params.localId, authorityCurrent: true }] });
         const requesterToken = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -135,7 +184,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         machineUpdateHandler(f.params.actorUserId, oldCustodianSocket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
         let deniedOutcome: unknown;
         await getSocketHandler(oldCustodianSocket, 'session-pending-reset-start-release-v1')({ v: 1, sessionId: f.session.id,
-            localId: f.params.localId, reset }, (value: unknown) => { deniedOutcome = value; });
+            localId: f.params.localId, reset: f.held.reset }, (value: unknown) => { deniedOutcome = value; });
         expect(deniedOutcome).toMatchObject({ ok: false, reason: 'authority_unavailable' });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
         const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -145,7 +194,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         machineUpdateHandler(custodian.id, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
         const release = getSocketHandler(socket, 'session-pending-reset-start-release-v1');
         let outcome: unknown;
-        await release({ v: 1, sessionId: f.session.id, localId: f.params.localId, reset }, (value: unknown) => { outcome = value; });
+        await release({ v: 1, sessionId: f.session.id, localId: f.params.localId, reset: f.held.reset }, (value: unknown) => { outcome = value; });
         expect(outcome).toMatchObject({ ok: true, didUpdate: true });
         // Installed custodian authority releases custody, not requester Account activation.
         expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id }, select: {
@@ -156,7 +205,7 @@ describe('Pending reset start custody (real SQLite)', () => {
 
     it('releases only through the current installed Machine socket and exact held witness', async () => {
         const f = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         const token = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: f.machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.machine.installationId } }),
@@ -164,7 +213,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         machineUpdateHandler(f.params.actorUserId, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
         let outcome: unknown;
         const release = getSocketHandler(socket, 'session-pending-reset-start-release-v1');
-        const payload = { v: 1, sessionId: f.session.id, localId: f.params.localId, reset };
+        const payload = { v: 1, sessionId: f.session.id, localId: f.params.localId, reset: f.held.reset };
         await release({ ...payload, reset: { ...reset, witness: { ...reset.witness, id: 'changed' } } }, (result: unknown) => { outcome = result; });
         expect(outcome).toMatchObject({ ok: false, reason: 'action_conflict' });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ didMaterialize: false });
@@ -179,9 +228,9 @@ describe('Pending reset start custody (real SQLite)', () => {
 
     it('reads source-filtered waiting metadata only under current Session access and installed-target authority', async () => {
         const f = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
         const read = { actorUserId: f.params.actorUserId, authentication, source: reset.source };
-        expect(await listPendingResetStartsForSource(read)).toEqual({ entries: [{ sessionId: f.session.id, localId: f.params.localId, reset, authorityCurrent: true }] });
+        expect(await listPendingResetStartsForSource(read)).toEqual({ entries: [{ sessionId: f.session.id, localId: f.params.localId, reset: f.held.reset, authorityCurrent: true }] });
         const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         expect(await listPendingResetStartsForSource({ ...read, actorUserId: outsider.id })).toEqual({ entries: [] });
         expect(await listPendingResetStartsForSource({ ...read, source: { ...reset.source, ref: { ...reset.source.ref, accountId: 'different' } } })).toEqual({ entries: [] });
@@ -195,8 +244,8 @@ describe('Pending reset start custody (real SQLite)', () => {
         const f = await fixture();
         const ordinary = await fixture(true, f.params.actorUserId);
         const foreign = await fixture();
-        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
-        expect(await updatePendingRequestedAction({ ...foreign.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: f.held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...foreign.params, requestedAction: foreign.held })).toMatchObject({ ok: true });
         const { listOwnedPendingResetStartReceivers } = await import('./pendingMessageService');
         expect(await listOwnedPendingResetStartReceivers(f.params.actorUserId)).toEqual({ sessionIds: [f.session.id] });
         expect(await deletePendingMessage({ ...f.params, withdraw: true })).toMatchObject({ outcome: 'removed' });
@@ -246,7 +295,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         const heldInput = await fixture();
         const unbound = await fixture(true, heldInput.params.actorUserId);
         const foreign = await fixture();
-        expect(await updatePendingRequestedAction({ ...heldInput.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...heldInput.params, requestedAction: heldInput.held })).toMatchObject({ ok: true });
         const sources = [reset.source, ...Array.from({ length: 11 }, (_, i) => ({
             ...reset.source, ref: { ...reset.source.ref, accountId: `other-${i}` },
         }))];
@@ -269,7 +318,7 @@ describe('Pending reset start custody (real SQLite)', () => {
             const control = await app.inject({ method: 'POST', url: '/v2/pending/reset-starts/read', headers, payload: { source: reset.source } });
             expect(control.statusCode, control.body).toBe(200);
             const expected = PendingResetStartsReadResultV1Schema.parse(control.json());
-            expect(expected.entries).toEqual([{ sessionId: heldInput.session.id, localId: heldInput.params.localId, reset, authorityCurrent: true }]);
+            expect(expected.entries).toEqual([{ sessionId: heldInput.session.id, localId: heldInput.params.localId, reset: heldInput.held.reset, authorityCurrent: true }]);
             expect(expected.unboundEntries).toEqual([{ sessionId: unbound.session.id, localId: unbound.params.localId, authorityCurrent: true }]);
             expect(pendingRows).toBe(2);
             pendingReads = 0;
@@ -316,7 +365,7 @@ describe('Pending reset start custody (real SQLite)', () => {
 
     it('atomically admits composer reset input held from its first Pending write', async () => {
         const f = await fixture();
-        const initialHeld = { ...held, reset: { ...reset, witness: { ...reset.witness, id: `${reset.witness.id}-${f.params.actorUserId}` } } };
+        const initialHeld = f.held;
         await deletePendingMessage({ ...f.params, withdraw: true });
         expect(await enqueuePendingMessage({ ...f.params, targetMachineId: f.machine.id, requestedAction: initialHeld,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'send at reset' } } } })).toMatchObject({ ok: true });
@@ -326,7 +375,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect((await db.session.findUniqueOrThrow({ where: { id: f.session.id } })).pendingActivationRequestId).toBeNull();
         const unsupported = await fixture(false);
         const localId = randomUUID();
-        expect(await enqueuePendingMessage({ ...unsupported.params, localId, targetMachineId: unsupported.machine.id, requestedAction: held,
+        expect(await enqueuePendingMessage({ ...unsupported.params, localId, targetMachineId: unsupported.machine.id, requestedAction: unsupported.held,
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'do not send immediately' } } } })).toMatchObject({ ok: false });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: unsupported.session.id, localId } })).toBe(0);
     });

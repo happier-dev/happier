@@ -22,12 +22,12 @@ export function createProviderAccountUsageHistoryRetentionRule(): RetentionRule 
         for (const day of days) {
             if (shouldContinue?.() === false) break;
             const run = (tx: Tx) => pruneProviderAccountUsageSummaryDetail({ ...day,
-                cutoff, limit: limit - deleted, dryRun, ...(dryRun && afterHistory ? { afterHistory } : {}) }, tx);
+                cutoff, limit: limit - deleted, dryRun, ...(afterHistory ? { afterHistory } : {}) }, tx);
             const result = dryRun ? await inReadSnapshot(run) : await inTx(run, { transactionClass: 'provider-usage-retention' });
             deleted += result.deleted;
             examined++;
             if (result.hasMoreInDay) {
-                if (dryRun) afterHistory = result.afterHistory;
+                afterHistory = result.afterHistory;
                 return { id: 'providerAccountUsageHistory', deleted, candidatesExamined: examined, hasMore: true };
             }
             after = day;

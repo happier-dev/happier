@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { getDbProviderFromEnv, prismaRuntime, type TransactionClient } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readOwnedPendingResetWitnesses } from '@/app/session/pending/pendingResetCustody';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, StoredProviderAccountUsageDaySummaryV1Schema,
     PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, matchesProviderAccountUsageDaySummaryIdentityV1,
     type StoredProviderAccountUsageDaySummaryV1,
@@ -234,7 +235,7 @@ export async function readExpiredProviderAccountUsageSummaryDays(params: Readonl
 
 /** The server compacts only proven source rows; it never opens or derives summary content. */
 export async function pruneProviderAccountUsageSummaryDetail(params: ProviderAccountUsageDayKey & Readonly<{ cutoff: Date; limit: number; dryRun: boolean;
-    afterHistory?: Readonly<{ id: string; observedAtMs: number }> }>, storage: SummaryStorage) {
+    afterHistory?: Readonly<{ id: string; observedAtMs: number }> }>, storage: SummaryStorage & Pick<TransactionClient, 'sessionPendingMessage'>) {
     if (!params.dryRun) {
         // Match accepted-write lock order (record, then summary), without the
         // Account lock. No external await or plaintext rollup happens here.
@@ -255,8 +256,10 @@ export async function pruneProviderAccountUsageSummaryDetail(params: ProviderAcc
         observedAt: { gte: new Date(params.dayStartAtMs), lt: new Date(Math.min(params.cutoff.getTime(), params.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS)) },
         ...(after ? { OR: [{ observedAt: { gt: new Date(after.observedAtMs) } }, { observedAt: new Date(after.observedAtMs), id: { gt: after.id } }] } : {}),
     }, orderBy: [{ observedAt: 'asc' }, { id: 'asc' }], take: params.limit + 1, select: { id: true, observedAt: true } });
-    const selected = rows.slice(0, params.limit);
-    const last = selected.at(-1);
+    const candidates = rows.slice(0, params.limit);
+    const last = candidates.at(-1);
+    const witnesses = last ? await readOwnedPendingResetWitnesses(params, storage) : undefined;
+    const selected = candidates.filter(row => witnesses?.get(row.id) !== row.observedAt.getTime());
     const result = { deleted: selected.length, hasMoreInDay: rows.length > params.limit,
         ...(last ? { afterHistory: { id: last.id, observedAtMs: last.observedAt.getTime() } } : {}) };
     if (params.dryRun || selected.length === 0) return result;
@@ -265,9 +268,15 @@ export async function pruneProviderAccountUsageSummaryDetail(params: ProviderAcc
         deleted += (await storage.providerAccountUsageHistory.deleteMany({ where: { accountId: params.accountId, recordId: params.recordId, id: { in: [...chunk] } } })).count;
     }
     const remaining = coverage.observationCount - deleted;
+    let frontier = remaining ? coverage.frontier : null;
+    if (frontier && selected.some(row => row.id === frontier?.id)) {
+        const latest = await storage.providerAccountUsageHistory.findFirst({ where: dayWhere(params),
+            orderBy: [{ observedAt: 'desc' }, { id: 'desc' }], select: { id: true, observedAt: true } });
+        frontier = latest && { id: latest.id, observedAtMs: latest.observedAt.getTime() };
+    }
     await storage.providerAccountUsageDaySummary.update({ where: { accountId_recordId_dayStartAt: {
         accountId: params.accountId, recordId: params.recordId, dayStartAt: new Date(params.dayStartAtMs) } },
-        data: { payload: { ...payload, coverage: { observationCount: remaining, frontier: remaining ? coverage.frontier : null } } as Prisma.InputJsonValue } });
+        data: { payload: { ...payload, coverage: { observationCount: remaining, frontier } } as Prisma.InputJsonValue } });
     await clearProviderAccountUsagePageProjection(params, storage);
     return { ...result, deleted };
 }
