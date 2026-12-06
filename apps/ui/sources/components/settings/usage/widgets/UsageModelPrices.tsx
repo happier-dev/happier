@@ -42,6 +42,7 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { usageCostBasisChipStyles } from './usageBodyReadingRoom';
 
 type RateField = 'input' | 'output' | 'cacheRead' | 'cacheWrite';
 const RATE_FIELDS: readonly RateField[] = [
@@ -174,11 +175,11 @@ export function UsageCostBasisChip(props: Readonly<{
   const accessibilityLabel = [title, subtitle].filter(Boolean).join(', ');
   // The tooltip's trigger fills its parent: a box of the chip's own width keeps the chip, and the tooltip it anchors, on
   // the chip rather than across the row.
-  return <View style={styles.basisChip}>
+  return <View style={usageCostBasisChipStyles.chip}>
     <ChartDatum testID={`${props.testID}.detail`} datum={{ label: title, value: props.figure, subtitle, accessibilityLabel }}
       renderTrigger={(interaction) => <HappierProvenanceChip label={label} accessibilityLabel={accessibilityLabel} colors={colors}
         // Core passes its own scaled caption, as the badge allows, so the chip needs no plugin-ui text environment.
-        labelContent={<Text style={[styles.basisChipText, { color: colors.foreground }]}>{label}</Text>}
+        labelContent={<Text style={[usageCostBasisChipStyles.text, { color: colors.foreground }]}>{label}</Text>}
         testID={props.testID} onPress={interaction.onPress} />}>{null}</ChartDatum>
   </View>;
 }
@@ -584,8 +585,6 @@ const styles = StyleSheet.create((theme) => ({
   sheetContent: { paddingBottom: theme.space.s16 },
   provenance: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
   grow: { flex: 1, minWidth: 0 },
-  basisChip: { alignSelf: 'flex-start', maxWidth: '100%' },
-  basisChipText: { ...Typography.variant('micro') },
   rows: { gap: 0 },
   quiet: { ...Typography.default(), color: theme.colors.text.secondary },
   rates: { fontVariant: ['tabular-nums'] },

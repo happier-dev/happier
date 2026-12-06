@@ -7,8 +7,13 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { t } from '@/text';
 
 import { useRegisterUsageBodyReadingPlaceholder } from './usageBodyHeightMemory';
+import { UsageCostBasisChipRoom } from './usageBodyReadingRoom';
 
-/** The same quiet figure while either the body code or its accounting is loading. */
+/**
+ * The same quiet figure while either the body code or its accounting is loading: the settled lead's own metric (the
+ * card's title names it, so no label), pending, with its basis chip's room under it. A caption the lead carries only
+ * for a lower-bound total is not held.
+ */
 export function UsageCostFactsReading(props: Readonly<{ testID: string }>) {
   const { theme } = useUnistyles();
   const chartTheme = usePluginUiTheme(theme);
@@ -25,7 +30,7 @@ export function UsageCostFactsReading(props: Readonly<{ testID: string }>) {
       accessibilityState={{ busy: true }}
       aria-busy
     >
-      <HappierDataMetric theme={chartTheme} size="hero" pending decorative label={t('usage.cost')} value={0} caption={'\u00a0'} />
+      <HappierDataMetric theme={chartTheme} size="stat" pending decorative label={t('usage.cost')} value={0} basis={<UsageCostBasisChipRoom />} />
     </View>
   );
 }

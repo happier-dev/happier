@@ -1,11 +1,18 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_FRESHNESS_LINE_METRICS, HappierSkeletonBlock, USAGE_METER_METRICS, USAGE_SUMMARY_STAT_BASIS_PX } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HappierProvenanceChip, HappierSkeletonBlock, UsagePeriodSummaryBody, UsageRecapBody,
+  USAGE_METER_METRICS, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { FactStrip } from '@/components/ui/lists/FactStrip';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { WidgetFrameBodyRowsContext, useWidgetBodyRowHeight } from '@/components/widgets/frame/widgetFrameBody';
+import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { t } from '@/text';
 import { useRegisterUsageBodyReadingPlaceholder } from './usageBodyHeightMemory';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
@@ -31,7 +38,11 @@ export function UsageBodyReadingRoom(props: Readonly<{
    * The body's known shape, so the room it will fill is held from the first frame: `meters` rows of a
    * name, a bar and a caption (a list of allowance windows), or the `mix` of four figures over a strip.
    */
-  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'summary' }> | Readonly<{ kind: 'strip' }> | Readonly<{ kind: 'capacity' }>
+  shape?: Readonly<{ kind: 'meters'; rows: number }> | Readonly<{ kind: 'mix' }> | Readonly<{ kind: 'strip' }> | Readonly<{ kind: 'capacity' }>
+    /** The Period summary's own body, its figures pending, with the stat columns its query decides. */
+    | Readonly<{ kind: 'summary'; query: UsageQuery | null }>
+    /** The Recap's sections at their floors; Usage flow inside it holds the flow chart's own plot. */
+    | Readonly<{ kind: 'recap'; flowPlotPx: number }>
     /** A sized chart: its plot at the settled height, then the axis, legend and note room around it. */
     /** `peak`: the settled chart draws its peak figure above the plot, so the held room includes it. */
     | Readonly<{ kind: 'chart'; plotPx: number; peak?: boolean }>;
@@ -39,6 +50,8 @@ export function UsageBodyReadingRoom(props: Readonly<{
   noteLine?: React.ReactNode;
 }>) {
   const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const phone = useDeviceType() === 'phone';
   // While this placeholder is up the body has no facts; its dispatch holds the room it last drew them in.
   useRegisterUsageBodyReadingPlaceholder();
   const reducedMotion = useReducedMotionPreference();
@@ -53,30 +66,9 @@ export function UsageBodyReadingRoom(props: Readonly<{
   const busy = { role: 'progressbar', 'aria-busy': true, accessibilityState: { busy: true },
     accessibilityLabel: t('common.loading') } as const;
   const noteLine = props.noteLine ?? null;
-  if (shape?.kind === 'chart') {
-    // Bars standing on the plot's floor at the settled plot height, then the axis and legend lines; the room
-    // under them is the chart's own chrome, so the settled chart lands without moving anything below.
-    // On the Usage page the settled chart draws no coverage note (the header says it), so its room is not held.
-    const chrome = resolveUsageChartChromePx(bodyWidth, { peak: shape.peak === true, note: !pageHasDetail });
-    return (
-      <View testID={props.testID} {...busy} style={{ minHeight: shape.plotPx + chrome }}>
-        <View testID={`${props.testID}.plot`} style={{ height: shape.plotPx }}>
-          <View style={readingStyles.chartBars}>
-            {USAGE_READING_CHART_BARS.map((share, index) => (
-              <View key={index} style={readingStyles.chartBar}>
-                <HappierSkeletonBlock color={color} width="100%" height={Math.max(8, Math.round(shape.plotPx * share))} radius={3} reducedMotion={reducedMotion} />
-              </View>
-            ))}
-          </View>
-        </View>
-        <View style={readingStyles.chartChrome}>
-          <SkeletonLine color={color} width="100%" height={1} radius={0} reducedMotion={reducedMotion} slotHeight={14} />
-          <SkeletonLine color={color} width="42%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={18} />
-          {noteLine}
-        </View>
-      </View>
-    );
-  }
+  if (shape?.kind === 'chart')
+    return <UsageChartRoom plotPx={shape.plotPx} peak={shape.peak === true} note={!pageHasDetail} bodyWidth={bodyWidth}
+      color={color} reducedMotion={reducedMotion} testID={props.testID} noteLine={noteLine} busy={busy} />;
   if (shape?.kind === 'meters') {
     return (
       <View testID={props.testID} {...busy} style={readingStyles.meters}>
@@ -150,26 +142,23 @@ export function UsageBodyReadingRoom(props: Readonly<{
       </View>
     );
   }
-  if (shape?.kind === 'summary') {
-    // The same rows as the settled summary: the figure's line, its comparison line, and three figures of
-    // label, figure and caption (the money figure's caption takes two lines in a narrow body).
+  if (shape?.kind === 'summary')
+    return <View testID={props.testID} {...busy}><UsagePeriodSummaryRoom query={shape.query} /></View>;
+  if (shape?.kind === 'recap') {
+    // The Recap's settled sections, each at its floor: the headline's first line, one row of facts, Usage flow under its
+    // heading at the flow chart's own room, and Highlights under its heading with its first row. What the facts decide
+    // (a headline that wraps, a second row of facts, a second highlight) adds its rows when it lands.
     return (
-      <View testID={props.testID} {...busy} style={readingStyles.summary}>
-        <View style={readingStyles.summaryHero}>
-          <SkeletonLine color={color} width="34%" height={34} radius={8} reducedMotion={reducedMotion} slotHeight={50} />
-          <SkeletonLine color={color} width="52%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />
+      <View testID={props.testID} {...busy} style={{ gap: theme.space.s20 }}>
+        <HeldTextLine variant={phone ? 'title' : 'display'} width="72%" color={color} reducedMotion={reducedMotion} />
+        <FactStrip facts={HELD_RECAP_FACTS} layout="columns" scale="headline" narrow={phone} />
+        <View style={{ gap: theme.space.s8 }}>
+          <HeldTextLine variant="heading" width="22%" color={color} reducedMotion={reducedMotion} />
+          <UsageChartRoom plotPx={shape.flowPlotPx} peak={false} note={!pageHasDetail} bodyWidth={bodyWidth} color={color} reducedMotion={reducedMotion} testID={`${props.testID}.flow`} />
         </View>
-        <View style={readingStyles.summaryStats}>
-          {[0, 1, 2].map((index) => (
-            <View key={index} style={readingStyles.summaryStat}>
-              <SkeletonLine color={color} width="40%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />
-              <SkeletonLine color={color} width="62%" height={22} radius={6} reducedMotion={reducedMotion} slotHeight={28} />
-              <View>
-                <SkeletonLine color={color} width="84%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />
-                {index === 0 && narrow ? <SkeletonLine color={color} width="50%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} /> : null}
-              </View>
-            </View>
-          ))}
+        <View style={{ gap: theme.space.s4 }}>
+          <HeldTextLine variant="heading" width="22%" color={color} reducedMotion={reducedMotion} />
+          <UsageRecapBody theme={pluginTheme} model={HELD_RECAP_HIGHLIGHTS} highlightBorderColor="transparent" highlightSpacing={theme.space} />
         </View>
       </View>
     );
@@ -185,6 +174,113 @@ export function UsageBodyReadingRoom(props: Readonly<{
 }
 
 export type UsageBodyReadingShape = NonNullable<React.ComponentProps<typeof UsageBodyReadingRoom>['shape']>;
+
+/**
+ * A sized chart's first-read room: bars standing on the plot's floor at the settled plot height, then the axis and
+ * legend lines; the room under them is the chart's own chrome, so the settled chart lands without moving anything below.
+ * On the Usage page the settled chart draws no coverage note (the header says it), so its room is not held.
+ */
+function UsageChartRoom(props: Readonly<{ plotPx: number; peak: boolean; note: boolean; bodyWidth: number | undefined; color: string;
+  reducedMotion: boolean; testID: string; noteLine?: React.ReactNode; busy?: object }>) {
+  const chrome = resolveUsageChartChromePx(props.bodyWidth, { peak: props.peak, note: props.note });
+  return (
+    <View testID={props.testID} {...props.busy} style={{ minHeight: props.plotPx + chrome }}>
+      <View testID={`${props.testID}.plot`} style={{ height: props.plotPx }}>
+        <View style={readingStyles.chartBars}>
+          {USAGE_READING_CHART_BARS.map((share, index) => (
+            <View key={index} style={readingStyles.chartBar}>
+              <HappierSkeletonBlock color={props.color} width="100%" height={Math.max(8, Math.round(props.plotPx * share))} radius={3} reducedMotion={props.reducedMotion} />
+            </View>
+          ))}
+        </View>
+      </View>
+      <View style={readingStyles.chartChrome}>
+        <SkeletonLine color={props.color} width="100%" height={1} radius={0} reducedMotion={props.reducedMotion} slotHeight={14} />
+        <SkeletonLine color={props.color} width="42%" height={10} radius={4} reducedMotion={props.reducedMotion} slotHeight={18} />
+        {props.noteLine ?? null}
+      </View>
+    </View>
+  );
+}
+
+/** One line of a type role, held at that role's own line box (undrawn text) with the skeleton bar centred in it. */
+function HeldTextLine(props: Readonly<{ variant: 'display' | 'title' | 'heading'; width: `${number}%`; color: string; reducedMotion: boolean }>) {
+  const lineHeight = Number(Typography.variant(props.variant, 'semiBold').lineHeight ?? 20);
+  return (
+    <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Text variant={props.variant} emphasis="semiBold" numberOfLines={1} style={readingStyles.undrawn}>{' '}</Text>
+      <View style={readingStyles.heldBar}>
+        <HappierSkeletonBlock color={props.color} width={props.width} height={Math.round(lineHeight * 0.6)} radius={6} reducedMotion={props.reducedMotion} />
+      </View>
+    </View>
+  );
+}
+
+const HELD_RECAP_FACTS = Object.freeze([0, 1].map(index => Object.freeze({ key: `held-${index}`, label: ' ', value: ' ', detail: ' ' })));
+const HELD_RECAP_HIGHLIGHTS = Object.freeze({ highlights: Object.freeze([Object.freeze({ id: 'held', label: ' ', value: ' ', detail: ' ' })]) });
+
+/** The Period summary's stat columns. The query alone decides them, so its first read holds exactly these columns. */
+export type UsagePeriodSummaryColumn = 'tokens' | 'money' | 'merged' | 'agent' | 'active';
+export function usagePeriodSummaryColumns(query: UsageQuery | null): readonly UsagePeriodSummaryColumn[] {
+  return [
+    // In Cost mode the hero says the money, so the column carries the tokens; otherwise it carries the money.
+    query?.metric === 'cost' ? 'tokens' : 'money',
+    ...(query?.includeWorkEvidence ? ['merged' as const] : []),
+    query?.includeSessionEvidence ? 'agent' : 'active',
+  ];
+}
+
+/**
+ * The line under the summary's hero, shared by its settled body and its first read. It sits where the comparison's
+ * label sits once it lands (same role, colour and gap as HappierDataMetric's), so the comparison's arrival replaces
+ * this line without moving what is below.
+ */
+export const usagePeriodSummaryStyles = StyleSheet.create((theme) => ({
+  subline: { ...Typography.variant('micro'), color: theme.colors.text.tertiary },
+}));
+
+/**
+ * The Period summary's own body with every figure pending: the hero and the query's stat columns, labels in ink and
+ * each data line held by its bar, the money figure with its basis chip's room. A caption only some facts carry (agent
+ * time's elapsed, a streak) is not held.
+ */
+function UsagePeriodSummaryRoom(props: Readonly<{ query: UsageQuery | null }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const cost = props.query?.metric === 'cost';
+  const chip = <UsageCostBasisChipRoom />;
+  const pending = (id: string, label: string, extra?: Partial<UsageSummaryMetric>): UsageSummaryMetric =>
+    ({ id, label, value: 0, pending: true, ...extra });
+  // Merged work counts only once the work read links a pull request, so its column is not held: it can only add a row.
+  const stats = usagePeriodSummaryColumns(props.query).flatMap(column =>
+    column === 'tokens' ? [pending(column, t('usage.tokens'))]
+      : column === 'money' ? [pending(column, t('usage.cost'), { basis: chip })]
+      : column === 'merged' ? []
+      : column === 'agent' ? [pending(column, t('usage.board.page.agentTime'))]
+      : [pending(column, t('usage.board.page.activeDays'))]);
+  return <UsagePeriodSummaryBody theme={pluginTheme} stats={stats}
+    spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
+    subline={' '} sublineStyle={usagePeriodSummaryStyles.subline}
+    hero={pending('total', cost ? t('usage.cost') : t('usage.tokens'), cost ? { basis: chip } : {})} />;
+}
+
+/** The basis chip's style, shared by the chip and the room its first read holds. */
+export const usageCostBasisChipStyles = StyleSheet.create(() => ({
+  chip: { alignSelf: 'flex-start', maxWidth: '100%' },
+  text: { ...Typography.variant('micro') },
+}));
+
+/** The money basis chip's room while the money is read: the same capsule in the skeleton's ink, its word undrawn. */
+export function UsageCostBasisChipRoom() {
+  const { theme } = useUnistyles();
+  const color = theme.colors.surface.skeleton;
+  return (
+    <View style={usageCostBasisChipStyles.chip} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <HappierProvenanceChip label={' '} colors={{ foreground: color, background: color, border: color, focus: color }}
+        labelContent={<Text style={[usageCostBasisChipStyles.text, readingStyles.undrawn]}>{usageCostBasisChipLabel('reported', false)}</Text>} />
+    </View>
+  );
+}
 
 /** Below this body width the cost figure's caption ("estimated where not reported") wraps to two lines. */
 const NARROW_BODY_PX = 360;
@@ -205,12 +301,8 @@ const readingStyles = StyleSheet.create(() => ({
   // The Efficiency card's four figures wrap two-up exactly as the figures themselves do (UsageEfficiencyWidget).
   mixFigures: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 16 },
   mixFigure: { flexGrow: 1, flexBasis: '40%', minWidth: 120, gap: 2 },
-  // The Period summary's settled rows: a hero line, its comparison line, and three captioned figures.
-  summary: { gap: 20 },
-  summaryHero: { gap: 2 },
-  // The same wrap as the figures themselves (UsagePeriodSummaryWidget), so a narrow card holds two rows too.
-  summaryStats: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 24, rowGap: 16 },
-  summaryStat: { flexGrow: 1, flexBasis: USAGE_SUMMARY_STAT_BASIS_PX, minWidth: 0, gap: 2 },
+  undrawn: { opacity: 0 },
+  heldBar: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' },
   // The Capacity body's gap, and the cells row's settled height (measured on Home: figure 70, cells 104, pool line 18).
   capacity: { gap: 18 },
   capacityHero: { gap: 4 },

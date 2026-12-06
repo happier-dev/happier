@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
 import type { UsageWidgetBodyInput } from './UsageWidgetBody';
@@ -26,7 +28,7 @@ export const UsageWidgetBody = React.memo((props: UsageWidgetBodyInput) => {
 });
 
 function UsageWidgetBodyChunk(props: React.ComponentProps<typeof Content>) {
-    return <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} input={props.input} serverId={props.serverId} testID={props.testID} />}>
+    return <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} input={props.input} query={props.queryDemand?.registration?.query ?? null} serverId={props.serverId} testID={props.testID} />}>
         <Content {...props} />
     </React.Suspense>;
 }
@@ -36,9 +38,9 @@ function UsageWidgetBodyChunk(props: React.ComponentProps<typeof Content>) {
  * is the body's own first-read shape (UsageWidgetFirstRead), never a centred spinner card or a list room every card
  * shares and then leaves (USAGE-DESIGN-PASS-57 #6, 82F fresh-profile reflow).
  */
-function UsageBodyLoadingRoom(props: Pick<React.ComponentProps<typeof Content>, 'id' | 'input' | 'serverId' | 'testID'>) {
+function UsageBodyLoadingRoom(props: Pick<React.ComponentProps<typeof Content>, 'id' | 'input' | 'serverId' | 'testID'> & Readonly<{ query: UsageQuery | null }>) {
     const remembered = useUsageBodyRememberedHeight(usageBodyOccurrence(props.serverId, props.testID));
-    const placeholder = <UsageWidgetFirstRead id={props.id} input={props.input} testID={`${props.testID}.loading`} />;
+    const placeholder = <UsageWidgetFirstRead id={props.id} input={props.input} query={props.query} testID={`${props.testID}.loading`} />;
     if (remembered === null) return placeholder;
     return <View style={{ height: remembered, overflow: 'hidden' }}>{placeholder}</View>;
 }

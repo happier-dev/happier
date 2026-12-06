@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -81,6 +82,8 @@ export function UsageWidgetFirstRead(
   props: Readonly<{
     id: string;
     input: Readonly<Record<string, JsonValue>>;
+    /** The body's query once its demand is known: the shapes the query decides (the summary's columns) hold from it. */
+    query?: UsageQuery | null;
     testID: string;
   }>,
 ) {
@@ -97,7 +100,9 @@ export function UsageWidgetFirstRead(
       : props.id === 'usage_flow' && style !== 'agentRiver'
         ? { kind: 'chart', plotPx: flowPx }
         : props.id === 'usage_period_summary'
-          ? { kind: 'summary' }
+          ? { kind: 'summary', query: props.query ?? null }
+          : props.id === 'usage_recap' && style !== 'personalRecords'
+            ? { kind: 'recap', flowPlotPx: flowPx }
           : props.id === 'usage_capacity'
             ? { kind: 'capacity' }
             : props.id === 'usage_efficiency'

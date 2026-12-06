@@ -258,7 +258,7 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
     return (
       <>
         {props.id === 'usage_rhythm' ? <UsageRhythmStyleIdentity style={style} /> : null}
-        <UsageWidgetFirstRead id={props.id} input={props.input} testID={`${props.testID}.loading`} />
+        <UsageWidgetFirstRead id={props.id} input={props.input} query={query} testID={`${props.testID}.loading`} />
       </>
     );
   }

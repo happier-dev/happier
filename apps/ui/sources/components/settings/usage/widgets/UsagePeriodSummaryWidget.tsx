@@ -1,11 +1,10 @@
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import * as React from 'react';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { UsagePeriodSummaryBody, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
-import { Typography } from '@/constants/Typography';
 import {
   UsageCoverageLine,
   useUsageAnalyticsView,
@@ -27,6 +26,7 @@ import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts'
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageCostBasisChip } from './UsageModelPrices';
+import { usagePeriodSummaryColumns, usagePeriodSummaryStyles } from './usageBodyReadingRoom';
 
 
 /**
@@ -49,7 +49,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   // The page's basis selector may already say this basis in the chip's word (API-equivalent): then neither repeats it.
   const basisOnPage = useUsageCostBasisChipRepeatsPage(view?.pageCost.unavailableReason === null ? view.pageCost.selection?.kind ?? null : null, appCalls);
   if (!view)
-    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary' }} onRetry={props.model.refresh} />;
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary', query: props.query }} onRetry={props.model.refresh} />;
   const cost = props.query.metric === 'cost';
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
@@ -108,49 +108,39 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const stats: UsageStatCandidate<UsageSummaryMetric>[] = [];
   // The column carries the metric the hero does not: in Cost mode the hero already says the cost and why it may be
   // unavailable, so the column shows the tokens and the one cost message is said once (R135 N2).
-  if (cost)
-    stats.push(
-      { id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount,
-        ...(tokens !== null && qualifier('tokens') ? { qualifier: qualifier('tokens') } : {}) },
-    );
-  else if (invoice?.amountUsd != null)
-    stats.push(
-      { id: 'paid', label: t('usage.board.page.youPaid'), value: invoice.amountUsd,
-        valueFormatter: (value) => formatUsageCost(value, currency), caption: usageCostKindPhrase('invoice') },
-    );
-  else
-    stats.push(
-      { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd,
-        valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
-        ...(selectedCost.amountUsd !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) },
-    );
-  if (props.query.includeWorkEvidence)
-    stats.push(
-      { id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged,
+  // The columns are the query's (one decision with the first read's room); each takes this query's own figure.
+  for (const column of usagePeriodSummaryColumns(props.query)) {
+    if (column === 'tokens')
+      stats.push({ id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount,
+        ...(tokens !== null && qualifier('tokens') ? { qualifier: qualifier('tokens') } : {}) });
+    else if (column === 'money')
+      stats.push(invoice?.amountUsd != null
+        ? { id: 'paid', label: t('usage.board.page.youPaid'), value: invoice.amountUsd,
+          valueFormatter: (value) => formatUsageCost(value, currency), caption: usageCostKindPhrase('invoice') }
+        : { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd,
+          valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
+          ...(selectedCost.amountUsd !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) });
+    else if (column === 'merged')
+      stats.push({ id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged,
         // A measured figure, a zero included, says what counted it.
-        caption: merged !== null && merged > 0 ? t('usage.board.page.linkedByEvidence') : t('usage.board.page.noneLinkedByEvidence'),
-      },
-    );
-  // The query chooses the statistic; asynchronous arrivals only replace its
-  // value. An unanswered duration never temporarily becomes Active days.
-  if (props.query.includeSessionEvidence) {
-    const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
-    const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
-    // When the two formatted readings agree, the caption would repeat the headline.
-    const caption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
-    stats.push(
-      { id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption },
-    );
-  } else
-    stats.push(
-      { id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
+        caption: merged !== null && merged > 0 ? t('usage.board.page.linkedByEvidence') : t('usage.board.page.noneLinkedByEvidence') });
+    else if (column === 'agent') {
+      // The query chooses the statistic; asynchronous arrivals only replace its value. An unanswered duration never
+      // temporarily becomes Active days.
+      const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
+      const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
+      // When the two formatted readings agree, the caption would repeat the headline.
+      const caption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
+      stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption });
+    } else
+      stats.push({ id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
         caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
-          t('usage.board.page.longestStreak', { count: streak.days })].filter(Boolean).join(' ') : undefined },
-    );
+          t('usage.board.page.longestStreak', { count: streak.days })].filter(Boolean).join(' ') : undefined });
+  }
   return (
     <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID} stats={usageKnownStats<UsageSummaryMetric>(stats)}
       spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
-      subline={subline} sublineStyle={styles.subline} hero={{
+      subline={subline} sublineStyle={usagePeriodSummaryStyles.subline} hero={{
           id: 'total',
           label: cost ? t('usage.cost') : t('usage.tokens'),
           value: current ?? UNKNOWN_VALUE,
@@ -183,9 +173,3 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
 
 
 const UNKNOWN_VALUE = '—';
-
-const styles = StyleSheet.create((theme) => ({
-  // The line under the figure sits where the comparison's label sits once it lands (same role, colour and
-  // gap as HappierDataMetric's), so the comparison's arrival replaces this line without moving what is below.
-  subline: { ...Typography.variant('micro'), color: theme.colors.text.tertiary },
-}));
