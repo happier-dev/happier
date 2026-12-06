@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
@@ -9,32 +9,20 @@ import {
 } from '@happier-dev/protocol';
 import { registerAccountHomeHttp } from '../../../../apps/cli/src/session/actions/widgetApproval.testkit';
 
-// Server modules keep their importer-relative @/* alias in the cross-package harness.
-// The HTTP, authentication, mutation repository and SQLite storage below are real.
-let harness: Awaited<ReturnType<typeof import('../../../../apps/server/sources/testkit/lightSqliteHarness')['createLightSqliteHarness']>>;
-let home: FastifyInstance;
-let origin: string;
-let token: string;
+type CredentialHome = Readonly<{ origin: string; token: string; close(): Promise<void> }>;
+// The runtime testkit owns the real Server route and its importer-relative aliases.
+const serverTestkitPath = '../../../../apps/server/sources/app/api/testkit/qualifiedCredentialHome.testkit';
+let home: CredentialHome;
 const ref = { service: { pluginId: 'example.account', localId: 'service' }, accountId: 'selected-provider-account' };
 const readPath = '/v4/connect/qualified/credential?ref=' + encodeURIComponent(
     encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
 const healthPath = '/v4/connect/qualified/credential/health';
 
 beforeAll(async () => {
-    const server = await import('../../../../apps/server/sources/testkit/lightSqliteHarness');
-    const { createAuthenticatedTestApp } = await import('../../../../apps/server/sources/app/api/testkit/sqliteFastify');
-    const { registerQualifiedConnectedAccountCredentialRoutesV4 } = await import(
-        '../../../../apps/server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
-    const { db } = await import('../../../../apps/server/sources/storage/db');
-    harness = await server.createLightSqliteHarness({ tempDirPrefix: 'account-home-health-parity-', initAuth: true,
-        initEncrypt: true, env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none' } });
-    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    token = await server.createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
-    const app = createAuthenticatedTestApp({ authentication: 'real' });
-    registerQualifiedConnectedAccountCredentialRoutesV4(app);
-    home = app;
-    origin = await home.listen({ host: '127.0.0.1', port: 0 });
+    const { startQualifiedCredentialHome } = await import(serverTestkitPath) as {
+        startQualifiedCredentialHome(): Promise<CredentialHome>;
+    };
+    home = await startQualifiedCredentialHome();
     const created = await request('/v4/connect/qualified/credential', 'POST', {
         ref, authenticationModeId: 'token', expectedCredentialRevision: null,
         content: { t: 'plain', v: { v: 1, values: { token: 'synthetic-credential' } } }, metadata: { scopes: [], kind: 'token' },
@@ -42,10 +30,10 @@ beforeAll(async () => {
     expect(created.status).toBe(200);
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await created.json());
 });
-afterAll(async () => { await home?.close(); await harness?.close(); });
+afterAll(async () => { await home?.close(); });
 
 function request(path: string, method = 'GET', body?: unknown): Promise<Response> {
-    return fetch(origin + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    return fetch(home.origin + path, { method, headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
 async function readStored() {
