@@ -8,6 +8,7 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
   EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { cliRequestOrigin } from './requestOrigin';
 
 const privateActionProofHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER]);
@@ -17,6 +18,7 @@ function carriesExecutionAuthorization(value: unknown): boolean {
 }
 
 function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
+  installAxiosProxySupport({ axios, env: process.env });
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
     ? undefined : encodeRequestOrigin(cliRequestOrigin());
   let executionProof: 'header' | 'body' | false | undefined;
