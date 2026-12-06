@@ -16,7 +16,7 @@ import { callWorkflowAction } from './callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
- * JSON interchange for authored workflows.
+ * YAML and JSON interchange for authored workflows (Plan D `UD3`: copy and paste either, losslessly).
  *
  * This is an adapter, not a parser: Protocol's ingress-aware document parser
  * owns the envelope and delegates definition normalization to the canonical
@@ -32,6 +32,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 export type WorkflowImportFailureCode =
   | 'invalid_json'
+  | 'invalid_yaml'
   | 'unsupported_version'
   | 'invalid_document'
   | 'invalid_definition';
@@ -65,6 +66,7 @@ export type WorkflowImportResult =
 
 const IMPORT_FAILURE_MESSAGE_KEYS = {
   invalid_json: 'workflows.interchange.importFailedInvalidJson',
+  invalid_yaml: 'workflows.interchange.importFailedInvalidYaml',
   unsupported_version: 'workflows.interchange.importFailedUnsupportedVersion',
   invalid_document: 'workflows.interchange.importFailedInvalidDocument',
 } as const satisfies Readonly<Record<
@@ -83,7 +85,7 @@ type WorkflowImportParams = Readonly<{
 
 /** The mounted file-import flow consumes the same Action as CLI and agents. Picking stays local. */
 export async function importWorkflowDocumentViaAction(params: WorkflowImportParams): Promise<WorkflowImportResult> {
-  const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: { json: params.source },
+  const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: readWorkflowDocumentSource(params.source),
     parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
   return projectImportedWorkflowDocument(params, parsed);
 }
@@ -91,11 +93,20 @@ export async function importWorkflowDocumentViaAction(params: WorkflowImportPara
 /** Export open authored content through the same validated Action as saved definitions. */
 export async function exportWorkflowDocumentViaAction(params: Readonly<(
   { draft: WorkflowEditorDraft } | { definition: WorkflowDefinitionV1 }
-) & { accountLifetime?: ServerAccountScopeLifetime | null }>) {
+) & { accountLifetime?: ServerAccountScopeLifetime | null; format?: 'yaml' }>) {
   return callWorkflowAction({ actionId: 'workflow.definition.export',
-    input: { draft: 'draft' in params ? buildWorkflowDefinitionCandidate(params.draft) : params.definition },
+    input: { draft: 'draft' in params ? buildWorkflowDefinitionCandidate(params.draft) : params.definition,
+      ...(params.format === undefined ? {} : { format: params.format }) },
     ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
     parseResult: value => WorkflowDefinitionExportResultV1Schema.parse(value) });
+}
+
+/**
+ * A pasted or picked document is JSON when it opens as a JSON object, and YAML otherwise; both reach the same
+ * Protocol document codec, so neither format loses a field and a broken one is named in its own terms.
+ */
+function readWorkflowDocumentSource(source: string): Readonly<{ json: string } | { yaml: string }> {
+  return source.trimStart().startsWith('{') ? { json: source } : { yaml: source };
 }
 
 function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: WorkflowDocumentParseResultV1): WorkflowImportResult {
@@ -114,6 +125,7 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
 
   if (!parsed.ok) {
     if (parsed.code === 'workflow_document_invalid_json') return failure('invalid_json');
+    if (parsed.code === 'workflow_document_invalid_yaml') return failure('invalid_yaml');
     if (parsed.code === 'workflow_document_unsupported_version') return failure('unsupported_version');
     if (parsed.code === 'workflow_document_invalid') return failure('invalid_document');
     const definition = parsed.normalizedDefinition;

@@ -30,6 +30,8 @@ import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useNavigationFocusReturn, type NavigationFocusReturnCapture } from '@/utils/navigation/useNavigationFocusReturn';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
@@ -1622,6 +1624,57 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         commands.focusPrompt(first.id);
     }, [draftId, draftStore, props.source, reviewedRunSeed]);
 
+    // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
+    // the same typed failures, and a repair draft only for canonical issues.
+    const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
+        sourceIsCurrent: () => boolean) => {
+        let imported: WorkflowImportResult;
+        try {
+            imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: randomUUID() });
+        } catch {
+            if (sourceIsCurrent()) await Modal.alert(t('workflows.interchange.importFailedTitle'),
+                t('workflows.interchange.importFailedInvalidDocument'));
+            return;
+        }
+        if (!sourceIsCurrent()) return;
+        if (!imported.ok) {
+            if (imported.messageKey !== null || imported.issues.length === 0) {
+                await Modal.alert(
+                    t('workflows.interchange.importFailedTitle'),
+                    t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument'),
+                );
+                return;
+            }
+            Modal.show({
+                component: WorkflowImportReview,
+                props: {
+                    issues: imported.issues,
+                    ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
+                    onOpenRepair: (repairDraft) => {
+                        if (!sourceIsCurrent()) return;
+                        savedDraftRef.current = null;
+                        setSaved(null);
+                        setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
+                        setDraft(repairDraft);
+                    },
+                },
+                closeOnBackdrop: true,
+                chrome: {
+                    kind: 'card',
+                    title: t('workflows.interchange.importIssuesTitle'),
+                    testID: 'workflow-import-review-modal',
+                    bodyScroll: 'auto',
+                    dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92, size: 'md' },
+                },
+            });
+            return;
+        }
+        savedDraftRef.current = null;
+        setSaved(null);
+        setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
+        setDraft(imported.draft);
+    }, [draftStore]);
+
     const handleImportJson = React.useCallback(() => {
         const draft = draftStore.get();
         if (!canEditDefinition || draft === null) return;
@@ -1642,53 +1695,35 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 return;
             }
             if (importedSource === null || !sourceIsCurrent()) return;
-            let imported: WorkflowImportResult;
-            try {
-                imported = await importWorkflowDocumentViaAction({ source: importedSource, currentDraft: draft, draftId: randomUUID() });
-            } catch {
-                if (sourceIsCurrent()) await Modal.alert(t('workflows.interchange.importFailedTitle'),
-                    t('workflows.interchange.importFailedInvalidDocument'));
-                return;
-            }
-            if (!sourceIsCurrent()) return;
-            if (!imported.ok) {
-                if (imported.messageKey !== null || imported.issues.length === 0) {
-                    await Modal.alert(
-                        t('workflows.interchange.importFailedTitle'),
-                        t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument'),
-                    );
-                    return;
-                }
-                Modal.show({
-                    component: WorkflowImportReview,
-                    props: {
-                        issues: imported.issues,
-                        ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
-                        onOpenRepair: (repairDraft) => {
-                            if (!sourceIsCurrent()) return;
-                            savedDraftRef.current = null;
-                            setSaved(null);
-                            setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-                            setDraft(repairDraft);
-                        },
-                    },
-                    closeOnBackdrop: true,
-                    chrome: {
-                        kind: 'card',
-                        title: t('workflows.interchange.importIssuesTitle'),
-                        testID: 'workflow-import-review-modal',
-                        bodyScroll: 'auto',
-                        dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.92, size: 'md' },
-                    },
-                });
-                return;
-            }
-            savedDraftRef.current = null;
-            setSaved(null);
-            setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-            setDraft(imported.draft);
+            await openImportedWorkflowSource(importedSource, draft, sourceIsCurrent);
         })();
-    }, [canEditDefinition, captureSourceGeneration, draftStore]);
+    }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
+
+    const handlePasteWorkflow = React.useCallback(() => {
+        const draft = draftStore.get();
+        if (!canEditDefinition || draft === null) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        void (async () => {
+            const pasted = await getClipboardStringSafe();
+            if (pasted === null || pasted.trim() === '' || !sourceIsCurrent()) return;
+            await openImportedWorkflowSource(pasted, draft, sourceIsCurrent);
+        })();
+    }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
+
+    const writeClipboard = useClipboardWrite();
+    const handleCopyDocument = React.useCallback((format: 'yaml' | 'json') => {
+        const draft = draftStore.get();
+        if (draft === null) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        void (async () => {
+            try {
+                const exported = await exportWorkflowDocumentViaAction({ draft, ...(format === 'yaml' ? { format } : {}) });
+                if (sourceIsCurrent()) await writeClipboard(format === 'yaml' ? exported.yaml ?? exported.json : exported.json);
+            } catch (error) {
+                if (sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
+            }
+        })();
+    }, [captureSourceGeneration, draftStore, writeClipboard]);
 
     const handleExportJson = React.useCallback(() => {
         const draft = draftStore.get();
@@ -2253,6 +2288,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             testID: 'workflow-editor-menu-export',
             onSelect: () => editorCommandsRef.current?.exportJson(),
         });
+        actions.push({ id: 'copyYaml', title: t('workflows.copyYaml'), testID: 'workflow-editor-menu-copy-yaml',
+            onSelect: () => handleCopyDocument('yaml') });
+        actions.push({ id: 'copyJson', title: t('workflows.copyJson'), testID: 'workflow-editor-menu-copy-json',
+            onSelect: () => handleCopyDocument('json') });
+        if (canEditDefinition) actions.push({ id: 'paste', title: t('workflows.pasteWorkflow'), testID: 'workflow-editor-menu-paste',
+            onSelect: handlePasteWorkflow });
         // Destructive operations close the menu, never open it (DESIGN-9 N46).
         if (saved === null && canEditDefinition) actions.push({ id: 'discard', title: t('common.discard'),
             testID: 'workflow-editor-menu-discard', disabled: savePending, destructive: true,
@@ -2279,7 +2320,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         return actions;
     }, [accountLifetime, activeAccountScope, accessResolved, canEditDefinition, detailsPaneAvailable, draftDuplicable, editWithAgent,
-        handleDelete, handleDuplicate, mention, presentDraftCommand, readShareName, routeDraftDirty, savePending, deletePending, saved]);
+        handleCopyDocument, handleDelete, handleDuplicate, handlePasteWorkflow, mention, presentDraftCommand, readShareName, routeDraftDirty, savePending, deletePending, saved]);
 
     React.useEffect(() => {
         if (props.source.kind !== 'new' || props.source.requestImport !== true || importRequestedRef.current) return;

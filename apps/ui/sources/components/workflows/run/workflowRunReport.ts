@@ -1,0 +1,65 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type {
+  WorkflowDefinitionV1,
+  WorkflowResultContract,
+} from '@happier-dev/protocol/workflows/workflowV1';
+
+/** What a finished Run's Report card reads: the authored final output's value and the contract it was produced under. */
+export type WorkflowRunReport = Readonly<{
+  value: JsonValue;
+  /** Absent when the reported path lands below the producer's declared fields; the value then reads by shape. */
+  contract: WorkflowResultContract | undefined;
+}>;
+
+function contractAtPath(
+  contract: WorkflowResultContract | undefined,
+  path: readonly (string | number)[],
+): WorkflowResultContract | undefined {
+  if (path.length === 0) return contract;
+  if (contract?.kind !== 'json') return undefined;
+  let schema: PluginJsonSchemaV2 | undefined = contract.schema;
+  for (const part of path) {
+    if (schema === undefined) return undefined;
+    schema =
+      typeof part === 'number'
+        ? Array.isArray(schema.items) ? schema.items[part] : schema.items
+        : schema.properties?.[part];
+  }
+  // Only an object the producer declared field by field keeps its field names; anything else reads by shape.
+  return schema?.type === 'object' && schema.properties !== undefined
+    ? { kind: 'json', schema }
+    : undefined;
+}
+
+/**
+ * The Report card's reading of a Run: only a finished Run whose definition names a final output and whose
+ * result the Run owner already read has one. It reads no invocation body; the value is the Run's own result.
+ */
+export function resolveWorkflowRunReport(
+  input: Readonly<{
+    definition: WorkflowDefinitionV1 | null;
+    result: JsonValue | undefined;
+  }>,
+): WorkflowRunReport | null {
+  const finalOutput = input.definition?.finalOutput;
+  if (
+    finalOutput === undefined ||
+    input.result === undefined ||
+    input.result === null
+  )
+    return null;
+  const producer = findWorkflowBlock(
+    input.definition!,
+    finalOutput.producer.blockId,
+  );
+  const producerContract =
+    producer !== null && 'result' in producer
+      ? (producer.result as WorkflowResultContract | undefined)
+      : undefined;
+  return {
+    value: input.result,
+    contract: contractAtPath(producerContract, finalOutput.path),
+  };
+}

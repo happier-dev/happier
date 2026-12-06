@@ -119,6 +119,9 @@ import { workflowRunStyles as styles } from './workflowRunStyles';
 import { WorkflowRunNeedsYouDock } from './WorkflowRunNeedsYouDock';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { WorkflowRunReview, type WorkflowRunResultReview } from './WorkflowRunReview';
+import { WorkflowRunReportCard } from './WorkflowRunReportCard';
+import { resolveWorkflowRunReport } from './workflowRunReport';
+import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowStepResultShownByRunReview, projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
@@ -936,6 +939,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? null
             : { kind: 'open_result', invocationId: props.finalOutputInvocationId };
     }, [derivedStructure, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.firstFailedInvocationId, props.firstFailedInvocationResolution, props.invocations, props.resultLabel, props.run.state, stopPending]);
+    // A finished Run's Report reads its authored final output under the outcome (Plan D UD4); a Run whose answer
+    // is a Review keeps WorkflowRunReview in that place. It reads only the Run's own result, never a step body.
+    const runReport = React.useMemo(() => (terminalOutcome?.kind === 'open_result' && !finalOutputIsReview
+        ? resolveWorkflowRunReport({ definition: props.definition, result: props.result }) : null),
+    [finalOutputIsReview, props.definition, props.result, terminalOutcome?.kind]);
+    const runReportReference = React.useMemo(() => (runReport !== null && props.definition?.finalOutput
+        ? formatWorkflowValueReference(props.definition, props.definition.finalOutput) : null), [props.definition, runReport]);
 
     // A terminal Run's actions and primary depend on its first failure (See failures leads, or Run again).
     // That lookup settles after the page, so until then none is offered: the outcome is decided once, and
@@ -1707,6 +1717,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     )}
                 </View>
             )}
+
+            {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
+                testIDPrefix={`${testIDPrefix}-report`}
+                style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge]} />}
 
             {/* A run that starts a Review (a Hunt) shows that Review itself: its findings so far (lab `hunts-running`). */}
             {/* A phone page without its view switch row gives the summary the page's section gap before the Map (U8 R4 R3). */}

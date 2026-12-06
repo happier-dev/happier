@@ -6163,3 +6163,60 @@ describe('WorkflowRunContent lab fidelity (run-A)', () => {
     expect(screen.findByTestId('workflow-run-inspect-steps')).toBeNull();
   });
 });
+
+describe('WorkflowRunContent Report card (Plan D UD4)', () => {
+  const reportDefinition = () => createWorkflowDefinitionFixture({
+    blocks: [{
+      kind: 'step', id: 'notes', name: 'Draft release notes',
+      document: { text: 'Draft the notes', references: [] }, input: [],
+      result: { kind: 'json', schema: { type: 'object', properties: {
+        sections: { type: 'array', items: { type: 'string' } }, headline: { type: 'string', title: 'Headline' },
+      } } },
+    }],
+    finalOutput: { kind: 'result', producer: { blockId: 'notes', scope: { kind: 'current' } }, path: [] },
+  });
+  const finished = (overrides: Partial<ContentProps> = {}) => renderContent({
+    run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'succeeded' }),
+    definition: reportDefinition(),
+    invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-notes', sequence: '1', lifecycle: 'completed' })],
+    finalOutputInvocationId: 'inv-notes',
+    resultLabel: 'Ship it',
+    result: { headline: 'Ship it', sections: ['Fixes', 'Features'] },
+    ...overrides,
+  });
+
+  it('reads a finished Run’s final output as its fields under the outcome, with its stored JSON one switch away', async () => {
+    const screen = await finished();
+    const card = screen.findByTestId('workflow-run-report');
+    expect(card).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-report-fields-value-headline')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-report-raw')).toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-report-format:json');
+    const raw = screen.findByTestId('workflow-run-report-raw');
+    expect(JSON.parse(String(raw?.props.children))).toEqual({ headline: 'Ship it', sections: ['Fixes', 'Features'] });
+    await screen.unmount();
+  });
+
+  it('draws no Report for a Run that did not finish, or whose workflow reports nothing', async () => {
+    const failed = await finished({ run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'failed' }) });
+    expect(failed.findByTestId('workflow-run-report')).toBeNull();
+    await failed.unmount();
+    const definition = { ...reportDefinition(), finalOutput: undefined };
+    const unreported = await finished({ definition });
+    expect(unreported.findByTestId('workflow-run-report')).toBeNull();
+    await unreported.unmount();
+  });
+
+  it('reads a Decision as its chosen value', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [] }, input: [],
+        result: { kind: 'decision', decisions: ['ship', 'hold'] } }],
+      finalOutput: { kind: 'result', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [] },
+    });
+    const screen = await finished({ definition, result: 'hold', resultLabel: 'hold', finalOutputInvocationId: 'inv-judge',
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-judge', sequence: '1', lifecycle: 'completed' })] });
+    expect(screen.findAllByType(StatusPill).some((pill) => pill.props.testID === 'workflow-run-report-decision' && pill.props.label === 'hold')).toBe(true);
+    expect(screen.findByTestId('workflow-run-report-format:json')).toBeNull();
+    await screen.unmount();
+  });
+});

@@ -5411,6 +5411,35 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(readTriggerWorkflowSeed(seedId)).toBeNull();
         });
 
+        it('opens a pasted YAML document as a fresh unsaved review draft through the same import flow (Plan D UD3)', async () => {
+            await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            const original = readBodyProps()!.draftStore.get();
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync([
+                'kind: happier.workflow',
+                'version: 1',
+                'definition:',
+                '  version: 1',
+                '  inputs: []',
+                '  defaults: {}',
+                '  blocks:',
+                '    - kind: wait',
+                '      id: pasted',
+                '      document: { text: "Pasted from YAML", references: [], attachments: [] }',
+            ].join('\n'));
+            await act(async () => { await readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect(); });
+            // Paste reads the platform clipboard, then the import Action: wait for the review draft to open.
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(readBodyProps()!.draftStore.get().draftId).not.toBe(original.draftId);
+            });
+            const pasted = readBodyProps()!.draftStore.get();
+            expect(pasted.blocks).toEqual([expect.objectContaining({ kind: 'wait', id: 'pasted' })]);
+            expect(readBodyProps()!.saveStatus?.kind).toBe('unsaved');
+            await screen.unmount();
+        });
+
         it('starts fresh history when import opens a different review document', async () => {
             await serveMountedDraftActionHome();
             const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
