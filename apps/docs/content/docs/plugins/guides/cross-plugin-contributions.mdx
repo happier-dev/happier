@@ -109,8 +109,11 @@ write access. Use matching 0.3 development components and inspect the installed
 ### Database insight source declarations in 0.3 development source
 
 The Workbench discovers enabled sources at its Insight contribution point.
-Bind `list` and `detail` to safe Actions in your own plugin. Both Actions
-receive the selected database target. Detail also receives the record key
+Bind `list` and `detail` to safe Actions in your own plugin. Declare all five
+surfaces on both Actions (`plugin`, `ui`, `cli`, `agent`, and `mcp`). If a
+surface is missing, the host reports `action_surface_mismatch` and omits the
+source from Workbench. Both Actions receive the selected database target.
+Detail also receives the record key
 returned by List. Use the full target to look up evidence and scope record keys
 to the same target, so a key from one database cannot retrieve a neighbor's
 finding. Incomplete or expired evidence should retain its typed failure.
