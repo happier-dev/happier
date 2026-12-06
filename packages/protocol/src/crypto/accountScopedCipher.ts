@@ -33,7 +33,7 @@ export type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 
 export type AccountScopedCryptoMaterial = Readonly<{ contentRoot?: Uint8Array }> & (
   | Readonly<{ type: 'legacy'; secret: Uint8Array; legacyContentKey?: Uint8Array }>
-  | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>
+  | Readonly<{ type: 'dataKey'; machineKey: Uint8Array; predecessorReadOnly?: true }>
 );
 
 export type AccountScopedContentCryptoMaterial = AccountScopedCryptoMaterial
@@ -164,7 +164,8 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
         'Account data-key public key does not match its private machine key',
       );
     }
-    material = { type: 'dataKey', machineKey, ...contentRoot };
+    material = { type: 'dataKey', machineKey, ...contentRoot,
+      ...(params.material.predecessorReadOnly ? { predecessorReadOnly: true } : {}) };
     contentPublicKey = derivedPublicKey;
   }
 
@@ -429,6 +430,9 @@ function sealAccountScopedV1(params: {
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
 }): string {
+  if (params.material.type === 'dataKey' && params.material.predecessorReadOnly) {
+    throw new AccountScopedContentRootRequiredError();
+  }
   const kindByte = getAccountScopedBlobKindByte(params.kind);
   if (!Number.isFinite(kindByte)) throw new Error(`Unsupported account-scoped blob kind: ${String(params.kind)}`);
   const machineKey = resolveSharedAccountContentSecretKey(params.material);

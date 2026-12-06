@@ -1,5 +1,5 @@
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { openAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_PLAIN_V1_KIND,
   normalizeAutomationTemplateEnvelopeStoredRead, type AutomationTemplateEnvelopeStoredRead } from './automationTemplateEnvelope.js';
 import { AutomationTemplatePayloadV1Schema, type AutomationTemplatePayloadV1 } from './automationTemplatePayloadV1.js';
@@ -13,7 +13,7 @@ export type AutomationTemplateRetainedSessionV1 = Readonly<{
   sessionId: string;
   encryptionMode: 'plain' | 'e2ee';
   /** Genuine predecessor custody, used only to open this retained Session's template. */
-  material?: AccountScopedCryptoMaterial;
+  material?: AccountScopedContentCryptoMaterial;
 }>;
 
 /** Parses only the persisted framing. It never treats an outer Session id as content authority. */
@@ -36,7 +36,7 @@ export function automationTemplateStoredPayloadMatchesEnvelopeV1(stored: Automat
   return typeof payload.existingSessionId === 'string' && payload.existingSessionId.trim() === stored.legacyExistingSessionId;
 }
 
-function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedCryptoMaterial): AutomationTemplateStoredOpenResultV1 {
+function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: AccountScopedContentCryptoMaterial): AutomationTemplateStoredOpenResultV1 {
   if (stored.envelope.kind !== AUTOMATION_TEMPLATE_PLAIN_V1_KIND && !material) return { ok: false, code: 'encryption_material_unavailable' };
   try {
     const payload = stored.envelope.kind === AUTOMATION_TEMPLATE_PLAIN_V1_KIND ? stored.envelope.payload
@@ -51,7 +51,7 @@ function openStored(stored: AutomationTemplateEnvelopeStoredRead, material?: Acc
 
 /** Account mode comes from its persisted authority. Retained Session custody is a separate explicit branch. */
 export function openAutomationTemplateStoredV1(params: Readonly<{
-  templateCiphertext: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial;
+  templateCiphertext: string; accountMode: 'plain' | 'e2ee'; material?: AccountScopedContentCryptoMaterial;
   retainedSession?: AutomationTemplateRetainedSessionV1;
 }>): AutomationTemplateStoredOpenResultV1 {
   const stored = readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext);
@@ -72,7 +72,7 @@ export function openAutomationTemplateStoredV1(params: Readonly<{
 
 /** Only the Account transition owner uses historical ciphertext as a source before rewriting by CAS. */
 export function openAutomationTemplateStoredForMigrationV1(params: Readonly<{
-  templateCiphertext: string; material?: AccountScopedCryptoMaterial;
+  templateCiphertext: string; material?: AccountScopedContentCryptoMaterial;
 }>): AutomationTemplateStoredOpenResultV1 {
   const stored = readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext);
   return stored ? openStored(stored, params.material) : { ok: false, code: 'invalid_template' };

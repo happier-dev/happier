@@ -300,6 +300,7 @@ export async function mutateConnectedServiceCredentialHealth(params: Readonly<{
             current.credential.configurationRevision,
     });
     if (result.status === "superseded") {
+        if (result.credentialRevision === null) return { status: "revision_required" };
         return {
             status: "superseded",
             reason: "revision_mismatch",

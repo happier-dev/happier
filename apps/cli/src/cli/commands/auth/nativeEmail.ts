@@ -314,6 +314,7 @@ async function redeemNativePasswordChallenge(input: Readonly<{
 /** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
 export async function authenticateExistingAccountWithLegacySecret(input: Readonly<{
   secret: Uint8Array;
+  expectedAccountId?: string;
   locator?: Uint8Array;
   serverApiUrl: string;
   serverIdentityId: string;
@@ -340,7 +341,7 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
     assertStillCaptured(captured);
     return await redeemNativePasswordChallenge({
-      captured, challenge, secret: input.secret, locator: input.locator, requireExistingAccount: true,
+      captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
       ...(proofSuite ? { proofSuite } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
@@ -349,7 +350,7 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
   try {
     token = await redeem('ml-dsa-65');
   } catch (error) {
-    if (input.locator || !(error instanceof InvalidNativeAccountProof)) throw error;
+    if (input.locator || input.expectedAccountId || !(error instanceof InvalidNativeAccountProof)) throw error;
     token = await redeem();
   }
   assertStillCaptured(captured);

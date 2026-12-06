@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isInitialAccountPqBindingProof, verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import axios from 'axios';
 
@@ -28,8 +29,10 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
     commitMachineContentRootToCredentials,
+    commitMachineRecoverySignIn,
     hasStoredSessionCredentialProvenance,
     readAccountE2eeCustody,
     type AccountEncryptionCredentials,
@@ -98,14 +101,16 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
     installation: CurrentMachineInstallation;
 }>): Promise<void> {
+    if (!pqcWriterActivationEnabled) return;
     const { credentials, installation, signal } = scope;
     if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
     if (!credentials.encryption) return;
     const accountId = readAccountIdFromToken(credentials.token);
     if (!accountId) return;
-    const signInId = readAccountSignInIdFromToken(credentials.token);
+    let signInId = readAccountSignInIdFromToken(credentials.token);
     if (credentials.encryption.type === 'rotatedContent' && !signInId) return;
-    const transport = createTransport(scope, installation.machineId);
+    let transport = createTransport(scope, installation.machineId);
+    let matchingLocalRecipient = false;
     const state = await transport.read(installation);
     if (!state || state.slot?.phase === 'ready') return;
     const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
@@ -119,9 +124,31 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return;
     if (credentials.encryption.type === 'rotatedContent' && enrollment.binding.v !== 2) return;
     const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
-    if (!signInId && (enrollment.binding.v !== 1 || !legacySecret || !enrollment.binding.predecessorInstallations.includes(
-        computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),
-    ))) return;
+    if (!signInId) {
+        if (enrollment.binding.v !== 1 || !enrollment.binding.predecessorInstallations.includes(
+            computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),
+        )) return;
+        if (secret && !recoveryLocator) {
+            // Validate local recipient custody before replacing the incumbent terminal bearer.
+            matchingLocalRecipient = await deriveCredentialRecipientKey(credentials.encryption) === enrollment.binding.xWingDraft11Pk;
+            if (!matchingLocalRecipient) return;
+            const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
+            const token = await runWithServerHttpBaseUrl(scope.serverHttpBaseUrl, () =>
+                authenticateExistingAccountWithLegacySecret({ secret, expectedAccountId: accountId,
+                    serverApiUrl: scope.serverHttpBaseUrl, serverIdentityId: scope.homeId, signal }));
+            signInId = readAccountSignInIdFromToken(token);
+            if (!signInId || readAccountIdFromToken(token) !== accountId
+                || !await commitMachineRecoverySignIn(scope.serverId, credentials, token, signal)) return;
+            signal.throwIfAborted();
+            const updated = { ...credentials, token };
+            const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+            await registerMachineWithAuthenticatedHomeRuntime({ credentials: updated, runtimeOrigin: scope.serverHttpBaseUrl,
+                rePair: { serverId: scope.serverId, accountId, machineId: installation.machineId, installation: installation.identity } });
+            transport = createTransport({ ...scope, credentials: updated }, installation.machineId);
+        } else if (!legacySecret) {
+            return;
+        }
+    }
     if (signInId && credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
 
     signal.throwIfAborted();
@@ -144,8 +171,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
                 source: secret ? 'local-recovery' : 'paired',
             };
             // The local key must independently match the admitted recipient before asserting custody.
-            const actualRecipient = await deriveCredentialRecipientKey(credentials.encryption);
-            if (actualRecipient !== ack.accountXWingPk) return;
+            if (!matchingLocalRecipient && await deriveCredentialRecipientKey(credentials.encryption) !== ack.accountXWingPk) return;
             const message = createMachineContentRootDirectAcknowledgementInputV1(ack);
             const installationSignature = encodeBase64(signEd25519Message(message, installationSecret), 'base64url');
             const signingSeed = secret ? deriveAccountSigningSeedV2(secret) : undefined;

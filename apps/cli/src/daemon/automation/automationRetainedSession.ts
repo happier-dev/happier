@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -13,10 +14,7 @@ export async function resolveAutomationTemplateRetainedSession(params: Readonly<
   params.signal?.throwIfAborted();
   if (!session || session.id !== params.sessionId) return null;
   const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
-  const encryption = params.credentials.encryption;
   const ctx = encryptionMode === 'e2ee' ? resolveSessionEncryptionContextFromCredentials(params.credentials, session) : null;
-  return { sessionId: session.id, encryptionMode,
-    ...(ctx && encryption ? { material: encryption.type === 'legacy'
-      ? { type: 'legacy' as const, secret: encryption.secret }
-      : { type: 'dataKey' as const, machineKey: encryption.machineKey } } : {}) };
+  const material = ctx && resolveCliAccountScopedCryptoMaterial(params.credentials);
+  return { sessionId: session.id, encryptionMode, ...(material ? { material } : {}) };
 }

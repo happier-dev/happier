@@ -939,6 +939,28 @@ export async function readCurrentMachineContentRootCredential(
     : captured;
 }
 
+/** Replace the released Machine bearer only while its exact stored recovery custody is current. */
+export async function commitMachineRecoverySignIn(
+  serverId: string,
+  expected: StoredCredentials,
+  token: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const provenance = readAuthTokenProvenance(decodeJwtPayload(token), { allowLegacyHome: false });
+  if (provenance?.provenance.kind !== 'terminal') return false;
+  if (!isServerIdFilesystemSafe(serverId) || !hasStoredSessionCredentialProvenance(expected)
+    || readAccountE2eeCustody(expected) !== 'active' || expected.encryption?.type !== 'legacy'
+    || expected.encryption.recoveryLocator
+    || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) return false;
+  return withProfileCredentialMutation(serverId, async (path) => {
+    const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
+    if (signal.aborted || configuration.activeServerId !== serverId || !sameStoredCredentials(expected, stored)) return false;
+    await writeProfileCredentialFile(path, { ...expected, token }, { fsync: true });
+    await removeMigratedCloudCredentials(serverId, path);
+    return true;
+  });
+}
+
 /** Persists the root against the credential that received it and preserves the installation's v1 key. */
 export async function commitMachineContentRootToCredentials(
   serverIdRaw: string,

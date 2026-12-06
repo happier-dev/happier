@@ -246,6 +246,43 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         });
     });
 
+    it('makes an exact released encrypted credential reconnectable without replacing its bytes', async () => {
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', accountScopedWriteV2At: new Date(),
+        } });
+        const identity = resolveLegacyServiceAccountTokenIdentityFields({
+            serviceId: 'claude-subscription', profileId: 'released-reconnect', credentialKind: 'oauth',
+        });
+        const ref = { service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId }, accountId: identity.connectedAccountId };
+        const token = new Uint8Array([19, 40, 55]);
+        const row = await db.serviceAccountToken.create({ data: {
+            accountId: account.id, vendor: 'claude-subscription', profileId: 'released-reconnect', ...identity, token,
+            metadata: { v: 2, format: 'account_scoped_v1', kind: 'oauth', providerAccountId: 'provider-account' },
+        } });
+        const headers = { 'x-test-user-id': account.id };
+        const url = '/v4/connect/qualified/credential/health';
+        const health = { v: 1, status: 'needs_reauth', reconnectRequired: true };
+        const payload = { ref, expectedCredentialRevision: null, expectedConfigurationRevision: null, health };
+        await withAuthenticatedTestApp(app => registerQualifiedConnectedAccountCredentialRoutesV4(app), async app => {
+            const read = await readQualifiedConnectedServiceCredential({ accountId: account.id, ref });
+            if (read.status !== 'resolved' || read.credential.content.t !== 'encrypted') throw new Error('Expected released encrypted credential');
+            const ciphertext = read.credential.content.c;
+            const stale = await app.inject({ method: 'PATCH', url, headers, payload: { ...payload, expectedLegacyCiphertext: 'stale' } });
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toMatchObject({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch' });
+            const admitted = await app.inject({ method: 'PATCH', url, headers, payload: { ...payload, expectedLegacyCiphertext: ciphertext } });
+            expect(admitted.statusCode).toBe(200);
+            const { credentialRevision } = admitted.json();
+            expect(credentialRevision).toEqual(expect.any(String));
+            const refreshed = await readQualifiedConnectedServiceCredential({ accountId: account.id, ref });
+            expect(refreshed).toMatchObject({ status: 'resolved', credential: {
+                revisionSemantics: 'revisioned', credentialRevision, authenticationModeId: 'oauth',
+                content: { t: 'encrypted', c: ciphertext }, health, metadata: { providerIdentity: { accountId: 'provider-account' } },
+            } });
+            expect((await db.serviceAccountToken.findUniqueOrThrow({ where: { id: row.id } })).token).toEqual(token);
+        });
+    });
+
     it.each([
         {
             profileId: "claude-oauth",

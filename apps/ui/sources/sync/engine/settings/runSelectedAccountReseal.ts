@@ -9,14 +9,13 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 
 import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { fetchSettingsV2Content } from './accountSettingsBaseline';
-import { postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
+import { writeAccountSettingsV2FromSnapshot } from './writeback/postAccountSettingsV2';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
 
 export async function runSelectedAccountReseal(
@@ -80,91 +79,64 @@ export async function runSelectedAccountReseal(
                 body: JSON.stringify(body),
             });
             const remoteAlerts = createRemoteAlertPolicyWriteback({ request, credentials });
-            let baseline = await fetchSettingsV2Content({ request, credentials });
-            let settingsVersion: number | undefined;
-            // Re-evaluate the exact competing CAS winner once within this wake.
-            for (let attempt = 0; attempt < 2; attempt++) {
-                let candidate = prepareAccountSettingsReseal({ ...policy, snapshot: baseline, history: history ?? undefined });
-                if (candidate.status === 'unreadable' && history === undefined) {
-                    const previous = await readHistory();
-                    if (previous) candidate = prepareAccountSettingsReseal({ ...policy, snapshot: baseline, history: previous });
-                }
-                if (candidate.status === 'current') {
-                    settingsVersion = baseline.version;
-                    break;
-                }
-                if (candidate.status !== 'replace') throw new Error('account_scoped_reseal_settings_unreadable');
-                const remotePolicy = await remoteAlerts.prepare(
-                    candidate.document, candidate.document, baseline.remoteAlertPolicyWriteSupported,
-                );
-                const result = await postAccountSettingsV2({
-                    request, credentials,
-                    update: { expectedVersion: candidate.expectedVersion, content: candidate.content, ...remotePolicy },
-                });
-                if ('success' in result && result.success) {
-                    settingsVersion = result.version;
-                    break;
-                }
-                if (result.error !== 'version-mismatch') throw new Error('account_scoped_reseal_settings_conflict');
-                baseline = { ...baseline, content: result.currentContent ?? null, version: result.currentVersion };
-            }
-            if (settingsVersion === undefined) throw new Error('account_scoped_reseal_settings_conflict');
+            const settingsVersion = await writeAccountSettingsV2FromSnapshot({
+                request, credentials, baseline: await fetchSettingsV2Content({ request, credentials }),
+                async prepare(baseline) {
+                    let candidate = prepareAccountSettingsReseal({ ...policy, snapshot: baseline, history: history ?? undefined });
+                    if (candidate.status === 'unreadable' && history === undefined) {
+                        const previous = await readHistory();
+                        if (previous) candidate = prepareAccountSettingsReseal({ ...policy, snapshot: baseline, history: previous });
+                    }
+                    if (candidate.status === 'current') return null;
+                    if (candidate.status !== 'replace') throw new Error('account_scoped_reseal_settings_unreadable');
+                    const remotePolicy = await remoteAlerts.prepare(
+                        candidate.document, candidate.document, baseline.remoteAlertPolicyWriteSupported,
+                    );
+                    return { expectedVersion: candidate.expectedVersion, content: candidate.content, ...remotePolicy };
+                },
+            });
+            if (settingsVersion === null) throw new Error('account_scoped_reseal_settings_conflict');
 
             const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
             const revisions: AccountScopedResealCompletionRequest['credentials'] = [];
             let credentialUnreadable = false;
             for (const ref of refs) {
-                let settled = false;
-                for (let attempt = 0; attempt < 2; attempt++) {
-                    const credential = await persistence.readCredential(ref);
-                    if (credential === null || credential.content.t === 'plain') {
-                        settled = true;
-                        break;
-                    }
-                    if (credential.revisionSemantics !== 'revisioned' || credential.authenticationModeId === null) {
-                        throw new Error('account_scoped_reseal_credential_revision_unavailable');
+                const outcome = await persistence.reconcileCredentialMutation(ref, async credential => {
+                    if (credential === null || credential.content.t === 'plain') return { status: 'absent' } as const;
+                    const health = { ...credential.health, v: 1 as const, status: 'needs_reauth' as const, reconnectRequired: true };
+                    const basis = { ref, expectedConfigurationRevision: credential.configurationRevision };
+                    if (credential.revisionSemantics === 'legacy_unfenced') {
+                        await persistence.mutateCredentialHealth({ ...basis, health,
+                            expectedCredentialRevision: null, expectedLegacyCiphertext: credential.content.c,
+                        });
+                        return { status: 'unreadable' } as const;
                     }
                     const current = openConnectedServiceCredentialCiphertext({ material: policy.material, ciphertext: credential.content.c });
                     if (current?.format === 'account_scoped_v2') {
-                        revisions.push({ ref, revision: credential.credentialRevision });
-                        settled = true;
-                        break;
+                        return { status: 'current', revision: credential.credentialRevision } as const;
                     }
                     const previous = current ? null : await readHistory();
                     const opened = current ?? (previous && openAccountScopedPredecessorCiphertext({
                         kind: 'connected_service_credential', ciphertext: credential.content.c,
                     }, previous));
-                    try {
-                        if (!opened) {
-                            if (fingerprint && !previous) throw new Error('account_scoped_reseal_history_unavailable');
-                            account.assertCurrent();
-                            signal.throwIfAborted();
-                            if (credential.health?.status !== 'needs_reauth') {
-                                await persistence.mutateCredentialHealth({
-                                    ref, expectedCredentialRevision: credential.credentialRevision,
-                                    expectedConfigurationRevision: credential.configurationRevision,
-                                    health: { ...credential.health, v: 1, status: 'needs_reauth', reconnectRequired: true },
-                                });
-                            }
-                            credentialUnreadable = true;
-                            settled = true;
-                            break;
+                    if (!opened || credential.authenticationModeId === null) {
+                        if (!opened && fingerprint && !previous) throw new Error('account_scoped_reseal_history_unavailable');
+                        if (credential.health?.status !== 'needs_reauth' || !credential.health.reconnectRequired) {
+                            await persistence.mutateCredentialHealth({ ...basis, health,
+                                expectedCredentialRevision: credential.credentialRevision,
+                            });
                         }
-                        const applied = await persistence.mutateCredential({
-                            ref, authenticationModeId: credential.authenticationModeId,
-                            expectedCredentialRevision: credential.credentialRevision,
-                            expectedConfigurationRevision: credential.configurationRevision,
-                            metadata: credential.metadata,
-                            content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({ ...policy, payload: opened.value }) },
-                        });
-                        revisions.push({ ref, revision: applied.credentialRevision });
-                        settled = true;
-                        break;
-                    } catch (error) {
-                        if (!(error instanceof ConnectedServiceApiError) || error.status !== 409) throw error;
+                        return { status: 'unreadable' } as const;
                     }
-                }
-                if (!settled) throw new Error('account_scoped_reseal_credential_conflict');
+                    const applied = await persistence.mutateCredential({
+                        ...basis, authenticationModeId: credential.authenticationModeId,
+                        expectedCredentialRevision: credential.credentialRevision, metadata: credential.metadata,
+                        content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({ ...policy, payload: opened.value }) },
+                    });
+                    return { status: 'current', revision: applied.credentialRevision } as const;
+                });
+                if (outcome.status === 'current') revisions.push({ ref, revision: outcome.revision });
+                if (outcome.status === 'unreadable') credentialUnreadable = true;
             }
 
             if (credentialUnreadable) throw new Error('account_scoped_reseal_credential_unreadable');

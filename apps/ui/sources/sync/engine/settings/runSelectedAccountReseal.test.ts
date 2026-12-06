@@ -77,9 +77,10 @@ it.each([
     { predecessorFormat: 'outgoing C2', unreadableCredential: false },
     { predecessorFormat: 'released raw Settings', unreadableCredential: false },
     { predecessorFormat: 'outgoing C2', unreadableCredential: true },
-] as const)('resumes selected re-seal for $predecessorFormat (unreadable credential: $unreadableCredential)', async ({
-    predecessorFormat, unreadableCredential,
-}) => {
+    { predecessorFormat: 'outgoing C2', unreadableCredential: true, legacyUnfenced: true },
+] as const)('resumes selected re-seal for $predecessorFormat (unreadable credential: $unreadableCredential)', async scenario => {
+    const { predecessorFormat, unreadableCredential } = scenario;
+    const legacyUnfenced = 'legacyUnfenced' in scenario;
     const original = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
     const outgoing = { type: 'legacy', secret: original, contentRoot: deriveAccountContentRootV2(original) } as const;
     const secret = new Uint8Array(32).fill(19);
@@ -153,7 +154,9 @@ it.each([
                 if (init?.method !== 'POST') {
                     trace.push('credential-read');
                     return Response.json(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-                        ref, authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: previousRevision,
+                        ref, authenticationModeId: 'manual',
+                        revisionSemantics: legacyUnfenced ? 'legacy_unfenced' : 'revisioned',
+                        credentialRevision: legacyUnfenced ? null : previousRevision,
                         configurationRevision: null, content: { t: 'encrypted', c: credentialCiphertext }, metadata: { scopes: [] },
                     }));
                 }
@@ -170,7 +173,8 @@ it.each([
                 trace.push('credential-reconnect');
                 expect(init?.method).toBe('PATCH');
                 const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(JSON.parse(String(init?.body)));
-                expect(patch).toEqual({ ref, expectedCredentialRevision: previousRevision, expectedConfigurationRevision: null,
+                expect(patch).toEqual({ ref, expectedCredentialRevision: legacyUnfenced ? null : previousRevision,
+                    ...(legacyUnfenced ? { expectedLegacyCiphertext: credentialCiphertext } : {}), expectedConfigurationRevision: null,
                     health: { v: 1, status: 'needs_reauth', reconnectRequired: true } });
                 return Response.json({ success: true, credentialRevision: previousRevision, configurationRevision: null });
             }

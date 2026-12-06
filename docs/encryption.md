@@ -3236,10 +3236,18 @@ credential revisions still match and the stored ciphertext uses the current
 domain framing. It publishes one completion fact on the Account witness.
 After recovery rotation, the selected job borrows the admitted current root
 and reads the existing authenticated recovery history only when a selected
-value cannot be opened with current material. A revisioned credential that
-also fails the recovery attempt stays intact and outstanding and is marked for
-the existing Reconnect action at that credential's exact revision. Ordinary
-KV opens preserve the observed revision and perform no write.
+value cannot be opened with current material. A credential that cannot be
+upgraded stays intact and outstanding for the existing Reconnect action. The
+health mutation compares the credential and configuration revisions. A released
+encrypted credential with no revision can receive its first revision in that
+mutation when the stored ciphertext and configuration basis match on an Account
+that has switched to v2 writes. The mutation preserves the credential ciphertext
+and provider identity. Ordinary KV opens preserve the observed revision.
+
+CLI Account-scoped crypto takes current and predecessor material from stored
+custody through one resolver. A rotated recovery key derives the current root.
+The original Account content key, when held separately, can open historical
+content and has read-only authority.
 
 The ordinary Settings writer reads the Account policy when it admits its write
 material. With switched policy it uses the held C2 for the outer Settings record
@@ -3279,7 +3287,11 @@ proof, verifies the enrolled Account and its local legacy key binding, and
 persists the root before signing its acknowledgement. The server keeps the
 acknowledged installation binding and removes the capsule and delivery proof.
 The hardened terminal claim or a current local recovery proof can establish
-the same ready fact without a capsule. When this upgrade is available,
+the same ready fact without a capsule. A released Machine that holds the
+original recovery key can authenticate through the Home's Account Key Challenge,
+store its current terminal sign-in, and register it against the same Machine
+and installation before acknowledging readiness. While activation is off, the
+daemon skips the upgrade route on reconnect. When this upgrade is available,
 Account Settings → Devices names the Machines whose content readers still
 hold up the switch, including offline readers.
 

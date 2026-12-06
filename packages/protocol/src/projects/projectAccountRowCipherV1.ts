@@ -1,4 +1,4 @@
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import {
     PROJECT_ACCOUNT_ROW_BLOB_KIND_V1,
     ProjectAccountRowPayloadV1Schema,
@@ -18,14 +18,14 @@ export type ProjectAccountRowCipherV1 = Readonly<{
 /** UI and CLI open the same bound payload under the persisted Account mode. */
 export function createProjectAccountRowCipherV1(options: Readonly<{
     mode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
     randomBytes(length: number): Uint8Array;
 }>): ProjectAccountRowCipherV1 {
     if (options.mode === 'e2ee' && !options.material) {
         throw Object.assign(new Error('Project Account row encryption material is unavailable'),
             { code: 'project_account_encryption_material_unavailable' });
     }
-    function material(): AccountScopedCryptoMaterial {
+    function material(): AccountScopedContentCryptoMaterial {
         if (!options.material) throw new Error('Project Account row encryption material is unavailable');
         return options.material;
     }

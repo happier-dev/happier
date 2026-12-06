@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createHash } from 'node:crypto';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import tweetnacl from 'tweetnacl';
@@ -55,15 +56,12 @@ export function withAccountSettingsEncryptionMaterial<T>(
   use: (material: AccountScopedContentCryptoMaterial) => T,
 ): T {
   const encryption = credentials.encryption;
-  if (encryption.type === 'rotatedContent') return use({ type: 'contentRoot', contentRoot: encryption.contentRoot });
-  if (encryption.type === 'dataKey') return use({ type: 'dataKey', machineKey: encryption.machineKey, contentRoot: encryption.contentRoot });
-  const contentRoot = deriveAccountContentRootV2(encryption.secret);
+  const material = resolveCliAccountScopedCryptoMaterial(credentials, 'exclude');
+  if (!material) throw new AccountSettingsEncryptionMaterialUnavailableError();
   try {
-    return use(encryption.recoveryLocator
-      ? { type: 'contentRoot', contentRoot }
-      : { type: 'legacy', secret: encryption.secret, contentRoot });
+    return use(material);
   } finally {
-    contentRoot.fill(0);
+    if (encryption.type === 'legacy') material.contentRoot?.fill(0);
   }
 }
 

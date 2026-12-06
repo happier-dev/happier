@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AxiosResponse } from 'axios';
@@ -27,7 +28,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { StoredCredentials } from '@/persistence';
-import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial, requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { AccountSettingsEncryptionMaterialUnavailableError, hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { createWorkspaceRefResolverV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -268,12 +269,6 @@ function selectedProjection(snapshot: ActiveProjectAccountRowsSnapshot, selectio
 function headers(credentials: StoredCredentials) {
   return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' };
 }
-function cryptoMaterial(credentials: StoredCredentials) {
-  const encryption = requireAccountSettingsEncryptionCredentials(credentials).encryption;
-  return encryption.type === 'legacy'
-    ? { type: 'legacy' as const, secret: encryption.secret }
-    : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-}
 /**
  * `identity` (snapshot reads only) borrows the held Account observation; mutations keep the
  * default fresh read until their seal moves under the server write fence (P03 R2).
@@ -298,13 +293,13 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
 function openRow(key: ProjectAccountRowKeyV1, content: ProjectAccountRowContentV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowPayloadV1 {
   if ((mode === 'plain') !== (content.t === 'plain')) throw rowError('project_account_mode_mismatch');
   const cipher = input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : cryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) });
+    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) });
   try { return cipher.open(key, content); }
   catch { throw rowError('project_account_row_invalid'); }
 }
 function sealRow(payload: ProjectAccountRowPayloadV1, mode: 'plain' | 'e2ee', input: ReadInput): ProjectAccountRowContentV1 {
   return (input.authorization?.requesterAccountProjection?.projectAccountRowCipher
-    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : cryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) })).seal(payload);
+    ?? createProjectAccountRowCipherV1({ mode, material: mode === 'plain' ? null : resolveCliAccountScopedCryptoMaterial(input.credentials!), randomBytes: n => new Uint8Array(randomBytes(n)) })).seal(payload);
 }
 export type OpenedProjectAccountRowMutationRequest = Readonly<{
   mutations: readonly Readonly<{

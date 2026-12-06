@@ -12,7 +12,7 @@ import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protoco
 
 /** Physical app IO for the existing qualified credential CAS and settlement owner. */
 export function createUiConnectedAccountCredentialPersistence(account: LazyActionAccountContext, signal?: AbortSignal) {
-    const content = createUiConnectedAccountContent(account);
+    const content = createUiConnectedAccountContent(account, signal);
     const request = (path: string, method: 'GET' | 'POST' | 'PATCH', body?: unknown) =>
         withActionAccountRequestSignal(account, signal, ownedSignal => account.request(path, {
             method, signal: ownedSignal,
@@ -55,8 +55,22 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         if (!response.ok) await throwConnectedServiceApiError(response);
         QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());
     };
+    const reconcileCredentialMutation = async <T>(
+        ref: QualifiedConnectedAccountRef,
+        apply: (record: Awaited<ReturnType<typeof readCredential>>) => Promise<T>,
+    ): Promise<T> => {
+        const current = await readCredential(ref);
+        try {
+            return await apply(current);
+        } catch (error) {
+            if (!(error instanceof ConnectedServiceApiError)
+                || (error.code !== 'connect_credential_not_found'
+                    && (error.code !== 'connect_credential_mutation_superseded' || error.reason === 'refresh_lease_lost'))) throw error;
+            return await apply(await readCredential(ref));
+        }
+    };
     return {
-        content, readCredential, readConfiguration, mutateCredential, mutateCredentialHealth,
+        content, readCredential, readConfiguration, mutateCredential, mutateCredentialHealth, reconcileCredentialMutation,
         async readSelectedSecrets(selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>, selectedSignal?: AbortSignal) {
             const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
             const read = await readSavedSecretReferencesInContext(account, Object.values(selections).map(selection => selection.ref), selectedSignal);

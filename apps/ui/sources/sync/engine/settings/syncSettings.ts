@@ -88,7 +88,7 @@ import {
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
-import { postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
+import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -329,7 +329,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         return capturedRequest(path, init, { includeAuth: false });
     }, capturedRequest);
     const remoteAlertPolicyWriteback = createRemoteAlertPolicyWriteback({ credentials, request });
-    const maxRetries = 3;
+    const maxRetries = ACCOUNT_SETTINGS_WRITE_ATTEMPTS;
     let retryCount = 0;
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const pendingAccountSettings = stripReadOnlyAccountSettingsDelta(stripLocalOnlyAccountSettings(pendingSettings)) as Record<string, unknown>;

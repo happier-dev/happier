@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import type { Socket } from 'socket.io-client';
@@ -90,10 +91,8 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
             }
             return true;
         }
-        if (!credentials.encryption) return false;
-        const material = credentials.encryption.type === 'legacy'
-            ? { type: 'legacy' as const, secret: credentials.encryption.secret }
-            : { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey };
+        const material = resolveCliAccountScopedCryptoMaterial(credentials);
+        if (!material) return false;
         for (const snapshot of admitted) {
             if (!await publish({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'action_operation_snapshot', material, payload: outward(snapshot),

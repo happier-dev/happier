@@ -204,14 +204,25 @@ export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(()
   QualifiedConnectedAccountCredentialMutationSupersededV4Schema,
 ]));
 
-export const QualifiedConnectedAccountCredentialHealthPatchV4Schema = lazyZodSchema(() => z.strictObject({
-  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  expectedCredentialRevision:
-    ConnectedServiceCredentialRevisionV1Schema,
-  expectedConfigurationRevision: z.nullable(RevisionSchema),
-  health: ConnectedServiceCredentialHealthV1Schema,
-  exportProjection: z.optional(ConnectedAccountDirectExportProjectionV1Schema),
-}));
+export const QualifiedConnectedAccountCredentialHealthPatchV4Schema = lazyZodSchema(() => {
+  const basis = {
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    expectedConfigurationRevision: z.nullable(RevisionSchema),
+    health: ConnectedServiceCredentialHealthV1Schema,
+  };
+  return z.union([
+    z.strictObject({
+      ...basis,
+      expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+      exportProjection: z.optional(ConnectedAccountDirectExportProjectionV1Schema),
+    }),
+    z.strictObject({
+      ...basis,
+      expectedCredentialRevision: z.null(),
+      expectedLegacyCiphertext: z.string().check(z.minLength(1)),
+    }).check(z.refine(patch => patch.health.status === 'needs_reauth' && patch.health.reconnectRequired)),
+  ]);
+});
 
 export const QualifiedConnectedAccountRefreshLeaseV4Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),

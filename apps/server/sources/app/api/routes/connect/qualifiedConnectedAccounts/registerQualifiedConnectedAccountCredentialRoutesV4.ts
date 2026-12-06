@@ -440,16 +440,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         },
     }, async (request, reply) => {
         const result =
-            await mutateQualifiedConnectedServiceCredentialHealth({
-                    accountId: request.userId,
-                    ref: request.body.ref,
-                    health: request.body.health,
-                    exportProjection: request.body.exportProjection,
-                    expectedCredentialRevision:
-                        request.body.expectedCredentialRevision,
-                    expectedConfigurationRevision:
-                        request.body.expectedConfigurationRevision,
-                });
+            await mutateQualifiedConnectedServiceCredentialHealth({ accountId: request.userId, ...request.body });
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"

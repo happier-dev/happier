@@ -134,7 +134,7 @@ export type QualifiedConnectedServiceCredentialHealthMutationResult =
             | "credential_revision_mismatch"
             | "configuration_revision_mismatch"
             | "concurrent_mutation";
-        credentialRevision: string;
+        credentialRevision: string | null;
         configurationRevision: string | null;
     }>
     | Readonly<{ status: "not_found" }>
@@ -306,6 +306,7 @@ type QualifiedConnectedAccountEncryptionModeReadResult =
     | Readonly<{
         status: "resolved";
         accountMode: "plain" | "e2ee";
+        accountScopedWriteV2At: Date | null;
     }>
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "storage_mode_mismatch" }>;
@@ -321,6 +322,7 @@ async function readEffectiveAccountEncryptionMode(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) return { status: "not_found" };
@@ -332,6 +334,7 @@ async function readEffectiveAccountEncryptionMode(
     return {
         status: "resolved",
         accountMode: currentness.currentness.encryptionMode,
+        accountScopedWriteV2At: account.accountScopedWriteV2At,
     };
 }
 
@@ -2171,6 +2174,7 @@ function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
     metadata: unknown;
     health: ConnectedServiceCredentialHealthV1;
     exportProjection?: ConnectedAccountDirectExportProjectionV1;
+    assignedCredentialRevision?: string;
 }>): Prisma.InputJsonValue | null {
     if (
         params.metadata
@@ -2188,7 +2192,8 @@ function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
     }
     if (isConnectedServiceCredentialMetadataV2(params.metadata)) {
         return withCredentialHealth(
-            normalizeConnectedServiceCredentialMetadataV2(params.metadata),
+            { ...normalizeConnectedServiceCredentialMetadataV2(params.metadata),
+                ...(params.assignedCredentialRevision ? { credentialRevision: params.assignedCredentialRevision } : {}) },
             params.health,
         );
     }
@@ -2206,9 +2211,11 @@ type QualifiedCredentialHealthMutationParams = Readonly<{
     accountId: string;
     ref: QualifiedConnectedAccountRef;
     health: ConnectedServiceCredentialHealthV1;
-    expectedCredentialRevision: string;
     expectedConfigurationRevision: string | null;
-}>;
+}> & (
+    Readonly<{ expectedCredentialRevision: string; expectedLegacyCiphertext?: never }>
+    | Readonly<{ expectedCredentialRevision: null; expectedLegacyCiphertext: string; exportProjection?: never }>
+);
 
 /** Admission and equality are shared by the read acknowledgement and fenced write. */
 async function readQualifiedCredentialHealthMutationInTx(
@@ -2221,6 +2228,7 @@ async function readQualifiedCredentialHealthMutationInTx(
     credentialRevision: string;
     previousHealth: ConnectedServiceCredentialHealthV1 | null | undefined;
     exportProjectionChanged: boolean;
+    assignedCredentialRevision: string | undefined;
 }>> {
     const accountModeResult =
         await readEffectiveAccountEncryptionMode(
@@ -2240,7 +2248,14 @@ async function readQualifiedCredentialHealthMutationInTx(
         rowId: current.id,
         metadata: current.metadata,
     });
-    if (projection.revisionSemantics === "legacy_unfenced") {
+    if (projection.revisionSemantics === "legacy_unfenced" && canonical.expectedCredentialRevision !== null) {
+        return { status: "revision_required" };
+    }
+    const assigningRevision = canonical.expectedCredentialRevision === null
+        && projection.revisionSemantics === "legacy_unfenced";
+    if (assigningRevision && (projection.format !== "legacy_v2" || current.authenticationModeId === null
+        || accountModeResult.accountMode !== "e2ee" || !accountModeResult.accountScopedWriteV2At
+        || canonical.health.status !== "needs_reauth" || !canonical.health.reconnectRequired)) {
         return { status: "revision_required" };
     }
     const content =
@@ -2275,6 +2290,7 @@ async function readQualifiedCredentialHealthMutationInTx(
     if (
         canonical.expectedCredentialRevision
             !== projection.credentialRevision
+        || (assigningRevision && (content.t !== "encrypted" || content.c !== canonical.expectedLegacyCiphertext))
     ) {
         return {
             status: "superseded",
@@ -2294,20 +2310,24 @@ async function readQualifiedCredentialHealthMutationInTx(
             configurationRevision: current.configurationRevision,
         };
     }
+    const assignedCredentialRevision = assigningRevision ? createConnectedServiceCredentialRevision() : undefined;
+    const credentialRevision = projection.credentialRevision ?? assignedCredentialRevision;
+    if (!credentialRevision) return { status: "revision_required" };
     const metadata = withQualifiedCredentialHealthForStoredFormat({
         metadata: current.metadata,
         health: canonical.health,
         exportProjection: canonical.exportProjection,
+        assignedCredentialRevision,
     });
     if (!metadata) return { status: "unsupported_format" };
     if (sameStrictJsonValue(metadata, current.metadata)) {
         return {
             status: "written",
-            credentialRevision: projection.credentialRevision,
+            credentialRevision,
             configurationRevision: current.configurationRevision,
         };
     }
-    return { status: "change_required", current, metadata, credentialRevision: projection.credentialRevision,
+    return { status: "change_required", current, metadata, credentialRevision, assignedCredentialRevision,
         previousHealth: projection.health,
         exportProjectionChanged: canonical.exportProjection !== undefined
             && (projection.directExportContract !== canonical.exportProjection.directExportContract
@@ -2335,12 +2355,14 @@ function isSamePresentedCredentialHealth(
 export async function mutateQualifiedConnectedServiceCredentialHealth(
     params: QualifiedCredentialHealthMutationParams,
 ): Promise<QualifiedConnectedServiceCredentialHealthMutationResult> {
-    const canonical = {
-        ...params,
+    const basis = {
         ref: QualifiedConnectedAccountRefSchema.parse(params.ref),
         health: ConnectedServiceCredentialHealthV1Schema.parse(params.health),
-        ...(params.exportProjection ? { exportProjection: ConnectedAccountDirectExportProjectionV1Schema.parse(params.exportProjection) } : {}),
     };
+    const canonical: QualifiedCredentialHealthMutationParams = params.expectedCredentialRevision === null
+        ? { ...params, ...basis }
+        : { ...params, ...basis, exportProjection: params.exportProjection
+            && ConnectedAccountDirectExportProjectionV1Schema.parse(params.exportProjection) };
     // An equal committed observation publishes no cursor. It can acknowledge
     // that coherent snapshot without joining unrelated Account writers.
     const observed = await inReadSnapshot(tx => readQualifiedCredentialHealthMutationInTx(tx, canonical), {
@@ -2378,7 +2400,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
                     rowId: latest.id,
                     metadata: latest.metadata,
                 });
-            if (latestProjection.revisionSemantics === "legacy_unfenced") {
+            if (latestProjection.revisionSemantics === "legacy_unfenced" && canonical.expectedCredentialRevision !== null) {
                 return { status: "revision_required" };
             }
             return {
@@ -2391,7 +2413,8 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
         await recheckAdmission();
         // Refresh clocks alone stay quiet; presented health and export support changes
         // wake the existing Account and Team source consumers.
-        if (admitted.exportProjectionChanged || !isSamePresentedCredentialHealth(admitted.previousHealth, canonical.health)) {
+        if (admitted.assignedCredentialRevision || admitted.exportProjectionChanged
+            || !isSamePresentedCredentialHealth(admitted.previousHealth, canonical.health)) {
             await recordConnectedServiceAccountProfileChange({
                 tx,
                 accountId: canonical.accountId,
