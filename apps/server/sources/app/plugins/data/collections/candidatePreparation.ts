@@ -1042,38 +1042,44 @@ async function adoptCompatibleSchemaContractIdentityInTx(input: Readonly<{
         rows: adoptedRows.count,
     });
 
-    for (const state of sourceDerived.indexStates) {
-        const targetState = await input.tx.pluginCollectionIndexState.findUnique({
-            where: {
-                accountId_pluginId_collectionId_indexId_contractDigest: {
-                    accountId: input.accountId,
-                    pluginId: input.target.ref.pluginId,
-                    collectionId: input.target.ref.collectionId,
-                    indexId: state.indexId,
-                    contractDigest: input.target.ref.contractDigest,
-                },
-            },
-            select: {
-                id: true,
-                contractId: true,
-                contractDigest: true,
-                buildState: true,
-                indexedThroughRevision: true,
-            },
+    const targetStates = sourceDerived.indexStates.length === 0 ? [] : await input.tx.pluginCollectionIndexState.findMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: input.target.ref.pluginId,
+            collectionId: input.target.ref.collectionId,
+            contractDigest: input.target.ref.contractDigest,
+            indexId: { in: sourceDerived.indexStates.map(state => state.indexId) },
+        },
+        select: {
+            id: true,
+            indexId: true,
+            contractId: true,
+            contractDigest: true,
+            buildState: true,
+            indexedThroughRevision: true,
+        },
+    });
+    for (const state of targetStates) {
+        if (
+            state.contractId !== input.target.id
+            || state.contractDigest !== input.target.ref.contractDigest
+            || state.buildState !== "ready"
+            || state.indexedThroughRevision !== 0
+        ) {
+            promotionNotReady();
+        }
+    }
+    if (targetStates.length > 0) {
+        const nonemptyTargets = await input.tx.pluginCollectionIndexEntry.findFirst({
+            where: { indexStateId: { in: targetStates.map(state => state.id) } },
+            select: { id: true },
         });
+        if (nonemptyTargets) promotionNotReady();
+    }
+    const targetStateByIndex = new Map(targetStates.map(state => [state.indexId, state]));
+    for (const state of sourceDerived.indexStates) {
+        const targetState = targetStateByIndex.get(state.indexId);
         if (targetState) {
-            if (
-                targetState.contractId !== input.target.id
-                || targetState.contractDigest !== input.target.ref.contractDigest
-                || targetState.buildState !== "ready"
-                || targetState.indexedThroughRevision !== 0
-            ) {
-                promotionNotReady();
-            }
-            const targetEntryCount = await input.tx.pluginCollectionIndexEntry.count({
-                where: { indexStateId: targetState.id },
-            });
-            if (targetEntryCount !== 0) promotionNotReady();
             const retiredTargetState = await input.tx.pluginCollectionIndexState.deleteMany({
                 where: {
                     id: targetState.id,

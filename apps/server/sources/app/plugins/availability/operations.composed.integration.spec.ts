@@ -55,6 +55,9 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { logger } from "@/utils/logging/log";
+import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
 import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
 import {
     retirePluginCollectionCandidatePreparation,
@@ -273,6 +276,7 @@ describe("plugin Availability operations", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-plugin-availability-",
+            env: { HAPPIER_WEB_LATENCY_TRACE: "1" },
             initAuth: false,
             initEncrypt: true,
             initFiles: false,
@@ -2483,9 +2487,74 @@ describe("plugin Availability operations", () => {
             expect(await decode(targetRef)).toMatchObject({ status: "decoded", value: newContent });
         });
 
-        it("re-admits a same-version reference layout through the HTTP claim and preserves retained rows and exact writer fencing", async () => {
+        async function measureCollectionPost<T>(path: string, post: () => PromiseLike<T>) {
+            const reads = new Map<string, number>();
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model && /^(find|count|groupBy|aggregate)/.test(action)) {
+                    reads.set(model, (reads.get(model) ?? 0) + 1);
+                }
+            } });
+            let statements: number | undefined;
+            const previousLevel = logger.level;
+            logger.level = "debug";
+            const logging = vi.spyOn(logger, "debug").mockImplementation((record: unknown) => {
+                if (record && typeof record === "object" && "phase" in record
+                    && record.phase === `http.POST.${path}` && "sqliteStatementAttempts" in record
+                    && typeof record.sqliteStatementAttempts === "number") {
+                    statements = record.sqliteStatementAttempts;
+                }
+            });
+            try {
+                const response = await post();
+                expect(statements, "real SQLite statements recorded for the HTTP POST").toBeGreaterThan(0);
+                return { response, statements, reads: (model: string) => reads.get(model) ?? 0 };
+            } finally {
+                logging.mockRestore();
+                logger.level = previousLevel;
+                stop();
+            }
+        }
+
+        function statusIndexes(count: number) {
+            return Array.from({ length: count }, (_, index) => ({
+                ...CLAIMED_TASKS_V1.indexes[0],
+                id: `by-status-${index}`,
+            }));
+        }
+
+        it.each([[1, 1], [4, 4]])("bounds readiness reads for a claim with %i collections and %i indexes each", async (collections, indexes) => {
             await seedAccountAndMachine();
-            const source = { ...CLAIMED_TASKS_V1, schema: { ...CLAIMED_TASKS_V1.schema,
+            const contributions = Array.from({ length: collections }, (_, index) => ({
+                ...CLAIMED_TASKS_V1,
+                id: `tasks-${index}`,
+                indexes: statusIndexes(indexes),
+            }));
+            await withAuthenticatedTestApp(app => {
+                enableMonitoring(app);
+                registerPluginAvailabilityRoutes(app);
+            }, async app => {
+                const url = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+                const { response, statements, reads } = await measureCollectionPost(url, () => app.inject({
+                    method: "POST", url, headers: { "x-test-user-id": ACCOUNT_ID },
+                    payload: { manifest: claimManifest(contributions) },
+                }));
+                expect(response.statusCode, response.body).toBe(200);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(response.json()).intent.writableCollections)
+                    .toEqual(contributions.map(claimedRef));
+                expect(await db.pluginCollectionIndexState.count({
+                    where: { accountId: ACCOUNT_ID, buildState: "ready", indexedThroughRevision: 0 },
+                })).toBe(collections * indexes);
+                expect.soft(reads("PluginCollectionContract"), "materialization and readiness each read the contract set once").toBe(2);
+                expect.soft(reads("PluginCollectionRow"), "the claim uses its row censuses for readiness").toBeLessThanOrEqual(2);
+                // Fixed request work plus one insert per new contract and index state.
+                expect.soft(statements).toBeLessThanOrEqual(19 + collections + collections * indexes);
+                expect.soft(reads("PluginCollectionIndexState"), "readiness reads the index-state set once").toBe(1);
+            });
+        });
+
+        it.each([1, 4])("re-admits a same-version reference layout with %i indexes through the HTTP claim", async (indexes) => {
+            await seedAccountAndMachine();
+            const source = { ...CLAIMED_TASKS_V1, indexes: statusIndexes(indexes), schema: { ...CLAIMED_TASKS_V1.schema,
                 properties: { ...CLAIMED_TASKS_V1.schema.properties,
                     config: { type: "object", properties: { label: { type: "string" } },
                         required: ["label"], additionalProperties: false },
@@ -2508,6 +2577,7 @@ describe("plugin Availability operations", () => {
                 },
             });
             await withAuthenticatedTestApp(app => {
+                enableMonitoring(app);
                 registerPluginAvailabilityRoutes(app);
                 pluginDataRoutes(app);
             }, async app => {
@@ -2516,21 +2586,30 @@ describe("plugin Availability operations", () => {
                     headers: { "x-test-user-id": ACCOUNT_ID }, payload: { manifest: claimManifest([collection]) },
                 });
                 expect((await claim(source)).statusCode).toBe(200);
+                await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: claimManifest([target]) }));
+                const materializedTarget = await db.pluginCollectionContract.findFirstOrThrow({ where: targetRef, select: { id: true } });
+                await db.pluginCollectionIndexState.createMany({ data: target.indexes.map(index => ({
+                    accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, collectionId: targetRef.collectionId, indexId: index.id,
+                    contractId: materializedTarget.id, contractDigest: targetRef.contractDigest, buildState: "ready", indexedThroughRevision: 0,
+                })) });
                 await put(sourceRef, "absent");
                 const retained = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId: ACCOUNT_ID, rowId: "layout-task" } });
-                const adopted = await claim(target);
+                const claimPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+                const { response: adopted, statements, reads } = await measureCollectionPost(claimPath, () => claim(target));
                 expect(adopted.statusCode, adopted.body).toBe(200);
                 expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(adopted.json()).intent)
                     .toMatchObject({ writableCollections: [targetRef], revision: "1" });
                 expect(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: retained.id } }))
                     .toMatchObject({ revision: retained.revision, contentEnvelope: retained.contentEnvelope, contractDigest: targetRef.contractDigest });
                 for (const [ref, access] of [[sourceRef, "readOnly"], [targetRef, "writable"]] as const) {
-                    const response = await app.inject({ method: "POST", url: "/v1/plugins/data/contract",
+                    const url = "/v1/plugins/data/contract";
+                    const { response, statements } = await measureCollectionPost(url, () => app.inject({ method: "POST", url,
                         headers: { "x-test-user-id": ACCOUNT_ID,
                             "x-happier-account-stored-content-protocol": String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION) },
-                        payload: { ref } });
+                        payload: { ref } }));
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.json()).toMatchObject({ access });
+                    expect(statements).toBeLessThanOrEqual(6);
                 }
                 await expect(getPluginCollection({ accountId: ACCOUNT_ID, request: {
                     pluginId: PLUGIN_ID, collectionId: "tasks", rowId: "layout-task", readerContext: targetRef,
@@ -2542,6 +2621,10 @@ describe("plugin Availability operations", () => {
                 } });
                 expect(narrowed.statusCode).toBe(409);
                 expect(narrowed.json()).toMatchObject({ error: "plugin_collection_contract_conflict" });
+                expect.soft(reads("PluginCollectionIndexState"), "source, target, verification and readiness each read one set").toBe(4);
+                expect.soft(reads("PluginCollectionIndexEntry"), "target index emptiness is checked as a set").toBe(1);
+                // Fixed request work plus one target retirement and source adoption per index.
+                expect.soft(statements).toBeLessThanOrEqual(38 + 2 * indexes);
             });
         });
 

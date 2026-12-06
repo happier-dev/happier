@@ -563,7 +563,7 @@ function prefixQuotaUsageIdentity(input: Readonly<{
     ].join('\u0000');
 }
 
-function prefixQuotaStateIdentity(input: Readonly<{
+export function pluginCollectionIndexStateKey(input: Readonly<{
     pluginId: string;
     collectionId: string;
     indexId: string;
@@ -599,7 +599,7 @@ function resolvePrefixQuotaDescriptors(input: Readonly<{
     states: readonly PrefixQuotaIndexState[];
 }>) {
     const { policies, states } = input;
-    const statesByIdentity = new Map(states.map((state) => [prefixQuotaStateIdentity(state), state]));
+    const statesByIdentity = new Map(states.map((state) => [pluginCollectionIndexStateKey(state), state]));
     const descriptors: Array<Readonly<{
         stateId: string;
         key: string;
@@ -620,7 +620,7 @@ function resolvePrefixQuotaDescriptors(input: Readonly<{
             if (seen.has(identity)) continue;
             seen.add(identity);
 
-            const state = statesByIdentity.get(prefixQuotaStateIdentity({
+            const state = statesByIdentity.get(pluginCollectionIndexStateKey({
                 pluginId: policy.pluginId,
                 collectionId: policy.collectionId,
                 indexId: prefixQuota.indexId,
@@ -650,18 +650,14 @@ function resolvePrefixQuotaDescriptors(input: Readonly<{
 /** Activation deliberately counts actual indexed bytes rather than mutation summaries. */
 export async function readPluginCollectionPrefixQuotaUsageInTx(input: Readonly<{
     tx: Tx;
-    accountId: string;
     usage: PluginCollectionAccountRowsUsage;
     policies: readonly PluginCollectionPrefixQuotaPolicy[];
+    states: readonly PrefixQuotaIndexState[];
 }>): Promise<PluginCollectionPrefixQuotaUsage> {
     const policies = relevantPrefixPolicies(input.policies, [input.usage]);
     if (policies.length === 0) return Object.freeze([]);
-    const states = await input.tx.pluginCollectionIndexState.findMany({ where: { accountId: input.accountId }, select: {
-        id: true, pluginId: true, collectionId: true, indexId: true, contractId: true, contractDigest: true,
-        buildState: true, indexedThroughRevision: true,
-    } });
     const usages: Array<PluginCollectionPrefixQuotaUsage[number]> = [];
-    for (const descriptor of resolvePrefixQuotaDescriptors({ policies, states })) {
+    for (const descriptor of resolvePrefixQuotaDescriptors({ policies, states: input.states })) {
         const upper = nextPluginCollectionIndexPrefixV1(descriptor.encodedPrefix);
         const count = await countPluginCollectionIndexEntriesByRawOrdinalKey({ tx: input.tx, indexStateId: descriptor.stateId,
             bounds: { lower: descriptor.encodedPrefix, ...(upper ? { upper } : {}) } });

@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { PluginCollectionMigrationDeclarationV1Schema, PluginCollectionQuotaRequestV1Schema, PluginCollectionUiQueryDescriptorV1Schema, type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
-import { PluginCollectionContractRefV1Schema, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { doesPluginCollectionContractMatchRefV1, pluginCollectionContractKeyV1, PluginCollectionContractRefV1Schema, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { preparePluginAccountCollectionContractV1, normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -13,6 +13,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 
 import {
     findPluginCollectionActivationQuotaIncompatibility,
+    pluginCollectionIndexStateKey,
     PluginCollectionQuotaCensusInconsistencyError,
     readPluginCollectionAccountActivationUsageInTx,
     readPluginCollectionPrefixQuotaUsageInTx,
@@ -194,39 +195,32 @@ export async function findMaterializedPluginCollectionReadContractsTx(input: Rea
     });
 }
 
-async function readExactMaterializedPluginCollectionContractTx(input: Readonly<{
-    tx: Tx;
-    ref: PluginCollectionContractRefV1;
-}>): Promise<Readonly<{
-    id: string;
-    contract: NormalizedPluginAccountCollectionContractV1;
-}>> {
-    const persisted = await findExactMaterializedPluginCollectionContractTx(input);
+function readExactMaterializedPluginCollectionContract(
+    ref: PluginCollectionContractRefV1,
+    persisted: (StoredPluginCollectionContractRow & Readonly<{ id: string }>) | undefined,
+) {
     if (!persisted) {
         throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
     }
     try {
         const contract = readMaterializedPluginCollectionContract(persisted);
-        if (
-            contract.pluginId !== input.ref.pluginId
-            || contract.collectionId !== input.ref.collectionId
-            || contract.schemaVersion !== input.ref.schemaVersion
-            || contract.contractDigest !== input.ref.contractDigest
-        ) {
+        if (!doesPluginCollectionContractMatchRefV1(contract, ref)) {
             throw new Error("Persisted contract did not reconstruct to the requested immutable ref.");
         }
-        return { id: persisted.id, contract };
+        return { ref, id: persisted.id, contract };
     } catch {
         throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
     }
 }
 
+const indexReadinessSelect = {
+    contractId: true,
+    buildState: true,
+    indexedThroughRevision: true,
+} as const;
+
 function assertReadyIndexState(input: Readonly<{
-    state: Readonly<{
-        contractId: string;
-        buildState: string;
-        indexedThroughRevision: number | null;
-    }> | null;
+    state: Prisma.PluginCollectionIndexStateGetPayload<{ select: typeof indexReadinessSelect }> | null | undefined;
     contractId: string;
 }>): void {
     if (
@@ -248,6 +242,7 @@ async function prepareIndexStateTx(input: Readonly<{
     contractId: string;
     contractDigest: string;
     hasRows: boolean;
+    state: Prisma.PluginCollectionIndexStateGetPayload<{ select: typeof indexReadinessSelect }> | undefined;
 }>): Promise<void> {
     const identity = {
         accountId: input.accountId,
@@ -256,15 +251,7 @@ async function prepareIndexStateTx(input: Readonly<{
         indexId: input.indexId,
         contractDigest: input.contractDigest,
     };
-    const select = {
-        contractId: true,
-        buildState: true,
-        indexedThroughRevision: true,
-    } as const;
-    let state = await input.tx.pluginCollectionIndexState.findUnique({
-        where: { accountId_pluginId_collectionId_indexId_contractDigest: identity },
-        select,
-    });
+    let state: Parameters<typeof assertReadyIndexState>[0]["state"] = input.state;
     if (!state && !input.hasRows) {
         try {
             state = await input.tx.pluginCollectionIndexState.create({
@@ -274,13 +261,13 @@ async function prepareIndexStateTx(input: Readonly<{
                     buildState: "ready",
                     indexedThroughRevision: 0,
                 },
-                select,
+                select: indexReadinessSelect,
             });
         } catch (error) {
             if (!isPrismaErrorCode(error, "P2002")) throw error;
             state = await input.tx.pluginCollectionIndexState.findUnique({
                 where: { accountId_pluginId_collectionId_indexId_contractDigest: identity },
-                select,
+                select: indexReadinessSelect,
             });
         }
     }
@@ -362,16 +349,7 @@ async function assertExistingContract(
             collectionId: contract.collectionId,
             contractDigest: contract.contractDigest,
         },
-        select: {
-            pluginId: true,
-            collectionId: true,
-            schemaVersion: true,
-            contractDigest: true,
-            normalizedSchema: true,
-            indexes: true,
-            relations: true,
-            privacyProjection: true,
-        },
+        select: materializedContractSelect,
     });
     if (!existing) return false;
     // Reconstruction recomputes the digest from the stored columns, so a
@@ -384,7 +362,6 @@ async function materializeOnePluginCollectionContractTx(
     tx: Tx,
     contract: NormalizedPluginAccountCollectionContractV1,
 ): Promise<void> {
-    if (await assertExistingContract(tx, contract)) return;
     const data = {
         pluginId: contract.pluginId,
         collectionId: contract.collectionId,
@@ -432,8 +409,23 @@ export async function materializePluginCollectionContractsTx(input: Readonly<{
     } catch {
         throw new PluginCollectionContractMaterializationError("collection_contract_invalid");
     }
+    if (contracts.length === 0) return Object.freeze([]);
+    const existing = await input.tx.pluginCollectionContract.findMany({
+        where: {
+            pluginId: input.pluginId,
+            OR: contracts.map(({ collectionId, contractDigest }) => ({ collectionId, contractDigest })),
+        },
+        select: materializedContractSelect,
+    });
+    const existingByCollection = new Map(existing.map(row => [row.collectionId, row]));
     for (const contract of contracts) {
-        await materializeOnePluginCollectionContractTx(input.tx, contract);
+        const persisted = existingByCollection.get(contract.collectionId);
+        if (persisted) {
+            // Validate stored columns even when the immutable identity already exists.
+            readMaterializedPluginCollectionContract(persisted);
+        } else {
+            await materializeOnePluginCollectionContractTx(input.tx, contract);
+        }
     }
     return Object.freeze(contracts.map(contractRef));
 }
@@ -503,18 +495,14 @@ async function prepareWritableContractsInTx(input: Readonly<{
     });
     await requireAccount();
 
-    const materializedContracts: Array<Readonly<{
-        ref: PluginCollectionContractRefV1;
-        id: string;
-        contract: NormalizedPluginAccountCollectionContractV1;
-    }>> = [];
-    for (const ref of contracts) {
-        const materialized = await readExactMaterializedPluginCollectionContractTx({ tx: input.tx, ref });
-        materializedContracts.push({
-            ref,
-            ...materialized,
-        });
-    }
+    const persistedContracts = contracts.length === 0 ? [] : await input.tx.pluginCollectionContract.findMany({
+        where: { OR: contracts.map(materializedContractIdentity) },
+        select: materializedContractSelect,
+    });
+    const persistedByCollection = new Map(persistedContracts.map(row => [row.collectionId, row]));
+    const materializedContracts = contracts.map(ref => readExactMaterializedPluginCollectionContract(
+        ref, persistedByCollection.get(ref.collectionId),
+    ));
 
     let usage;
     try {
@@ -529,12 +517,32 @@ async function prepareWritableContractsInTx(input: Readonly<{
         }
         throw error;
     }
+    const indexedContracts = materializedContracts.filter(({ contract }) => contract.indexes.length > 0);
+    const states = indexedContracts.length === 0 ? [] : await input.tx.pluginCollectionIndexState.findMany({
+        where: {
+            accountId: input.accountId,
+            pluginId: input.pluginId,
+            OR: indexedContracts.map(({ ref, contract }) => ({
+                collectionId: ref.collectionId,
+                contractDigest: ref.contractDigest,
+                indexId: { in: contract.indexes.map(index => index.id) },
+            })),
+        },
+        select: {
+            ...indexReadinessSelect,
+            id: true,
+            pluginId: true,
+            collectionId: true,
+            indexId: true,
+            contractDigest: true,
+        },
+    });
     let prefixUsage: PluginCollectionPrefixQuotaUsage;
     try {
         prefixUsage = await readPluginCollectionPrefixQuotaUsageInTx({
             tx: input.tx,
-            accountId: input.accountId,
             usage,
+            states,
             policies: materializedContracts.map(({ id, contract }) => ({
                 pluginId: contract.pluginId,
                 collectionId: contract.collectionId,
@@ -568,27 +576,24 @@ async function prepareWritableContractsInTx(input: Readonly<{
         );
     }
 
-    for (const materialized of materializedContracts) {
-        const { ref } = materialized;
-        const existingRow = await input.tx.pluginCollectionRow.findFirst({
-            where: {
-                accountId: input.accountId,
+    const stateByKey = new Map(states.map(state => [pluginCollectionIndexStateKey(state), state]));
+    for (const { ref, id, contract } of indexedContracts) {
+        // The activation census already observed live rows under this Account's write fence.
+        const hasRows = (usage.collections.get(pluginCollectionContractKeyV1(ref))?.rows ?? 0) > 0;
+        for (const index of contract.indexes) {
+            const identity = {
                 pluginId: ref.pluginId,
                 collectionId: ref.collectionId,
-                deletedAt: null,
-            },
-            select: { id: true },
-        });
-        for (const index of materialized.contract.indexes) {
+                contractDigest: ref.contractDigest,
+                indexId: index.id,
+            };
             await prepareIndexStateTx({
+                ...identity,
                 tx: input.tx,
                 accountId: input.accountId,
-                pluginId: ref.pluginId,
-                collectionId: ref.collectionId,
-                indexId: index.id,
-                contractId: materialized.id,
-                contractDigest: ref.contractDigest,
-                hasRows: existingRow !== null,
+                contractId: id,
+                hasRows,
+                state: stateByKey.get(pluginCollectionIndexStateKey(identity)),
             });
         }
     }
