@@ -3,6 +3,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTI
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import * as privacyKit from "privacy-kit";
@@ -98,6 +99,7 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
             && isPlainStoredContent(params.body);
     }
     return !plain
+        && (!pqcWriterActivationEnabled || readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey) !== null)
         && !isPlainStoredContent(params.header)
         && !isPlainStoredContent(params.body);
 }

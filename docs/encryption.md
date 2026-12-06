@@ -6189,6 +6189,10 @@ not hostile isolation boundaries. See [Provider delivery](providers.md#vendor-na
 
 ### Artifacts
 - E2EE Artifact `header` and `body` are encrypted bytes encoded as base64.
+- With the protected writer active, Artifact creation and Account encryption
+  conversion require an owner key envelope whose tag and length match the
+  Protocol format table. This validates framing at Home. The key holder still
+  authenticates the envelope when opening it.
 - In 0.3 development, `Artifact.kind` is plaintext coarse metadata visible to
   the Home (the kinds in `artifacts/artifactKindV1.ts`, including the separate
   widget layout, definition and saved-group families). The Protocol
