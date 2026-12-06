@@ -97,7 +97,7 @@ describe('managed Machine inventory', () => {
         } finally { await warm.unmount(); await returned.unmount(); }
     });
 
-    it('starts all exact reads from one managed push before publishing any changed rows', async () => {
+    it('sends one exact batch and publishes changed and absent rows together', async () => {
         const homeId = 'srv_managed_exact_batch';
         const first = ManagedMachineV1Schema.parse({
             id: 'first', homeId, custodianAccountId: 'owner',
@@ -107,16 +107,22 @@ describe('managed Machine inventory', () => {
         });
         const second = { ...first, id: 'second' };
         const holdFirst = createDeferred<void>();
-        const started: string[] = [];
+        const started: unknown[] = [];
         const homes = await serveAccountHomes({ homes: [
             { key: 'a', serverUrl: 'https://managed-exact-batch.test', serverIdentityId: homeId, accountId: 'owner' },
         ], route: async request => {
             if (request.path === '/v1/machines/managed/actions/list') return Response.json({ machines: [first, second] });
             if (request.path !== '/v1/machines/managed/actions/get') return undefined;
+            started.push(request.body);
+            if (request.body && typeof request.body === 'object' && 'managedIds' in request.body) {
+                await holdFirst.promise;
+                return Response.json({ items: [
+                    { managedId: first.id, read: { ...first, intentRevision: 2 } },
+                    { managedId: second.id, code: 'managed_not_found' },
+                ] });
+            }
             const input = ManagedGetInputV1Schema.parse(request.body);
-            if (!('managedId' in input)) throw new Error('expected exact managed ID');
-            started.push(input.managedId);
-            if (input.managedId === first.id) {
+            if ('managedId' in input && input.managedId === first.id) {
                 await holdFirst.promise;
                 return Response.json({ ...first, intentRevision: 2 });
             }
@@ -135,12 +141,12 @@ describe('managed Machine inventory', () => {
                 hint: { managedMachinePolicy: true, machineId: 'controller' } })));
             await act(async () => publishHomeAccountChange(serverId, ids, { ...plan, changeKinds: ['account'],
                 managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(plan) }));
-            await waitForHomeGovernance(() => expect([...started].sort()).toEqual(ids));
+            await waitForHomeGovernance(() => expect(started).toEqual([{ homeId, managedIds: ids }]));
             expect(rows().map(row => [row.id, row.intentRevision])).toEqual([[first.id, 1], [second.id, 1]]);
             expect(publications).toHaveLength(0);
             holdFirst.resolve();
             await waitForHomeGovernance(() => expect(rows().map(row => [row.id, row.intentRevision])).toEqual([[first.id, 2]]));
-            expect(started).toHaveLength(2);
+            expect(started).toHaveLength(1);
             expect(publications).toHaveLength(1);
         } finally { holdFirst.resolve(); read.dispose(); account.dispose(); }
     });

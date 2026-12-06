@@ -3,7 +3,7 @@ import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredConten
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ManagedControllerResizeReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -25,7 +25,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx } from "./managedRows";
-import { getManagedMachine, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx } from "./managedRead";
+import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -537,7 +537,15 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         reply.serializer(JSON.stringify);
         return result;
     }));
-    app.post(managedMachineActionEndpointPathV1("machines.managed.get"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.get"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.get"] } } }, async (request, reply) => respond(reply, async () => {
+    app.post(managedMachineActionEndpointPathV1("machines.managed.get"), { preHandler: app.authenticate, schema: {
+        body: z.union([ManagedMachineActionInputSchemasV1["machines.managed.get"], ManagedGetBatchInputV1Schema]),
+        response: { 200: z.union([ManagedMachineActionOutputSchemasV1["machines.managed.get"], ManagedGetBatchOutputV1Schema]) },
+    } }, async (request, reply) => respond(reply, async () => {
+        if ('managedIds' in request.body) {
+            // Signed Get purposes may carry one reviewed target or a retained snapshot.
+            if (request.externalActionExecutionAuthorized) throw new ManagedMachineError('permission_denied');
+            return getManagedMachineBatch({ actorAccountId: request.userId, input: request.body });
+        }
         const binding = request.externalActionExecutionAuthorizationBinding;
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,

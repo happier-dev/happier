@@ -10,10 +10,11 @@ import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_M
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isManagedOpaquePresetReadV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetReadV1, ManagedGetBatchOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { expect } from 'vitest';
 import { db, getActivePrismaRuntime } from '@/storage/db';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { cancelManagedCreation, getManagedMachine, listManagedMachines } from './managedRead';
@@ -143,6 +144,69 @@ export async function createCreatorFixture() {
     } });
     const row = await create(creator.id);
     return { homeId, custodian, creator, stranger, controller, launch, presetLaunch, row, create };
+}
+
+export async function exerciseManagedExactBatchRead() {
+    const { homeId, custodian, creator, stranger, launch, row, create } = await createCreatorFixture();
+    const [plain, denied, foreign, omitted] = await Promise.all([create(creator.id), create(stranger.id), create(creator.id), create(creator.id)]);
+    const otherHomeId = `srv_${'b'.repeat(32)}`;
+    await db.managedMachine.update({ where: { id: plain.id }, data: { presetId: null, presetRevision: null, launch } });
+    await db.managedMachine.update({ where: { id: foreign.id }, data: { homeId: otherHomeId } });
+    const [requesterKey, ownerKey] = [tweetnacl.box.keyPair(), tweetnacl.box.keyPair()];
+    const sealed = sealManagedMachinePresetContentV1({
+        presetId: row.presetId!, mode: 'e2ee', content: { v: 1, name: launch.name, launch },
+        recipientCensus: ([[creator.id, requesterKey.publicKey], [custodian.id, ownerKey.publicKey]] as const).map(([accountId, publicKey]) => ({
+            account: { kind: 'account', accountId, name: 'Recipient', firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
+        })),
+        randomBytes: tweetnacl.randomBytes,
+    });
+    await db.managedMachine.update({ where: { id: row.id }, data: {
+        launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...sealed, recipients: [...sealed.recipients] }),
+    } });
+    const app = createAuthenticatedTestApp();
+    app.addHook('preHandler', async request => {
+        request.authTokenLegacy = false;
+        if (request.headers['x-test-signed-read']) request.externalActionExecutionAuthorized = true;
+    });
+    registerManagedMachineRoutes(app);
+    const get = (payload: object, headers: Record<string, string> = {}) => app.inject({
+        method: 'POST', url: '/v1/machines/managed/actions/get',
+        headers: { 'x-test-user-id': creator.id, ...headers }, payload,
+    });
+    try {
+        const opaque = await get({ homeId, managedId: row.id });
+        const clear = await get({ homeId, managedId: plain.id });
+        expect(opaque.statusCode, opaque.body).toBe(200);
+        expect(clear.statusCode, clear.body).toBe(200);
+        expect(opaque.json().presetContent).toEqual({ content: sealed.content,
+            recipientEnvelope: sealed.recipients.find(recipient => recipient.accountId === creator.id)?.envelope });
+        expect(opaque.json().machine).not.toHaveProperty('launch');
+        const missing = randomUUID();
+        const managedIds = [row.id, plain.id, missing, foreign.id, denied.id];
+        const selections: unknown[] = [];
+        const stopObserving = observePrismaRequests(db, { before: request => {
+            if (request.model === 'ManagedMachine') selections.push(request.args);
+        } });
+        const batched = await get({ homeId, managedIds }).finally(stopObserving);
+        expect(batched.statusCode, batched.body).toBe(200);
+        expect(selections).toEqual([{ where: { homeId, id: { in: managedIds } } }]);
+        expect(ManagedGetBatchOutputV1Schema.parse(batched.json())).toEqual({ items: [
+            { managedId: row.id, read: opaque.json() },
+            { managedId: plain.id, read: clear.json() },
+            { managedId: missing, code: 'managed_not_found' },
+            { managedId: foreign.id, code: 'managed_not_found' },
+            { managedId: denied.id, code: 'permission_denied' },
+        ] });
+        expect(batched.body).not.toContain(omitted.id);
+        const wrongHome = await get({ homeId: otherHomeId, managedIds });
+        expect(wrongHome.statusCode).toBe(403);
+        expect(wrongHome.json()).toEqual({ code: 'permission_denied' });
+        const signed = await get({ homeId, managedIds }, { 'x-test-signed-read': 'true' });
+        expect(signed.statusCode).toBe(403);
+        expect(signed.json()).toEqual({ code: 'permission_denied' });
+    } finally { await app.close(); }
 }
 
 export async function exerciseManagedCreatorAccess() {

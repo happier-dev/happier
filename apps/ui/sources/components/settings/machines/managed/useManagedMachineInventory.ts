@@ -13,6 +13,7 @@ import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScope
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { createManagedMachineGetBatch } from '@/sync/api/machines/managedMachineActions';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 import { registerCurrentManagedMachineInventoryReader } from './managedMachineInventorySnapshotReader';
@@ -216,15 +217,24 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                         'machines' in value ? value.machines : [value], cancellation.signal);
                     // Exact reads overlap. The mounted review still presents one approval at a time.
                     let approvalTail = Promise.resolve();
-                    const read = async (input: ManagedMachineActionInputV1<'machines.managed.list'> & { managedId?: string }) => {
+                    const read = async (input: ManagedMachineActionInputV1<'machines.managed.list'> & { managedId?: string },
+                        batchMember?: ReturnType<typeof createManagedMachineGetBatch>[number]) => {
                         let advanceApproval: (() => void) | undefined;
                         try {
                             return await awaitActionApprovalResult<ManagedMachineV1[], ReadResult>({
                                 signal: cancellation.signal,
                                 execute: async callbacks => {
                                     const actionId = input.managedId ? 'machines.managed.get' : 'machines.managed.list';
-                                    const outcome = classifyHomeActionOutcome(await executeAction(actionId, input, { surface: 'ui', serverId,
-                                            expectedAccountId: accountId, signal: cancellation.signal }));
+                                    let execution: Awaited<ReturnType<typeof executeAction>>;
+                                    try {
+                                        execution = await executeAction(actionId, input, {
+                                            surface: 'ui', serverId, expectedAccountId: accountId, signal: cancellation.signal,
+                                            managedMachineGetBatchMember: batchMember?.execute,
+                                        });
+                                    } finally {
+                                        batchMember?.settle();
+                                    }
+                                    const outcome = classifyHomeActionOutcome(execution);
                                     if (!isCurrent() || cancellation.signal.aborted) return { kind: 'failed', code: 'aborted' };
                                     if (outcome.kind === 'failed') return { kind: 'failed', code: homeDomainFailureCode(outcome.failure) };
                                     if (outcome.kind === 'approval_pending') {
@@ -256,7 +266,8 @@ function createInventoryReader(serverId: string, accountId: string, homeId: stri
                     if (changedIds) {
                         const machines: ManagedMachineV1[] = [];
                         const absent = new Map<string, string>();
-                        const reads = changedIds.map(id => [id, read({ homeId, managedId: id })
+                        const batch = changedIds.length > 1 ? createManagedMachineGetBatch(homeId, changedIds, cancellation.signal) : undefined;
+                        const reads = changedIds.map((id, index) => [id, read({ homeId, managedId: id }, batch?.[index])
                             .catch((): ReadResult => ({ kind: 'failed', code: 'managed_request_failed' }))] as const);
                         for (const [id, pending] of reads) {
                             const result = await pending;

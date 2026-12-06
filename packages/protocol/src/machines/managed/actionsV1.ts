@@ -516,6 +516,19 @@ export const ManagedGetInputV1Schema = lazyZodSchema(() => z.union([
   ManagedResourceTargetV1Schema,
   z.strictObject({ homeId: id(), creationRequestId: id() }),
 ]));
+/** Home transport for already admitted exact Get actions. The public Action remains single-target. */
+export const ManagedGetBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: id(), managedIds: z.array(id()).check(z.minLength(1)),
+}));
+export type ManagedGetBatchInputV1 = z.infer<typeof ManagedGetBatchInputV1Schema>;
+export const ManagedGetBatchOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(z.union([
+    z.strictObject({ managedId: id(), read: ManagedGetOutputV1Schema }),
+    z.strictObject({ managedId: id(), code: z.literal(['managed_not_found', 'permission_denied']) }),
+  ])),
+}));
+export type ManagedGetBatchOutputV1 = z.infer<typeof ManagedGetBatchOutputV1Schema>;
+
 export const ManagedMutationInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), expectedIntentRevision: revision() }));
 export const ManagedBootstrapRetryInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...ManagedMutationInputV1Schema.shape,

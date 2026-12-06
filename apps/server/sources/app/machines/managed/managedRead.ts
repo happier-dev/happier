@@ -1,6 +1,6 @@
 import type { ManagedMachineRoles } from './managedRole';
 import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
-import { type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isManagedOpaquePresetMachineV1, redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -188,8 +188,6 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
     enrolledMachineId?: string }>) {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
-        const project = async (row: StoredManagedMachine, facts: ManagedMachineActorFacts) =>
-            projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
         await requireHome(tx, input.homeId);
         if ('creationRequestId' in input) {
             if (params.enrolledMachineId !== undefined) throw new ManagedMachineError('managed_not_found');
@@ -211,16 +209,49 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
             if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot && (root || !facts.creator)) {
                 throw new ManagedMachineError('managed_not_found');
             }
-            return { ...await project(row, facts),
+            return { ...await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }
         const row = await readManagedMachineInTx(tx, input);
-        if (params.enrolledMachineId !== undefined && row.enrolledMachineId !== params.enrolledMachineId) {
-            throw new ManagedMachineError('managed_not_found');
+        return readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
+    });
+}
+
+async function projectManagedMachineReadWithActorFactsInTx(tx: Tx, row: StoredManagedMachine, facts: ManagedMachineActorFacts, actorAccountId: string) {
+    return projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
+}
+
+async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine | undefined, actorAccountId: string, enrolledMachineId?: string) {
+    if (!row || (enrolledMachineId !== undefined && row.enrolledMachineId !== enrolledMachineId)) {
+        throw new ManagedMachineError('managed_not_found');
+    }
+    const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
+    if (!canReadManagedMachine(facts)) throw new ManagedMachineError('permission_denied');
+    return projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
+}
+
+export async function getManagedMachineBatch({ actorAccountId, input }: Readonly<{
+    actorAccountId: string; input: ManagedGetBatchInputV1;
+}>): Promise<ManagedGetBatchOutputV1> {
+    return inReadSnapshot(async tx => {
+        await requireHome(tx, input.homeId);
+        const managedIds = [...new Set(input.managedIds)];
+        const rowsById = new Map<string, StoredManagedMachine>();
+        for (const ids of portableQueryChunks({ values: managedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.managedMachine.findMany({ where: { homeId: input.homeId, id: { in: [...ids] } } });
+            for (const row of rows) rowsById.set(row.id, row);
         }
-        const facts = await readManagedMachineActorFactsInTx(tx, row, actorAccountId);
-        if (!canReadManagedMachine(facts)) throw new ManagedMachineError('permission_denied');
-        return project(row, facts);
+        return { items: await Promise.all(managedIds.map(async managedId => {
+            try {
+                const read = await readExactManagedMachineForActorInTx(tx, rowsById.get(managedId), actorAccountId);
+                return { managedId, read };
+            } catch (error) {
+                if (error instanceof ManagedMachineError && (error.code === 'managed_not_found' || error.code === 'permission_denied')) {
+                    return { managedId, code: error.code };
+                }
+                throw error;
+            }
+        })) };
     });
 }
 /** Private native custody and public creator results share one actor-aware projection. */

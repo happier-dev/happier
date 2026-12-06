@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { db, initDbPostgres } from '@/storage/db';
-import { exerciseManagedCreatorAccess, exerciseManagedCreatorBirth, exerciseManagedCreatorPublication, exerciseManagedCreatorSetupRecovery, exerciseManagedCreatorControllerProjection, exerciseManagedRequesterRetention, exerciseManagedEnrollmentInstallationContext, exerciseManagedAcquireRootResource } from './managedCreatorAccess.testkit';
+import { exerciseManagedExactBatchRead, exerciseManagedCreatorAccess, exerciseManagedCreatorBirth, exerciseManagedCreatorPublication, exerciseManagedCreatorSetupRecovery, exerciseManagedCreatorControllerProjection, exerciseManagedRequesterRetention, exerciseManagedEnrollmentInstallationContext, exerciseManagedAcquireRootResource } from './managedCreatorAccess.testkit';
 
 describe('managed creator lifecycle on disposable PostgreSQL', () => {
     beforeAll(async () => {
@@ -12,6 +12,7 @@ describe('managed creator lifecycle on disposable PostgreSQL', () => {
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+    it('reads one exact managed batch with requester-scoped opaque rows and per-ID refusals', exerciseManagedExactBatchRead);
     it('admits only the exact creator without controller grants', exerciseManagedCreatorAccess);
     it('projects only the exact creator resource controller without private credential references', exerciseManagedCreatorControllerProjection);
     it('publishes pre-enrollment progress to the creator and custodian', exerciseManagedCreatorPublication);

@@ -343,7 +343,8 @@ import { invokeNextPendingRequest } from '@/activity/source/pendingNavigationRun
 import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenActionTransport';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
-import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
+import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
 import { executeManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
 import { executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
 import { prepareUiManagedMachineWake } from './managedMachineWakePreparation';
@@ -802,6 +803,7 @@ function deferActionPort<T>(create: () => T): () => T {
   projectAtmosphereEdit?: import('@/components/settings/catalog/settingDeclarations').SettingsMutationServices['projectAtmosphereEdit'];
   /** Fresh invocation's exact Session admission objects; never serialized or shared by cached executors. */
   archiveInvocation?: SessionArchiveInvocation;
+  managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Private presentation leaf for this invocation; never enters Action custody. */
   openRoute?: (route: string) => void | Promise<void>;
   /** Mounted template editor presentation; Action admission remains executor-owned. */
@@ -4397,7 +4399,10 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       if (input.homeId !== accountContext.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       try {
-        const result = await createManagedMachineActionClient({ request: accountContext.request }).execute(args.actionId, input, { signal: args.signal });
+        const client = createManagedMachineActionClient({ request: accountContext.request });
+        const result = args.actionId === MANAGED_GET_ACTION_ID_V1 && opts?.managedMachineGetBatchMember
+          ? await opts.managedMachineGetBatchMember(client)
+          : await client.execute(args.actionId, input, { signal: args.signal });
         accountContext.assertCurrent();
         return result;
       } catch (error) {
@@ -6072,6 +6077,8 @@ export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionE
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & Readonly<{
   expectedAccountId?: string;
+  /** Exact-read transport for one inventory refresh. Never serialized. */
+  managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Local Session creation copy. The receiving Action's review still owns effects and confirmation. */
   sessionCreationReview?: import('@/sync/domains/state/persistence').NewSessionDraft['creationReview'];
   /** Local read-aloud presentation only; never serialized into Action custody. */
@@ -6093,7 +6100,7 @@ type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare
   prepare: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext,
     options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
-type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource'> & Readonly<{
+type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'> & Readonly<{
   archiveInput?: unknown;
   serverId: string;
   signal?: AbortSignal;
@@ -6474,6 +6481,7 @@ export async function withDefaultActionExecuteContext<TResult>(
       throwIfAborted(context.signal);
       const listContributedActionDefinitions = context.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
       const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation,
+        managedMachineGetBatchMember: context.managedMachineGetBatchMember,
         listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
@@ -6735,7 +6743,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       if (!parsed.success) return actionInputValidationFailure(parsed.error);
       input = parsed.data;
     }
-    const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, ...actionContext } = context ?? {};
+    const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
     const api = await apiTokenTransport(context);
@@ -6751,7 +6759,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
     try {
-      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(opts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, archiveInput: input, serverId }, async (executor, account, settings) => {
+      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(opts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, archiveInput: input, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);
           if (!prepared.ok) return prepared;
