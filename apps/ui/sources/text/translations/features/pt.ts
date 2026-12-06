@@ -5491,6 +5491,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { pt: {
+        signupQuestion: 'Ainda não tem conta?',
+        signupCreate: ({ service }) => `Criar uma conta ${service}`,
+        signupDisclosure: 'Link de indicação: o Happier pode receber uma pequena comissão, sem custo para você. Isso ajuda a financiar o desenvolvimento do Happier.',
+        signupWithoutReferral: 'Abrir sem indicação',
         connectMoreTitle: 'Conectar mais',
         connectMoreDescription: 'Adicione outra conta a um serviço que usa, ou ligue um novo.',
         connectMoreNothingNew: 'Adicione outra conta, um host de código ou uma ferramenta.',

@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { ProviderOffersQueryV1Schema, ProviderOffersResponseV1Schema } from '@happier-dev/protocol/plans/providerOffersV1';
 
 import { createServerFeatureGatePreHandler, readHomeEffectiveEnv } from '../features/catalog/serverFeatureGate';
 import { listAllQualifiedConnectedAccountsInTx } from '../api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -6,23 +7,12 @@ import { inReadSnapshot } from '../../storage/inTx';
 import type { Fastify } from '../api/types';
 import { readProviderOffers, resolveProviderOffers } from './providerOffers';
 
-const querySchema = z.strictObject({
-    region: z.string().check(z.regex(/^[A-Z]{2}$/)),
-    platformMode: z.enum(['web', 'ios', 'android', 'desktop']),
-});
-
-const publicOfferSchema = z.strictObject({
-    pluginId: z.string(), descriptorId: z.string(),
-    kind: z.enum(['affiliate', 'referral_credit', 'promo']),
-    url: z.string(), userBenefit: z.optional(z.string()), validUntil: z.string(),
-});
-
 export function registerProviderOfferRoutes(app: Fastify, env: NodeJS.ProcessEnv = process.env): void {
     app.get('/v1/provider-offers', {
         preHandler: [app.authenticate, createServerFeatureGatePreHandler('plans', env)],
         attachValidation: true,
-        schema: { querystring: querySchema, response: {
-            200: z.strictObject({ offers: z.array(publicOfferSchema) }),
+        schema: { querystring: ProviderOffersQueryV1Schema, response: {
+            200: ProviderOffersResponseV1Schema,
             400: z.strictObject({ error: z.literal('invalid_provider_offer_request') }),
             404: z.strictObject({ error: z.literal('not_found') }),
             503: z.strictObject({ error: z.literal('provider_offers_config_invalid') }),

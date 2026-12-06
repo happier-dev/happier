@@ -5396,6 +5396,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { 'zh-Hant': {
+        signupQuestion: '還沒有帳號？',
+        signupCreate: ({ service }) => `建立 ${service} 帳號`,
+        signupDisclosure: '推薦連結：Happier 可能會獲得一小筆費用，不會讓你多花錢。這有助於資助 Happier 的開發。',
+        signupWithoutReferral: '不使用推薦連結開啟',
         connectMoreTitle: '連接更多',
         connectMoreDescription: '為你使用的服務新增另一個帳戶，或連接新的服務。',
         connectMoreNothingNew: '新增另一個帳號、程式碼託管平台或工具。',

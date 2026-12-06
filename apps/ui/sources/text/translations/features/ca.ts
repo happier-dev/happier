@@ -5497,6 +5497,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { ca: {
+        signupQuestion: 'Encara no tens compte?',
+        signupCreate: ({ service }) => `Crea un compte de ${service}`,
+        signupDisclosure: 'Enllaç de referència: Happier pot rebre una petita comissió, sense cap cost per a tu. Ajuda a finançar el desenvolupament de Happier.',
+        signupWithoutReferral: 'Obre sense referència',
         connectMoreTitle: 'Connecta’n més',
         connectMoreDescription: 'Afegeix un altre compte a un servei que fas servir, o connecta’n un de nou.',
         connectMoreNothingNew: 'Afegeix un altre compte, un allotjament de codi o una eina.',

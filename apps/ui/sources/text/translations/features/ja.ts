@@ -5455,6 +5455,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { ja: {
+        signupQuestion: 'アカウントをお持ちでない場合',
+        signupCreate: ({ service }) => `${service} アカウントを作成`,
+        signupDisclosure: '紹介リンク: あなたに費用はかかりませんが、Happier が少額の手数料を受け取る場合があります。Happier の開発資金になります。',
+        signupWithoutReferral: '紹介なしで開く',
         connectMoreTitle: 'さらに接続',
         connectMoreDescription: '使っているサービスにアカウントを追加するか、新しいサービスを接続します。',
         connectMoreNothingNew: '別のアカウント、コードホスト、ツールを追加できます。',

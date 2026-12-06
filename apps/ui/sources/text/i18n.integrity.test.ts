@@ -30,6 +30,8 @@ async function loadPluginBundles(): Promise<ReadonlyMap<SupportedLanguage, Reado
 }
 
 const IGNORED_UNTRANSLATED_KEYS = new Set([
+    // An example email address (the reserved example.com domain) reads the same in every language.
+    'settingsPlugins.webhookAdministration.allowedSenders.emailPlaceholder',
     'settingsVoice.pages.conversations.hostedModeTitle',
     'settingsVoice.pages.dictation.hostedTitle',
     // Widget Add popover: the formats a new widget is written in (Markdown, HTML) and the Plugins page.
@@ -1931,7 +1933,7 @@ describe('i18n integrity', () => {
         const untranslated = Object.values(auditTranslations({ en, locales }))
             .flatMap((report) => report.untranslatedStrings)
             .filter((entry) => entry.key.startsWith('settingsPlugins.'))
-            .filter((entry) => !IGNORED_UNTRANSLATED_KEYS_BY_LOCALE[entry.locale]?.has(entry.key));
+            .filter((entry) => !IGNORED_UNTRANSLATED_KEYS.has(entry.key) && !IGNORED_UNTRANSLATED_KEYS_BY_LOCALE[entry.locale]?.has(entry.key));
 
         expect(mismatches).toEqual([]);
         expect(untranslated).toEqual([]);

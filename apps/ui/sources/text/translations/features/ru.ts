@@ -5523,6 +5523,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { ru: {
+        signupQuestion: 'Ещё нет аккаунта?',
+        signupCreate: ({ service }) => `Создать аккаунт ${service}`,
+        signupDisclosure: 'Реферальная ссылка: Happier может получить небольшое вознаграждение, для вас это бесплатно. Это помогает финансировать разработку Happier.',
+        signupWithoutReferral: 'Открыть без реферальной ссылки',
         connectMoreTitle: 'Подключить ещё',
         connectMoreDescription: 'Добавьте ещё один аккаунт к сервису, которым пользуетесь, или подключите новый.',
         connectMoreNothingNew: 'Добавьте ещё один аккаунт, хостинг кода или инструмент.',

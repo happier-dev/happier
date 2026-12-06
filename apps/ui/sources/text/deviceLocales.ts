@@ -1,6 +1,8 @@
 export type DeviceLocale = {
     languageCode?: string | null;
     languageScriptCode?: string | null;
+    /** ISO 3166-1 alpha-2 when the tag names one ("CH" in "de-CH"); Expo reports it natively. */
+    regionCode?: string | null;
 };
 
 function parseLocaleTag(tag: string): DeviceLocale | null {
@@ -17,7 +19,9 @@ function parseLocaleTag(tag: string): DeviceLocale | null {
         ? `${maybeScript[0].toUpperCase()}${maybeScript.slice(1).toLowerCase()}`
         : null;
 
-    return { languageCode, languageScriptCode };
+    const regionCode = parts.slice(1).find((p) => /^[A-Za-z]{2}$/.test(p))?.toUpperCase() ?? null;
+
+    return { languageCode, languageScriptCode, regionCode };
 }
 
 /**

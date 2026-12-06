@@ -95,6 +95,7 @@ export const SETTINGS_ROUTES = {
     reportIssue: '/settings/report-issue',
     plan: '/settings/plan',
     credits: '/settings/credits',
+    planFunding: '/settings/plan/funded',
     runs: '/runs',
 } as const;
 

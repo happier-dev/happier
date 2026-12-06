@@ -12,6 +12,8 @@ import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLad
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
+import { PlanFootnote, PlanFootnotes } from './PlanFootnote';
+import { PlanFundingEntry } from './PlanFundingScreen';
 import { PurchaseLegalFinePrint } from '@/components/plans/offer/PurchaseLegalFinePrint';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -410,21 +412,15 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId).then(reportCheckout) : null}
                         onSetUpTeam={cloudPlans ? () => router.push(SETTINGS_ROUTES.teams) : null}
                     />
-                    <View style={styles.printNotes}>
+                    <PlanFootnotes>
                         {ladder.some((column) => includesHostedCustody(column.limits)) ? (
-                            <View style={styles.printNote} testID="plan-custody-line">
-                                <Icon name="lock" size={13} color={theme.colors.text.secondary} />
-                                <Text style={styles.printNoteText}>{t('planSurface.custodyLine')}</Text>
-                            </View>
+                            <PlanFootnote icon="lock" testID="plan-custody-line">{t('planSurface.custodyLine')}</PlanFootnote>
                         ) : null}
                         {/* How the plans bill, and the terms that govern buying one (+ Apple's EULA in the iOS app). */}
-                        <View style={styles.printNote}>
-                            <View style={styles.printNoteGlyph} />
-                            <View style={styles.printNoteBody}>
-                                <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable })} />
-                            </View>
-                        </View>
-                    </View>
+                        <PlanFootnote>
+                            <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable })} />
+                        </PlanFootnote>
+                    </PlanFootnotes>
                     {pendingPlanId ? (
                         <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => {
                             checkoutStartedRef.current = false;
@@ -632,6 +628,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     ) : null}
                 />
             ) : null}
+
+            {cloudPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
 
             {cloudPlans ? (
                 <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">
@@ -1043,28 +1041,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     // The plans' notes: under the print, on its text edge, a glyph column so the lines share one edge.
-    printNotes: {
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s16,
-        paddingTop: theme.space.s4,
-        paddingBottom: theme.space.s8,
-    },
-    printNote: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s8,
-    },
-    printNoteGlyph: {
-        width: 13,
-    },
-    printNoteText: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-        flex: 1,
-    },
-    printNoteBody: {
-        flex: 1,
-    },
     // The full philosophy closes the page: a quiet paragraph on the page's text edge.
     foot: {
         width: '100%',

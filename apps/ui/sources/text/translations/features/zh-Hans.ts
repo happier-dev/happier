@@ -5395,6 +5395,10 @@ const Domain_connectedServicesSetupTranslations = (() => {
 type ConnectedServicesSetupTranslation = Shared_connectedServicesSetupTranslations.ConnectedServicesSetupTranslation;
 
 const connectedServicesSetupTranslations = { 'zh-Hans': {
+        signupQuestion: '还没有账号？',
+        signupCreate: ({ service }) => `创建 ${service} 账号`,
+        signupDisclosure: '推荐链接：Happier 可能会获得一小笔费用，不会让你多花钱。这有助于资助 Happier 的开发。',
+        signupWithoutReferral: '不使用推荐链接打开',
         connectMoreTitle: '连接更多',
         connectMoreDescription: '为你使用的服务添加另一个账户，或连接新的服务。',
         connectMoreNothingNew: '添加另一个账号、代码托管平台或工具。',

@@ -51,10 +51,19 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     /** A required account choice has no account yet: what it needs, and the action that connects one. */
     accountNeededFirst: (params: Readonly<{ account: string }>) => string;
     connectAccount: (params: Readonly<{ account: string }>) => string;
+    /** Connect's last block (C3): a service's sign-up link, a referral one disclosed. */
+    signupQuestion: string;
+    signupCreate: (params: Readonly<{ service: string }>) => string;
+    signupDisclosure: string;
+    signupWithoutReferral: string;
 }>;
 
 
 export const connectedServicesSetupTranslationsEnglish = { en: {
+        signupQuestion: 'No account yet?',
+        signupCreate: ({ service }) => `Create a ${service} account`,
+        signupDisclosure: 'Referral link: Happier may get a small fee, at no cost to you. It helps fund Happier development.',
+        signupWithoutReferral: 'Open without referral',
         connectMoreTitle: 'Connect more',
         connectMoreDescription: 'Add another account to a service you use, or connect a new one.',
         connectMoreNothingNew: 'Add another account, or a code host or tool.',

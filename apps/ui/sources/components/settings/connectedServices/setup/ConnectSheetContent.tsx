@@ -28,6 +28,8 @@ import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/q
 import { t } from '@/text';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
+import { ConnectedAccountSignupOffer } from './ConnectedAccountSignupOffer';
+import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
 import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
@@ -401,7 +403,15 @@ function ConnectAccountSheetLeaf(
           methodOrder={props.request.methodOrder}
         />
         </ConnectedServiceSetupFooterSlot.Provider>
-      ) : (
+      ) : null}
+      {mode === 'new' && selectedEntry && target.kind !== 'reconnect' ? (
+        <ConnectedAccountSignupOffer
+          service={selectedEntry.service}
+          authentication={getConnectedAccountAuthentication(selectedEntry.service)}
+          serviceName={selectedEntry.entry?.shortName ?? selectedEntry.label}
+        />
+      ) : null}
+      {mode === 'new' ? null : (
         <>
           <ConnectSheetSavedChoices
             accounts={model.savedAccounts}

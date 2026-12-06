@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { PROVIDER_OFFER_KINDS_V1, PROVIDER_OFFER_PLATFORM_MODES_V1, type PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
 const httpsUrl = z.string().check(z.url(), z.refine(value => {
     const url = new URL(value);
@@ -8,11 +9,11 @@ const httpsUrl = z.string().check(z.url(), z.refine(value => {
 export const ProviderOfferV1Schema = z.strictObject({
     pluginId: z.string().check(z.minLength(1)),
     descriptorId: z.string().check(z.minLength(1)),
-    kind: z.enum(['affiliate', 'referral_credit', 'promo']),
+    kind: z.enum(PROVIDER_OFFER_KINDS_V1),
     url: httpsUrl,
     userBenefit: z.optional(z.string()),
     audience: z.enum(['no_connected_account', 'all']),
-    platformModes: z.array(z.enum(['web', 'ios', 'android', 'desktop'])).check(z.minLength(1)),
+    platformModes: z.array(z.enum(PROVIDER_OFFER_PLATFORM_MODES_V1)).check(z.minLength(1)),
     regions: z.optional(z.array(z.string().check(z.regex(/^[A-Z]{2}$/)))),
     validUntil: z.iso.datetime({ offset: true }),
     approvedAt: z.iso.datetime({ offset: true }),
@@ -61,12 +62,11 @@ export function normalizeProviderOffersConfig(raw: string): string | null {
     return readProviderOffers({ HAPPIER_PROVIDER_OFFERS__CONFIG: raw }).ok ? raw : null;
 }
 
-export type PublicProviderOffer = Readonly<Pick<ProviderOfferV1,
-    'pluginId' | 'descriptorId' | 'kind' | 'url' | 'userBenefit' | 'validUntil'>>;
+export type PublicProviderOffer = Readonly<PublicProviderOfferV1>;
 
 export function resolveProviderOffers(offers: readonly ProviderOfferV1[], context: Readonly<{
     region: string;
-    platformMode: 'web' | 'ios' | 'android' | 'desktop';
+    platformMode: ProviderOfferV1['platformModes'][number];
     connectedServices: readonly Readonly<{ pluginId: string; descriptorId: string }>[];
     now: Date;
 }>): PublicProviderOffer[] {

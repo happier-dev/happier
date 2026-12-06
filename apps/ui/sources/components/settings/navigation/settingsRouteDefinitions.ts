@@ -14,6 +14,7 @@ type SettingsRouteChromeDefinition = Readonly<{
 export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefinition[] = [
     { name: 'index', titleKey: 'settings.title', headerBackTitleKey: 'common.home' },
     { name: 'account', titleKey: 'settings.account' },
+    { name: 'plan/funded', titleKey: 'planSurface.funding.title' },
     { name: 'account/security', titleKey: 'settingsAccount.security', headerBackTitleKey: 'settings.account' },
     { name: 'account/public-profile/index', titleKey: 'publicIdentity.profile.title', headerBackTitleKey: 'settings.account' },
     { name: 'account/public-profile/edit', titleKey: 'publicIdentity.editor.title', headerBackTitleKey: 'publicIdentity.profile.title' },

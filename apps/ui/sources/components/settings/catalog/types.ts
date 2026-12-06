@@ -24,6 +24,7 @@ export const SETTINGS_PAGE_IDS = {
     secrets: 'secrets',
     usage: 'usage',
     storage: 'storage',
+    planFunding: 'planFunding',
     deployments: 'deployments',
     machines: 'machines',
     machinePoolsNew: 'machinePoolsNew',

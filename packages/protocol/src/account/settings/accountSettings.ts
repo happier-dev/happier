@@ -1324,6 +1324,8 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     analyticsOptOut: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'privacy'), trackAccountBoolean),
     crashReportsOptOut: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'privacy'), trackAccountBoolean),
     experiments: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'feature choices'), trackAccountBoolean),
+    /** Connect shows a provider's referral link (Plans › How Happier is funded); off opens its plain sign-up page. */
+    showReferralLinks: accountPreference(z.boolean(), true, 'referral links'),
     useEnhancedSessionWizard: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session authoring'), trackAccountBoolean),
     memoryUseInNewSessions: accountPreference(z.boolean(), false, 'memory creation defaults'),
     memoryUpkeepInNewBots: accountPreference(z.boolean(), true, 'memory creation defaults'),

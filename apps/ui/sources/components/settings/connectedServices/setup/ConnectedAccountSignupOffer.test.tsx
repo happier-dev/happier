@@ -1,0 +1,234 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
+import {
+  primeServerFeaturesSnapshot,
+  resetServerFeaturesClientForTests,
+} from '@/sync/api/capabilities/serverFeaturesClient';
+import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+
+import { ConnectedAccountSignupOffer } from './ConnectedAccountSignupOffer';
+
+// The system browser is the boundary: the links open outside Happier.
+const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
+vi.mock('@/utils/url/openExternalUrl', () => ({
+  openExternalUrl: openBrowser,
+}));
+
+const service = { pluginId: 'happier.machine.railway', localId: 'railway' };
+// Railway's manifest shape: OAuth first, then the token method that names the sign-up page.
+const authentication: Pick<PluginConnectedAccountAuthenticationV2, 'modes'> = {
+  modes: [
+    {
+      id: 'token',
+      title: 'Account API token',
+      kind: 'manual',
+      outcomeReconciliation: 'none',
+      setup: {
+        url: 'https://railway.com/account/tokens',
+        signupUrl: 'https://railway.com/',
+        checklist: [],
+      },
+      fields: [
+        {
+          id: 'token',
+          title: 'API token',
+          schema: { type: 'string', minLength: 1 },
+          secret: true,
+        },
+      ],
+    },
+  ],
+};
+const railwayOffer = (
+  kind: PublicProviderOfferV1['kind'],
+  userBenefit?: string,
+): PublicProviderOfferV1 => ({
+  ...{ pluginId: service.pluginId, descriptorId: service.localId },
+  kind,
+  url: 'https://railway.com/?referralCode=hcloud',
+  ...(userBenefit ? { userBenefit } : {}),
+  validUntil: '2027-11-30T00:00:00.000Z',
+});
+
+// The read crosses the real request path (stored credentials, endpoint resolution): let it settle.
+const flush = () =>
+  act(async () => {
+    for (let turn = 0; turn < 20; turn += 1)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+
+describe('ConnectedAccountSignupOffer', () => {
+  let offers: () => Response;
+  let offerReads: string[];
+  let dispose: (() => void) | null = null;
+
+  async function onHome(serverUrl: string, plans: boolean) {
+    const server = await upsertAndActivateServer({ serverUrl });
+    const binding = await activateStorageAccountScope({
+      serverId: server.id,
+      accountId: 'signup-account',
+    });
+    dispose = () => binding.dispose();
+    primeServerFeaturesSnapshot({
+      serverId: server.id,
+      snapshot: {
+        status: 'ready',
+        features: { capabilities: {}, features: { plans: { enabled: plans } } },
+      },
+    });
+  }
+  const render = () =>
+    renderScreen(
+      <ConnectedAccountSignupOffer
+        service={service}
+        authentication={authentication}
+        serviceName="Railway"
+      />,
+    );
+  const setShowReferralLinks = (value: boolean) =>
+    act(async () => {
+      const state = getStorage().getState();
+      state.applySettingsLocal({ showReferralLinks: value });
+    });
+
+  beforeEach(() => {
+    resetProviderOffersResourceForTests();
+    resetAccountPlanResourceForTests();
+    offerReads = [];
+    offers = () => Response.json({ offers: [] });
+    setRuntimeFetch(async (input) => {
+      const url = String(input);
+      if (url.includes('/v1/provider-offers')) {
+        offerReads.push(url);
+        return offers();
+      }
+      return new Response('{}', { status: 200 });
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      dispose?.();
+    });
+    dispose = null;
+    openBrowser.mockClear();
+    resetRuntimeFetch();
+    resetServerFeaturesClientForTests();
+    await standardCleanup();
+  });
+
+  it('discloses a referral credit with its benefit and opens the plain page without the referral', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    offers = () =>
+      Response.json({
+        offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')],
+      });
+    const screen = await render();
+    await flush();
+
+    expect(offerReads).toHaveLength(1);
+    expect(offerReads[0]).toMatch(/region=[A-Z]{2}&platformMode=web/);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:benefit'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
+    ).not.toHaveLength(0);
+    await act(async () => {
+      screen.findByTestId('connect-sheet:signup:create').props.onPress();
+    });
+    await act(async () => {
+      screen.findByTestId('connect-sheet:signup:plain').props.onPress();
+    });
+    expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
+      'https://railway.com/?referralCode=hcloud',
+      'https://railway.com/',
+    ]);
+  });
+
+  it('opens the plugin sign-up page with no disclosure when referral links are off', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    offers = () =>
+      Response.json({
+        offers: [railwayOffer('referral_credit', 'Get $20 of Railway credit')],
+      });
+    await setShowReferralLinks(false);
+    const screen = await render();
+    await flush();
+
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
+    ).toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:benefit'),
+    ).toHaveLength(0);
+    await act(async () => {
+      screen.findByTestId('connect-sheet:signup:create').props.onPress();
+    });
+    expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
+      'https://railway.com/',
+    ]);
+  });
+
+  it('shows a promo benefit without the referral disclosure', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    offers = () =>
+      Response.json({ offers: [railwayOffer('promo', 'Get $250 of credit')] });
+    const screen = await render();
+    await flush();
+
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:benefit'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
+    ).toHaveLength(0);
+  });
+
+  it('falls back to the plain sign-up page when the offers read fails', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    offers = () => new Response('down', { status: 503 });
+    const screen = await render();
+    await flush();
+
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:create'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
+    ).toHaveLength(0);
+  });
+
+  it('shows nothing and reads nothing on a self-hosted server', async () => {
+    await onHome('https://happier.self-hosted.test', true);
+    const screen = await render();
+    await flush();
+
+    expect(screen.findAllHostsByTestId('connect-sheet:signup')).toHaveLength(0);
+    expect(offerReads).toHaveLength(0);
+  });
+
+  it('shows nothing and reads nothing when Cloud plans are off', async () => {
+    await onHome(HAPPIER_CLOUD_SERVER_URL, false);
+    const screen = await render();
+    await flush();
+
+    expect(screen.findAllHostsByTestId('connect-sheet:signup')).toHaveLength(0);
+    expect(offerReads).toHaveLength(0);
+  });
+});

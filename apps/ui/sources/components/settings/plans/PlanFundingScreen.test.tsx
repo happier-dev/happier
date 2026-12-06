@@ -1,0 +1,176 @@
+import * as React from 'react';
+import { Platform } from 'react-native';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
+import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+
+import { PlanFundingScreen } from './PlanFundingScreen';
+
+const offer = (
+  pluginId: string,
+  descriptorId: string,
+  kind: PublicProviderOfferV1['kind'],
+  userBenefit?: string,
+): PublicProviderOfferV1 => ({
+  pluginId,
+  descriptorId,
+  kind,
+  url: `https://example.test/${descriptorId}`,
+  ...(userBenefit ? { userBenefit } : {}),
+  validUntil: '2027-11-30T00:00:00.000Z',
+});
+
+// The read crosses the real request path (stored credentials, endpoint resolution): let it settle.
+const flush = () =>
+  act(async () => {
+    for (let turn = 0; turn < 20; turn += 1)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+const serviceRows = (
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+  group: string,
+) => {
+  const section = screen.findHostByTestId(group);
+  if (!section) return [];
+  return [
+    ...new Set(
+      section
+        .findAll(
+          (node) =>
+            typeof node.props.testID === 'string' &&
+            node.props.testID.startsWith('plan-funding-service-'),
+        )
+        .map((node) => node.props.testID as string),
+    ),
+  ];
+};
+
+describe('PlanFundingScreen', () => {
+  let offers: () => Response;
+  let offerReads = 0;
+  let dispose: (() => void) | null = null;
+  const platformOS = Platform.OS;
+
+  beforeEach(async () => {
+    Platform.OS = 'web';
+    resetProviderOffersResourceForTests();
+    resetAccountPlanResourceForTests();
+    offerReads = 0;
+    const server = await upsertAndActivateServer({
+      serverUrl: HAPPIER_CLOUD_SERVER_URL,
+    });
+    const binding = await activateStorageAccountScope({
+      serverId: server.id,
+      accountId: 'funding-account',
+    });
+    dispose = () => binding.dispose();
+    setRuntimeFetch(async (input) => {
+      if (String(input).includes('/v1/provider-offers')) {
+        offerReads += 1;
+        return offers();
+      }
+      return new Response('{}', { status: 200 });
+    });
+  });
+
+  afterEach(async () => {
+    Platform.OS = platformOS;
+    await act(async () => {
+      dispose?.();
+    });
+    dispose = null;
+    resetRuntimeFetch();
+    await standardCleanup();
+  });
+
+  it('lists the services with a referral link apart from the offers that only help the person', async () => {
+    offers = () =>
+      Response.json({
+        offers: [
+          offer(
+            'happier.machine.railway',
+            'railway',
+            'referral_credit',
+            'Get $20',
+          ),
+          offer('happier.seo.dataforseo', 'dataforseo', 'affiliate'),
+          offer(
+            'happier.machine.docker',
+            'docker',
+            'promo',
+            'Get $250 of Docker sandbox credit',
+          ),
+        ],
+      });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    expect(offerReads).toBe(1);
+    expect(serviceRows(screen, 'plan-funding-services')).toEqual([
+      'plan-funding-service-happier.machine.railway/railway',
+      'plan-funding-service-happier.seo.dataforseo/dataforseo',
+    ]);
+    expect(serviceRows(screen, 'plan-funding-offers')).toEqual([
+      'plan-funding-service-happier.machine.docker/docker',
+    ]);
+    // The charges come from the public catalog on the web, one row per way Happier earns.
+    expect(
+      screen.findAllHostsByTestId('plan-funding-charge-plans'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllHostsByTestId('plan-funding-charge-supporters'),
+    ).not.toHaveLength(0);
+  });
+
+  it('says when no service has a referral link, and shows no offers section', async () => {
+    offers = () => Response.json({ offers: [] });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    expect(
+      screen.findAllHostsByTestId('plan-funding-services-empty'),
+    ).not.toHaveLength(0);
+    expect(screen.findAllHostsByTestId('plan-funding-offers')).toHaveLength(0);
+  });
+
+  it('says the list failed and reads again on Retry', async () => {
+    offers = () => new Response('down', { status: 503 });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    expect(
+      screen.findAllHostsByTestId('plan-funding-services-error'),
+    ).not.toHaveLength(0);
+    offers = () =>
+      Response.json({
+        offers: [
+          offer('happier.machine.railway', 'railway', 'referral_credit'),
+        ],
+      });
+    const retry = screen
+      .findByTestId('plan-funding-services-error')
+      .findAll(
+        (node) =>
+          node.props.title !== undefined &&
+          typeof node.props.onPress === 'function',
+      )[0]!;
+    await act(async () => {
+      retry.props.onPress();
+    });
+    await flush();
+
+    expect(offerReads).toBe(2);
+    expect(serviceRows(screen, 'plan-funding-services')).toEqual([
+      'plan-funding-service-happier.machine.railway/railway',
+    ]);
+  });
+});
