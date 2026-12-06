@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View, StyleSheet } from 'react-native';
 import type { HappierUiTheme } from '../../environment/types.js';
-import { useOptionalHappierUiTypography } from '../../environment/context.js';
+import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
+import { resolveHappierUiPalette } from '../../environment/hostedRealmPalette.js';
 import { HappierText as Text } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
@@ -46,10 +47,15 @@ export type UsageMeterTone = 'success' | 'neutral' | 'warning' | 'danger';
 export type UsageMeterRowProps = Readonly<{
     theme: HappierUiTheme;
     label: string;
-    /** Remaining percentage on the caller's quota axis, or null when unknown/uncapped. */
+    /**
+     * The bar's fill, 0–100, on the caller's axis: what is left of a provider window, or what is used of a limit
+     * (a limit cell). Null when unknown or uncapped.
+     */
     remainingPct: number | null;
     /** Fully formatted value, or empty when the row only presents its reset-column text. */
     value: string;
+    /** A quiet tail read after the value ("of 25,000"), so the count itself leads. */
+    valueTail?: string;
     valueKnown: boolean;
     /** Amount values grow to fit; an uncapped amount draws no exhausted-looking bar. */
     amount?: boolean;
@@ -63,6 +69,16 @@ export type UsageMeterRowProps = Readonly<{
     layout?: 'inline' | 'stacked';
     size?: UsageMeterSize;
     pace?: Readonly<{ evenPaceRemainingFraction: number; projectedRemainingFraction: number }>;
+    /**
+     * Stacked limit cell: one line under the name saying what the limit covers. It never wraps and always holds its
+     * height, so cells of one grid line up. A `mark` reads tinted inside it ("Reset applied: +25,000 until 31 Dec").
+     * With a `sub`, the name leads in the label role and the bar follows the sub line.
+     */
+    sub?: string | Readonly<{ before: string; mark: string; after: string }>;
+    /** A short word closing the sub line ("All in use", "At the limit"), in the value's tone. */
+    note?: string;
+    /** A fixed tick on the bar, 0–1 of its scale: where a plan's own limit sits once a reset raised the scale. */
+    marker?: number;
     neutralFillColor?: string;
     trackColor?: string;
     placeholderColor?: string;
@@ -72,6 +88,7 @@ export type UsageMeterRowProps = Readonly<{
 export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeterRowProps) {
     const { theme } = props;
     const typography = useOptionalHappierUiTypography();
+    const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
     const styles = React.useMemo(() => createStyles(theme, typography, props.placeholderColor), [theme, typography, props.placeholderColor]);
     const remaining = props.remainingPct;
     const barTone = props.tone === 'success' ? 'neutral' : props.tone ?? 'neutral';
@@ -111,8 +128,47 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                 testID={props.testID ? `${props.testID}:bar:track` : undefined}
                 fillTestID={props.testID ? `${props.testID}:bar:fill` : undefined}
                 style={{ width: '100%' }} />
+            {props.marker !== undefined && !props.loading ? (
+                <View testID={props.testID ? `${props.testID}:bar:marker` : undefined} pointerEvents="none"
+                    accessibilityElementsHidden importantForAccessibility="no"
+                    style={[styles.marker, { left: `${Math.max(0, Math.min(1, props.marker)) * 100}%`, backgroundColor: palette.sheet }]}>
+                    <View style={styles.markerInk} />
+                </View>
+            ) : null}
         </View>
     );
+    if (props.layout === 'stacked' && props.sub !== undefined) {
+        const sub = props.sub;
+        return (
+            <View testID={props.testID} style={styles.limit} accessible accessibilityLabel={accessibilityLabel}>
+                <View style={styles.stackedLine}>
+                    <Text numberOfLines={1} style={[styles.limitLabel, styles.stackedLabel]}>{props.label}</Text>
+                    {props.loading
+                        ? <View style={styles.valuePlaceholder} />
+                        : value ? (
+                            <Text tabularNumbers numberOfLines={1} style={[valueStyle, styles.stackedValue]}>
+                                {value}{props.valueTail ? <Text style={styles.valueTail}>{props.valueTail}</Text> : null}
+                            </Text>
+                        ) : null}
+                </View>
+                <View style={styles.stackedLine}>
+                    <Text numberOfLines={1} testID={props.testID ? `${props.testID}:sub` : undefined} style={[styles.sub, styles.stackedLabel]}>
+                        {typeof sub === 'string' ? sub : <>
+                            {sub.before}
+                            <Text testID={props.testID ? `${props.testID}:mark` : undefined}
+                                style={[styles.mark, { backgroundColor: palette.segmentTrack }]}>{sub.mark}</Text>
+                            {sub.after}
+                        </>}
+                    </Text>
+                    {props.note && !props.loading ? (
+                        <Text numberOfLines={1} style={[styles.note,
+                            props.tone === 'warning' ? styles.valueWarning : props.tone === 'danger' ? styles.valueDanger : null]}>{props.note}</Text>
+                    ) : null}
+                </View>
+                <View style={styles.limitBar}>{bar}</View>
+            </View>
+        );
+    }
     if (props.layout === 'stacked') {
         return (
             <View testID={props.testID} style={styles.stacked} accessible accessibilityLabel={accessibilityLabel}>
@@ -193,6 +249,58 @@ export const UsageMeterStack = React.memo(function UsageMeterStack(props: UsageM
     );
 });
 
+/** Below this measured width a {@link UsageMeterGrid} lays its cells out in one column. */
+export const USAGE_METER_GRID_ONE_COLUMN_BELOW_PX = 560;
+
+export type UsageMeterGridProps = Readonly<{
+    theme: HappierUiTheme;
+    /** Equal columns on a wide surface; one column below {@link USAGE_METER_GRID_ONE_COLUMN_BELOW_PX}. */
+    columns?: 2 | 3;
+    /** One stacked limit cell per child, in reading order. */
+    children: React.ReactNode;
+    testID?: string;
+}>;
+
+/**
+ * Limit cells (stacked {@link UsageMeterRow}s with a `sub`) in equal columns, with a hairline between every row and
+ * every cell and none outside, so it sits open inside the sheet that holds it. Every cell of a row has the row's
+ * height; a short last row keeps its empty cells so the hairlines run through. Below
+ * {@link USAGE_METER_GRID_ONE_COLUMN_BELOW_PX} it is one column and drops the empty cells.
+ */
+export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMeterGridProps) {
+    const { theme } = props;
+    const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
+    const [width, setWidth] = React.useState<number | null>(null);
+    const columns = width !== null && width < USAGE_METER_GRID_ONE_COLUMN_BELOW_PX ? 1 : props.columns ?? 3;
+    const cells = React.Children.toArray(props.children);
+    const rows: React.ReactNode[][] = [];
+    for (let index = 0; index < cells.length; index += columns) rows.push(cells.slice(index, index + columns));
+    const rule = palette.listRowRule ?? palette.rowDivider;
+    return (
+        <View testID={props.testID} onLayout={(event) => {
+            const next = event.nativeEvent.layout.width;
+            if (Number.isFinite(next) && next > 0) setWidth(next);
+        }}>
+            {rows.map((row, rowIndex) => (
+                <View key={rowIndex} style={[gridStyles.row, rowIndex > 0 ? { borderTopWidth: 1, borderTopColor: rule } : null]}>
+                    {Array.from({ length: columns }, (_, cellIndex) => (
+                        <View key={cellIndex} style={[gridStyles.cell, {
+                            paddingVertical: theme.spacing.medium, paddingHorizontal: theme.spacing.large,
+                        }, cellIndex > 0 ? { borderLeftWidth: 1, borderLeftColor: rule } : null]}>
+                            {row[cellIndex] ?? null}
+                        </View>
+                    ))}
+                </View>
+            ))}
+        </View>
+    );
+});
+
+const gridStyles = StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'stretch' },
+    cell: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+});
+
 function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOptionalHappierUiTypography>, placeholderColor?: string) {
     return StyleSheet.create({
         row: {
@@ -202,6 +310,50 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
         },
         stacked: {
             gap: theme.spacing.xsmall,
+        },
+        limit: {
+            minWidth: 0,
+        },
+        limitBar: {
+            marginTop: theme.spacing.small,
+        },
+        limitLabel: {
+            ...resolveHappierTypeRoleStyle('label', theme, typography),
+            color: theme.colors.text,
+        },
+        sub: {
+            ...resolveHappierTypeRoleStyle('meta', theme, typography),
+            color: theme.colors.mutedText,
+            minWidth: 0,
+        },
+        mark: {
+            ...resolveHappierTypeRoleStyle('meta', theme, typography, 'medium'),
+            color: theme.colors.text,
+            borderRadius: theme.radii.small,
+            paddingHorizontal: theme.spacing.xsmall,
+        },
+        note: {
+            ...resolveHappierTypeRoleStyle('meta', theme, typography),
+            color: theme.colors.secondaryText,
+            flexShrink: 0,
+        },
+        valueTail: {
+            ...resolveHappierTypeRoleStyle('meta', theme, typography),
+            color: theme.colors.secondaryText,
+        },
+        marker: {
+            position: 'absolute',
+            top: -2,
+            bottom: -2,
+            width: 5,
+            marginLeft: -2.5,
+            paddingHorizontal: 1.5,
+            borderRadius: 2,
+        },
+        markerInk: {
+            flex: 1,
+            borderRadius: 1,
+            backgroundColor: theme.colors.secondaryText,
         },
         stackedLine: {
             flexDirection: 'row',

@@ -25,3 +25,30 @@ it('lets a public author render percent, unknown, zero and uncapped units with r
     }
   } finally { mount.unmount(); }
 });
+
+it('draws a limit cell: the count over its plan limit, the sub line with its tinted mark, and the plan-limit tick', async () => {
+  const { UsageMeterRow, UsageMeterGrid } = await import('./UsageMeterRow.js');
+  const theme = createSurfaceContextFixture().theme;
+  const cell = (testID: string, extra: object) => <UsageMeterRow theme={theme} layout="stacked" label="Inbound events" testID={testID}
+    remainingPct={56} value="27,900" valueTail=" of 25,000" valueKnown accessibilityLabel="Inbound events, 27,900 of 25,000"
+    sub="Webhooks, channels and email" {...extra} />;
+  const mount = mountThroughReactNativeWeb(<UsageMeterGrid theme={theme}>
+    {cell('boost', { sub: { before: 'Reset applied: ', mark: '+25,000', after: ' until 31 Dec' }, marker: 0.5 })}
+    {cell('plain', { note: 'All in use' })}
+    {cell('third', {})}
+    {cell('fourth', {})}
+  </UsageMeterGrid>);
+  const q = (id: string) => mount.container.querySelector(`[data-testid="${id}"]`);
+  try {
+    expect(q('boost')!.textContent).toContain('27,900 of 25,000');
+    expect(q('boost:sub')!.textContent).toBe('Reset applied: +25,000 until 31 Dec');
+    expect(q('boost:mark')!.textContent).toBe('+25,000');
+    expect((q('boost:bar:marker') as HTMLElement).style.left).toBe('50%');
+    expect(q('plain:bar:marker')).toBeNull();
+    expect(q('plain')!.textContent).toContain('All in use');
+    // Four cells in three columns: a second row whose empty cells keep the hairlines running.
+    const rows = q('fourth')!.parentElement!.parentElement!.parentElement!.children;
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.children).toHaveLength(3);
+  } finally { mount.unmount(); }
+});

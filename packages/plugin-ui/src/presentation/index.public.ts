@@ -1805,7 +1805,7 @@ export { HappierRegistryShelfAddControl, type RegistryShelfAddControlProps, type
 export { HappierRegistrySourcesUnavailable, type RegistrySourceFailure, type RegistrySourcesUnavailableProps, type RegistrySourcesUnavailableLabels, type RegistrySourcesUnavailableStateProps, type RegistrySourcesUnavailableHost } from './capabilities/RegistrySourcesUnavailable.js';
 export { HappierPoliteAccessibilityStatus } from './feedback/PoliteAccessibilityStatus.js';
 
-export { UsageMeterRow, UsageMeterStack, USAGE_METER_METRICS, type UsageMeterRowProps, type UsageMeterStackProps, type UsageMeterSize, type UsageMeterTone } from './data/UsageMeterRow.js';
+export { UsageMeterRow, UsageMeterStack, UsageMeterGrid, USAGE_METER_METRICS, USAGE_METER_GRID_ONE_COLUMN_BELOW_PX, type UsageMeterRowProps, type UsageMeterStackProps, type UsageMeterGridProps, type UsageMeterSize, type UsageMeterTone } from './data/UsageMeterRow.js';
 
 export { OfferedChoices, OfferedChoiceFeedbackInput, type OfferedChoice, type OfferedChoicesProps, type OfferedChoiceButtonProps, type OfferedChoiceFeedbackInputProps, type OfferedChoiceFeedbackInputHostProps, type OfferedChoiceStandingMenuInput } from './interaction/OfferedChoices.js';
 export { resolveHappierFieldTextColors } from './form/fieldColors.js';

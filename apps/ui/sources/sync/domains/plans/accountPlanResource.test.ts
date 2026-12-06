@@ -55,6 +55,37 @@ describe('accountPlanResource', () => {
         resetRuntimeFetch();
     });
 
+    it('asks for the month\'s quota only while a quota reader is open, and keeps one read for both readers', async () => {
+        const urls: string[] = [];
+        const quota = { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] };
+        setRuntimeFetch(async (input) => {
+            const url = String(input);
+            if (!url.includes('/v1/account/plan')) return Response.json({});
+            urls.push(url);
+            return Response.json(url.includes('includeQuota=1') ? planFixture({ quota }) : planFixture());
+        });
+        const releasePlain = retainAccountPlan();
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        expect(urls).toHaveLength(1);
+        expect(urls[0]).not.toContain('includeQuota');
+
+        const releaseQuota = retainAccountPlan({ quota: true });
+        await vi.waitFor(() => expect(getAccountPlanEntry().data?.quota?.period).toBe('2026-12'));
+        expect(urls).toHaveLength(2);
+        expect(urls[1]).toContain('includeQuota=1');
+
+        // A second quota reader shares the answer; a plain reader re-reading meanwhile keeps the quota.
+        const releaseSecond = retainAccountPlan({ quota: true });
+        await refreshAccountPlan();
+        expect(urls).toHaveLength(3);
+        expect(urls[2]).toContain('includeQuota=1');
+        releaseQuota();
+        releaseSecond();
+        await refreshAccountPlan();
+        expect(urls[3]).not.toContain('includeQuota');
+        releasePlain();
+    });
+
     it('reads once per open, shares it with a second consumer and reads nothing while nobody is mounted', async () => {
         invalidateAccountPlan();
         await flush();

@@ -93,7 +93,7 @@ describe('PlanSupporterScreen', () => {
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
         setRuntimeFetch(async (input) => {
-            if (String(input).endsWith('/v1/account/plan')) {
+            if (String(input).replace(/\?.*$/, '').endsWith('/v1/account/plan')) {
                 planReads += 1;
                 return respond();
             }
@@ -376,7 +376,7 @@ describe('PlanSupporterScreen', () => {
                 publicReads.push(`${url} auth=${new Headers(init?.headers).has('Authorization')}`);
                 return cloudPublic();
             }
-            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
             if (url.includes('/v2/sessions/retention-summary')) return summary();
             return Response.json({});
@@ -471,7 +471,7 @@ describe('PlanSupporterScreen', () => {
                 codePosts.push(url);
                 return Response.json({ code });
             }
-            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
             if (url.includes('/v2/sessions/retention-summary')) return summary();
             return Response.json({});
@@ -584,7 +584,7 @@ describe('PlanSupporterScreen', () => {
                 walletPosts.push(JSON.parse(String(init.body)));
                 return Response.json({ saveUrl: 'https://pay.google.com/gp/v/save/example' });
             }
-            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
             if (url.includes('/v2/sessions/retention-summary')) return summary();
             return Response.json({});
@@ -666,7 +666,7 @@ describe('PlanSupporterScreen', () => {
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
             if (url.endsWith('/v1/billing/portal') && init?.method === 'POST') return portal();
-            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
             if (url.includes('/v2/sessions/retention-summary')) return summary();
             return Response.json({});

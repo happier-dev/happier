@@ -15,6 +15,8 @@ import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/s
  * Check again while one is mounted. Native store startup also borrows this read to attach the store observer on eligible Homes. Last-known data is
  * kept per server, so reopening the page shows it at once while the fresh read runs, and a failed
  * read keeps it with an error status: a surface must never fall back to "Free" after a failure.
+ * While a quota reader is mounted (the Plans page), every read also asks for this month's quota; launch
+ * reads never do.
  */
 
 export type AccountPlanStatus = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
@@ -30,7 +32,8 @@ const IDLE_ENTRY: AccountPlanEntry = Object.freeze({ data: null, status: 'idle',
 
 const entries = new Map<string, AccountPlanEntry>();
 const demand = new Map<string, number>();
-const inFlight = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+const quotaDemand = new Map<string, number>();
+const inFlight = new Map<string, { controller: AbortController; promise: Promise<void>; quota: boolean }>();
 /** A hint that arrived while a read was in flight: the in-flight body may predate the change. */
 const rereadAfterFlight = new Set<string>();
 const listeners = new Set<() => void>();
@@ -52,9 +55,11 @@ function samePlan(left: AccountPlanResponseV1 | null, right: AccountPlanResponse
 }
 
 function load(serverId: string, rerunIfStarted = false): Promise<void> {
+    const quota = (quotaDemand.get(serverId) ?? 0) > 0;
     const running = inFlight.get(serverId);
     if (running) {
-        if (rerunIfStarted) rereadAfterFlight.add(serverId);
+        // A read started without the quota cannot answer a quota reader: read again once it lands.
+        if (rerunIfStarted || (quota && !running.quota)) rereadAfterFlight.add(serverId);
         return running.promise;
     }
     const current = entries.get(serverId) ?? IDLE_ENTRY;
@@ -65,14 +70,17 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
     const isCurrent = () => !controller.signal.aborted && activeServerId() === serverId && account.isCurrent();
     const promise = (async () => {
         try {
-            const result = await fetchAccountPlan(controller.signal);
+            const result = await fetchAccountPlan(controller.signal, undefined, { includeQuota: quota });
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
             if (result.kind === 'unavailable') {
                 publish(serverId, { data: null, status: 'unavailable', readAtMs: Date.now() });
                 return;
             }
-            const data = samePlan(previous.data, result.plan) ? previous.data : result.plan;
+            // A read without the quota keeps the last quota while a quota reader is still open.
+            const read = !quota && previous.data?.quota && (quotaDemand.get(serverId) ?? 0) > 0
+                ? { ...result.plan, quota: previous.data.quota } : result.plan;
+            const data = samePlan(previous.data, read) ? previous.data : read;
             publish(serverId, { data, status: 'ready', readAtMs: Date.now() });
         } catch (error) {
             if (!isCurrent()) return;
@@ -87,23 +95,32 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             }
         }
     })();
-    inFlight.set(serverId, { controller, promise });
+    inFlight.set(serverId, { controller, promise, quota });
     return promise;
 }
 
-/** Registers one mounted consumer; the first one reads. Returns the release function. */
-export function retainAccountPlan(): () => void {
+function adjust(counts: Map<string, number>, serverId: string, by: 1 | -1): number {
+    const next = (counts.get(serverId) ?? 0) + by;
+    if (next <= 0) counts.delete(serverId);
+    else counts.set(serverId, next);
+    return next;
+}
+
+/**
+ * Registers one mounted consumer; the first one reads. `quota` marks a reader of this month's quota: the
+ * first one reads again when the last answer carries none. Returns the release function.
+ */
+export function retainAccountPlan(options: Readonly<{ quota?: boolean }> = {}): () => void {
     const serverId = activeServerId();
-    const count = demand.get(serverId) ?? 0;
-    demand.set(serverId, count + 1);
-    if (count === 0) void load(serverId);
+    const first = adjust(demand, serverId, 1) === 1;
+    const firstQuota = options.quota === true && adjust(quotaDemand, serverId, 1) === 1;
+    if (first || (firstQuota && !entries.get(serverId)?.data?.quota)) void load(serverId);
     let released = false;
     return () => {
         if (released) return;
         released = true;
-        const remaining = (demand.get(serverId) ?? 1) - 1;
-        if (remaining <= 0) demand.delete(serverId);
-        else demand.set(serverId, remaining);
+        adjust(demand, serverId, -1);
+        if (options.quota === true) adjust(quotaDemand, serverId, -1);
     };
 }
 
@@ -151,9 +168,10 @@ function subscribe(listener: () => void): () => void {
  * Mounts demand for the plan read and selects one fact of it. A selector keeps a consumer of one
  * fact from re-rendering on another; it must return a stable value for equal input.
  */
-export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T): T {
+export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, options: Readonly<{ quota?: boolean }> = {}): T {
     const serverId = React.useSyncExternalStore(subscribeActiveServer, activeServerId, activeServerId);
-    React.useEffect(() => retainAccountPlan(), [serverId]);
+    const quota = options.quota === true;
+    React.useEffect(() => retainAccountPlan({ quota }), [serverId, quota]);
     const getSnapshot = React.useCallback(() => select(getAccountPlanEntry()), [select]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
@@ -167,5 +185,6 @@ export function useAccountPlanValue<T>(select: (entry: AccountPlanEntry) => T): 
 export function resetAccountPlanResourceForTests(): void {
     retireAccountPlan();
     demand.clear();
+    quotaDemand.clear();
     listeners.clear();
 }

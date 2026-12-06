@@ -12,6 +12,7 @@ import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLad
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
 import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
+import { PlanQuotaSection } from './PlanQuotaSection';
 import { PlanFootnote, PlanFootnotes } from './PlanFootnote';
 import { PlanFundingEntry } from './PlanFundingScreen';
 import { PurchaseLegalFinePrint } from '@/components/plans/offer/PurchaseLegalFinePrint';
@@ -83,8 +84,9 @@ export type PlanSupporterScreenProps = Readonly<{
  * renders an error and never a plan; a later failure keeps the last-known page with a quiet line.
  */
 export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props: PlanSupporterScreenProps) {
-    const entry = useAccountPlan(selectEntry);
     const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
+    // The Cloud Plans page shows this month's quota, so its plan read asks for it.
+    const entry = useAccountPlan(selectEntry, { quota: cloudPlans });
     return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer} />;
 });
 
@@ -398,6 +400,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </View>
             ) : null}
 
+            {cloudPlans ? <PlanQuotaSection data={data} /> : null}
 
             {showLadder ? (
                 <ItemGroup surface="none" header="none" testID="plan-print-group">

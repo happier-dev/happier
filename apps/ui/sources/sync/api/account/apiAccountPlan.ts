@@ -48,9 +48,10 @@ async function readErrorCode(response: Response): Promise<string | null> {
     return null;
 }
 
-export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetch = serverFetch): Promise<AccountPlanReadResult> {
+/** `includeQuota` asks for this month's hosted allowances, which only an open Plans page reads. */
+export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetch = serverFetch, options: Readonly<{ includeQuota?: boolean }> = {}): Promise<AccountPlanReadResult> {
     const path = '/v1/account/plan';
-    const response = await request(path, { method: 'GET', signal });
+    const response = await request(options.includeQuota ? `${path}?includeQuota=1` : path, { method: 'GET', signal });
     if (response.status === 404) return { kind: 'unavailable' };
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
