@@ -79,6 +79,8 @@ export const journeys = Object.freeze({
     ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
   workflowCreate: { core: true, steps: ['create Workflow', 'read back saved Workflow'] },
   workflowExecute: { core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
+  workflowApprovalControl: { steps: ['request approval or pause Workflow Run', 'approve or retry Workflow Run', 'observe durable terminal outcome'] },
+  botTemplates: { browser: route('/plugins/bots') },
   automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },
   channelInboundDelivery: { steps: ['deliver inbound Channel message', 'observe Session delivery receipt'] },
   deploymentCreate: { core: true, steps: ['create Deployment with enrolled Machine', 'observe operational receipt'] },

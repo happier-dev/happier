@@ -139,3 +139,30 @@ test('native and Tauri ADE imports use the same markers, retain per-repeat evide
     assert.equal(saved.flows.switch.ade.samples.length, 3);
   }
 });
+
+test('FIN Workflows, Automations Everywhere, Channels, and Bot Templates flows are registered and project through perf run', async t => {
+  const { journeys } = await import('./journeys/registry.mjs');
+  for (const name of ['workflows', 'workflow', 'workflowEvents', 'workflowRuns', 'workflowRun', 'automations', 'automation', 'channels', 'channelsSettings', 'botTemplates']) {
+    assert.ok(journeys[name]?.browser?.path, `expected browser route for ${name}`);
+  }
+  for (const name of ['workflowCreate', 'workflowExecute', 'workflowApprovalControl', 'automationEventTrigger', 'channelInboundDelivery']) {
+    assert.ok(Array.isArray(journeys[name]?.steps) && journeys[name].steps.length > 0, `expected fixture steps for ${name}`);
+  }
+  const temp = await createTempFixture(t, { prefix: 'perf-fin-flows-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const input = temp.path('fin-capture.json');
+  const out = temp.path('fin-report.json');
+  await writeFile(input, JSON.stringify({
+    fixture: 'small',
+    flows: {
+      channelInboundDelivery: {
+        requests: [{ method: 'POST', url: '/v1/plugins/data/query', process: 'daemon', origin: '1;daemon;channels;ingress;ingress.ts#deliver;', trigger: 'inbound', phase: 'action', requestBytes: 120, decodedBytes: 240, encodedBytes: 260, sqlStatements: 1, durationMs: 14 }],
+        frames: [], windowMs: 30, readyMs: 14,
+      },
+    },
+  }));
+  const res = await runNodeCapture([script, 'run', '--suite', 'requests', '--flow', 'channelInboundDelivery', '--observations', input, '--out', out]);
+  assert.equal(res.code, 0, res.stderr);
+  const saved = JSON.parse(await readFile(out, 'utf8'));
+  assert.equal(saved.flows.channelInboundDelivery.requestDetails[0].endpoint, 'POST /v1/plugins/data/query');
+});
