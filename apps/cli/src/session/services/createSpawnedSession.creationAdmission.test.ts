@@ -709,10 +709,13 @@ describe('canonical Session creation admission', () => {
       throw new Error(`Unexpected HTTP read ${url}`);
     });
     let refuse = true;
+    let createAttempts = 0;
     const rows = new Map<string, Record<string, unknown>>();
     vi.mocked(axios.post).mockImplementation(async (url, raw) => {
       if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [...rows.values()] } };
       if (String(url).endsWith('/v1/sessions')) {
+        expect(raw).not.toHaveProperty('primaryTeamId');
+        createAttempts += 1;
         if (refuse) {
           const response = { status: 503, data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
           if (responseKind === 'thrown') throw Object.assign(new Error('Home rollback'), { isAxiosError: true, response });
@@ -748,21 +751,26 @@ describe('canonical Session creation admission', () => {
       agentTarget: params.agentTarget, connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false, attestedContext });
     const context = { surface: 'plugin' as const, authority: 'account_automation' as const, serverId: 'home-a',
       actionCaller: { kind: 'plugin' as const, pluginId: 'happier.channels' } };
-    expect(await executor.execute('session.spawn_new', input, context)).toMatchObject({ ok: true,
-      result: { type: 'error', code: 'spawn_failed', retryable: true,
-        launchError: { code: 'database_transaction_conflict_exhausted' } } });
+    const rollback = await executor.execute('session.spawn_new', input, context);
+    expect(createAttempts, 'Private birth reaches Home even when Session sharing is unavailable').toBe(1);
+    expect(rollback).toMatchObject({ ok: false, errorCode: 'spawn_failed',
+      details: { type: 'error', code: 'spawn_failed', retryable: true,
+        launchError: { code: 'database_transaction_conflict_exhausted' } },
+      failureCause: { errorCode: 'database_transaction_conflict_exhausted' } });
     expect(rows.size).toBe(0);
     expect(spawn).not.toHaveBeenCalled();
     refuse = false;
     spawn.mockResolvedValueOnce({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: 'Runner refused after the Home committed the Session' });
-    expect(await executor.execute('session.spawn_new', input, context)).toMatchObject({ ok: true,
-      result: { type: 'error', code: 'spawn_failed' } });
+    expect(await executor.execute('session.spawn_new', input, context)).toMatchObject({ ok: false,
+      errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed' } });
+    expect(createAttempts).toBe(2);
     expect(rows.size).toBe(1);
     // The child binding may be missing after Session birth. A replay recovers
     // that birth through the real tag/correspondence reader without relaunch.
     expect(await executor.execute('session.spawn_new', input, context)).toMatchObject({ ok: true,
       result: { type: 'success', disposition: 'rejoined', sessionId: 'session-created', attestedContext } });
+    expect(createAttempts).toBe(2);
     expect(rows.size).toBe(1);
     expect(spawn).toHaveBeenCalledTimes(1);
   });
@@ -1367,6 +1375,7 @@ describe('canonical Session creation admission', () => {
     vi.mocked(axios.post).mockImplementation(async (url, raw) => {
       if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: row ? [row] : [] } };
       if (!String(url).endsWith('/v1/sessions')) throw new Error(`Unexpected creation request ${url}`);
+      expect(raw).not.toHaveProperty('primaryTeamId');
       const input = raw as ReturnType<typeof buildSessionMetadataEnvelopeCreateFields> & { tag: string };
       creationTags.push(input.tag);
       row = { id: 'session-created', seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
@@ -1397,8 +1406,9 @@ describe('canonical Session creation admission', () => {
     });
     const context = { surface: 'plugin' as const, authority: 'account_automation' as const, serverId: 'home-a',
       actionCaller: { kind: 'plugin' as const, pluginId: 'happier.channels' } };
-    expect(await executor.execute('session.spawn_new', input, context))
-      .toMatchObject({ ok: true, result: { type: 'success', sessionId: 'session-created' } });
+    const first = await executor.execute('session.spawn_new', input, context);
+    expect(creationTags, 'Private birth reaches Home even when Session sharing is unavailable').toHaveLength(1);
+    expect(first).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'session-created' } });
     const readRow = (): Record<string, unknown> | null => row;
     const committedRow = readRow();
     if (!committedRow) throw new Error('Initial Session was not committed');

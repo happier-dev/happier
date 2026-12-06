@@ -1040,7 +1040,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const retainsConfiguration = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
-      const selectedPrimaryTeamId = primaryTeamId ?? defaults.primaryTeamId;
+      // An absent managed default must not author a Team choice for a private birth.
+      const selectedPrimaryTeamId = defaults.primaryTeamId === null ? primaryTeamId : primaryTeamId ?? defaults.primaryTeamId;
       const configurationWithNativeSandbox = (nativeSandbox: typeof defaults.nativeSandbox) =>
         withSessionNativeSandbox(configurationSnapshot, nativeSandbox);
       configurationSnapshot = configurationWithNativeSandbox(defaults.nativeSandbox);
