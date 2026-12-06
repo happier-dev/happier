@@ -62,19 +62,30 @@ test('a host that does not route keeps --local test runs local', { skip: process
   assert.doesNotMatch(result.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
 });
 
-test('controller --local keeps other commands local', { skip: process.platform === 'win32' }, async t => {
+test('controller --local requires a reason before another command can run', { skip: process.platform === 'win32' }, async t => {
   const { run } = await fixture(t);
-  const result = run(['--', 'printf', 'local-ok']);
+  const refused = run(['--', 'printf', 'local-ok']);
+  assert.equal(refused.status, 64, refused.stderr);
+  assert.match(refused.stderr, /HSTACK_LOCAL_REASON_REQUIRED/);
+  assert.equal(refused.stdout, '');
+  const blank = run(['--local-reason=   ', '--', 'printf', 'local-ok']);
+  assert.equal(blank.status, 64, blank.stderr);
+  assert.equal(blank.stdout, '');
+  const result = run(['--local-reason=reads the controller kernel', '--', 'printf', 'local-ok']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'local-ok');
-  assert.doesNotMatch(result.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
+  assert.match(result.stderr, /reads the controller kernel/);
+  const worker = run(['--', 'printf', 'already-placed'], { HAPPIER_DEV_TARGET_EXECUTION: '1' });
+  assert.equal(worker.status, 0, worker.stderr);
+  assert.equal(worker.stdout, 'already-placed');
 });
 
 test('controller --local keeps a tracked-file regeneration run local and says why', { skip: process.platform === 'win32' }, async t => {
   const { run } = await fixture(t, { includeLocal: true });
   // The decision is the contract; the payload then enters ordinary local
   // validation preparation, which this fixture does not exercise.
-  const result = run(['--', 'env', 'UPDATE_AUTOMATION_VERB_MATRIX=1', 'vitest', 'run', 'a.test.ts'],
+  const result = run(['--local-reason=regenerates tracked files in the authoritative checkout',
+    '--', 'env', 'UPDATE_AUTOMATION_VERB_MATRIX=1', 'vitest', 'run', 'a.test.ts'],
     { HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' });
   assert.doesNotMatch(result.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
   assert.match(result.stderr, /regenerates tracked files/);
@@ -105,14 +116,16 @@ test('--allow-local-test still refuses suites, globs, directories and a third fi
     assert.equal(refused.status, 1, payload.join(' ') + '\n' + refused.stderr);
     assert.match(refused.stderr, /HSTACK_LOCAL_TEST_REFUSED/, payload.join(' '));
   }
-  const empty = run(['--allow-local-test=', '--', 'vitest', 'run', file]);
-  assert.equal(empty.status, 64, empty.stderr);
+  for (const reason of ['', '   ']) {
+    const invalid = run([`--allow-local-test=${reason}`, '--', 'vitest', 'run', 'missing.test.mjs']);
+    assert.equal(invalid.status, 64, invalid.stderr);
+  }
   assert.equal(await started(), false);
 });
 
 test('includeLocal:false refuses browser work and the test exception covers only tooling self-tests', { skip: process.platform === 'win32' }, async t => {
   const { run, started } = await fixture(t);
-  const browser = run(['--', 'agent-browser', 'open', 'about:blank']);
+  const browser = run(['--local-reason=browser debugging', '--', 'agent-browser', 'open', 'about:blank']);
   assert.match(browser.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
   const appFile = 'apps/ui/sources/components/projects/deployments/DeploymentEnvironmentCollection.test.tsx';
   assert.equal(await access(join(repoRoot, appFile)).then(() => true, () => false), true, 'the product test must exist');

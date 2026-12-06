@@ -1269,7 +1269,7 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
             && Boolean(childPolicies[index].heavyClass || childPolicies[index].placementHeavyClass);
           const prefix = dispatchReader
             ? ['/bin/sh', launcher, '--'].map(posixQuote).join(' ') + ' '
-            : needsAdmission ? ['/bin/sh', launcher, '--local', '--'].map(posixQuote).join(' ') + ' ' : '';
+            : needsAdmission ? ['/bin/sh', launcher, '--local', '--local-reason=continues an already placed shell batch', '--'].map(posixQuote).join(' ') + ' ' : '';
           // Preserve the caller's shell quoting and native argument expansion.
           return (index ? ` ${sequence.operators[index - 1]} ` : '') + prefix + sequence.sources[index];
         }).join('');

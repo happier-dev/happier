@@ -31,7 +31,9 @@ const projectBatchPath = args.length === 2 && args[0] === projectBatchWorkerArg 
 const executorArgs = [];
 if (args[0] === '--local') {
   executorArgs.push(args.shift());
-  if (args[0] === '--allow-local-compilation') executorArgs.push(args.shift());
+  while (args[0] === '--allow-local-compilation' || args[0]?.startsWith('--local-reason=')) {
+    executorArgs.push(args.shift());
+  }
 }
 let coverageBaseline;
 for (let index = 0; index < args.length; index += 1) {

@@ -22,7 +22,7 @@ export async function withAdmittedRuntimeBuildPlacement({
   const child = spawnController(join(repoDir, 'apps/stack/bin/hstack-exec'), [
     '--runtime-build-target=' + target.platform + '-' + target.arch,
     '--runtime-build-components=' + Object.keys(selection.components).filter(key => selection.components[key] === true).join(','),
-    '--control-stdin', ...(forceLocal ? ['--local', '--allow-local-compilation'] : []),
+    '--control-stdin', ...(forceLocal ? ['--local', '--local-reason=stack runtime build placement is local', '--allow-local-compilation'] : []),
     '--', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', WORKER_ENTRY, '--worker-request=stdin', '--artifact-target=' + target.platform + '-' + target.arch,
   ], { cwd: repoDir, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: join(stackBaseDir, 'dev-targets.json'),
     HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_RUNTIME_BUILD_WORKER_NAME: forceLocal ? 'local' : '',

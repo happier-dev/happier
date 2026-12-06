@@ -109,7 +109,7 @@ and retains its native resource-aware queue and cancellation without repeating s
 bootstrap. Busy workers do not justify local fallback. Pins retain their observable worker admission wait. Already-loaded launchers are
 not restarted or relocated by a source update.
 
-Use `./apps/stack/bin/hstack-exec --local -- <command> [args...]` only when that invocation must run
+Use `./apps/stack/bin/hstack-exec --local --local-reason=<reason> -- <command> [args...]` only when that invocation must run
 on the authoritative local machine even while healthy remote targets are available—for example, it
 reads machine-local runtime state or exercises the local launcher itself. Do not use `--local` as a
 remote-health workaround or routine optimization; doing so bypasses automatic load spreading and

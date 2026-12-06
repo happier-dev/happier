@@ -914,7 +914,7 @@ export async function syncSharedDepsForSourceDev(repoRoot, {
     ? fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url))
     : process.execPath;
   const args = platform === 'linux'
-    ? ['--local', '--', process.execPath, ...sourceDevSyncArgs]
+    ? ['--local', '--local-reason=publishes dependencies for the local stack', '--', process.execPath, ...sourceDevSyncArgs]
     : sourceDevSyncArgs;
   const childEnv = {
     ...(env ?? process.env),

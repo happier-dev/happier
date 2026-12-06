@@ -96,7 +96,7 @@ export function resolveWorkspaceBuildAdmissionInvocation({ command, args = [], l
     const workerArgs = [workerPath, '--dev-startup', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args];
     return process.platform === 'win32'
       ? { command: process.execPath, args: workerArgs }
-      : { command: '/bin/sh', args: [launcherPath, '--local', '--', process.execPath, ...workerArgs] };
+      : { command: '/bin/sh', args: [launcherPath, '--local', '--local-reason=stack startup builds for its selected host', '--', process.execPath, ...workerArgs] };
   }
   return process.platform === 'win32' || !admissionRequired
     ? { command: process.execPath, args: [workerPath, '--standalone', JSON.stringify(locks), launcherPath, admissionClass, '--', command, ...args] }

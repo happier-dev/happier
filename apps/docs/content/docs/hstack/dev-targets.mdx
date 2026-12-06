@@ -1063,11 +1063,11 @@ For a broad command without a public package entry point, use the launcher direc
 ./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages
 ```
 
-`./apps/stack/bin/hstack-exec --local -- <command> [args...]` keeps one invocation local without
-pinning later descendant commands to the local host.
+`./apps/stack/bin/hstack-exec --local --local-reason=<reason> -- <command> [args...]` keeps one invocation local.
+On a Linux host configured to route commands to workers, give a nonblank reason that names the local state or resource the command needs. The launcher prints the reason before running the command.
 In current 0.3 development, heavyweight compilation on the Linux controller refuses this escape
 by default. Use AUTO by omitting `--local`, or explicitly authorize
-`--local --allow-local-compilation -- <command> [args...]`. The override retains memory admission
+`--local --local-reason=<reason> --allow-local-compilation -- <command> [args...]`. The override retains memory admission
 and the local floor, including under CI; already-placed workers do not require it.
 Test runs (Vitest, Jest, Playwright `test`, `node --test`, test package scripts, and shell batches
 whose phases run them) are refused under `--local` on a Linux host that routes commands to targets, and when a configured
@@ -1225,7 +1225,7 @@ A busy attempt releases partial leases and the offered capacity, retaining its q
 Relevant resource changes wake that request. Ordinary admission and readiness do not take
 the startup mutex or reclaim owner/waiter records.
 
-Explicit `--local --allow-local-compilation` changes compilation placement and uses the same Linux admission owner: heavyweight work
+Explicit `--local --local-reason=<reason> --allow-local-compilation` changes compilation placement and uses the same Linux admission owner: heavyweight work
 waits for local memory to recover, while light commands run immediately. A class that cannot fit
 total physical local memory fails immediately with an instruction to route it
 remotely. It does not bypass

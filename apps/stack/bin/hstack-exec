@@ -366,6 +366,7 @@ refuse_controller_local_tests() {
         printf '%s\n' '[preferred-execution] --allow-local-test could not record its execution provenance; refusing the local run' >&2
         exit 1
       fi
+      local_test_override_recorded=1
       return 0
     fi
     printf '[preferred-execution] HSTACK_LOCAL_TEST_REFUSED: --allow-local-test admits only 1-2 named tooling self-tests (%s); run the rest routed: ./apps/stack/bin/hstack-exec -- <same command>\n' \
@@ -521,6 +522,17 @@ run_local() {
   fi
   resolve_command_policy "$@"
   refuse_controller_local_tests "${controller_local_test_context-local execution}" "$@"
+  if [ "${controller_local_test_context-}" = --local ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
+    && [ "${local_test_override_recorded-0}" != 1 ]; then
+    case "${explicit_local_reason-}" in
+      *[![:space:]]*) printf '[preferred-execution] explicit --local: %s\n' "$explicit_local_reason" >&2 ;;
+      *)
+        if [ "$(uname -s 2>/dev/null || true)" = Linux ] && host_routes_commands; then
+          printf '%s\n' '[preferred-execution] HSTACK_LOCAL_REASON_REQUIRED: run with AUTO (omit --local), or use --local --local-reason=<why this host> for machine-local work' >&2
+          exit 64
+        fi ;;
+    esac
+  fi
   mark_public_typecheck_dispatch
   local_prepare_command=0
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
@@ -973,16 +985,21 @@ if [ "${1-}" = --local ]; then
   fi
   shift
   explicit_local_compilation_override=0
+  explicit_local_reason=
+  local_test_override_recorded=0
   allow_local_test_reason=
   while :; do
     case "${1-}" in
       --allow-local-compilation) explicit_local_compilation_override=1; shift ;;
+      --local-reason=*) explicit_local_reason=${1#--local-reason=}; shift ;;
       --allow-local-test=*)
         allow_local_test_reason=${1#--allow-local-test=}
-        [ -n "$allow_local_test_reason" ] || {
-          printf '%s\n' '[preferred-execution] --allow-local-test requires a reason: --allow-local-test=<reason>' >&2
-          exit 64
-        }
+        case "$allow_local_test_reason" in
+          *[![:space:]]*) ;;
+          *)
+            printf '%s\n' '[preferred-execution] --allow-local-test requires a reason: --allow-local-test=<reason>' >&2
+            exit 64 ;;
+        esac
         shift ;;
       *) break ;;
     esac
@@ -997,15 +1014,11 @@ if [ "${1-}" = --local ]; then
     && [ "$explicit_local_compilation_override" != 1 ]; then
     resolve_self_publisher_policy "$@"
     if [ "$policy_generator" != 1 ]; then
-      printf '%s\n' '[preferred-execution] controller --local heavyweight compilation is refused; use AUTO (omit --local), or explicitly authorize --local --allow-local-compilation. The override retains class admission and the local memory floor.' >&2
+      printf '%s\n' '[preferred-execution] controller --local heavyweight compilation is refused; use AUTO (omit --local), or explicitly authorize --local --local-reason=<why this host> --allow-local-compilation. The override retains class admission and the local memory floor.' >&2
       exit 1
     fi
   fi
   controller_local_test_context=--local
-  if [ "${HAPPIER_HSTACK_DISPATCH_CONTROL-0}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
-    printf '%s\n' \
-      '[preferred-execution] explicit --local bypasses automatic load distribution; use it only when the command must run on the authoritative machine' >&2
-  fi
   run_selected_local "$@"
 fi
 if [ "$list_execution_workers" = 0 ]; then

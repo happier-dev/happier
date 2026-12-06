@@ -142,7 +142,7 @@ Before changing production behavior:
 - No inline arrays or literal checks of action ids outside the owning `actionIds*.ts` modules; consume the owner export or predicate. Advisory changed-file grep below: inspect candidate additions in the diff; it finds array candidates, may match other dotted strings, and is not exhaustive.
 
   ```bash
-  ./apps/stack/bin/hstack-exec --local -- bash -lc 'git diff --name-only -z --diff-filter=AMR -- "apps/**/*.ts" "packages/**/*.ts" ":(exclude)**/*[Aa]ctionIds*.ts" ":(exclude)**/*.test.ts" ":(exclude)**/*.spec.ts" ":(exclude)**/*.d.ts" | xargs -0 -r rg -n -U --pcre2 "\[\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]\s*,\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]"'
+  ./apps/stack/bin/hstack-exec --local "--local-reason=reads the authoritative Git diff" -- bash -lc 'git diff --name-only -z --diff-filter=AMR -- "apps/**/*.ts" "packages/**/*.ts" ":(exclude)**/*[Aa]ctionIds*.ts" ":(exclude)**/*.test.ts" ":(exclude)**/*.spec.ts" ":(exclude)**/*.d.ts" | xargs -0 -r rg -n -U --pcre2 "\[\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]\s*,\s*[\x27\x22][a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+[\x27\x22]"'
   ```
 
 - Change behavior through the established canonical owner; reuse, extend, refine, extract, consolidate, migrate, or remove there before adding logic.

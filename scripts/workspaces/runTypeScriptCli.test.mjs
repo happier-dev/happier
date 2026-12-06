@@ -507,11 +507,12 @@ for (const marker of ['HAPPIER_HSTACK_EXECUTION', 'HAPPIER_DEV_TARGET_EXECUTION'
 
 test('direct compiler --local delegates the explicit escape to executor policy', { skip: process.platform === 'win32' }, async t => {
   const setup = await fixture(t, { route: true, exitCode: 0 });
-  const { child, stderr } = setup.start([runner, '--local', '--allow-local-compilation', '-p', 'tsconfig.json']);
+  const { child, stderr } = setup.start([runner, '--local', '--local-reason=fixture checkout', '--allow-local-compilation', '-p', 'tsconfig.json']);
   assert.deepEqual(await once(child, 'exit'), [0, null], stderr());
   const routed = JSON.parse(await readFile(setup.routedArgsFile, 'utf8'));
-  assert.deepEqual(routed.args.slice(0, 4), ['--local', '--allow-local-compilation', '--', 'node']);
-  assert.deepEqual(routed.args.slice(5), ['-p', 'tsconfig.json']);
+  assert.deepEqual(routed.args.slice(0, 5), ['--local', '--local-reason=fixture checkout', '--allow-local-compilation', '--', 'node']);
+  assert.equal(fileURLToPath(new URL(routed.args[5], `file://${setup.root}/`)), runner);
+  assert.deepEqual(routed.args.slice(6), ['-p', 'tsconfig.json']);
 });
 
 test('compiler --local executes on its current worker without forwarding executor flags to TypeScript', { skip: process.platform === 'win32' }, async t => {
