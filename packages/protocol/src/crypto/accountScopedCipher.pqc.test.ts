@@ -12,6 +12,9 @@ import {
   sealAccountScopedBlobCiphertext,
 } from './accountScopedCipher.js';
 import { encodeBase64 } from './base64.js';
+import { ACCOUNT_SCOPED_KIND_BYTE, type AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
+import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../auth/recoveryHistoryV1.js';
+import { deriveAccountContentRootV2 } from './keyDerivation.js';
 import { prepareAccountSettingsReseal } from '../account/settings/accountSettingsStoredContentEnvelope.js';
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from './settingsSecretStringsV1.js';
 
@@ -25,6 +28,37 @@ const randomBytes = (length: number) => Uint8Array.from({ length }, (_, index) =
 const settingsV2 = 'pqc2:ogEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhccmFDBZHvylW8bS4ColvZXBt4K6sirIHo0Y3mE2+YEEQ==';
 
 describe('Account-scoped ciphertext dispatch', () => {
+  it('keeps the original Account key read-only after recovery rotation', () => {
+    const recoverySecret = new Uint8Array(32).fill(0x43);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const legacyContentKey = resolveAccountContentSecretKey(legacy);
+    const scope = { homeId: 'home', accountId: 'account', locator: new Uint8Array(32).fill(0x44) };
+    const capsule = sealAccountRecoveryHistoryV1({
+      scope, recoverySecret, legacyContentKey, legacySecretboxKey: secret,
+      predecessorContentRoots: [material.contentRoot], randomBytes,
+    });
+    const history = openAccountRecoveryHistoryV1({ scope, capsule, contentRoot });
+    if (!history) throw new Error('Expected authenticated Account history');
+    const rotated = { type: 'legacy' as const, secret: recoverySecret, contentRoot, legacyContentKey: history.legacyContentKey };
+    for (const kind of Object.keys(ACCOUNT_SCOPED_KIND_BYTE) as AccountScopedBlobKind[]) {
+      if (kind === 'connected_service_quota_snapshot') continue;
+      const input = { kind, payload, randomBytes };
+      const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacy, accountScopedWriteV2At: null });
+      expect(openAccountScopedBlobCiphertext({ kind, ciphertext: stored, material: rotated })?.value).toEqual(payload);
+      const current = sealAccountScopedBlobCiphertext({ ...input, material: rotated, accountScopedWriteV2At: 1 });
+      expect(openAccountScopedBlobCiphertext({
+        kind, ciphertext: current, material: { type: 'contentRoot', contentRoot },
+      })).toMatchObject({ format: 'account_scoped_v2', value: payload });
+      expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material })).toBeNull();
+      expect.soft(() => sealAccountScopedBlobCiphertext({
+        ...input, material: rotated, accountScopedWriteV2At: null,
+      }), kind).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    }
+    expect.soft(() => encryptSecretStringForAccount('current', {
+      material: rotated, accountScopedWriteV2At: null, randomBytes,
+    })).toThrow(expect.objectContaining({ code: 're_link_required' }));
+  });
+
   it('admits only canonical v2 framing and its allocated kind', () => {
     expect(readAccountScopedCiphertextKindByte(settingsV2, 'canonical')).toBe(1);
     expect(readAccountScopedCiphertextKindByte(settingsV2.replace('==', ''))).toBeNull();

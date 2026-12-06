@@ -4231,6 +4231,9 @@ labels. The successor X-Wing
 binding remains current for protected writes. With the protected writer active,
 Session grants, Discussion creation grants and shared resource envelope commits
 reject new classical envelopes addressed to a rotated Account.
+The retained content key cannot seal new Account-scoped blobs or Settings
+secret strings. These writes use the current Account content root and its
+committed write policy.
 
 Historical content uses the on-demand Account encryption history reader for its
 exact Home and Account. An explicitly opened historical Session borrows its

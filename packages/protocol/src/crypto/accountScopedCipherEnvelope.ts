@@ -83,7 +83,7 @@ const RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE = Object.freeze({
 });
 
 // Domain tags are shared by both envelope formats. Account currentness selects the write format.
-const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
+export const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   ...RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE,
   qualified_connected_account_configuration: 9,
   review_comment_sensitive: 11,

@@ -65,6 +65,19 @@ export class AccountScopedContentRootRequiredError extends Error {
   }
 }
 
+/** Rotated material can open predecessor ciphertext, but only the current root can seal new content. */
+export function assertAccountScopedLegacyWriteMaterial(
+  material: AccountScopedContentCryptoMaterial,
+): asserts material is AccountScopedCryptoMaterial {
+  if (
+    material.type === 'contentRoot'
+    || (material.type === 'legacy' && material.legacyContentKey !== undefined)
+    || (material.type === 'dataKey' && material.predecessorReadOnly === true)
+  ) {
+    throw new AccountScopedContentRootRequiredError();
+  }
+}
+
 export function resolveAccountScopedCipherKeyV2(
   material: AccountScopedContentCryptoMaterial,
   kind: AccountScopedCipherKindV2,
@@ -426,13 +439,11 @@ function openAccountScopedSecretboxJson(bytes: Uint8Array, key: Uint8Array): Rea
 
 function sealAccountScopedV1(params: {
   kind: AccountScopedBlobKind;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
 }): string {
-  if (params.material.type === 'dataKey' && params.material.predecessorReadOnly) {
-    throw new AccountScopedContentRootRequiredError();
-  }
+  assertAccountScopedLegacyWriteMaterial(params.material);
   const kindByte = getAccountScopedBlobKindByte(params.kind);
   if (!Number.isFinite(kindByte)) throw new Error(`Unsupported account-scoped blob kind: ${String(params.kind)}`);
   const machineKey = resolveSharedAccountContentSecretKey(params.material);
@@ -462,8 +473,7 @@ export function sealAccountScopedBlobCiphertext(params: {
       randomBytes: params.randomBytes,
     });
   }
-  if (params.material.type === 'contentRoot') throw new AccountScopedContentRootRequiredError();
-  return sealAccountScopedV1({ ...params, material: params.material });
+  return sealAccountScopedV1(params);
 }
 
 /**

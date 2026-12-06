@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+    createAccountScopedCryptoMaterialSnapshotV1,
+    openAccountScopedBlobCiphertext,
+    resolveAccountContentSecretKey,
+    sealAccountScopedBlobCiphertext,
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -24,6 +29,29 @@ const dataKeySnapshot = createAccountScopedCryptoMaterialSnapshotV1({
 });
 
 describe('current Account material admission', () => {
+    it('retains the original key for historical content without allowing a predecessor write', () => {
+        const originalKey = resolveAccountContentSecretKey(legacySnapshot.material);
+        const credentials: AuthCredentials = {
+            token: 'rotated-token',
+            secret: encodeBase64(new Uint8Array(32).fill(13), 'base64url'),
+            recoveryLocator: encodeBase64(new Uint8Array(32).fill(14), 'base64url'),
+            legacyContentKey: encodeBase64(originalKey, 'base64url'),
+        };
+        const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            legacySnapshot.contentPublicKeyFingerprint,
+        );
+        const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({
+            credentials, accountCurrentness: { mode: 'e2ee', contentKeyFingerprint }, includeContentRoot: true,
+        });
+        if (!snapshot) throw new Error('Expected authenticated historical material');
+        const input = { kind: 'account_settings' as const, payload: { retained: true }, randomBytes: tweetnacl.randomBytes };
+        const stored = sealAccountScopedBlobCiphertext({ ...input, material: legacySnapshot.material, accountScopedWriteV2At: null });
+        expect(openAccountScopedBlobCiphertext({ kind: input.kind, ciphertext: stored, material: snapshot.material })?.value)
+            .toEqual(input.payload);
+        expect(() => sealAccountScopedBlobCiphertext({ ...input, material: snapshot.material, accountScopedWriteV2At: null }))
+            .toThrow(expect.objectContaining({ code: 're_link_required' }));
+    });
+
     it.each([
         { name: 'legacy', credentials: legacyCredentials, snapshot: legacySnapshot },
         { name: 'dataKey', credentials: dataKeyCredentials, snapshot: dataKeySnapshot },

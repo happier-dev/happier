@@ -28,6 +28,7 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
         if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
         return {
           type: 'dataKey',
+          predecessorReadOnly: true,
           machineKey: assert32Bytes('original content key', decodeBase64(credentials.legacyContentKey, 'base64url')),
           ...(includeContentRoot ? { contentRoot: deriveAccountContentRootV2(secret) } : {}),
         };

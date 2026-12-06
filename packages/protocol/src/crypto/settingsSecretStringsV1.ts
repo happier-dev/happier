@@ -4,7 +4,7 @@ import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js
 
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
-  AccountScopedContentRootRequiredError,
+  assertAccountScopedLegacyWriteMaterial,
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
   usesAccountScopedV2Writes,
@@ -328,7 +328,7 @@ export function encryptSecretStringForAccount(
   params: AccountSettingsSecretStringWrite,
 ): SealedSettingsSecretString {
   if (!usesAccountScopedV2Writes(params)) {
-    if (params.material.type === 'contentRoot') throw new AccountScopedContentRootRequiredError();
+    assertAccountScopedLegacyWriteMaterial(params.material);
     return encryptSecretStringV1(value, deriveSettingsSecretsKeySetV1(params.material).writeKey, params.randomBytes);
   }
   const key = resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
