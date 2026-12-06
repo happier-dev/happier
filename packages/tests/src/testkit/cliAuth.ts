@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type {
   HomeConnectionDescriptorV1,
@@ -191,6 +192,7 @@ export type TestAccountCliAuthCredentials =
       encryption: Readonly<{
         publicKey: string;
         machineKey: string;
+        contentRoot: string;
       }>;
     }>
   | Readonly<{
@@ -217,6 +219,7 @@ export function buildTestAccountCliAuthCredentials(params: Readonly<{
       encryption: {
         publicKey: encodeBase64(publicKey),
         machineKey: encodeBase64(params.auth.accountMachineKey),
+        contentRoot: encodeBase64(deriveAccountContentRootV2(params.auth.accountSigningSeed)),
       },
     };
   }

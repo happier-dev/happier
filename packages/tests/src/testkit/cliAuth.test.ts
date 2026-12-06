@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
@@ -184,6 +185,7 @@ describe('seedCliAuthForTestAccount', () => {
       encryption: {
         publicKey: Buffer.from(contentPublicKey).toString('base64'),
         machineKey: Buffer.from(auth.accountMachineKey).toString('base64'),
+        contentRoot: Buffer.from(deriveAccountContentRootV2(auth.accountSigningSeed)).toString('base64'),
       },
     });
   });
@@ -265,6 +267,7 @@ describe('buildTestAccountCliAuthCredentials', () => {
       encryption: {
         publicKey: Buffer.from(contentPublicKey).toString('base64'),
         machineKey: Buffer.from(auth.accountMachineKey).toString('base64'),
+        contentRoot: Buffer.from(deriveAccountContentRootV2(auth.accountSigningSeed)).toString('base64'),
       },
     });
     expect(buildTestAccountCliAuthCredentials({ auth, mode: 'tokenOnly' })).toEqual({
