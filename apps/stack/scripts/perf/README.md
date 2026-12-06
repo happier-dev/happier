@@ -537,6 +537,13 @@ reply run ID as applicable in a copy of the definition. Pass that copy as
 `--journey PATH` with the matching `--flow`. The requests and byte tables
 come from the same window and use the explicit CDP page when supplied.
 
+Use a fixture-bound copy for `transcriptScrollOlder`, `transcriptFindOlder`,
+`newSessionDraftPickers`, `searchSeededSession`, `homeTeamsVisibilityPolicy`,
+`sessionTerminalFirstOutput`, `publicPlansFixtureResponse`,
+`sessionForkFromHeader` and `inboxApprovalReadback`. Repeat from
+the initial state described in each definition. The Billing fixture-response
+flow executes Home's configured `GET /v1/plans` and validates a seeded plan.
+
 The per-request table contains the normalized endpoint, call site, browser
 initiator, available project-relative stack frames, observed trigger, phase,
 byte sizes, duration and physical SQL statement count. On the selected Home,
