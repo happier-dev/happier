@@ -1,7 +1,7 @@
 import type { ActionExecutorDeps, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetRecipientCensusResultV1,
-  type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+  type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { captureManagedMachinePresetAuthorEffectReviewV1, projectManagedMachinePresetForRecipientV1,
   replaceManagedMachinePresetAuthorContentV1, sealManagedMachinePresetContentV1,
   type ManagedMachinePresetContentSealV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -29,6 +29,12 @@ export function admitManagedMachinePresetAuthorCensusV1(
   return census;
 }
 
+/** The Home census admitted while sealing one preset Save. */
+export type AdmittedManagedMachinePresetAuthorCensusV1 = Readonly<{
+  target: Extract<ManagedMachinePresetRecipientCensusInputV1, { owner: unknown }>;
+  result: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }>;
+}>;
+
 /** The author captures native source effects into the exact carrier reviewed by Save. */
 export async function prepareManagedMachinePresetAuthoringV1(
   request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
@@ -36,6 +42,7 @@ export async function prepareManagedMachinePresetAuthoringV1(
     custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
       readWriterMode(): Promise<ManagedMachinePresetV1['contentEncryptionMode'] | null>;
     }>;
+    admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
     readSelectedProvisioners: ManagedProvisionerSelectionRead;
     randomBytes(length: number): Uint8Array;
   }>,
@@ -70,11 +77,25 @@ export async function prepareManagedMachinePresetAuthoringV1(
   let recipients = value.recipients ?? incumbent?.recipients ?? [];
   let authored = value.content;
   if (authored.t === 'plain') {
-    // An agent supplies a plaintext draft. The host verifies the census against its Account mode before review.
-    const writerMode = await deps.custody.readWriterMode();
-    const census = admitManagedMachinePresetAuthorCensusV1(writerMode, writerMode && await deps.custody.readRecipientCensus({ homeId: input.homeId,
-      ...('patch' in input ? { presetId: input.id, owner: incumbent!.owner } : { owner: input.owner }),
-      ...(controller ? { controller } : {}), ...(controllerPoolId ? { controllerPoolId } : {}) }));
+    const admitted = deps.admittedRecipientCensus;
+    const target = { homeId: input.homeId, owner: 'patch' in input ? incumbent!.owner : input.owner,
+      ...(controller ? { controller } : {}), ...(controllerPoolId ? { controllerPoolId } : {}) };
+    // Update admission normally reads the stored mode and target. The author census for a
+    // prospective target can stand in for that read only when the incumbent matches it.
+    const matchesIncumbent = !incumbent || (incumbent.contentEncryptionMode === admitted?.result.contentEncryptionMode
+      && sameStrictJsonValue(target, { homeId: incumbent.homeId, owner: incumbent.owner,
+        ...(incumbent.controller ? { controller: incumbent.controller } : {}),
+        ...(incumbent.controllerPoolId ? { controllerPoolId: incumbent.controllerPoolId } : {}) }));
+    let census: ReturnType<typeof admitManagedMachinePresetAuthorCensusV1>;
+    if (admitted && matchesIncumbent && sameStrictJsonValue(admitted.target, target)) {
+      census = admitted.result;
+    } else {
+      // An Action draft without a census needs the Home's decision before review.
+      const writerMode = await deps.custody.readWriterMode();
+      census = admitManagedMachinePresetAuthorCensusV1(writerMode, writerMode && await deps.custody.readRecipientCensus({
+        ...target, ...('patch' in input ? { presetId: input.id } : {}),
+      }));
+    }
     if (census.kind === 'refused') return failure(census.code);
     if (census.contentEncryptionMode === 'e2ee') {
       const draft = authored.v;

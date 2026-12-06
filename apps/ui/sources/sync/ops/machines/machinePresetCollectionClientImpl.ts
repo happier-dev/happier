@@ -7,7 +7,7 @@ import {
 import {
     MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetRecipientCensusResultV1Schema,
     selectAdmittedMachinePresetReadProjectionV1,
-    type ManagedMachinePresetV1, type ManagedMachinePresetRecipientCensusInputV1,
+    type ManagedMachinePresetV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
     createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetLaunchNameOverrideV1,
@@ -35,7 +35,7 @@ import {
     captureManagedMachinePresetSavedSecretReferencesV1,
     hydrateManagedOpaquePresetMachineV1,
     prepareManagedMachinePresetSavedSecretPromotionRewritesV1,
-    type ManagedMachinePresetSavedSecretPromotionReaderV1,
+    type AdmittedManagedMachinePresetAuthorCensusV1, type ManagedMachinePresetSavedSecretPromotionReaderV1,
 } from '@happier-dev/cli-common/machines/managed';
 
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -181,8 +181,10 @@ export type MachinePresetCaptureInput = Omit<MachinePresetCreateDraftInput, 'pri
 }>;
 
 type WriterMode = 'plain' | 'e2ee';
-type SealResult = Readonly<{ kind: 'sealed'; contentEncryptionMode: 'plain' | 'e2ee'; content: ManagedMachinePresetV1['content']; recipients: ManagedMachinePresetV1['recipients'] }>
-    | Readonly<{ kind: 'failed'; code: string; diagnosticDetail?: string }>;
+type PresetInputFailure = Readonly<{ kind: 'failed'; code: string; diagnosticDetail?: string }>;
+type SealResult = Readonly<{ kind: 'sealed'; contentEncryptionMode: WriterMode; content: ManagedMachinePresetV1['content'];
+    recipients: ManagedMachinePresetV1['recipients']; admittedRecipientCensus: AdmittedManagedMachinePresetAuthorCensusV1 }>
+    | PresetInputFailure;
 
 async function resolveReaderKey(scope: ServerAccountScope, signal?: AbortSignal): Promise<ManagedMachinePresetE2eeCustodyV1 | null> {
     let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
@@ -557,7 +559,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         presetId: string;
         writerMode: WriterMode;
         privateContent: ManagedMachinePresetContentV1;
-        censusInput: ManagedMachinePresetRecipientCensusInputV1;
+        censusInput: AdmittedManagedMachinePresetAuthorCensusV1['target'];
         current?: Readonly<Pick<OpenedMachinePreset, 'contentEncryptionMode' | 'recipientProjection'>>;
         teamAcquireDelegated?: boolean;
         signal?: AbortSignal;
@@ -565,6 +567,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         const { writerMode } = input;
         const census = admitManagedMachinePresetAuthorCensusV1(writerMode, await requestRecipientCensus(input.censusInput, input.signal));
         if (census.kind === 'refused') return { kind: 'failed', code: census.code };
+        const admittedRecipientCensus = { target: input.censusInput, result: census };
         const { controllerDisplayName: suppliedLabel, ...privateContent } = input.privateContent;
         let controllerDisplayName: string | null | undefined = suppliedLabel;
         if (writerMode === 'plain' && input.censusInput.owner.kind === 'team' && input.teamAcquireDelegated === true) {
@@ -582,7 +585,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                         presetId: input.presetId, mode: 'plain', projection: input.current.recipientProjection, content,
                     });
                     return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
-                        content: envelope.content, recipients: [...envelope.recipients] }
+                        content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
                         : { kind: 'failed', code: 'content_unavailable' };
                 }
                 const reader = await resolveReaderKey(scope, input.signal);
@@ -595,7 +598,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                             randomBytes: getRandomBytes,
                         }));
                     return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
-                        content: envelope.content, recipients: [...envelope.recipients] }
+                        content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
                         : { kind: 'failed', code: 'content_unavailable' };
                 } finally { reader.dispose(); }
             }
@@ -604,7 +607,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 : sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee', content,
                     recipientCensus: [...census.recipients], randomBytes: getRandomBytes });
             return { kind: 'sealed', contentEncryptionMode: writerMode,
-                content: envelope.content, recipients: [...envelope.recipients] };
+                content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus };
         } catch (error) {
             if (error instanceof core.$ZodError) return { kind: 'failed', code: 'invalid_parameters',
                 diagnosticDetail: JSON.stringify(actionInputValidationFailure(error), null, 2) };
@@ -767,7 +770,9 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     }
 
     async function normalizedInput<T extends MachinePresetHttpActionIdV1>(actionId: T, input: MachinePresetClientInput<T>,
-        options?: Pick<MachinePresetCollectionOptions<never>, 'preset' | 'signal'>): Promise<MachinePresetActionInputV1<T> | SealResult> {
+        options?: Pick<MachinePresetCollectionOptions<never>, 'preset' | 'signal'>): Promise<PresetInputFailure | Readonly<{
+            input: MachinePresetActionInputV1<T>; admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
+        }>> {
         if (actionId === 'machines.presets.create') {
             const draft = input as MachinePresetCreateDraftInput;
             const writerMode = await resolveWriterMode(scope, options?.signal);
@@ -779,20 +784,21 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 teamAcquireDelegated: draft.teamAcquireDelegated, signal: options?.signal });
             if (sealed.kind === 'failed') return sealed;
             const { privateContent: _privateContent, ...structural } = draft;
-            return { ...structural, contentEncryptionMode: sealed.contentEncryptionMode,
-                content: sealed.content, recipients: sealed.recipients } as MachinePresetActionInputV1<T>;
+            return { input: { ...structural, contentEncryptionMode: sealed.contentEncryptionMode,
+                content: sealed.content, recipients: sealed.recipients } as MachinePresetActionInputV1<T>,
+                admittedRecipientCensus: sealed.admittedRecipientCensus };
         }
         if (actionId === 'machines.presets.update') {
             const draft = input as MachinePresetUpdateDraftInput;
             const { privateContent: editedContent, ...structuralPatch } = draft.patch;
             const current = options?.preset;
             if (editedContent === undefined && current?.contentEncryptionMode !== 'plain') {
-                return { ...draft, patch: structuralPatch } as MachinePresetActionInputV1<T>;
+                return { input: { ...draft, patch: structuralPatch } as MachinePresetActionInputV1<T> };
             }
             const writerMode = await resolveWriterMode(scope, options?.signal);
             if (!writerMode) return { kind: 'failed', code: 'content_unavailable' };
             if (editedContent === undefined && writerMode === 'plain') {
-                return { ...draft, patch: structuralPatch } as MachinePresetActionInputV1<T>;
+                return { input: { ...draft, patch: structuralPatch } as MachinePresetActionInputV1<T> };
             }
             if (!current?.owner) return { kind: 'failed', code: 'content_unavailable' };
             // Legacy rows read as Plain; their next save must seal for the saving Account's mode.
@@ -813,10 +819,11 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 } } : {}),
                 teamAcquireDelegated: structuralPatch.teamAcquireDelegated ?? current.teamAcquireDelegated, signal: options?.signal });
             if (sealed.kind === 'failed') return sealed;
-            return { ...draft, patch: { ...structuralPatch, contentEncryptionMode: sealed.contentEncryptionMode,
-                content: sealed.content, recipients: sealed.recipients } } as MachinePresetActionInputV1<T>;
+            return { input: { ...draft, patch: { ...structuralPatch, contentEncryptionMode: sealed.contentEncryptionMode,
+                content: sealed.content, recipients: sealed.recipients } } as MachinePresetActionInputV1<T>,
+                admittedRecipientCensus: sealed.admittedRecipientCensus };
         }
-        return input as MachinePresetActionInputV1<T>;
+        return { input: input as MachinePresetActionInputV1<T> };
     }
 
     async function executeMapped<T extends MachinePresetHttpActionIdV1, Value extends object>(actionId: T, input: MachinePresetClientInput<T>,
@@ -824,8 +831,8 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         open: (value: MachinePresetActionOutputV1<T>) => Promise<Value | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null>,
     ): Promise<MachinePresetCollectionResult<Value>> {
         const normalized = await normalizedInput(actionId, input, options);
-        if ('kind' in normalized && normalized.kind === 'failed') return normalized;
-        const parsed = MachinePresetActionInputSchemasV1[actionId].safeParse(normalized);
+        if ('kind' in normalized) return normalized;
+        const parsed = MachinePresetActionInputSchemasV1[actionId].safeParse(normalized.input);
         if (!parsed.success) return { kind: 'failed', code: 'invalid_parameters',
             diagnosticDetail: JSON.stringify(actionInputValidationFailure(parsed.error), null, 2) };
         if (parsed.data.homeId !== homeId) return { kind: 'failed', code: 'invalid_parameters' };
@@ -841,8 +848,11 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             if (settled.kind === 'failed') options?.onApprovalFailed?.(settled.code);
             else await options?.onApprovalSucceeded?.(settled.value);
         };
+        const census = normalized.admittedRecipientCensus;
+        const execute = census?.result.contentEncryptionMode === 'plain'
+            ? scopedHomeActionExecutor(scope, { admittedPresetAuthorCensus: census }) : executeAction;
         const outcome = observeHomeActionOutcome<MachinePresetActionOutputV1<T>, T>({
-            result: await executeAction(actionId, parsed.data, context(options?.signal)),
+            result: await execute(actionId, parsed.data, context(options?.signal)),
             actionId, actionInput: parsed.data, scope, signal: options?.signal,
             onSucceeded: settleApproval,
             onFailed: (code, failure) => {

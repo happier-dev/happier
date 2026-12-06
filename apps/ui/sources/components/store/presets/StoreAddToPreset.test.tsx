@@ -310,8 +310,8 @@ it('saves and reads back the carried Software with the exact Lima #131 fields an
             return { body: PresetMutationResultV1Schema.parse({ kind: 'saved', preset: persisted.preset }) };
         } });
         await act(async () => screen.pressByTestId('managed-config.create'));
-        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(1));
         await waitForHomeGovernance(() => expect(onReturn).toHaveBeenCalledTimes(1));
+        expect(home.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(1);
         const request = ManagedMachinePresetCreateInputV1Schema.parse(home.requestsFor('/v1/machines/presets/create')[0]?.input);
         expect(request).toMatchObject({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
             setup: { items: [item] }, launch: { provider: { pluginId: manifest.id, localId: descriptor.id },

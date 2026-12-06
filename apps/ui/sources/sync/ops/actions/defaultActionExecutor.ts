@@ -805,6 +805,8 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Fresh invocation's exact Session admission objects; never serialized or shared by cached executors. */
   archiveInvocation?: SessionArchiveInvocation;
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
+  /** Admitted for one preset Save and consumed by its host-only Action preparation. */
+  admittedPresetAuthorCensus?: Parameters<typeof prepareUiManagedProvisionerAdmission>[2];
   /** Private presentation leaf for this invocation; never enters Action custody. */
   openRoute?: (route: string) => void | Promise<void>;
   /** Mounted template editor presentation; Action admission remains executor-owned. */
@@ -1874,7 +1876,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const account = accountContext ?? ownedAccount;
       try {
         if (ownedAccount) assertExpectedActionAccount(ownedAccount, request.context);
-        const refusal = await prepareUiManagedProvisionerAdmission(request, account);
+        const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
         if (refusal) return refusal;
         const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined);
         if (wake) {
