@@ -92,7 +92,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
     declaration: { title: 'Hetzner cloud account', description: 'Run coding sessions on Hetzner Cloud servers.', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
-      setup: { url: 'https://console.hetzner.com/', createKeyTitle: 'Open Hetzner Console',
+      setup: { url: 'https://console.hetzner.com/', signupUrl: 'https://www.hetzner.com/', createKeyTitle: 'Open Hetzner Console',
         checklist: ['Open your project in [Hetzner Console], then choose Security → API tokens.', 'Generate a token with Read & Write access, then paste it here.'] },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',

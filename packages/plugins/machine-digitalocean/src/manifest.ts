@@ -98,7 +98,7 @@ export const PLUGIN = definePlugin({
       }, {
       id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
       browserReachability: 'unreachable',
-      setup: { url: 'https://cloud.digitalocean.com/account/api/tokens', createKeyTitle: 'Open DigitalOcean API tokens',
+      setup: { url: 'https://cloud.digitalocean.com/account/api/tokens', signupUrl: 'https://www.digitalocean.com/', createKeyTitle: 'Open DigitalOcean API tokens',
         checklist: ['In the DigitalOcean Control Panel, open [Account → API → Tokens] and choose Generate New Token.', 'Choose a name, expiration and permissions for managing Droplets, SSH keys, images, snapshots and tags, and reading sizes and regions.', 'Generate the personal access token, then copy and paste it here.'] },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
