@@ -35,8 +35,6 @@ export { resolveContinuationResumePromptMode, resolveConnectedServiceContinuatio
 
 export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/invocationCurrentness';
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
-import type { RuntimeAuthFailureReportIntake } from '../controlServer';
-import { drainRuntimeAuthFailureReportOutboxToDaemon } from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain';
 import { buildRuntimeAuthRecoveryKey } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 export { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import { persistSessionConnectedServiceBindings, selectConnectedServiceCredentialBindingIntentsForPersist, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
@@ -852,8 +850,6 @@ import {
 import { verifyProviderActivityOutcome } from '../connectedServices/recovery/verifyProviderActivityOutcome';
 import { resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
 
-import { removeRuntimeAuthFailureReportOutboxItemsForSession } from '../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox';
-import { createConnectedServiceRecoverySupersessionCleaner } from '../connectedServices/continuation/continuationRecoverySupersession';
 import { createDaemonRunnerInvocationServices, type OpenRunnerAccountConnectionProviderBrokerAccess } from '@/daemon/agentRuntime/invocationServices';
 import { acquireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import type { createDaemonExternalActionExecution, DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
@@ -5229,13 +5225,6 @@ export async function startDaemonSessionControlRuntime(
       5 * 60_000,
       { min: 1_000, max: 24 * 60 * 60_000 },
     );
-  const connectedServiceRecoverySupersessionCleaner =
-    createConnectedServiceRecoverySupersessionCleaner({
-      removeReportOutboxItemsForSession: async (input) => {
-        await removeRuntimeAuthFailureReportOutboxItemsForSession(input);
-      },
-      logDebug: (message, error) => logger.debug(message, error),
-    });
   const versionRuntimeRefreshCompletionTimeoutMs = resolvePositiveIntEnv(
     params.processEnv
       .HAPPIER_DAEMON_SESSION_RUNNER_RESTART_COMPLETION_TIMEOUT_MS,
@@ -8148,14 +8137,6 @@ export async function startDaemonSessionControlRuntime(
           );
         });
         temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
-        const supersessionStartedAtMs = Date.now();
-        await connectedServiceRecoverySupersessionCleaner({
-          sessionId,
-          event: { kind: 'manual_session_supersession', reason: 'stop' },
-        });
-        logger.infoFile('[DAEMON STOP] Recovery report outbox supersession completed', {
-          sessionId, elapsedMs: Date.now() - supersessionStartedAtMs,
-        });
         if (params.daemonSessionMutationCustody.stage) {
           await persistExplicitSessionStopUsageLimitRecoveryCancellation({
             credentials: stopCredentials,
@@ -13128,10 +13109,8 @@ export async function startDaemonSessionControlRuntime(
       resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
   });
   if (adoptedHostedSessions > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adoptedHostedSessions });
-  let runtimeAuthFailureReportIntake: RuntimeAuthFailureReportIntake | null = null;
   const { port: controlPort, stop: stopControlServer } =
     await startDaemonControlServer({
-      onRuntimeAuthFailureReportIntakeReady: intake => { runtimeAuthFailureReportIntake = intake; },
       // Role-owned control routes (new Sessions) refuse typed while their role is off.
       isMachineRoleActive: roleId => params.machineRoles?.activeRoles().has(roleId) ?? true,
       skillStore: params.skillStore,
@@ -14969,10 +14948,6 @@ export async function startDaemonSessionControlRuntime(
               Array.from(params.trackedSessionsByKey.values())
                 .find((tracked) => tracked.happySessionId === input.sessionId)
                 ?.activeTurnId?.trim() || null;
-            await connectedServiceRecoverySupersessionCleaner({
-              sessionId: input.sessionId,
-              event: { kind: 'manual_session_supersession', reason: 'switch' },
-            });
             const settingsRefresh = accountContext
               ? (await accountContext.refreshAccountSettings(
                   input.accountSettingsVersionHint,
@@ -15521,9 +15496,8 @@ export async function startDaemonSessionControlRuntime(
               event: input.event,
             });
           }
-          // Exact marker custody is the control response boundary. Provider proof and report-outbox
-          // supersession are downstream settlement: keep their established order, but do not let
-          // either strand the runner's accepted begin/terminal lifecycle acknowledgement.
+          // Exact marker custody is the control response boundary. Provider proof settles
+          // downstream so it cannot strand the runner's lifecycle acknowledgement.
           void Promise.resolve()
             .then(async () => {
               if (
@@ -15581,25 +15555,6 @@ export async function startDaemonSessionControlRuntime(
                       }),
                 });
               }
-              if (
-                controlRuntimeResourcesDisposed ||
-                (runtimeTargetAtAcceptance !== null &&
-                  !isCurrentRuntimeGenerationTarget(runtimeTargetAtAcceptance))
-              ) {
-                return;
-              }
-              // Runtime-auth report-outbox supersession remains owned by its canonical cleaner.
-              await connectedServiceRecoverySupersessionCleaner({
-                sessionId: input.sessionId,
-                event: {
-                  kind: 'turn_lifecycle',
-                  event: input.event,
-                  ...(input.terminalStatus
-                    ? { terminalStatus: input.terminalStatus }
-                    : {}),
-                },
-                updatedBeforeMs: lifecycleObservedAtMs,
-              });
             })
             .catch((error) => {
               logger.debug(
@@ -16626,13 +16581,6 @@ export async function startDaemonSessionControlRuntime(
     activateRuntimeAuthRecoveryAfterStatePublication: () => {
       if (isRuntimePublicationQuiescing()) return;
       runtimeAuthRecoveryScheduler.hydrate();
-      if (!runtimeAuthFailureReportIntake) {
-        logger.warn('[DAEMON RUN] Startup runtime-auth report intake unavailable');
-        return;
-      }
-      void drainRuntimeAuthFailureReportOutboxToDaemon({ notify: runtimeAuthFailureReportIntake }).catch(error => {
-        logger.warn('[DAEMON RUN] Startup runtime-auth report outbox drain failed', { error: serializeAxiosErrorForLog(error) });
-      });
     },
     // K2: FSM-routed proactive quota pre-turn switch coordinator (consumed by the quotas
     // coordinator via startDaemonRuntimeBootstrap — replaces the old raw-signal coordinator).

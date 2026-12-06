@@ -15,15 +15,6 @@ import {
   normalizeConnectedServiceRuntimeAuthRecoveryProjection,
   type ConnectedServiceRuntimeAuthRecoveryProjection,
 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
-import {
-  enqueueRuntimeAuthFailureReportOutboxItem,
-  readRuntimeAuthFailureReportOutboxItem,
-  removeRuntimeAuthFailureReportOutboxItem,
-  resolveRuntimeAuthFailureReportOutboxKey,
-} from './reportOutbox/runtimeAuthFailureReportOutbox';
-import type { RuntimeAuthFailureReportOutboxItem } from './reportOutbox/runtimeAuthFailureReportOutboxTypes';
-import { scheduleRuntimeAuthFailureReportOutboxDrainToDaemon } from './reportOutbox/runtimeAuthFailureReportOutboxDrainScheduler';
-import { resolveRuntimeAuthFailureReportOutboxDelivery } from './reportOutbox/resolveRuntimeAuthFailureReportOutboxDelivery';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
 
@@ -48,10 +39,6 @@ type RuntimeAuthFailureLogger = Readonly<{
   debug: (message: string, error?: unknown) => void;
 }>;
 
-type RuntimeAuthFailureReportOutboxDrainScheduler = (input: Readonly<{
-  outboxDir?: string;
-}>) => void;
-
 export type ConnectedServiceRuntimeAuthFailureDaemonReport = Readonly<{
   handled: boolean;
   report: unknown | null;
@@ -69,7 +56,7 @@ export type ConnectedServiceRuntimeAuthFailureDaemonReport = Readonly<{
   projection?: ConnectedServiceRuntimeAuthRecoveryProjection;
 }>;
 
-// The local daemon owns recovery after the report is durably staged. A fixed
+// The local daemon owns recovery after accepting the report. A fixed
 // caller deadline can only manufacture an ambiguous failure while healthy
 // multi-session fan-out continues; process exit/caller cancellation still
 // settles the underlying local transport.
@@ -151,21 +138,11 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   notify?: RuntimeAuthFailureNotify;
   logger?: RuntimeAuthFailureLogger;
   logPrefix?: string;
-  reportOutboxDir?: string;
-  scheduleOutboxDrain?: RuntimeAuthFailureReportOutboxDrainScheduler;
-  nowMs?: () => number;
   createReportId?: () => string;
 }>): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {
   const notify = input.notify ?? notifyDaemonConnectedServiceRuntimeAuthFailure;
   const logger = input.logger ?? defaultLogger;
   const logPrefix = input.logPrefix ?? '[connected-services]';
-  const scheduleOutboxDrain = input.scheduleOutboxDrain ?? ((args: Readonly<{ outboxDir?: string }>) => {
-    scheduleRuntimeAuthFailureReportOutboxDrainToDaemon({
-      ...(args.outboxDir ? { outboxDir: args.outboxDir } : {}),
-      logger,
-      logPrefix,
-    });
-  });
   const resumePromptMode = readResumePromptMode(input.resumePromptMode);
   const sanitizedClassification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
   if (!sanitizedClassification) {
@@ -178,7 +155,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       ...(resumePromptMode ? { resumePromptMode } : {}),
     };
   }
-  let reportBody: RuntimeAuthFailureNotifyBody = {
+  const reportBody: RuntimeAuthFailureNotifyBody = {
     reportId: input.createReportId?.() ?? `runtime-auth-report:${randomUUID()}`,
     sessionId: input.sessionId,
     switchesThisTurn: input.switchesThisTurn ?? 0,
@@ -186,68 +163,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     classification: sanitizedClassification,
   };
 
-  async function enqueueOutboxBestEffort(scheduleDrain: boolean): Promise<RuntimeAuthFailureReportOutboxItem | null> {
-    try {
-      const result = await enqueueRuntimeAuthFailureReportOutboxItem({
-        ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}),
-        report: reportBody,
-        ...(input.nowMs ? { nowMs: input.nowMs } : {}),
-      });
-      if (result.status === 'enqueued' && scheduleDrain && result.enqueue === 'accepted') {
-        scheduleOutboxDrain({
-          ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}),
-        });
-      }
-      return result.status === 'enqueued' ? result.item : null;
-    } catch (error) {
-      logger.debug(`${logPrefix} Failed to enqueue connected-service runtime auth failure report outbox item (non-fatal): ${sanitizeConnectedServiceDiagnosticError(error)}`);
-      return null;
-    }
-  }
-
-  async function readExpectedOutboxItemBestEffort(): Promise<RuntimeAuthFailureReportOutboxItem | null> {
-    const reportKey = resolveRuntimeAuthFailureReportOutboxKey(reportBody);
-    if (!reportKey) return null;
-    try {
-      return await readRuntimeAuthFailureReportOutboxItem({
-        ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}),
-        reportKey,
-      });
-    } catch (error) {
-      logger.debug(`${logPrefix} Failed to snapshot connected-service runtime auth failure report outbox item (non-fatal): ${sanitizeConnectedServiceDiagnosticError(error)}`);
-      return null;
-    }
-  }
-
-  async function removeOutboxBestEffort(expectedItem: RuntimeAuthFailureReportOutboxItem | null): Promise<void> {
-    if (!expectedItem) return;
-    try {
-      await removeRuntimeAuthFailureReportOutboxItem({
-        ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}),
-        reportKey: expectedItem.reportKey,
-        expectedItem,
-      });
-    } catch (error) {
-      logger.debug(`${logPrefix} Failed to remove connected-service runtime auth failure report outbox item (non-fatal): ${sanitizeConnectedServiceDiagnosticError(error)}`);
-    }
-  }
-
-  async function retainOutboxBestEffort(expectedItem: RuntimeAuthFailureReportOutboxItem | null): Promise<void> {
-    if (expectedItem) {
-      scheduleOutboxDrain({
-        ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}),
-      });
-      return;
-    }
-    await enqueueOutboxBestEffort(true);
-  }
-
   async function performReport(): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {
-    const stagedItem = await enqueueOutboxBestEffort(false);
-    if (stagedItem) {
-      reportBody = { ...reportBody, reportId: stagedItem.reportId };
-    }
-    const expectedOutboxItem = stagedItem ?? await readExpectedOutboxItemBestEffort();
     try {
       const report = await notify(reportBody, {
         timeoutMs: CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
@@ -259,17 +175,6 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       });
       const reportRecord = readRecord(report);
       const recoveryReceipt = readRuntimeAuthRecoveryReceipt(reportRecord?.recoveryReceipt);
-      const deliveryDisposition = expectedOutboxItem
-        ? resolveRuntimeAuthFailureReportOutboxDelivery({
-            expectedReportId: expectedOutboxItem.reportId,
-            response: report,
-          })
-        : 'retry';
-      if (deliveryDisposition === 'delivered' || deliveryDisposition === 'drop') {
-        await removeOutboxBestEffort(expectedOutboxItem);
-      } else {
-        await retainOutboxBestEffort(expectedOutboxItem);
-      }
       return {
         handled: projection.handled,
         report,
@@ -284,11 +189,6 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
         projection,
       };
     } catch (error) {
-      if (stagedItem?.attemptCount === 1) {
-        scheduleOutboxDrain({ ...(input.reportOutboxDir ? { outboxDir: input.reportOutboxDir } : {}) });
-      } else if (!expectedOutboxItem) {
-        await retainOutboxBestEffort(null);
-      }
       logger.debug(`${logPrefix} Failed to report connected-service runtime auth failure to daemon (non-fatal): ${sanitizeConnectedServiceDiagnosticError(error)}`);
       return {
         handled: false,

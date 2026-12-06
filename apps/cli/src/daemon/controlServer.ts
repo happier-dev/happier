@@ -703,7 +703,7 @@ export type ConnectedAccountRequestAuthControlRoutes = Readonly<{
   'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'
 >;
 
-export type RuntimeAuthFailureReportIntake = (body: Readonly<{
+type RuntimeAuthFailureReportIntake = (body: Readonly<{
   reportId?: string;
   sessionId: string;
   switchesThisTurn?: number;
@@ -777,7 +777,6 @@ export function createDaemonControlApp({
   authorizeConnectedServiceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
-  onRuntimeAuthFailureReportIntakeReady,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -900,7 +899,6 @@ export function createDaemonControlApp({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
-  onRuntimeAuthFailureReportIntakeReady?: (intake: RuntimeAuthFailureReportIntake) => void;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -2601,7 +2599,6 @@ export function createDaemonControlApp({
       },
     });
   };
-  onRuntimeAuthFailureReportIntakeReady?.(intakeRuntimeAuthFailureReport);
 
   typed.post('/connected-service-runtime-auth/failure', {
     schema: {
@@ -4709,7 +4706,6 @@ export function startDaemonControlServer({
   authorizeConnectedServiceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
-  onRuntimeAuthFailureReportIntakeReady,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -4832,7 +4828,6 @@ export function startDaemonControlServer({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
-  onRuntimeAuthFailureReportIntakeReady?: (intake: RuntimeAuthFailureReportIntake) => void;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -4924,7 +4919,6 @@ export function startDaemonControlServer({
       authorizeConnectedServiceRuntimeAuthFailure,
       resolveConnectedServiceRuntimeAuthResumePromptMode,
       runtimeAuthRecoveryScheduler,
-  onRuntimeAuthFailureReportIntakeReady,
       handleSessionConnectedServiceAuthSwitch,
       handleSessionConnectedServiceRuntimeAuthRefresh,
       handleSessionRunnerRestart,

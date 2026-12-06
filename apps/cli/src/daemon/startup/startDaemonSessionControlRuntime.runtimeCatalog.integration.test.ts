@@ -720,18 +720,6 @@ const updateSessionMarkerAgentSessionStartupInstructionsMarkerMock = vi.hoisted(
 const updateSessionMarkerAgentRuntimeSessionOpenAttestationMock = vi.hoisted(
     () => vi.fn(async () => true),
 );
-const drainRuntimeAuthFailureReportOutboxToDaemonMock = vi.hoisted(() => vi.fn(async () => ({
-    delivered: 0,
-    retried: 0,
-    dropped: 0,
-})));
-const removeRuntimeAuthFailureReportOutboxItemsForSessionMock = vi.hoisted(
-    () => vi.fn<(input: {
-        outboxDir?: string;
-        sessionId: string;
-        updatedBeforeMs?: number;
-    }) => Promise<void>>(async () => {}),
-);
 const getConnectedServiceRuntimeAuthAdapterMock = vi.hoisted(
     () => vi.fn(),
 );
@@ -1289,21 +1277,6 @@ vi.mock('../sessionRegistry', async (importOriginal) => {
             updateSessionMarkerAgentSessionStartupInstructionsMarkerMock,
         updateSessionMarkerAgentRuntimeSessionOpenAttestation:
             updateSessionMarkerAgentRuntimeSessionOpenAttestationMock,
-    };
-});
-
-vi.mock('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain', () => ({
-    drainRuntimeAuthFailureReportOutboxToDaemon: drainRuntimeAuthFailureReportOutboxToDaemonMock,
-}));
-
-vi.mock('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox', async (importOriginal) => {
-    const actual = await importOriginal<
-        typeof import('../connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox')
-    >();
-    return {
-        ...actual,
-        removeRuntimeAuthFailureReportOutboxItemsForSession:
-            removeRuntimeAuthFailureReportOutboxItemsForSessionMock,
     };
 });
 
@@ -8375,8 +8348,6 @@ describe('startDaemonSessionControlRuntime', () => {
     beforeEach(() => {
         recoveryIntentFileStoresMock.storesByPath.clear();
         recoveryIntentFileStoresMock.effectClaimsByPath.clear();
-        drainRuntimeAuthFailureReportOutboxToDaemonMock.mockClear();
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockClear();
         getConnectedServiceRuntimeAuthAdapterMock.mockClear();
         updateSessionMarkerActiveTurnMock.mockClear();
         vi.mocked(startDaemonControlServer).mockClear();
@@ -12244,10 +12215,16 @@ describe('startDaemonSessionControlRuntime', () => {
                         installSource: 'npm',
                     },
                 },
-                mode: 'plain',
+                mode: 'deferred',
+                resolveEncryption: expect.any(Function),
             });
         });
         expect(callSessionRpc).toHaveBeenCalledTimes(1);
+        const custodyRpc = vi.mocked(callSessionRpc).mock.calls[0]?.[0];
+        if (!custodyRpc || custodyRpc.mode !== 'deferred') {
+            throw new Error('Expected deferred custody RPC encryption');
+        }
+        await expect(custodyRpc.resolveEncryption()).resolves.toEqual({ mode: 'plain' });
         if (!combinedPlugin) {
             expectAgentAuthorityPreserved(tracked);
             if (coexistingTracked) {
@@ -13283,11 +13260,6 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: 'successor-command',
         };
         const trackedSessionsByKey = new Map([[original.trackingKey, original]]);
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock
-            .mockImplementationOnce(async (input) => {
-                expect(input.sessionId).toBe(sessionId);
-                trackedSessionsByKey.set(successor.trackingKey, successor);
-            });
         const pidSafetyModule = await import('../pidSafety');
         const pidSafetySpy = vi.spyOn(
             pidSafetyModule,
@@ -13321,6 +13293,12 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             trackedSessionsByKey,
+            cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async (input) => {
+                expect(input.sessionId).toBe(sessionId);
+                await Promise.resolve();
+                trackedSessionsByKey.set(successor.trackingKey, successor);
+                return null;
+            },
             spawnAwaiterByKey: new Map(),
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
@@ -20083,34 +20061,6 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(releaseSecond).toHaveBeenCalledTimes(1);
     });
 
-     it('does not replay runtime-auth failure reports during passive startup reconstruction', async () => {
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => null,
-            getConnectedServiceQuotasCoordinator: () => null,
-            trackedSessionsByKey: new Map(),
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
-
-        expect(drainRuntimeAuthFailureReportOutboxToDaemonMock).not.toHaveBeenCalled();
-    });
-
     it('retains predecessor no-turn lifecycle as downstream-only compatibility', async () => {
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(75), startedBy: 'daemon',
@@ -20159,13 +20109,9 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         expect(updateSessionMarkerActiveTurnMock).not.toHaveBeenCalled();
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledWith({
-            sessionId: 'sess-cancelled',
-            updatedBeforeMs: expect.any(Number),
-        });
     });
 
-    it('rejects stale exact terminal custody without downstream outbox or marker effects', async () => {
+    it('rejects stale exact terminal custody without changing the active turn marker', async () => {
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(75), startedBy: 'daemon',
             happySessionId: 'sess-stale-terminal',
@@ -20213,14 +20159,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 activeTurnId: 'session-turn:current',
             },
         });
-        await vi.waitFor(() => {
-            expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).toHaveBeenCalledOnce();
-        });
-        // The accepted prompt cleanup is deliberately detached from custody. Let its
-        // promise chain finish before clearing the mock so the stale-event assertion
-        // cannot be contaminated by the accepted event's remaining microtasks.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockClear();
         await expect(controlServerInput?.handleConnectedServiceTurnLifecycle?.({
             sessionId: 'sess-stale-terminal',
             turnId: 'session-turn:stale',
@@ -20233,8 +20171,6 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
         expect(updateSessionMarkerActiveTurnMock).toHaveBeenCalledTimes(1);
         expect(tracked.activeTurnId).toBe('session-turn:current');
     });
@@ -20322,7 +20258,6 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
 
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
         await expect(controlServerInput?.handleSessionRunnerRestart?.({
             sessionId: 'sess-marker-failed', mode: 'force_current_cli', dryRun: true,
             reason: 'daemon_restart_session_runners_command',
@@ -20330,11 +20265,11 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('acknowledges exact custody before provider proof and a later supersession settle on disposal', async () => {
+    it('acknowledges exact custody and records provider proof downstream', async () => {
         const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const runtimeSelectionRaw = JSON.stringify([{
             kind: 'group',
-            serviceId: 'gemini',
+            serviceId: 'happier.agent.gemini/gemini-account',
             groupId: 'gemini-pool',
             activeProfileId: 'backup',
             fallbackProfileId: 'primary',
@@ -20360,7 +20295,7 @@ describe('startDaemonSessionControlRuntime', () => {
             verifyProviderOutcome: async () => ({
                 status: 'verified' as const,
                 targets: [{
-                    serviceId: 'gemini',
+                    serviceId: 'happier.agent.gemini/gemini-account',
                     profileId: 'backup',
                     groupId: 'gemini-pool',
                     groupGeneration: 2,
@@ -20368,28 +20303,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 }],
             }),
         }));
-        const downstreamSettlementStarted = vi.fn();
-        let releaseDownstreamSettlement!: () => void;
-        const downstreamSettlementRelease = new Promise<void>((resolve) => {
-            releaseDownstreamSettlement = resolve;
-        });
-        let observeDownstreamSettlementStarted!: () => void;
-        const downstreamSettlementStartedPromise = new Promise<void>((resolve) => {
-            observeDownstreamSettlementStarted = resolve;
-        });
-        let markProviderOutcomeProof:
-            | ReturnType<typeof vi.spyOn>
-            | undefined;
-        removeRuntimeAuthFailureReportOutboxItemsForSessionMock.mockImplementationOnce(async (input) => {
-            expect(input).toEqual({
-                sessionId: 'sess-begin-custody',
-                updatedBeforeMs: expect.any(Number),
-            });
-            downstreamSettlementStarted();
-            observeDownstreamSettlementStarted();
-            await downstreamSettlementRelease;
-        });
-
         await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
             credentials: {
@@ -20423,7 +20336,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: runtimeSelectionRaw,
             },
         });
-        markProviderOutcomeProof = vi.spyOn(
+        const markProviderOutcomeProof = vi.spyOn(
             controlServerInput!.runtimeAuthRecoveryScheduler!,
             'markProviderOutcomeProofByIdentity',
         );
@@ -20459,39 +20372,9 @@ describe('startDaemonSessionControlRuntime', () => {
         await vi.waitFor(() => {
             expect(markProviderOutcomeProof).toHaveBeenCalled();
         });
-
-        const promptResult = controlServerInput?.handleConnectedServiceTurnLifecycle?.({
-            sessionId: 'sess-begin-custody',
-            turnId: 'session-turn:exact-2',
-            event: 'prompt_or_steer',
-        });
-        const observedPrompt = await Promise.race([
-            Promise.resolve(promptResult).then((value) => ({ status: 'resolved' as const, value })),
-            new Promise<{ status: 'pending' }>((resolve) => setImmediate(() => resolve({ status: 'pending' }))),
-        ]);
-        expect(observedPrompt).toEqual({
-            status: 'resolved',
-            value: {
-                status: 'continue',
-                turnCustody: {
-                    status: 'recorded',
-                    activeTurnId: 'session-turn:exact-2',
-                },
-            },
-        });
-        await downstreamSettlementStartedPromise;
-        expect(downstreamSettlementStarted).toHaveBeenCalledOnce();
-
-        const shutdown = controlServerInput!.beforeShutdown!();
-        await expect(Promise.race([
-            shutdown.then(() => 'settled' as const),
-            new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
-        ])).resolves.toBe('settled');
-
-        releaseDownstreamSettlement();
     });
 
-    it('does not let a never-settling provider verification strand daemon shutdown', async () => {
+    it('lets a new prompt and daemon shutdown proceed while provider verification is pending', async () => {
         const runtimeSelectionRaw = JSON.stringify([{
             kind: 'group',
             serviceId: 'gemini',
@@ -20575,12 +20458,25 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         });
         await providerVerificationStarted;
+        await expect(Promise.race([
+            controlServerInput!.handleConnectedServiceTurnLifecycle!({
+                sessionId: 'sess-provider-proof-hang',
+                turnId: 'session-turn:successor',
+                event: 'prompt_or_steer',
+            }),
+            new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
+        ])).resolves.toEqual({
+            status: 'continue',
+            turnCustody: {
+                status: 'recorded',
+                activeTurnId: 'session-turn:successor',
+            },
+        });
 
         await expect(Promise.race([
             controlServerInput!.beforeShutdown!().then(() => 'settled' as const),
             new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
         ])).resolves.toBe('settled');
-        expect(removeRuntimeAuthFailureReportOutboxItemsForSessionMock).not.toHaveBeenCalled();
     });
 
     it('does not read session detail for continuation recovery when session-started metadata has no pending recovery', async () => {

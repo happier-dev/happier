@@ -1,8 +1,9 @@
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { configuration } from '@/configuration';
 import {
   CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
   reportConnectedServiceRuntimeAuthFailureToDaemon,
@@ -10,10 +11,6 @@ import {
 } from './reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { DEFAULT_REQUEST_AUTH_RECOVERY_DEADLINE_MS } from '../requestAuth/ConnectedAccountRequestAuthService';
 import { buildRuntimeAuthRecoveryScheduledResult } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
-import {
-  enqueueRuntimeAuthFailureReportOutboxItem,
-  readRuntimeAuthFailureReportOutboxItems,
-} from './reportOutbox/runtimeAuthFailureReportOutbox';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 
 const classification = {
@@ -28,36 +25,28 @@ const classification = {
 } satisfies ConnectedServiceRuntimeFailureClassification;
 
 describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
-  it.each(['usage_limit', 'auth_expired', 'refresh_failed', 'account_changed', 'account_disabled', 'permission_denied'] as const)('lets daemon binding authority decline unattributed %s reports and retires the outbox', async (kind) => {
-    const outboxDir = await createTempDir('happier-native-quota-report-');
+  it.each(['usage_limit', 'auth_expired', 'refresh_failed', 'account_changed', 'account_disabled', 'permission_denied'] as const)('lets daemon binding authority decline unattributed %s reports', async (kind) => {
     const notify = vi.fn(async () => ({ ok: true, result: { status: 'not_applicable', reason: 'no_connected_service_binding' } }));
-    try {
-      const result = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'native-quota-session',
-        classification: { ...classification, kind, profileId: null, groupId: null },
-        notify, reportOutboxDir: outboxDir });
-      expect(result).toMatchObject({ report: { ok: true, result: { status: 'not_applicable' } } });
-      expect(result.recoveryReceipt).toBeUndefined();
-      expect(notify).toHaveBeenCalledOnce();
-      expect(await readRuntimeAuthFailureReportOutboxItems({ outboxDir })).toEqual([]);
-    } finally { await removeTempDir(outboxDir); }
+    const result = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'native-quota-session',
+      classification: { ...classification, kind, profileId: null, groupId: null },
+      notify });
+    expect(result).toMatchObject({ report: { ok: true, result: { status: 'not_applicable' } } });
+    expect(result.recoveryReceipt).toBeUndefined();
+    expect(notify).toHaveBeenCalledOnce();
   });
   it('reports every settled failure with a fresh accepted report identity', async () => {
     const reportIds: string[] = [];
-    const outboxDir = await createTempDir('accepted-failure-occurrences');
-    try {
-      const notify: NonNullable<Parameters<typeof reportConnectedServiceRuntimeAuthFailureToDaemon>[0]['notify']> = async (body) => {
-        reportIds.push(body.reportId!);
-        return { ok: true, result: { status: 'switch_reason_disabled' },
-          recoveryReceipt: { reportId: body.reportId!, attemptId: `attempt:${body.reportId}` } };
-      };
-      for (const fingerprint of ['usage-limit:claude:unknown:1000:no-reset', 'usage-limit:claude:unknown:1000:no-reset', 'usage-limit:claude:unknown:3000:no-reset']) {
-        await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'accepted-failure-occurrences',
-          classification: { ...classification, runtimeIssueFingerprint: fingerprint }, notify, reportOutboxDir: outboxDir, nowMs: () => 4000 });
-      }
-      expect(reportIds).toHaveLength(3);
-      expect(new Set(reportIds).size).toBe(3);
-      expect(await readRuntimeAuthFailureReportOutboxItems({ outboxDir })).toEqual([]);
-    } finally { await removeTempDir(outboxDir); }
+    const notify: NonNullable<Parameters<typeof reportConnectedServiceRuntimeAuthFailureToDaemon>[0]['notify']> = async (body) => {
+      reportIds.push(body.reportId!);
+      return { ok: true, result: { status: 'switch_reason_disabled' },
+        recoveryReceipt: { reportId: body.reportId!, attemptId: `attempt:${body.reportId}` } };
+    };
+    for (const fingerprint of ['usage-limit:claude:unknown:1000:no-reset', 'usage-limit:claude:unknown:1000:no-reset', 'usage-limit:claude:unknown:3000:no-reset']) {
+      await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'accepted-failure-occurrences',
+        classification: { ...classification, runtimeIssueFingerprint: fingerprint }, notify });
+    }
+    expect(reportIds).toHaveLength(3);
+    expect(new Set(reportIds).size).toBe(3);
   });
 
   it('keeps the local recovery report lifecycle-owned instead of imposing a wall-clock deadline', () => {
@@ -118,14 +107,12 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
       sessionId: 'session-generation-dedupe',
       classification,
       notify,
-      nowMs: () => 1_000,
     });
     process.env.HAPPIER_DAEMON_EXECUTION_GENERATION_V1 = 'daemon-current';
     const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
       sessionId: 'session-generation-dedupe',
       classification,
       notify,
-      nowMs: () => 1_001,
     });
 
     await Promise.all([firstReport, secondReport]);
@@ -133,134 +120,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
     delete process.env.HAPPIER_DAEMON_EXECUTION_GENERATION_V1;
   });
 
-  it('does not fork durable report identity across daemon replacement', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-generation-rejection-');
-    try {
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'session-generation-rejection',
-        classification,
-        notify: async () => {
-          throw new Error('current daemon delivery was ambiguous');
-        },
-        reportOutboxDir: outboxDir,
-        nowMs: () => 2_000,
-      });
-
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'session-generation-rejection',
-        classification,
-        notify: async () => ({
-          ok: true,
-          result: { status: 'noop' },
-        }),
-        reportOutboxDir: outboxDir,
-        nowMs: () => 2_001,
-      });
-
-      const items = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
-      expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({
-        sessionId: 'session-generation-rejection',
-      });
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('reuses a crash-staged report id while ignoring a legacy launcher-daemon field', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-crash-staged-report-');
-    const notify = vi.fn(async () => ({ ok: true, result: { status: 'credential_refreshed', restartRequested: true } }));
-    try {
-      await enqueueRuntimeAuthFailureReportOutboxItem({
-        outboxDir,
-        report: {
-          reportId: 'runtime-auth-report:before-client-crash',
-          originDaemonExecutionGenerationV1: 'legacy-launcher-daemon',
-          sessionId: 'sess_crash_staged',
-          switchesThisTurn: 0,
-          classification,
-        },
-        nowMs: () => 1_000,
-      });
-
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        reportOutboxDir: outboxDir,
-        sessionId: 'sess_crash_staged',
-        switchesThisTurn: 0,
-        classification,
-        notify,
-        nowMs: () => 2_000,
-      });
-
-      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
-        reportId: 'runtime-auth-report:before-client-crash',
-      }), expect.anything());
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('does not remove a successor queued while direct delivery is in flight', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-direct-successor-');
-    let releaseNotify!: () => void;
-    const notifyReleased = new Promise<void>((resolve) => {
-      releaseNotify = resolve;
-    });
-    let markNotifyStarted!: () => void;
-    const notifyStarted = new Promise<void>((resolve) => {
-      markNotifyStarted = resolve;
-    });
-    try {
-      await enqueueRuntimeAuthFailureReportOutboxItem({
-        outboxDir,
-        report: {
-          sessionId: 'session-direct-successor',
-          switchesThisTurn: 1,
-          classification,
-        },
-        nowMs: () => 2_000,
-      });
-
-      const direct = reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'session-direct-successor',
-        switchesThisTurn: 1,
-        classification,
-        notify: async () => {
-          markNotifyStarted();
-          await notifyReleased;
-          return {
-            ok: true,
-            result: { status: 'credential_refreshed', restartRequested: true },
-          };
-        },
-        reportOutboxDir: outboxDir,
-        nowMs: () => 2_001,
-      });
-      await notifyStarted;
-
-      await enqueueRuntimeAuthFailureReportOutboxItem({
-        outboxDir,
-        report: {
-          sessionId: 'session-direct-successor',
-          switchesThisTurn: 2,
-          classification,
-        },
-        nowMs: () => 2_002,
-      });
-
-      releaseNotify();
-      await expect(direct).resolves.toMatchObject({ handled: true });
-      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toEqual([
-        expect.objectContaining({
-          sessionId: 'session-direct-successor',
-          switchesThisTurn: 2,
-        }),
-      ]);
-    } finally {
-      releaseNotify?.();
-      await removeTempDir(outboxDir);
-    }
-  });
   beforeEach(() => {
     resetConnectedServiceRuntimeAuthFailureReportDedupeForTests();
   });
@@ -269,33 +128,29 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
   // triggers, each calling this shared report path. Dedupe lives HERE — inside the single
   // owner in front of the daemon — keyed on stable identity only (no Date.now-derived
   // retryAfterMs), so all triggers are covered without per-call-site dedupers.
-  it('reports successive credential revisions to the daemon within the existing dedupe window', async () => {
-    const outboxDir = await createTempDir('runtime-auth-revision-report-');
-    try {
-      const revisions = ['csr_aaaaaaaaaaaaaaaaaaaaaa', 'csr_bbbbbbbbbbbbbbbbbbbbbb'];
-      type NotifyBody = Parameters<NonNullable<Parameters<typeof reportConnectedServiceRuntimeAuthFailureToDaemon>[0]['notify']>>[0];
-      const notify = vi.fn(async (body: NotifyBody) => {
-        // This mock is the genuine daemon transport boundary; the reporter and outbox stay real.
-        const observed = body.classification as Readonly<{ expectedCredentialRevision?: string }>;
-        return { ok: true, result: observed.expectedCredentialRevision === revisions[0]
-          ? { status: 'recovery_superseded', reason: 'source_tuple_mismatch' }
-          : { status: 'session_not_found' } };
-      });
-      const reports = [];
-      for (const expectedCredentialRevision of revisions) {
-        reports.push(await reportConnectedServiceRuntimeAuthFailureToDaemon({
-          sessionId: 'revision-guarded-session',
-          classification: { ...classification, serviceId: 'happier.agent.antigravity/antigravity-account',
-            profileId: 'selected-personal', groupId: 'selected-pool', groupGeneration: 7, expectedCredentialRevision },
-          notify, reportOutboxDir: outboxDir, nowMs: () => 1_000,
-        }));
-      }
-      expect(notify.mock.calls.map(([body]) => body.classification)).toEqual(revisions.map(expectedCredentialRevision =>
-        expect.objectContaining({ expectedCredentialRevision, groupGeneration: 7 })));
-      expect(reports[0]!.report).toMatchObject({ result: { status: 'recovery_superseded' } });
-      expect(reports[1]!.report).toMatchObject({ result: { status: 'session_not_found' } });
-      expect(await readRuntimeAuthFailureReportOutboxItems({ outboxDir })).toEqual([]);
-    } finally { await removeTempDir(outboxDir); }
+  it('reports successive credential revisions to the daemon as distinct failures', async () => {
+    const revisions = ['csr_aaaaaaaaaaaaaaaaaaaaaa', 'csr_bbbbbbbbbbbbbbbbbbbbbb'];
+    type NotifyBody = Parameters<NonNullable<Parameters<typeof reportConnectedServiceRuntimeAuthFailureToDaemon>[0]['notify']>>[0];
+    const notify = vi.fn(async (body: NotifyBody) => {
+      // This mock is the genuine daemon transport boundary; the reporter stays real.
+      const observed = body.classification as Readonly<{ expectedCredentialRevision?: string }>;
+      return { ok: true, result: observed.expectedCredentialRevision === revisions[0]
+        ? { status: 'recovery_superseded', reason: 'source_tuple_mismatch' }
+        : { status: 'session_not_found' } };
+    });
+    const reports = [];
+    for (const expectedCredentialRevision of revisions) {
+      reports.push(await reportConnectedServiceRuntimeAuthFailureToDaemon({
+        sessionId: 'revision-guarded-session',
+        classification: { ...classification, serviceId: 'happier.agent.antigravity/antigravity-account',
+          profileId: 'selected-personal', groupId: 'selected-pool', groupGeneration: 7, expectedCredentialRevision },
+        notify,
+      }));
+    }
+    expect(notify.mock.calls.map(([body]) => body.classification)).toEqual(revisions.map(expectedCredentialRevision =>
+      expect.objectContaining({ expectedCredentialRevision, groupGeneration: 7 })));
+    expect(reports[0]!.report).toMatchObject({ result: { status: 'recovery_superseded' } });
+    expect(reports[1]!.report).toMatchObject({ result: { status: 'session_not_found' } });
   });
 
   describe('stable report dedupe', () => {
@@ -310,7 +165,7 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
       source: 'provider_runtime_marker',
     } as const;
 
-    it('reports a new failed retry five seconds after the previous report settles', async () => {
+    it('reports a new failed retry after the previous report settles', async () => {
       const notify = vi.fn(async () => ({ ok: true, result: { status: 'session_not_found' } }));
 
       const first = await reportConnectedServiceRuntimeAuthFailureToDaemon({
@@ -319,14 +174,12 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
         // Volatile per-trigger timing must not defeat the dedupe key.
         classification: { ...limitClassification, retryAfterMs: 11_438_034 },
         notify,
-        nowMs: () => 1_000,
       });
       const second = await reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_1',
         switchesThisTurn: 0,
         classification: { ...limitClassification, retryAfterMs: 11_437_958 },
         notify,
-        nowMs: () => 6_000,
       });
 
       expect(notify).toHaveBeenCalledTimes(2);
@@ -344,14 +197,12 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
         switchesThisTurn: 0,
         classification: limitClassification,
         notify,
-        nowMs: () => 1_000,
       });
       const secondPromise = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_concurrent',
         switchesThisTurn: 0,
         classification: limitClassification,
         notify,
-        nowMs: () => 1_050,
       });
       await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
       resolveNotify({ ok: true, result: { status: 'noop' } });
@@ -369,14 +220,12 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
         switchesThisTurn: 0,
         classification: limitClassification,
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_2',
         switchesThisTurn: 0,
         classification: { ...limitClassification, kind: 'auth_expired' },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -388,7 +237,7 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
       await Promise.all(['org-one', 'org-two'].map(sourceProviderOrganizationId =>
         reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: 'session-org',
           classification: { ...limitClassification, sourceProviderAccountId: 'same-user', sourceProviderOrganizationId },
-          notify, nowMs: () => 1000,
+          notify,
         })));
       expect(notify).toHaveBeenCalledTimes(2);
     });
@@ -404,7 +253,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           sourceProviderAccountId: 'acct-a',
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_source_account',
@@ -414,7 +262,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           sourceProviderAccountId: 'acct-b',
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -433,7 +280,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           groupGeneration: 41,
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_generation',
@@ -444,7 +290,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           groupGeneration: 42,
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -462,7 +307,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           failingAccessTokenFingerprint: 'sha256:old-failed-token',
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_failing_token_fingerprint',
@@ -472,7 +316,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           failingAccessTokenFingerprint: 'sha256:new-failed-token',
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -490,7 +333,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           failingAccessTokenFingerprint: 'sha256:failed-token',
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_same_failing_token_fingerprint',
@@ -500,7 +342,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           failingAccessTokenFingerprint: 'sha256:failed-token',
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -518,7 +359,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           providerLimitId: 'Bearer raw-token-a',
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_sanitized',
@@ -528,7 +368,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           providerLimitId: 'Bearer raw-token-b',
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
@@ -546,7 +385,6 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           recoveryAction: { kind: 'provider_state_sharing_required' },
         },
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_recovery_action',
@@ -556,30 +394,8 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
           recoveryAction: { kind: 'quota_recovery_required' },
         },
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
-
-      expect(notify).toHaveBeenCalledTimes(2);
-    });
-
-    it('reports again once the dedupe window has elapsed', async () => {
-      const notify = vi.fn(async () => ({ ok: true, result: { status: 'noop' } }));
-
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_dedupe_3',
-        switchesThisTurn: 0,
-        classification: limitClassification,
-        notify,
-        nowMs: () => 1_000,
-      });
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_dedupe_3',
-        switchesThisTurn: 0,
-        classification: limitClassification,
-        notify,
-        nowMs: () => 100_000,
-      });
 
       expect(notify).toHaveBeenCalledTimes(2);
     });
@@ -592,51 +408,18 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
         switchesThisTurn: 0,
         classification: limitClassification,
         notify,
-        nowMs: () => 1_000,
       });
       const secondReport = reportConnectedServiceRuntimeAuthFailureToDaemon({
         sessionId: 'sess_dedupe_4',
         switchesThisTurn: 1,
         classification: limitClassification,
         notify,
-        nowMs: () => 1_100,
       });
       await Promise.all([firstReport, secondReport]);
 
       expect(notify).toHaveBeenCalledTimes(2);
     });
 
-    it('does not hold the dedupe window after a failed delivery (next trigger is a legitimate retry)', async () => {
-      const outboxDir = await createTempDir('happier-runtime-auth-report-dedupe-fail-');
-      try {
-        const notify = vi.fn(async () => {
-          throw new Error('daemon unavailable');
-        });
-
-        await reportConnectedServiceRuntimeAuthFailureToDaemon({
-          sessionId: 'sess_dedupe_5',
-          switchesThisTurn: 0,
-          classification: limitClassification,
-          notify,
-          logger: { debug: vi.fn() },
-          reportOutboxDir: outboxDir,
-          nowMs: () => 1_000,
-        });
-        await reportConnectedServiceRuntimeAuthFailureToDaemon({
-          sessionId: 'sess_dedupe_5',
-          switchesThisTurn: 0,
-          classification: limitClassification,
-          notify,
-          logger: { debug: vi.fn() },
-          reportOutboxDir: outboxDir,
-          nowMs: () => 1_100,
-        });
-
-        expect(notify).toHaveBeenCalledTimes(2);
-      } finally {
-        await removeTempDir(outboxDir);
-      }
-    });
   });
 
   it('preserves typed runtime-auth recovery diagnostics returned by the daemon', async () => {
@@ -715,39 +498,32 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
     expect(JSON.stringify(body)).not.toContain('raw-provider-body');
   });
 
-  it('drops malformed classifications before local notification or outbox persistence', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-invalid-classification-');
-    try {
-      const notify = vi.fn(async () => ({
-        ok: true,
-        result: { status: 'recovery_retry_scheduled' },
-      }));
+  it('drops malformed classifications before notifying the daemon', async () => {
+    const notify = vi.fn(async () => ({
+      ok: true,
+      result: { status: 'recovery_retry_scheduled' },
+    }));
 
-      const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_invalid_classification',
-        switchesThisTurn: 1,
-        classification: {
-          kind: 'usage_limit',
-          // Missing required serviceId/source means the sender cannot prove this body is safe.
-          accessToken: 'secret-access-token',
-          rawProviderPayload: { body: 'raw-provider-body' },
-        },
-        notify,
-        logger: { debug: vi.fn() },
-        reportOutboxDir: outboxDir,
-      });
+    const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
+      sessionId: 'sess_invalid_classification',
+      switchesThisTurn: 1,
+      classification: {
+        kind: 'usage_limit',
+        // Missing required serviceId/source means the sender cannot prove this body is safe.
+        accessToken: 'secret-access-token',
+        rawProviderPayload: { body: 'raw-provider-body' },
+      },
+      notify,
+      logger: { debug: vi.fn() },
+    });
 
-      expect(report).toEqual({
-        handled: false,
-        report: null,
-        statusCode: null,
-        statusMessage: null,
-      });
-      expect(notify).not.toHaveBeenCalled();
-      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toEqual([]);
-    } finally {
-      await removeTempDir(outboxDir);
-    }
+    expect(report).toEqual({
+      handled: false,
+      report: null,
+      statusCode: null,
+      statusMessage: null,
+    });
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it('forwards an explicit custom resume prompt mode through the default daemon report body', async () => {
@@ -824,24 +600,33 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
     });
   });
 
-  it('keeps daemon notification failures non-fatal', async () => {
+  it('reports the next failure after a daemon transport error without staging files', async () => {
     const logger = { debug: vi.fn() };
-    const notify = vi.fn(async () => {
-      throw new Error('daemon unavailable');
-    });
-
-    await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-      sessionId: 'sess_1',
+    const response = { ok: true, result: { status: 'not_applicable' } };
+    const notify = vi.fn(async () => response)
+      .mockRejectedValueOnce(new Error('daemon unavailable'));
+    const input = {
+      sessionId: 'session-daemon-transport-error',
       classification,
       notify,
       logger,
-    })).resolves.toEqual({
+    };
+
+    await expect(reportConnectedServiceRuntimeAuthFailureToDaemon(input)).resolves.toEqual({
       handled: false,
       report: null,
       statusCode: null,
       statusMessage: null,
     });
     expect(logger.debug).toHaveBeenCalled();
+    await expect(access(join(configuration.activeServerDir, 'connected-service-runtime-auth-report-outbox')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+    expect(notify).toHaveBeenCalledOnce();
+
+    await expect(reportConnectedServiceRuntimeAuthFailureToDaemon(input)).resolves.toMatchObject({
+      report: response,
+    });
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 
   it('never logs a raw local path, secret, resume id, or stack from a report failure', async () => {
@@ -871,229 +656,5 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
     expect(logged).not.toContain('codex-thread-9911');
     expect(logged).not.toContain('reportConnectedServiceRuntimeAuthFailureToDaemon.test');
     expect(logged).toContain('EACCES');
-  });
-
-  it('enqueues a sanitized outbox report when daemon notification fails', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-helper-');
-    try {
-      const scheduleOutboxDrain = vi.fn();
-      await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_1',
-        switchesThisTurn: 2,
-        resumePromptMode: 'custom',
-        classification: {
-          ...classification,
-          accessToken: 'secret-access-token',
-          rateLimits: { refreshToken: 'secret-refresh-token' },
-        },
-        notify: vi.fn(async () => {
-          throw new Error('daemon unavailable');
-        }),
-        logger: { debug: vi.fn() },
-        reportOutboxDir: outboxDir,
-        scheduleOutboxDrain,
-        nowMs: () => 1_700_000_000_000,
-      })).resolves.toMatchObject({
-        handled: false,
-        report: null,
-      });
-
-      const items = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
-      expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({
-        sessionId: 'sess_1',
-        switchesThisTurn: 2,
-        resumePromptMode: 'custom',
-        classification: {
-          kind: 'usage_limit',
-          serviceId: 'happier.agent.codex/openai-codex',
-          profileId: 'primary',
-          groupId: 'team-pool',
-          rateLimits: null,
-        },
-      });
-      expect(scheduleOutboxDrain).toHaveBeenCalledOnce();
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('retains custody when initial outbox staging and daemon notification both fail', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-double-failure-');
-    const scheduleOutboxDrain = vi.fn();
-    try {
-      await removeTempDir(outboxDir);
-      await writeFile(outboxDir, 'temporarily unavailable', 'utf8');
-
-      await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_double_failure',
-        switchesThisTurn: 2,
-        classification,
-        notify: vi.fn(async () => {
-          await unlink(outboxDir);
-          await mkdir(outboxDir);
-          throw new Error('daemon unavailable');
-        }),
-        logger: { debug: vi.fn() },
-        reportOutboxDir: outboxDir,
-        scheduleOutboxDrain,
-        nowMs: () => 1_700_000_000_000,
-      })).resolves.toMatchObject({
-        handled: false,
-        report: null,
-      });
-
-      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toEqual([
-        expect.objectContaining({
-          sessionId: 'sess_double_failure',
-          switchesThisTurn: 2,
-        }),
-      ]);
-      expect(scheduleOutboxDrain).toHaveBeenCalledOnce();
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('does not reschedule the outbox drain when the same retryable report only coalesces an existing item', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-coalesced-schedule-');
-    try {
-      const scheduleOutboxDrain = vi.fn();
-      const notify = vi.fn(async () => {
-        throw new Error('daemon unavailable');
-      });
-
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_schedule_coalesced',
-        switchesThisTurn: 2,
-        classification,
-        notify,
-        logger: { debug: vi.fn() },
-        reportOutboxDir: outboxDir,
-        scheduleOutboxDrain,
-        nowMs: () => 1_700_000_000_000,
-      });
-      await reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_schedule_coalesced',
-        switchesThisTurn: 2,
-        classification,
-        notify,
-        logger: { debug: vi.fn() },
-        reportOutboxDir: outboxDir,
-        scheduleOutboxDrain,
-        nowMs: () => 1_700_000_000_500,
-      });
-
-      expect(scheduleOutboxDrain).toHaveBeenCalledTimes(1);
-      const items = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
-      expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({
-        attemptCount: 2,
-      });
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('enqueues a sanitized outbox report when daemon shutdown defers recovery intake', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-shutdown-deferral-');
-    try {
-      await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_shutdown_deferral',
-        switchesThisTurn: 1,
-        classification: {
-          ...classification,
-          providerLimitId: 'refresh-token-secret',
-          accessToken: 'secret-access-token',
-          rawProviderPayload: { body: 'raw-provider-body' },
-        },
-        notify: vi.fn(async () => ({
-          ok: true,
-          result: {
-            status: 'daemon_lifecycle_unavailable',
-            reason: 'recovery_deferred_shutdown',
-          },
-        })),
-        reportOutboxDir: outboxDir,
-        nowMs: () => 1_700_000_000_000,
-      })).resolves.toMatchObject({
-        handled: false,
-        report: {
-          ok: true,
-          result: {
-            status: 'daemon_lifecycle_unavailable',
-            reason: 'recovery_deferred_shutdown',
-          },
-        },
-      });
-
-      const items = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
-      expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({
-        sessionId: 'sess_shutdown_deferral',
-        switchesThisTurn: 1,
-        classification: {
-          ...classification,
-          providerLimitId: null,
-        },
-      });
-      expect(JSON.stringify(items[0])).not.toContain('secret-access-token');
-      expect(JSON.stringify(items[0])).not.toContain('raw-provider-body');
-      expect(JSON.stringify(items[0])).not.toContain('refresh-token-secret');
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('retains custody when presentation is handled without a matching recovery receipt', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-accepted-');
-    const scheduleOutboxDrain = vi.fn();
-    try {
-      await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_1',
-        classification,
-        notify: vi.fn(async () => ({
-          ok: true,
-          result: { status: 'credential_refreshed', restartRequested: true },
-        })),
-        reportOutboxDir: outboxDir,
-        scheduleOutboxDrain,
-      })).resolves.toMatchObject({
-        handled: true,
-      });
-
-      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toHaveLength(1);
-      expect(scheduleOutboxDrain).toHaveBeenCalledTimes(1);
-    } finally {
-      await removeTempDir(outboxDir);
-    }
-  });
-
-  it('removes custody only when daemon returns the exact staged report receipt', async () => {
-    const outboxDir = await createTempDir('happier-runtime-auth-report-outbox-receipted-');
-    const reportId = 'runtime-auth-report:matching-receipt';
-    try {
-      await expect(reportConnectedServiceRuntimeAuthFailureToDaemon({
-        sessionId: 'sess_1',
-        classification,
-        createReportId: () => reportId,
-        notify: vi.fn(async () => ({
-          ok: true,
-          recoveryReceipt: {
-            reportId,
-            attemptId: 'runtime-auth-attempt:matching-receipt',
-          },
-          result: { status: 'credential_refreshed', restartRequested: true },
-        })),
-        reportOutboxDir: outboxDir,
-      })).resolves.toMatchObject({
-        handled: true,
-        recoveryReceipt: { reportId },
-      });
-
-      await expect(readRuntimeAuthFailureReportOutboxItems({ outboxDir })).resolves.toEqual([]);
-    } finally {
-      await removeTempDir(outboxDir);
-    }
   });
 });

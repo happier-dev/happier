@@ -561,16 +561,17 @@ text; only continuations after a reset claim that limits are lifted. Custom
 resume text and disabled continuation retain their existing behavior.
 
 The host Session lifecycle is the accepted-failure reporting owner for user and
-provider-started turns. The runner and its report outbox send sanitized evidence
-to the daemon; daemon source authorization decides whether a tracked Connected
-Account binding permits recovery. An unattributed provider-started failure may
+provider-started turns. The runner sends sanitized evidence directly to the
+local daemon. If delivery fails, the runner reports again on the next failure.
+Daemon source authorization decides whether a tracked Connected Account binding
+permits recovery. An unattributed provider-started failure may
 select its registered pool, but it cannot identify a failed member. The switch
 pipeline preserves that null attribution and never persists a limiter for an
 unproven member. Pool wait projections likewise permit a null profile.
 
 With no Connected Account binding, intake returns `not_applicable` before
-allocating a runtime-auth recovery attempt. That response retires the report
-outbox item, leaving ordinary native-login waits with the Session controller.
+allocating a runtime-auth recovery attempt. Ordinary native-login waits stay
+with the Session controller.
 Ordinary Session waits schedule only a reported reset or retry-after deadline.
 Unknown timing and unavailable readiness remain held for an actual recovery
 edge or an explicit Check now, without polling feature configuration. Check now

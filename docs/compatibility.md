@@ -8736,8 +8736,8 @@ Connected Account schema trees have no qualified V4 group transport.
 Runtime-auth classifications add optional `providerReportedOrganizationId` as
 independent provider evidence. Explicit null means the organization is unproven;
 absence preserves predecessor interpretation. Sanitization and the canonical
-report-source projection retain this distinction through live reporting, outbox
-replay and recovery-intent comparison. Current runtime registration does not
+report-source projection retain this distinction through direct daemon reporting
+and recovery-intent comparison. Current runtime registration does not
 replace a captured failed credential tuple. Existing persisted intents remain
 readable; missing history cannot reconstruct an identity already recorded
 incorrectly.

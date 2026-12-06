@@ -931,8 +931,6 @@
     "src/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata.ts",
     "src/daemon/connectedServices/runtimeAuth/rehydration.ts",
     "src/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon.ts",
-    "src/daemon/connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain.ts",
-    "src/daemon/connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrainScheduler.ts",
     "src/daemon/connectedServices/runtimeAuth/resolveConnectedServiceRuntimeAuthRecoverySelection.ts",
     "src/daemon/connectedServices/runtimeAuth/resolveCurrentRuntimeAuthFailureSource.ts",
     "src/daemon/connectedServices/runtimeAuth/resolveInactiveTemporaryThrottleResumeSource.ts",

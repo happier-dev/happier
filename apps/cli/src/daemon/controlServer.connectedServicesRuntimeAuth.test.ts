@@ -13,9 +13,6 @@ import type { ConnectedServiceAuthGroupSwitchState } from './connectedServices/a
 import { readConnectedServiceRuntimeAuthFailureSourceBinding } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { enqueueRuntimeAuthFailureReportOutboxItem, readRuntimeAuthFailureReportOutboxItems } from './connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutbox';
-import { drainRuntimeAuthFailureReportOutboxToDaemon } from './connectedServices/runtimeAuth/reportOutbox/runtimeAuthFailureReportOutboxDrain';
-import type { RuntimeAuthFailureReportIntake } from './controlServer';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from './connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { createConnectedServiceContinuationMessageDispatcher } from './connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import { resolveConnectedServiceContinuationOriginId } from './connectedServices/continuation/switchRecovery';
@@ -193,15 +190,13 @@ describe('registered runtime-auth failure recovery', () => {
       nowMs: () => 1_000, jitterMs: () => 0, recover });
     const first = makeScheduler();
     let replacement: RuntimeAuthRecoveryScheduler | undefined;
-    let intake: RuntimeAuthFailureReportIntake | undefined;
     let pendingIntake: Promise<unknown> | undefined;
     const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'machine', controlToken: 'token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, runtimeAuthRecoveryScheduler: first,
-      onRuntimeAuthFailureReportIntakeReady: value => { intake = value; }, handleConnectedServiceRuntimeAuthFailure: recover });
+      handleConnectedServiceRuntimeAuthFailure: recover });
     try {
-      if (!intake) throw new Error('Missing report intake');
       const classification: ConnectedServiceRuntimeFailureClassification = {
         kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', serviceId, groupId: 'pool', profileId: 'A',
         groupGeneration: 1, expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: null,
@@ -212,7 +207,12 @@ describe('registered runtime-auth failure recovery', () => {
         await first.wake({ sessionId: 'stopped', reason: 'manual' });
         expect(resets).toBe(1);
       } else {
-        pendingIntake = intake({ reportId: 'runtime-auth-report:consumed-origin', sessionId: 'stopped', classification });
+        pendingIntake = app.inject({
+          method: 'POST',
+          url: '/connected-service-runtime-auth/failure',
+          headers: { 'x-happier-daemon-token': 'token' },
+          payload: { reportId: 'runtime-auth-report:consumed-origin', sessionId: 'stopped', classification },
+        }).then(response => expect(response.statusCode).toBe(200));
         if (interrupted) await vi.waitFor(() => expect(sends).toHaveLength(1));
         else await pendingIntake;
       }
@@ -311,34 +311,6 @@ describe('registered runtime-auth failure recovery', () => {
       expect(scheduler.readForSession(tracked.happySessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof',
         pendingTargetProfileId: 'B', pendingTargetGeneration: 2 });
     } finally { scheduler.dispose(); await app.close(); }
-  });
-  it('shares authorized report intake and report-ID custody between startup outbox and HTTP', async () => {
-    const outboxDir = await createTempDir('happier-startup-report-intake-');
-    let intake: RuntimeAuthFailureReportIntake | undefined;
-    let authorizations = 0;
-    const classification: ConnectedServiceRuntimeFailureClassification = { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex',
-      profileId: 'A', groupId: 'pool', resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' };
-    const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine', controlToken: 'token',
-      stopSession: async () => ({ status: 'not_found' }),
-      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
-      requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      onRuntimeAuthFailureReportIntakeReady: value => { intake = value; },
-      authorizeConnectedServiceRuntimeAuthFailure: async input => { authorizations++;
-        return await authorizeConnectedServiceRuntimeAuthFailureSource({ ...input, getChildren: () => [] }); },
-      handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...input,
-        getChildren: () => [], switchCoordinator: null }),
-    });
-    try {
-      await enqueueRuntimeAuthFailureReportOutboxItem({ outboxDir, report: { sessionId: 'stopped', switchesThisTurn: 0, classification } });
-      const [item] = await readRuntimeAuthFailureReportOutboxItems({ outboxDir });
-      if (!intake || !item) throw new Error('Daemon in-process report intake unavailable');
-      expect(await drainRuntimeAuthFailureReportOutboxToDaemon({ outboxDir, notify: intake })).toMatchObject({ dropped: 1, retried: 0 });
-      expect(await readRuntimeAuthFailureReportOutboxItems({ outboxDir })).toEqual([]);
-      const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
-        headers: { 'x-happier-daemon-token': 'token' }, payload: { reportId: item.reportId, sessionId: 'stopped', classification } });
-      expect(response.json()).toMatchObject({ ok: true, result: { status: 'session_not_found' } });
-      expect(authorizations).toBe(1);
-    } finally { await app.close(); await removeTempDir(outboxDir); }
   });
   it('retires a native-login report before arming any daemon recovery attempt', async () => {
     const tracked = { trackingKey: legacyPidSessionTrackingKey(224), startedBy: 'daemon' as const, pid: 224, happySessionId: 'native-login', spawnOptions: { directory: '/project' } };
