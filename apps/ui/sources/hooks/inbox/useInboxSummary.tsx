@@ -9,7 +9,7 @@ import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useInboxActionOperationSummary } from '@/sync/domains/actionOperations/useActionOperations';
 import { useActiveServerAccountScopeLifetime, useFriendRequestCount } from '@/sync/domains/state/storage';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
@@ -41,7 +41,7 @@ export function useInboxSummary(): InboxSummary {
     // The rail badge is waiting for nothing at launch: its own reads start once the destination is usable.
     // A surface that presents the summary demands it, and an open Inbox reads through its own model.
     const usable = useInboxSourceReadsAdmitted();
-    const activeServerId = storage(state => state.profileScope?.serverId ?? null);
+    const activeServerId = useStorage(state => state.profileScope?.serverId ?? null);
     const serverId = usable ? activeServerId : null;
     const lifetime = useActiveServerAccountScopeLifetime();
     const machineDeletionEntries = useManagedMachineDeletionAttention(serverId);

@@ -7,7 +7,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { selectNewestOpenApprovalSubjectId } from '@/sync/store/domains/artifactInventoryIndex';
 import { sync } from '@/sync/sync';
@@ -38,7 +38,7 @@ export function useOpenManagedMachineApprovalIds(
         return sync.observeArtifactInventory(scope, subject.selection, { refreshOnAdmission: true });
     }, [scope?.serverId, scope?.accountId, subject, matchingServer, profilesGeneration, presented]);
 
-    return storage(useShallow(state => {
+    return useStorage(useShallow(state => {
         if (!subject || !matchingServer || !areServerAccountScopesEqual(state.profileScope, scope)) return noApprovals;
         return {
             startId: selectNewestOpenApprovalSubjectId(state, subject.startKind),

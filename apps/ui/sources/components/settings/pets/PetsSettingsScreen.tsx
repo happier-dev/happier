@@ -14,7 +14,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { storage, useLocalSetting, useSettingsSelector } from '@/sync/domains/state/storage';
+import { storage, useStorage, useLocalSetting, useSettingsSelector } from '@/sync/domains/state/storage';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
     useMachineAdministrationTargetSelection,
@@ -98,11 +98,11 @@ export function PetsSettingsScreen() {
             resolveCurrentTarget: administrationTargetSelection.resolveExecutionTarget,
         });
     }, [administrationTargetSelection.resolveExecutionTarget]);
-    const accountPetsById = storage((state) => state.accountPetsById);
-    const localPetSourcesBySourceKey = storage((state) => state.localPetSourcesBySourceKey);
+    const accountPetsById = useStorage((state) => state.accountPetsById);
+    const localPetSourcesBySourceKey = useStorage((state) => state.localPetSourcesBySourceKey);
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
-    const settingsScope = storage((state) => state.settingsScope);
+    const settingsScope = useStorage((state) => state.settingsScope);
     const resetPositionAction = useMountedActionExecution(settingsScope);
     const importPet = usePetImport(targetServerId);
     const selectPet = usePetSelectionAction();

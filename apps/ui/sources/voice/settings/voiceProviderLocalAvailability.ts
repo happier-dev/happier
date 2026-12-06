@@ -27,7 +27,7 @@ import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolveMachineRpcDirectRoutePreflight } from '@/sync/domains/machines/peer/mediation/rpc/directRoutePreflight';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import {
     readDeviceSpeechRecognitionAvailability,
     type DeviceSpeechRecognitionAvailability,
@@ -436,7 +436,7 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
     const daemonFeatureAvailability = resolveFeatureAvailabilityArm(daemonFeatureDecision);
     // Read the consumed route fact, not the whole Machine. Resource publications
     // stay quiet while preflight still observes endpoint expiry on source changes.
-    const daemonDirectRouteAvailability = storage(React.useCallback(state => (
+    const daemonDirectRouteAvailability = useStorage(React.useCallback(state => (
         resolveVoiceDaemonDirectRouteAvailability({
             serverFeatures,
             credentials,

@@ -6,7 +6,7 @@ import {
 import { WorkspaceProvider } from './WorkspaceProvider';
 import { WorkspaceLocalChromeContext, WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
-import { storage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { revealHomeRetryAfterPaint } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -90,7 +90,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
-    const coldAuthRefusal = storage(state => (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
+    const coldAuthRefusal = useStorage(state => (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
         && selectHomeAdmission(state.homeAdmission, requestedHome)?.verdict.kind === 'auth_failed');
     // The existing post-admission Home path can paint retained rows before core acquisition.
     const mayRestoreWarmHome = Platform.OS === 'web' && !dataReady && presentation !== null
@@ -99,7 +99,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         && window.location.pathname === '/' && !window.location.search && !window.location.hash
         && ready && accountScope !== null && accountLifetime !== null && accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountScope, accountLifetime.scope);
-    const hasRetainedRows = storage(state => {
+    const hasRetainedRows = useStorage(state => {
         if (!mayRestoreWarmHome || !accountScope || !areServerAccountScopesEqual(accountScope, state.settingsScope)) return false;
         const rows = state.sessionListRowsByServerId[accountScope.serverId];
         return Boolean(rows && state.ordinarySessionListMembershipByServerId[accountScope.serverId]?.some(id => {

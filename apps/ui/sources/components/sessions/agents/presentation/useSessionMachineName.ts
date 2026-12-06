@@ -1,5 +1,5 @@
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
-import { getStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerHostName } from '@/utils/sessions/sessionUtils';
 
@@ -16,7 +16,7 @@ export function useSessionMachineName(sessionId: string, serverId?: string | nul
     const scopedMachine = useServerScopedMachine(serverId, serverId ? machineId : '');
     const legacyMachine = useMachine(serverId ? '' : machineId);
     const machine = serverId ? scopedMachine : legacyMachine;
-    const recordedName = getStorage()((state) => {
+    const recordedName = useStorage((state) => {
         const session = state.sessions[sessionId];
         return session ? readSessionOwnerHostName(session) : null;
     });

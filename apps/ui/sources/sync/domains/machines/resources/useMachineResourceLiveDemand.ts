@@ -8,7 +8,7 @@ import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolve
 import { readMachineInventoryReplacement } from '@/sync/store/domains/machines';
 import type { StorageState } from '@/sync/store/types';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useMachineDaemonReadIdentities } from '../useMachineDaemonReadTarget';
 import { machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
@@ -168,5 +168,5 @@ function useMachinesMonitoringOff(machineKeys: readonly MachineResourceKey[]): r
         ? serverScopedMachineSubscription(machineKeys.map(key => key.machineId)) : {}, [machineKeys]);
     const select = React.useMemo(() => createMonitoringSelector(machineKeys, active.serverId),
         [machineKeys, active.serverId, profiles]);
-    return storage(select, subscription);
+    return useStorage(select, subscription);
 }

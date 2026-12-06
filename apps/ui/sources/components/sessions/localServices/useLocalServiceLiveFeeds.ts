@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { observeProjectServicePlacementActualV1, type ProjectServicePlacementGetResultV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -186,7 +186,7 @@ function useProjectServiceBindings(input: LocalServiceLiveFeedsInput, sourceStat
     const presented = useLayoutPresentationActive();
     const enabled = presented && input.available !== false && input.launcherState === undefined && input.scope === 'workspace' && Boolean(input.workspaceRefId && input.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(input.serverId ?? '');
-    const rows = storage(state => enabled ? readCurrentProjectAccountRows(state) : null);
+    const rows = useStorage(state => enabled ? readCurrentProjectAccountRows(state) : null);
     const canObserve = enabled && binding?.isCurrent() === true && isProjectRowsReadyForBinding(rows, binding.accountId, input.serverId ?? '');
     const [bindingTick, bumpBindingTick] = React.useReducer((value: number) => value + 1, 0);
     const [censusGeneration, renewCensus] = React.useReducer((value: number) => value + 1, 0);

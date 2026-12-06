@@ -28,7 +28,7 @@ import {
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
@@ -96,7 +96,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 /** The last thing the agent said, so a card is recognisable without opening it. Top two cards only. */
 const LeavingSessionPreview = React.memo(function LeavingSessionPreview({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string }>) {
-    const { known, summary } = storage(useShallow((state: StorageState) => {
+    const { known, summary } = useStorage(useShallow((state: StorageState) => {
         const session = selectHomeQualifiedSession(state, sessionId, serverId, state.profileScope?.serverId);
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
         return { known: Boolean(session ?? row), summary: session?.metadata?.summary?.text ?? row?.metadata?.summaryText ?? null };
@@ -213,7 +213,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
     // the array while they are unchanged, so unrelated store changes rebuild nothing, and the
     // metadata reads below run only when one of them changes.
     // Leaving sessions are old, so the list usually holds them as rows, not full sessions.
-    const sources = storage(useShallow((state: StorageState) => {
+    const sources = useStorage(useShallow((state: StorageState) => {
         if (!view) return [];
         const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, view.serverId);
         return view.sessions.flatMap(({ id }) => {

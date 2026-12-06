@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readOpenWorkflowPublicationApprovalId } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useInboxArtifactBodyHydration } from '@/sync/store/hooks';
@@ -29,7 +29,7 @@ export function useWorkflowRunPublicationRequests(input: Readonly<{
     const { scope, runId, active } = input;
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
-    const { current, related, legacy } = getStorage()(useShallow(state => {
+    const { current, related, legacy } = useStorage(useShallow(state => {
         const current = active && Boolean(runId) && Boolean(serverId) && Boolean(accountId) && state.isDataReady
             && areServerAccountScopesEqual(state.profileScope, scope);
         return { current,

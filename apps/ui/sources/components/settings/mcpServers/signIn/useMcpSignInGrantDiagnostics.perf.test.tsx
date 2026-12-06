@@ -59,6 +59,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/sync/domains/state/storageStore', () => ({
     getStorage: () => mocks.fakeStore,
     storage: mocks.fakeStore,
+    useStorage: mocks.fakeStore,
 }));
 
 vi.mock('@/sync/store/hooks', () => ({

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ManagedDataOperation } from './managedData';
 
@@ -11,7 +11,7 @@ const organizationProfileKeys = { profile: ['connectedAccountsV4'], profileScope
 export function useManagedDataForm(operation: ManagedDataOperation | null | undefined, lifetime: ServerAccountScopeLifetime) {
   const [account, selectAccount] = React.useState<QualifiedConnectedAccountRef | null>(null);
   const [values, setValues] = React.useState<Record<string, unknown>>({});
-  const organizationId = storage(state => account && areServerAccountScopesEqual(state.profileScope, lifetime.scope)
+  const organizationId = useStorage(state => account && areServerAccountScopesEqual(state.profileScope, lifetime.scope)
     ? state.profile.connectedAccountsV4.find(profile => sameQualifiedConnectedAccountRef(profile.ref, account))?.providerIdentity?.organizationId ?? undefined
     : undefined, organizationProfileKeys);
   const seeded = React.useMemo(() => {

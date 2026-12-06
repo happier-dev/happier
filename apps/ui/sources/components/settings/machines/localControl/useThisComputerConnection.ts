@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { storage as syncStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import {
     resolveThisComputerConnection,
     type ThisComputerConnection,
@@ -12,11 +12,11 @@ import type { LocalDaemonStatusData } from './useLocalDaemonControl';
 
 /** The signed-in account's id and readable label, as every "this computer" sentence names it. */
 export function useAppAccountIdentity(): Readonly<{ accountId: string | null; accountLabel: string | null }> {
-    const accountId = syncStorage((state) => {
+    const accountId = useStorage((state) => {
         const id = state.profile?.id?.trim();
         return id ? id : null;
     });
-    const accountLabel = syncStorage((state) => (state.profile ? formatAccountDisplayName(state.profile) : null));
+    const accountLabel = useStorage((state) => (state.profile ? formatAccountDisplayName(state.profile) : null));
     return React.useMemo(() => ({ accountId, accountLabel }), [accountId, accountLabel]);
 }
 

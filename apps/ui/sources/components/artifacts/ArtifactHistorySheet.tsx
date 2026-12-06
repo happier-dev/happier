@@ -21,7 +21,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import type { BaseModalConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { getStorage, useLocalSetting } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
@@ -151,7 +151,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const router = useRouter();
     // The sync store is active-Home-only. Its same-id row is useful only while it belongs to this
     // captured Account; direct Discussion entry may never have put this Doc in that store at all.
-    const activeArtifact = getStorage()(state => areServerAccountScopesEqual(state.profileScope, scope)
+    const activeArtifact = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
         ? state.artifacts[props.artifactId] ?? null : undefined);
     // Absence is a deletion only after this captured Account's row has been observed. A direct
     // Discussion read need not populate the active-Home store, and another Home says nothing here.

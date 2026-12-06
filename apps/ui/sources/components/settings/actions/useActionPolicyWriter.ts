@@ -3,7 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 
 import { ACCOUNT_ACTION_SETTINGS_TARGET, resolveActionSettingsTargetWrite,
@@ -16,7 +16,7 @@ import { ACCOUNT_ACTION_SETTINGS_TARGET, resolveActionSettingsTargetWrite,
 export function useActionPolicyWriter(
     target: ActionSettingsTarget = ACCOUNT_ACTION_SETTINGS_TARGET,
 ): (input: ActionSettingsTargetWrite) => Promise<ActionExecuteResult> {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const { execute } = useMountedActionExecution(scope);
     const profileId = target.kind === 'profile' ? target.id : null;
     return React.useCallback((input: ActionSettingsTargetWrite) => {

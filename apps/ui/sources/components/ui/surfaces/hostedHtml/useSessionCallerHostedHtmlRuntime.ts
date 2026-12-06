@@ -6,7 +6,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { selectSessionViewShellSessionForRouteState, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
@@ -54,7 +54,7 @@ export function useSessionCallerHostedHtmlRuntime(
     const sessionOwnedRef = React.useRef(session?.access?.role === 'owner');
     sessionOwnedRef.current = session?.access?.role === 'owner';
     const contentSessionId = contentOwner?.kind === 'session' ? contentOwner.sessionId : null;
-    const contentSessionOwned = storage(state => contentSessionId !== null
+    const contentSessionOwned = useStorage(state => contentSessionId !== null
         && selectSessionViewShellSessionForRouteState(state, contentSessionId, serverId)?.access?.role === 'owner');
     // Someone else owns or can write the containing surface: a surface or definition others can edit, another
     // Account's surface, or a Session the viewer does not own. Missing ownership fails closed, as it does for the target Session.

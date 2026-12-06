@@ -3,7 +3,7 @@ import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import type { SessionAwarenessOriginV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { WorkflowRunRow, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
@@ -72,13 +72,13 @@ export function useWorkflowSessionOccurrence(params: Readonly<{
     sessionId: string; origin?: SessionAwarenessOriginV1; serverId?: string; enabled: boolean;
 }>): Occurrence | null {
     const candidateRunId = params.enabled && params.origin?.kind === 'run_step' ? params.origin.runId : null;
-    const scope = storage(state => candidateRunId ? state.profileScope : null);
+    const scope = useStorage(state => candidateRunId ? state.profileScope : null);
     const runKey = candidateRunId && scope
         && (!params.serverId || areServerProfileIdentifiersEquivalent(scope.serverId, params.serverId))
         ? workflowRunStoreKey(candidateRunId) : null;
-    const row = storage(state => runKey ? state.workflowRunsById[runKey] ?? null : null,
+    const row = useStorage(state => runKey ? state.workflowRunsById[runKey] ?? null : null,
         runKey ? { workflowRunsById: [runKey] } : undefined);
-    const facts = storage(state => runKey ? state.workflowRunInvocationsByRunId[runKey]?.factsById ?? null : null,
+    const facts = useStorage(state => runKey ? state.workflowRunInvocationsByRunId[runKey]?.factsById ?? null : null,
         runKey ? { workflowRunInvocationsByRunId: [runKey] } : undefined);
     const hasOccurrenceInputs = Boolean(row?.detail && facts);
     const subscribeLanguage = React.useCallback((listener: () => void) =>

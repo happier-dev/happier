@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
@@ -49,14 +49,14 @@ export function useSessionLineage(
   sessionId: string,
   serverId: string | null,
 ): readonly SessionLineageAncestor[] {
-  const relations = getStorage()((state) => {
+  const relations = useStorage((state) => {
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
   });
   const ancestorIds = React.useMemo(() => selectSessionAncestorIds(relations, sessionId), [relations, sessionId]);
   // Titles may also use the display target or localized fallback. Keep that narrow read live
   // over the selected ancestor chain without rebuilding the relationship inventory.
-  const flat = getStorage()(useShallow((state) => ancestorIds.flatMap(id => {
+  const flat = useStorage(useShallow((state) => ancestorIds.flatMap(id => {
     const input = readSessionRelationRecord(state.sessions, id, serverId, state.sessionListRowsByServerId);
     return input ? [id, sessionDisplayTitle(readSessionPresentationInputDisplay(input), serverId)] : [];
   })));

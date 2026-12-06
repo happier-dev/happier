@@ -4,7 +4,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
 import { parseProjectPaneScopeId } from './projectPaneScope';
@@ -22,7 +22,7 @@ export function useProjectTerminalScope(scopeId: string, selected?: WorkspaceAdd
             return previous;
         };
     }, [scopeId, selected]);
-    return storage(select);
+    return useStorage(select);
 }
 
 export type ProjectTerminalScope = Readonly<{

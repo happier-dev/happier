@@ -32,7 +32,7 @@ import {
     useSyncError,
 } from '@/sync/domains/state/storage';
 import { markSessionRouteEnteredForSessionUiTelemetry } from '@/sync/runtime/performance/sessionUiTelemetry';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
 import { AtmosphereSurfaceFrame } from '@/components/atmosphere/AtmosphereSurfaceFrame';
 import {
@@ -217,7 +217,7 @@ export function SessionDestinationBody(props: Readonly<{
         explicitSurface: explicitMobileSurfaceHint,
         companionAddressQualified: routeSessionAddress !== null,
     });
-    const sessionCached = storage((state) => Boolean(selectSessionViewShellSessionForRouteState(
+    const sessionCached = useStorage((state) => Boolean(selectSessionViewShellSessionForRouteState(
         {
             sessions: state.sessions,
             sessionListIndexByServerId: state.sessionListIndexByServerId,

@@ -18,7 +18,7 @@ import {
 } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
     type SessionRelationRecord, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -222,29 +222,29 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const managedRuns = useSessionManagedWorkflowRuns({ sessionId: params.sessionId, serverId: params.serverId, enabled });
     // Select the admitted inputs before walking the inventory. Other domains and Homes can publish
     // without changing this subtree's source references.
-    const relations = getStorage()((state) => {
+    const relations = useStorage((state) => {
         const key = enabled ? resolveSessionListHomeKey(state.sessionRelationsByServerId, params.serverId) : null;
         return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
     });
     const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId), [relations, params.sessionId]);
-    const reportSessions = getStorage()(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
+    const reportSessions = useStorage(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
         const input = readSessionRelationRecord(state.sessions, id, params.serverId, state.sessionListRowsByServerId);
         return input ? [readSessionPresentationRecord(input), 'record' in input ? input.baseSession : undefined] : [];
     }) : EMPTY_SESSIONS));
     // Identity also depends on the named machine/workspace, not just the Session record. Only
     // changed displayed facts invalidate Work; unrelated machine or settings updates stay local.
-    const reportContexts = getStorage()(useShallow(() => (!enabled || reportSessions.length === 0)
+    const reportContexts = useStorage(useShallow(() => (!enabled || reportSessions.length === 0)
         ? EMPTY_STRINGS
         : mapReportInputs(reportSessions, params.serverId, input => {
             const display = readSessionPresentationInputDisplay(input);
             return getSessionWorkContextParts(display, display.serverId).locationLabel;
         })));
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
-    const leadLocation = getStorage()((state) => {
+    const leadLocation = useStorage((state) => {
         const lead = enabled ? state.sessions[params.sessionId] : undefined;
         return lead ? getSessionWorkContextParts(lead, lead.serverId).locationLabel : null;
     });
-    const workerUpdateHeadlines = getStorage()((state) => (enabled
+    const workerUpdateHeadlines = useStorage((state) => (enabled
         ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
         : undefined));
     const ownTriggerRunIds = React.useMemo(

@@ -7,7 +7,7 @@ import { BUILT_IN_PET_IDS, resolveBuiltInPetPackage } from '@/components/pets/bu
 import type { SelectedPetPackageSource } from './resolveSelectedPetPackage';
 import { resolvePetPackage } from './resolvePetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { storage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
+import { useStorage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 
 export type PetReferencePackageResult =
     | Readonly<{ status: 'pending' }>
@@ -41,8 +41,8 @@ export function usePetReferencePackage(
             return matched;
         };
     }, [accountPetId, sourceId, itemId]);
-    const accountPet = storage(selectAccountPet);
-    const accountPetsStatus = storage(state => accountPetId ? state.accountPetsStatus : 'pending');
+    const accountPet = useStorage(selectAccountPet);
+    const accountPetsStatus = useStorage(state => accountPetId ? state.accountPetsStatus : 'pending');
     usePeripheralFeedDemand('accountPets', Boolean(accountPetId) && companionDecision?.state === 'enabled' && syncDecision?.state === 'enabled');
     const kind = ref?.kind;
     const petId = ref?.kind === 'builtIn' ? ref.petId : null;

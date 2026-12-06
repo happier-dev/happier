@@ -14,7 +14,7 @@ import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1 } from '@happ
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
@@ -230,11 +230,11 @@ export function useSessionManagedWorkflowRunFlowRead(
     const contentKey = accountScopeKey === null ? null : `${accountScopeKey}\u0000${runId}`;
     const [definition, setDefinition] = React.useState<Readonly<{ key: string; value: WorkflowDefinitionV1 }> | null>(null);
     const [invalidationToken, setInvalidationToken] = React.useState(0);
-    const invocations = getStorage()((state) => (
+    const invocations = useStorage((state) => (
         contentKey === null ? EMPTY_INVOCATIONS : selectWorkflowRunWindowInvocations(state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId)], 'history')
     ));
 
-    const invocationsLoaded = getStorage()((state) => contentKey !== null
+    const invocationsLoaded = useStorage((state) => contentKey !== null
         && state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.loaded === true);
     const [failure, setFailure] = React.useState<Readonly<{
         key: string;

@@ -21,7 +21,7 @@ import {
   recordAppRailArrival,
   useAppRailArrival,
 } from '@/sync/domains/state/appRailArrivalsUiState';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
@@ -129,7 +129,7 @@ const MonitoringArrivalFact = React.memo(function MonitoringArrivalFact(
   props: Readonly<{ onArrive: ArriveCallback }>,
 ) {
   // The catalog record, not a per-mutation scan: it re-derives only when an Automation changes (useAutomations).
-  const automations = getStorage()((state) =>
+  const automations = useStorage((state) =>
     state.isDataReady ? state.automations : null,
   );
   const hasCheck = React.useMemo(
@@ -155,7 +155,7 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
   const [desktop] = React.useState(() => desktopHostKind() !== null);
   const thisMachineId = useThisComputerMachineId(undefined, desktop);
   const { scope } = props;
-  const hasOther = getStorage()(
+  const hasOther = useStorage(
     React.useCallback(
       (
         state: Parameters<

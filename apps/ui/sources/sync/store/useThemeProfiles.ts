@@ -10,7 +10,7 @@ import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInve
 import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { getBuiltInThemeLibraryEntries, getBuiltInThemeProfileDocument } from '@/theme/profiles/builtInThemeProfiles';
@@ -52,7 +52,7 @@ function libraryEntries(rows: Readonly<Record<string, DecryptedArtifact>>, scope
 
 /** Selection controls consume tagged references without demanding any theme document. */
 export function useThemeProfileReferenceSelection(enabled = true): Readonly<Record<ThemeProfileMode, ThemeReference | null>> {
-    const selection = getStorage()(state => state.localSettings.themeProfileSelection, enabled ? selectionScope : noSelectionSubscription);
+    const selection = useStorage(state => state.localSettings.themeProfileSelection, enabled ? selectionScope : noSelectionSubscription);
     return React.useMemo(() => readThemeProfileReferenceSelection(selection), [selection]);
 }
 
@@ -78,13 +78,13 @@ export function useThemeLibraryArtifactInventory<Entry extends ThemeLibraryEntry
     selectEntries: (entries: readonly ThemeLibraryEntry[]) => readonly Entry[]): ThemeLibraryInventory<Entry>;
 export function useThemeLibraryArtifactInventory(enabled = true,
     selectEntries: (entries: readonly ThemeLibraryEntry[]) => readonly ThemeLibraryEntry[] = allEntries): ThemeLibraryInventory {
-    const entries = getStorage()(useShallow(state => enabled
+    const entries = useStorage(useShallow(state => enabled
         ? selectEntries(artifactLibraryEntries(state.artifactThemeLibraryArtifacts, state.settingsScope)) : noEntries), enabled ? inventoryScope : noSubscription);
     return { entries, ...useThemeArtifactInventoryRead(enabled) };
 }
 
 function useThemeArtifactInventoryRead(enabled: boolean) {
-    const status = getStorage()(useShallow(state => enabled ? { loaded: isArtifactInventoryReady(state, THEME_PROFILE_ARTIFACT_KINDS),
+    const status = useStorage(useShallow(state => enabled ? { loaded: isArtifactInventoryReady(state, THEME_PROFILE_ARTIFACT_KINDS),
         complete: isArtifactInventoryLoaded(state, THEME_PROFILE_ARTIFACT_KINDS) } : noStatus), enabled ? inventoryStatusScope : noSubscription);
     const read = useArtifactInventoryRead(enabled && !status.loaded, enabled ? THEME_PROFILE_ARTIFACT_KINDS : NO_ARTIFACT_KINDS);
     return { loaded: status.loaded, failed: read.failed || status.loaded && !status.complete, retry: read.retry };
@@ -100,7 +100,7 @@ export function useThemeLibrarySummary(selection: Readonly<Record<ThemeProfileMo
     useThemeArtifactInventoryRead(true);
     const light = selection.light;
     const dark = selection.dark;
-    const saved = getStorage()(useShallow(state => {
+    const saved = useStorage(useShallow(state => {
         let count = 0;
         let lightName: string | undefined;
         let darkName: string | undefined;
@@ -147,7 +147,7 @@ export function useThemeLibraryEntry(reference: ThemeReference | null, enabled =
     const scope = useAccountSettingsScope();
     const id = reference?.kind === 'artifact' ? reference.id : '';
     const subscription = React.useMemo(() => ({ artifacts: [id] } satisfies StorageSubscriptionScope), [id]);
-    const row = getStorage()(React.useCallback(state => id ? state.artifacts[id] ?? null : null, [id]), enabled ? subscription : noArtifactSubscription);
+    const row = useStorage(React.useCallback(state => id ? state.artifacts[id] ?? null : null, [id]), enabled ? subscription : noArtifactSubscription);
     const plugin = usePluginThemeList(reference?.kind === 'plugin' ? reference : null, enabled);
     return React.useMemo(() => {
         if (reference?.kind === 'artifact') return row && scope ? projectThemeProfileArtifactSummary(row, scope)?.entry ?? null : null;
@@ -164,7 +164,7 @@ export function useThemeProfileDocument(reference: ThemeReference | null, enable
     const scope = useAccountSettingsScope();
     const id = reference?.kind === 'artifact' ? reference.id : '';
     const subscription = React.useMemo(() => ({ artifacts: [id] } satisfies StorageSubscriptionScope), [id]);
-    const row = getStorage()(React.useCallback(state => enabled && id ? state.artifacts[id] ?? null : null, [enabled, id]), enabled ? subscription : noSubscription);
+    const row = useStorage(React.useCallback(state => enabled && id ? state.artifacts[id] ?? null : null, [enabled, id]), enabled ? subscription : noSubscription);
     const read = useArtifactBody(enabled ? id : '', row, { readMissing: enabled && reference?.kind === 'artifact' });
     const plugin = usePluginThemeList(enabled && reference?.kind === 'plugin' ? reference : null, enabled, committedScope);
     const pluginProfile = React.useMemo(() => plugin ? pluginDocument(plugin) : null, [plugin]);

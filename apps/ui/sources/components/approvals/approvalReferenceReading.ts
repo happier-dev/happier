@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
@@ -396,7 +396,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reference?.kind === 'session' ? reference.id : '', undefined, options);
     const viewer = useAccountSettingsScope();
     const ownHome = areServerProfileIdentifiersEquivalent(viewer?.serverId, approvalServerId);
-    const sessionTagName = getStorage()(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null));
+    const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null));
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
     const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome

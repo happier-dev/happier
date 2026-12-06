@@ -5,7 +5,7 @@ import {
   findExchangeCheckInRoot,
   SessionExchangeCheckInBanner,
 } from '@/components/sessions/pending/ExchangeCheckInBanner';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import { sync } from '@/sync/sync';
 import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -30,7 +30,7 @@ export function DiscussionCheckInBanner(
   }>,
 ): React.ReactElement | null {
   const { participantSessionIds } = props;
-  const blockedCounts = getStorage()(
+  const blockedCounts = useStorage(
     useShallow((state) =>
       participantSessionIds.length === 0
         ? NO_COUNTS
@@ -42,7 +42,7 @@ export function DiscussionCheckInBanner(
           }),
     ),
   );
-  const root = getStorage()((state) => {
+  const root = useStorage((state) => {
     for (const sessionId of participantSessionIds) {
       const found = findExchangeCheckInRoot(
         state.sessionPending[sessionId]?.messages,

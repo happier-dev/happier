@@ -111,6 +111,7 @@ vi.mock('@/sync/domains/state/storage', () => {
     return {
         storage,
         getStorage: () => storage,
+        useStorage: storage,
     };
 });
 

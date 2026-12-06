@@ -14,7 +14,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
-import { useActiveServerAccountScope, getStorage } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import { usePromptStackEntryPresentations, type PromptStackEntryPresentation, type PromptStackEntryPresentationStatus } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -88,7 +88,7 @@ export function useSessionContextLayers(params: Readonly<{
     // Retained raw rows remain readable display content; only the admitted selection establishes readiness.
     const profile = profileCatalog.selectedProfile ?? profileCatalog.profiles.find(candidate => candidate.id === profileId);
     // The Account sync/change owner admits and refreshes these rows. Display never starts a census.
-    const [workspaceRows, organizationRows, projectOwnerStatus, projectCoverage] = getStorage()(useShallow(state => {
+    const [workspaceRows, organizationRows, projectOwnerStatus, projectCoverage] = useStorage(useShallow(state => {
         const current = readCurrentProjectAccountRows(state);
         return [readProjectAccountWorkspaceRefs(state), current?.organizations, current?.status, current?.coverage] as const;
     }));

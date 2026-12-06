@@ -11,7 +11,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { AttentionDeviceOverridesV1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
-import { getStorage, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useSetting } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -38,11 +38,11 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     deviceOverrides: AttentionDeviceOverridesV1;
 }>): Readonly<{ registration: RemoteAlertRegistrationStatus; refresh: () => void }> {
     const scope = useAccountSettingsScope();
-    const policyStatus = getStorage()(state => state.settingsRemoteAlertPolicyStatus);
+    const policyStatus = useStorage(state => state.settingsRemoteAlertPolicyStatus);
     // Supported older servers omit the optional currentness fact. Only that
     // seam needs the incumbent exact-version re-read.
-    const unmarkedSettingsVersion = getStorage()(state => state.settingsRemoteAlertPolicyStatus == null ? state.settingsVersion : null);
-    const policySyncPending = getStorage()(state => {
+    const unmarkedSettingsVersion = useStorage(state => state.settingsRemoteAlertPolicyStatus == null ? state.settingsVersion : null);
+    const policySyncPending = useStorage(state => {
         const status = state.accountSettingsSyncStatus;
         return (status.state === 'retrying' || status.state === 'failed')
             && (status.pendingServerKeys === undefined || status.pendingServerKeys.some(key =>

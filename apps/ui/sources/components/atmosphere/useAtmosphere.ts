@@ -12,7 +12,7 @@ import { useAtmosphereDisplaySample } from './atmosphereStage';
 import { usePublicProfileAtmospherePreviewValue } from '@/sync/store/settingsPreview';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
 import { useShallow } from 'zustand/react/shallow';
 import { readAtmosphereProject } from './atmosphereContext';
@@ -24,7 +24,7 @@ export type { AtmosphereSurface, AtmosphereTarget, ResolvedAtmosphere } from './
 export function useAtmosphere(surface: AtmosphereTarget, enabled = true) {
     const pictures = useAtmospherePictureCatalog();
     const home = useSetting('homeAtmosphere');
-    const project = getStorage()(useShallow(state => readAtmosphereProject(state, surface)));
+    const project = useStorage(useShallow(state => readAtmosphereProject(state, surface)));
     const projectOverride = useProjectAtmosphere(project ?? undefined);
     // A cold Session has no accepted Home inheritance until its membership and override are known.
     const resolvedContext = enabled && project !== undefined;
@@ -42,12 +42,12 @@ export function useAtmosphere(surface: AtmosphereTarget, enabled = true) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [surfaceKey, profile, place, project?.serverId, project?.projectKey]);
     // A gesture changes the effective presentation, not the authored Home arrival's lifetime.
-    const inheritsHome = getStorage()(state => {
+    const inheritsHome = useStorage(state => {
         if (typeof surface === 'object' && 'publicProfile' in surface) return false;
         const authored = project ? readProjectAtmosphere(state, project) : undefined;
         return authored === undefined || authored === 'home';
     });
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const sample = useAtmosphereDisplaySample(home, scope, resolvedContext && inheritsHome && isAtmosphereShown(target, projectOverride && projectOverride !== 'home'
         ? { ...projectOverride, moments: home.moments } : home));
     const rotationElapsedMs = sample ? sample.nowMs - sample.anchor.epochMs : 0;

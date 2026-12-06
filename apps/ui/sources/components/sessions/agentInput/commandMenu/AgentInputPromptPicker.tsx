@@ -13,7 +13,7 @@ import { useCommandMenuKeyboard } from '@/components/ui/commandMenu/useCommandMe
 import type { CommandMenuAnchor, CommandMenuItem } from '@/components/ui/commandMenu';
 import { useUserMessageHistoryEntries, type UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
 import { BUILT_IN_PROMPTS } from '@/sync/domains/input/slashCommands/builtInPrompts';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
@@ -86,7 +86,7 @@ export function AgentInputPromptPicker(props: AgentInputPromptPickerProps) {
 /** Names of the sessions the loaded history came from, read only while the picker is open. */
 function usePromptPickerSessionNames(entries: UserMessageHistoryEntriesSnapshot['entries']): ReadonlyMap<string, string> {
     const ids = React.useMemo(() => [...new Set(entries.map((entry) => entry.sessionId))], [entries]);
-    const names = getStorage()(useShallow((state) => ids.map((id) => {
+    const names = useStorage(useShallow((state) => ids.map((id) => {
         const session = state.sessions[id];
         return session ? getSessionName(session, session.serverId) : '';
     })));

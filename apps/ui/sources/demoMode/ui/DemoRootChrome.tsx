@@ -6,7 +6,7 @@ import {
   type AppPaneContextValue,
 } from '@/components/appShell/panes/AppPaneContext';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 
 import { isDemoCaptureStill } from './demoCapture';
 import { DemoTryThisFloating } from './DemoTryThisCard';
@@ -43,7 +43,7 @@ export function DemoRootChrome(): React.ReactElement | null {
 }
 
 function DemoTryThisRecorder(): null {
-  const completed = storage(selectFeaturedCompletedRequests);
+  const completed = useStorage(selectFeaturedCompletedRequests);
   const pathname = useCurrentRoutePathname();
   const paneSignals = useOptionalAppPaneContext(selectPaneSignals) ?? '';
   React.useEffect(() => {

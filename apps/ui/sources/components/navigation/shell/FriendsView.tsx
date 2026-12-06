@@ -10,7 +10,7 @@ import {
     useFriendsLoaded,
     useRequestedFriends,
 } from '@/sync/domains/state/storage';
-import { storage as syncStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { UserCard } from '@/components/ui/cards/UserCard';
 import { t } from '@/text';
 import { trackFriendsProfileView } from '@/track';
@@ -61,7 +61,7 @@ export const FriendsView = React.memo(function FriendsView() {
     const friendsLoaded = useFriendsLoaded();
     const friendsIdentityReady = useFriendsIdentityReadiness().isReady;
     const { openSearch } = useFriendsAddAction();
-    const myId = syncStorage((state) => state.profile.id);
+    const myId = useStorage((state) => state.profile.id);
     const sessions = useAllSessions();
     const isSessionVisible = useSessionRecordingVisibility();
     const phone = useDeviceType() === 'phone';

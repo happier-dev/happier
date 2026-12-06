@@ -21,7 +21,7 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
 import type { CollectionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
-import { getStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
 import { resolveEditedByLabel } from '@/components/workflows/run/workflowEditedBy';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -168,7 +168,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
         if (width !== null) setStatusWidthPx(current => current === width ? current : width);
     }, []);
-    const activeScope = getStorage()((state) => props.accountLifetime === undefined ? state.profileScope : null);
+    const activeScope = useStorage((state) => props.accountLifetime === undefined ? state.profileScope : null);
     const scope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
     const inScope = scope !== null && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId);

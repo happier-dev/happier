@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import { useGlobalSearchParams, usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -174,10 +174,10 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
     );
-    const voiceProviderId = storage((state) => state.settings.voice.providerId, { settings: ['voice'] });
+    const voiceProviderId = useStorage((state) => state.settings.voice.providerId, { settings: ['voice'] });
     // A selector runs on every render and Store publish; the language kind parses the selected
     // service's stored config, so it is derived only when voice settings or their registry change.
-    const voiceSettings = storage((state) => state.settings.voice, { settings: ['voice'] });
+    const voiceSettings = useStorage((state) => state.settings.voice, { settings: ['voice'] });
     const voiceLanguageKind = React.useMemo(() => projectConversationLanguagePreference(voiceSettings, voiceSettingsDeclarationRegistry).kind,
         [voiceDeclarationRevision, voiceSettings]);
     const declarations = React.useMemo(() => presentation?.getSettingsPageDeclarations(

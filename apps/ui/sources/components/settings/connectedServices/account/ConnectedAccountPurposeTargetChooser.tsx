@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { getConnectedMetadataCatalog, subscribeConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useUnistyles } from 'react-native-unistyles';
@@ -68,7 +68,7 @@ function usePurposeTargetProfile(
 ) {
   const profileKeys = transport !== 'advertised-v4' || teamResourcesOnly
     ? SUMMARY_NO_PROFILE_KEYS : accountsOnly ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_GROUP_PROFILE_KEYS;
-  return storage(useShallow(state => ({
+  return useStorage(useShallow(state => ({
     accounts: profileKeys.length > 0 ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
     groups: profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
   })), { profile: profileKeys });
@@ -146,7 +146,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
    */
   teamResourcesOnly?: boolean;
 }>) {
-  const profileId = storage(state => state.profile.id, { profile: ['id'] });
+  const profileId = useStorage(state => state.profile.id, { profile: ['id'] });
   const { present } = useConnectedAccountIdentityPrivacy();
   const locale = getPreferredLanguage();
   const focusedRegistry = useProjectedConnectedServicesRegistry();

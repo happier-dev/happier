@@ -735,7 +735,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         ...machineAdministrationFixture.storageState,
         settingsScope: activeAccountScopeState.current,
     }));
-    return { storage, getStorage: () => storage };
+    return { storage, getStorage: () => storage, useStorage: storage };
 });
 
 vi.mock('@/hooks/server/useMachineCapabilitiesCache', () => ({

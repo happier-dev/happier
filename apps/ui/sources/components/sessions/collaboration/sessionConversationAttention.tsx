@@ -5,7 +5,7 @@ import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { RailBadgeSignalRenderer } from '@/components/navigation/shell/appRail/AppRailBadge';
 
 export type SessionConversationAttentionReason = 'mentioned' | 'unread_discussion';
@@ -34,7 +34,7 @@ export function classifySessionConversationAttention(
 export function useSessionConversationAttentionReason(target: SessionAddress | null): SessionConversationAttentionReason | null {
     const serverId = target?.serverId ?? null;
     const sessionId = target?.sessionId ?? null;
-    return getStorage()((state) => classifySessionConversationAttention(
+    return useStorage((state) => classifySessionConversationAttention(
         readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.viewer,
     ));
 }

@@ -17,7 +17,7 @@ import { createBrowserContextState } from '@/sync/domains/browser/context';
 import { applyBrowserControlEvent, createBrowserControlState, type BrowserControlState } from '@/sync/domains/browser/control';
 import { createBrowserRecordingState } from '@/sync/domains/browser/recording';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { BrowserShellAgentPresence } from '@/components/browser/copresence/BrowserShellPresence';
 import type { BrowserStreamedSurfaceRuntime } from '@/components/browser/adapters/BrowserStreamedTarget';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -224,7 +224,7 @@ function streamRuntime(fixture: StreamFixture, frameUrl: string) {
  * Claude catalog identity (the capture context has no signed-in account, so its store is empty).
  */
 function useSpecimenAgent(): BrowserShellAgentPresence {
-    const sessionId = getStorage()((state) => {
+    const sessionId = useStorage((state) => {
         for (const session of Object.values(state.sessions ?? {})) {
             if (session && readSessionPresentationAgentId(session) === 'claude') return session.id;
         }

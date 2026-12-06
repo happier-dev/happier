@@ -18,7 +18,7 @@ import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alert
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { checkAccountUsername, releaseAccountUsername, setAccountUsername } from '@/sync/api/account/apiUsername';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -67,7 +67,7 @@ export const WorkspaceRouteBody = React.memo(() => {
     const profile = useProfile();
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
     const friendsEnabled = useFriendsEnabled();
-    const applyProfile = storage((state) => state.applyProfile);
+    const applyProfile = useStorage((state) => state.applyProfile);
     const activeServer = useActiveServerSnapshot();
     // The Home's name, never its address; a sentence without one says "this Home".
     const activeHomeName = resolveHomeDisplayName(getServerProfileById(activeServer.serverId));

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import type { StorageState } from '@/sync/store/types';
@@ -222,7 +222,7 @@ function useSharedProjection<T extends Projected, R extends Projected>(
         const value = shared.select(state);
         return pick ? pick(value) : value as unknown as R;
     }, [boundaryVersion, pick, presented, shared]);
-    const value = storage(select);
+    const value = useStorage(select);
     if (presented) held.current = value;
     const boundaryMs = presented ? value.nextAttentionBoundaryMs : null;
     const refresh = React.useCallback(() => {

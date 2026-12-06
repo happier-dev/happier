@@ -74,7 +74,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
             ...createAutomationsDomain(args),
         };
     }) as unknown as ScopedStoreApi);
-    return { storage: store, getStorage: () => store };
+    return { storage: store, getStorage: () => store, useStorage: store };
 });
 let lifetime: ServerAccountScopeLifetime;
 let accountNumber = 0;

@@ -4,7 +4,7 @@ import { isAttachedSessionTerminalAvailableForSession } from '@/agents/registry/
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useReadSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { getStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
@@ -63,7 +63,7 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     // to the whole `Session` record re-rendered the header chrome on every turn-lifecycle
     // field a send touches (thinking, agentState, agentStateVersion, updatedAt, seq), none of
     // which can change attachability. Select the decision itself, not the record.
-    const sessionAttachability = getStorage()((state): 'missing_session' | 'session_not_attachable' | null => {
+    const sessionAttachability = useStorage((state): 'missing_session' | 'session_not_attachable' | null => {
         if (!normalizedSessionId) return 'missing_session';
         const suppliedSessionMatches = suppliedSession?.id === normalizedSessionId
             && (!normalizedServerId || areServerProfileIdentifiersEquivalent(suppliedSession.serverId, normalizedServerId));

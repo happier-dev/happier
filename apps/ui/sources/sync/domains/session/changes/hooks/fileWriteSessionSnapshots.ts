@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { shallow } from 'zustand/vanilla/shallow';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
 import { normalizeWorkspaceScopeBase, tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -122,7 +122,7 @@ function useAdmittedFileWriteSnapshots<TContent, TSnapshot extends Readonly<{ se
     }, [serverId, sessionId, machineId, rootPath]);
     // The scoped store tracks the structural inputs read above, without subscribing
     // workspace admission to transcript arrivals from the rest of the Account.
-    const admissions = storage(selectAdmissions, undefined, sameAdmissions);
+    const admissions = useStorage(selectAdmissions, undefined, sameAdmissions);
     const transcriptScope = React.useMemo(() => ({ sessionMessages: admissions.map(entry => entry.session.id) }), [admissions]);
     const cached = React.useMemo(() => new Map<string, Readonly<{ snapshot: TSnapshot; content: TContent }>>(), [serverId, sessionId, machineId, rootPath]);
     const selector = React.useMemo(() => (state: StorageState): readonly TSnapshot[] => {
@@ -142,7 +142,7 @@ function useAdmittedFileWriteSnapshots<TContent, TSnapshot extends Readonly<{ se
         for (const id of cached.keys()) if (!attached.has(id)) cached.delete(id);
         return result;
     }, [admissions, buildSnapshot, cached, readContent]);
-    return storage(useShallow(selector), transcriptScope);
+    return useStorage(useShallow(selector), transcriptScope);
 }
 
 export function readFileWriteSessionMessages(snapshot: FileWriteSessionSnapshot): readonly Message[] {

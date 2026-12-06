@@ -5,7 +5,7 @@ import { resolveSessionRecapState, type SessionRecapState } from '@happier-dev/p
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { observeSessionSynopses } from '@/sync/ops/sessionSynopsis';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -43,12 +43,12 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     const lifetime = activeLifetime && areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, serverId)
         ? activeLifetime : null;
     const current = lifetime?.isCurrent() ?? !focusedHome;
-    const readable = storage((state) => {
+    const readable = useStorage((state) => {
         const session = sessionId ? state.sessions[sessionId] : undefined;
         return session ? areServerProfileIdentifiersEquivalent(session.serverId ?? appliedServerId, serverId)
             && isSessionContentReadable(readSessionContentAvailability(session)) : null;
     });
-    const ownerMetadata = storage((state) => {
+    const ownerMetadata = useStorage((state) => {
         const session = sessionId ? state.sessions[sessionId] : undefined;
         return readable && session ? readSessionOwnerMetadataView(session) : null;
     });
@@ -61,7 +61,7 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     const synopsisRecap = React.useMemo(() => resolveSessionRecap({ memoryEnabled, synopses, latestWorkerUpdate: null }), [memoryEnabled, synopses]);
     // Capture custody from the compact admitted pointer even when a synopsis supplies the text.
     // Losing that synopsis must never relabel an older Account's retained body with a new lifetime.
-    const latestMessage = storage((state) => readStoredSessionTranscriptForAddress(state, address,
+    const latestMessage = useStorage((state) => readStoredSessionTranscriptForAddress(state, address,
         { activeServerId: appliedServerId })?.latestWorkerUpdates?.latestMessage ?? null);
     const workerCustody = React.useMemo(() => ({
         lifetime: focusedHome ? captureActiveServerAccountScopeLifetime() : null,
@@ -69,9 +69,9 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     }), [serverId, sessionId, latestMessage, ownerMetadata, focusedHome]);
     const needsFallback = enabled && current && readable === true && !synopsisRecap
         && (workerCustody.lifetime?.isCurrent() ?? workerCustody.backgroundHome);
-    const workerMessage = storage((state) => needsFallback && latestMessage
+    const workerMessage = useStorage((state) => needsFallback && latestMessage
         ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.messagesById[latestMessage.messageId] ?? null : null);
-    const transcriptLoaded = storage((state) => needsFallback
+    const transcriptLoaded = useStorage((state) => needsFallback
         ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.isLoaded ?? false : false);
     // Retained rows keep their captured Account lifetime until transcript or owner metadata admission;
     // a scope change alone cannot relabel them as content from the next Account.

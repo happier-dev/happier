@@ -3,7 +3,7 @@ import * as React from 'react';
 import { isExpoPushNotificationChannelEnabled } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { useIsDataReady, useSetting } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -27,7 +27,7 @@ export function PushNotificationPermissionPrimingRuntime(): React.ReactElement |
 function PushPermissionReadinessObserver({ setCompleted }: Readonly<{ setCompleted: (value: boolean) => void }>): null {
     const attentionDeliveryPolicyV1 = useSetting('attentionDeliveryPolicyV1');
     const isDataReady = useIsDataReady();
-    const hasSettingsSnapshot = getStorage()((state) => state.settingsVersion !== null);
+    const hasSettingsSnapshot = useStorage((state) => state.settingsVersion !== null);
     const pushEnabled = React.useMemo(
         () => isExpoPushNotificationChannelEnabled({ attentionDeliveryPolicyV1 }),
         [attentionDeliveryPolicyV1],

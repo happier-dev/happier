@@ -16,7 +16,7 @@ import { useLocalDaemonControl } from '@/components/settings/machines/localContr
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { DesktopBrowserRecordingReverseCaptureRuntime } from '@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime';
 import { resolveVerifiedLocalBrowserRecordingCaptureMachineId } from '@/sync/domains/browser/recording/localReverseCaptureOwnership';
-import { storage, useAllMachines } from '@/sync/domains/state/storage';
+import { useStorage, useAllMachines } from '@/sync/domains/state/storage';
 import { CurrentSessionPresentationRuntime } from '@/components/sessions/presentation/CurrentSessionPresentationRuntime';
 import { RequesterMachineNoticeRuntime } from '@/components/machines/managed/RequesterMachineNoticeRuntime';
 import { ActionOperationRuntime } from '@/sync/domains/actionOperations/actionOperationRuntime';
@@ -50,7 +50,7 @@ const IosActivitySurfacesRuntimeMount = React.memo(function IosActivitySurfacesR
 });
 
 function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement | null {
-    const uiAccountId = storage((state) => state.profile?.id?.trim() || null);
+    const uiAccountId = useStorage((state) => state.profile?.id?.trim() || null);
     return uiAccountId ? <DesktopBrowserRecordingForAccount uiAccountId={uiAccountId} /> : null;
 }
 

@@ -106,7 +106,7 @@ vi.mock('@/sync/domains/state/storage', () => {
             destroy: () => undefined,
         },
     );
-    return { storage, getStorage: () => storage };
+    return { storage, getStorage: () => storage, useStorage: storage };
 });
 
 import { openMachineVitalsStream } from './openMachineVitalsStream';

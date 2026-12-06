@@ -23,7 +23,7 @@ import {
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -180,7 +180,7 @@ export function HomeReachabilityGate(props: Readonly<{
     const requested = useActiveServerSnapshot();
     // A signed-out runtime can be applied after a 401; the first Account still
     // has not admitted, and the exact refusal is the reason this shell is here.
-    const cold = storage(state => accountRestoring ? selectHomeAdmission(state.homeAdmission, requested) : null);
+    const cold = useStorage(state => accountRestoring ? selectHomeAdmission(state.homeAdmission, requested) : null);
     const summary = cold ? resolveHomeAdmissionConnectionSummary(cold.verdict) : null;
     const showAdmission = summary !== null;
     React.useLayoutEffect(() => {

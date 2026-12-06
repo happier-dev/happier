@@ -29,7 +29,7 @@ import { acknowledgeActionOperationSettlementPresented } from '@/sync/domains/ac
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { t } from '@/text';
 
@@ -98,7 +98,7 @@ export function useNewAppAutoSuggestions(
     /** The Account's connections when this snapshot was read; a connect or reconnect since then makes it stale (PLAN §3). */
     connections: string;
   }> | null>(null);
-  const connections = storage((state) => connectionsKey(state.profile.connectedAccountsV4), connectionKeys);
+  const connections = useStorage((state) => connectionsKey(state.profile.connectedAccountsV4), connectionKeys);
   const runStop = React.useRef<LlmTaskRunStop | null>(null);
   const lastRecommendations = React.useRef<Extract<DeploySuggestionOutcome, { kind: 'recommendations' }> | null>(null);
 

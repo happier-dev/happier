@@ -6,7 +6,7 @@ import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInve
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
 import { countInboxArtifactRows, INBOX_NOTICE_ARTIFACT_KINDS, projectInboxArtifactItems, type InboxArtifactItems } from '@/sync/domains/artifacts/inboxArtifacts';
 import { BADGE_COUNT_MAX } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
-import { storage, useArtifactsLoaded, useInboxArtifactBodyHydration } from '@/sync/domains/state/storage';
+import { useStorage, useArtifactsLoaded, useInboxArtifactBodyHydration } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -32,9 +32,9 @@ function InboxNoticeAttentionRead(): null {
 
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const presented = useLayoutPresentationActive();
-    const order = storage(state => state.artifactInboxOrder);
-    const incomplete = storage(state => state.artifactIncompleteInboxArtifacts);
-    const scope = storage(state => state.profileScope);
+    const order = useStorage(state => state.artifactInboxOrder);
+    const incomplete = useStorage(state => state.artifactIncompleteInboxArtifacts);
+    const scope = useStorage(state => state.profileScope);
     // A page that changes no list member republishes none of the lists (nor the value when nothing moved).
     const published = React.useRef<InboxArtifactItems | null>(null);
     const [boundaryRevision, refreshBoundary] = React.useReducer((revision: number) => revision + 1, 0);
@@ -44,7 +44,7 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     }, [order, scope?.accountId, boundaryRevision, presented]);
     useActivityBoundaryRefresh(presented ? items.nextBoundaryMs : null, refreshBoundary);
     const exhausted = useArtifactsLoaded('inboxOpen');
-    const loaded = storage(state => state.isDataReady && isArtifactInventoryLoaded(state, 'inboxOpen'));
+    const loaded = useStorage(state => state.isDataReady && isArtifactInventoryLoaded(state, 'inboxOpen'));
     // The count-only shell owns one physical page. A row consumer extends the same read
     // while presented, even when it mounts midway through the first page.
     const [rowsWanted, setRowsWanted] = React.useState(false);

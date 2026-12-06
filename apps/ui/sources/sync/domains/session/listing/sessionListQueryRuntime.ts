@@ -1,6 +1,6 @@
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresentation';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -62,7 +62,7 @@ export function getSessionListQueryHomeAvailability(
 
 /** The applied Home's socket fact that availability reads; a pause and its resume leave it unchanged. */
 export function useAppliedSessionListQuerySocketOnline(): boolean {
-    return storage((state) => socketPresentsHomeOnline(state.socketStatus));
+    return useStorage((state) => socketPresentsHomeOnline(state.socketStatus));
 }
 
 export function isSessionListQueryHomeOnline(serverIdRaw: string): boolean {

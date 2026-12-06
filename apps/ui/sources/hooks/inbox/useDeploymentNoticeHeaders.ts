@@ -6,7 +6,7 @@ import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/doma
 import { readAccountNoticeListHeader, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
@@ -21,9 +21,9 @@ export function useDeploymentNoticeHeaders(scope: ServerAccountScope | null, env
     const selection = React.useMemo(() => admitted && environmentId !== null
         ? [deploymentNoticeIndexedKindV1(environmentId, deploymentId)] : NO_KINDS, [admitted, environmentId, deploymentId]);
     const { failed, retry } = useArtifactInventoryRead(admitted, selection);
-    const rows = storage(useShallow(state => admitted && areServerAccountScopesEqual(state.profileScope, scope)
+    const rows = useStorage(useShallow(state => admitted && areServerAccountScopesEqual(state.profileScope, scope)
         ? Object.values(selectArtifactInventoryRows(state, selection)) : []));
-    const membership = storage(state => !admitted || !areServerAccountScopesEqual(state.profileScope, scope) ? 'idle'
+    const membership = useStorage(state => !admitted || !areServerAccountScopesEqual(state.profileScope, scope) ? 'idle'
         : isArtifactInventoryLoaded(state, selection) ? 'ready' : isArtifactInventoryReady(state, selection) ? 'partial' : 'loading');
     const items = React.useMemo(() => {
         if (!scope || rows.length === 0) return NO_NOTICES;

@@ -8,13 +8,13 @@ import { useDemoMessages } from '@/hooks/session/useDemoMessages';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { resolveTranscriptHostWakeCountByMessageId } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 
 const SPECIMEN_CREATED_AT = Date.now();
 
 /** Two Sessions this viewer holds, for the `@Session` chip specimens (live title and Agent mark). */
 function useHeldSessionIds(): readonly string[] {
-    return getStorage()(useShallow((state) => {
+    return useStorage(useShallow((state) => {
         const ids: string[] = [];
         for (const rows of Object.values(state.sessionListRowsByServerId)) {
             for (const id of Object.keys(rows ?? {})) if (ids.length < 2) ids.push(id);

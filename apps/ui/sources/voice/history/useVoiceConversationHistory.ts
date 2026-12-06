@@ -2,7 +2,7 @@ import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
-import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readVoiceConversationHistory } from './voiceConversationHistory';
@@ -58,7 +58,7 @@ export function useVoiceConversationHistory(query = '') {
     // Each source has one corpus per Home; combining them would deduplicate the archived corpus.
     const active = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: activeHomes });
     const archived = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: archivedHomes });
-    const rows = storage(React.useCallback(state => {
+    const rows = useStorage(React.useCallback(state => {
         const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId);
         // Readable ordinary rows cannot contribute History. Keep unreadable rows so
         // the projection still reports incomplete coverage until their display arrives.
@@ -67,7 +67,7 @@ export function useVoiceConversationHistory(query = '') {
     }, [serverId]), { sessionListRowsByServerId: true }, shallow);
     const hiddenSessionIds = React.useMemo(() => Object.values(rows ?? {}).filter(row => row.metadata?.hiddenSystemSession === true)
         .map(row => row.id), [rows]);
-    const hiddenSessions = storage(React.useCallback(state => hiddenSessionIds.map(id => state.sessions[id]), [hiddenSessionIds]),
+    const hiddenSessions = useStorage(React.useCallback(state => hiddenSessionIds.map(id => state.sessions[id]), [hiddenSessionIds]),
         { sessions: hiddenSessionIds }, shallow);
     const sessions = React.useMemo(() => Object.fromEntries(hiddenSessions.flatMap(session => session ? [[session.id, session] as const] : [])), [hiddenSessions]);
     const projection = React.useMemo(() => readVoiceConversationHistory({ sessions,
@@ -75,7 +75,7 @@ export function useVoiceConversationHistory(query = '') {
         serverId, coverageComplete: active.coverageComplete && archived.coverageComplete, isSessionVisible,
     }), [active.coverageComplete, archived.coverageComplete, language, rows, sessions, serverId, isSessionVisible]);
     const sessionIds = React.useMemo(() => projection.conversations.map(row => row.address.sessionId), [projection.conversations]);
-    const transcripts = storage(React.useCallback(state => projection.conversations.map(row =>
+    const transcripts = useStorage(React.useCallback(state => projection.conversations.map(row =>
         readStoredSessionTranscriptForAddress(state, row.address)), [projection.conversations]),
         { sessions: sessionIds, sessionMessages: sessionIds }, shallow);
     const summaryCache = React.useRef(new Map<string, CachedSummary>());

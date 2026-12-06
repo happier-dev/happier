@@ -27,7 +27,7 @@ import { skillStatus } from '@/components/settings/skills/status/skillStatus';
 import { useSkillPlaces } from '@/components/settings/skills/useSkillPlaces';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { StorageState } from '@/sync/store/types';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -98,7 +98,7 @@ export function useSessionCapabilitiesDetail(
   const savedSecretCatalog = useSavedSecretCatalog({ scope });
   // The Account's sign-in grants (P7's one reading of a grant): a row says "Sign-in expired" or
   // "Sign in" with its fix, as the server page does when no attempt is running.
-  const grants = getStorage()(
+  const grants = useStorage(
     (state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null,
     GRANTS_STORAGE_SCOPE,
   );
@@ -338,7 +338,7 @@ export function useSessionCapabilitiesDetail(
       return previousNotices;
     };
   }, [scope, target.sessionId]);
-  const notices = getStorage()(noticesSelector, noticesScope);
+  const notices = useStorage(noticesSelector, noticesScope);
   const servers = React.useMemo(
     () =>
       new Map((mcpCatalog?.servers ?? []).map((entry) => [entry.id, entry])),

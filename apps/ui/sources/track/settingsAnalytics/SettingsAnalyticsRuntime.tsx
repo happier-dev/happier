@@ -7,7 +7,7 @@ import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSe
 import { useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { ACCOUNT_SETTING_ANALYTICS_ARTIFACTS } from '@/sync/domains/settings/registry/account/accountSettingAnalytics';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { LOCAL_SETTING_ARTIFACTS } from '@/sync/domains/settings/registry/local/localSettingDefinitions';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -41,7 +41,7 @@ function selectAnalyticsSettings(settings: Settings): Partial<Settings> & Featur
 
 export function SettingsAnalyticsRuntime() {
     const settings = useSettingsSelector(selectAnalyticsSettings, [...accountAnalyticsKeys, 'experiments', 'featureToggles']);
-    const localSettings = storage(useShallow((state) => Object.fromEntries(
+    const localSettings = useStorage(useShallow((state) => Object.fromEntries(
         localAnalyticsKeys.map((key) => [key, state.localSettings[key]]),
     )), { localSettings: localAnalyticsKeys });
     const selection = useEffectiveServerSelection();

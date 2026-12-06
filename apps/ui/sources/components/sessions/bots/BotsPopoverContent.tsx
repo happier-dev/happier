@@ -51,7 +51,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { useSessionListQueryHomeSupportByServerId, useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionOrganizationListViewStateForServers, projectAvailableSessionTagLabels } from '@/sync/domains/session/organization/viewState';
-import { storage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
+import { useStorage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay,
@@ -263,7 +263,7 @@ export function BotsPopoverContent(
     }
     return items;
   }, [expandedAddresses]);
-  const relationInputs = storage(useShallow(state => expandedBots.map(item => {
+  const relationInputs = useStorage(useShallow(state => expandedBots.map(item => {
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, item.serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
   })));
@@ -272,7 +272,7 @@ export function BotsPopoverContent(
       type: 'session' as const, serverId: item.serverId, sessionId,
     }))), [expandedBots, relationInputs]);
   // Exact current rows and hydrated bases remain separate from the topology memo.
-  const descendantInputs = storage(useShallow(state => descendantItems.flatMap(item => {
+  const descendantInputs = useStorage(useShallow(state => descendantItems.flatMap(item => {
     const input = readSessionRelationRecord(state.sessions, item.sessionId, item.serverId ?? null, state.sessionListRowsByServerId);
     return input ? [readSessionPresentationRecord(input), 'record' in input ? input.baseSession : undefined] : [undefined, undefined];
   })));

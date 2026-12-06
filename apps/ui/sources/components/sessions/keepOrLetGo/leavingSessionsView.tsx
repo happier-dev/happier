@@ -9,7 +9,7 @@ import {
     type LeavingSessionsData,
     type LeavingSessionsEntry,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 
 import { formatLeavingRowLabel } from './keepOrLetGoCopy';
@@ -82,7 +82,7 @@ function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | nu
     const data = entry.status === 'ready' || entry.status === 'loading' ? entry.data : null;
     const sessions = data?.sessions ?? EMPTY_SESSIONS;
     const serverId = entry.serverId;
-    const pinnedKey = storage(React.useCallback(
+    const pinnedKey = useStorage(React.useCallback(
         (state: StorageState) => selectPinnedLeavingKey(state, serverId, sessions),
         [serverId, sessions],
     ));

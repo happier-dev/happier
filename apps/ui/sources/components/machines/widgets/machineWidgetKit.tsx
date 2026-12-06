@@ -20,7 +20,7 @@ import { useWidgetFrameBodyMeta, useWidgetFrameBodySubjectState, useWidgetFrameS
 import { Typography } from '@/constants/Typography';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -98,7 +98,7 @@ export function useMachineWidgetMachine(
   const language = usePreferredLanguage();
   const serverId = target?.serverId ?? null;
   const machineId = target?.machineId ?? '';
-  const machine = storage(
+  const machine = useStorage(
     React.useCallback(
       (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
         machineId
@@ -109,7 +109,7 @@ export function useMachineWidgetMachine(
   );
   const presence = useMachinePresenceSummary(serverId, machineId);
   // The Home's list disambiguates near-identical names ("devbox · 3ad2"); the widget says the same name.
-  const inventory = storage(
+  const inventory = useStorage(
     React.useCallback(
       (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
         serverId ? state.machineListByServerId?.[serverId] ?? null : null,

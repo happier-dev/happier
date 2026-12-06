@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { listWorkflowStepActionSpecs, type WorkflowActionCatalogPurpose, type WorkflowActionSpec } from './workflowActionCatalog';
 import { getPreferredLanguage } from '@/text';
@@ -24,7 +24,7 @@ export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | un
     const enabled = options.enabled !== false && options.accountLifetime !== null;
     const sessionId = scope?.kind === 'session' ? scope.sessionId : null;
     const serverId = scope?.serverId ?? options.accountLifetime?.scope.serverId;
-    const sessionMachineId = getStorage()(React.useCallback((state) => !enabled || sessionId === null ? null
+    const sessionMachineId = useStorage(React.useCallback((state) => !enabled || sessionId === null ? null
         : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [enabled, sessionId, serverId]));
     const machineId = scope?.kind === 'machine' ? scope.machineId : sessionMachineId;
     return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };

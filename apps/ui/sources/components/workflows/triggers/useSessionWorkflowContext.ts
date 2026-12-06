@@ -2,7 +2,7 @@ import * as React from 'react';
 import { SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { SessionTriggerPullRequestLinksV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { observeCurrentUiContextContributedAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -35,7 +35,7 @@ export function useSessionWorkflowContext(sessionId: string | null, options: Rea
 }>): SessionWorkflowContextRead {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = options.accountLifetime === undefined ? activeLifetime : options.accountLifetime;
-    const machineId = getStorage()((state) => sessionId === null || lifetime === null ? null
+    const machineId = useStorage((state) => sessionId === null || lifetime === null ? null
         : resolveMachineControlTargetForSessionFromState(state, { ...lifetime.scope, sessionId })?.machineId ?? null);
     const read = useWorkflowTriggerSets(sessionId === null ? null : { lifetimeSession: { sessionId } },
         options.accountLifetime, { demanded: options.demanded });

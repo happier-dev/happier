@@ -18,7 +18,7 @@ import {
 import { type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createSessionListOrganizationSnapshotRequest } from '@/sync/engine/sessions/sessionListOrganizationSnapshotRequest';
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { ensureSessionOrganizationReminderInventory } from '@/sync/ops/sessionOrganization';
 import { sync } from '@/sync/sync';
 import { useSessionOrganizationProjections, useSocketStatus } from '@/sync/store/hooks';
@@ -81,7 +81,7 @@ export function SessionAttentionReminderRuntime(): React.ReactElement | null {
     const serverIds = React.useMemo(() => listSessionAttentionReminderHomeIds(serverProfiles, activeServerId),
         [activeServerId, serverProfiles]);
     const organizationByServerId = useSessionOrganizationProjections(serverIds);
-    const secondaryConnectedByServerId = storage(useShallow(React.useCallback((state) => (
+    const secondaryConnectedByServerId = useStorage(useShallow(React.useCallback((state) => (
         Object.fromEntries(serverIds.map((serverId) => [
             serverId,
             state.concurrentSessionListCacheByServerId?.[serverId]?.listObservation?.phase === 'ready',

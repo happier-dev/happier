@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 import type { SessionListFilterMachineOption } from './sessionListConditionFields';
@@ -16,7 +16,7 @@ const NO_MACHINES: readonly SessionListFilterMachineOption[] = Object.freeze([])
  */
 export function useSessionListFilterMachineOptions(machines: SessionListViewFilters['machines']): readonly SessionListFilterMachineOption[] {
     const refs = React.useMemo(() => [...(machines?.include ?? []), ...(machines?.exclude ?? [])], [machines]);
-    const labels = storage(useShallow((state) => refs.map((ref) =>
+    const labels = useStorage(useShallow((state) => refs.map((ref) =>
         getSettledMachineDisplayName(resolveServerScopedMachine(state, ref.serverId, ref.machineId)))));
     return React.useMemo(() => {
         const named = refs.flatMap((ref, index) => {

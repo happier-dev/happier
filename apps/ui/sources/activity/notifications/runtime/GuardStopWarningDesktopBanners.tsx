@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { isDesktopMainWindowFocused } from '@/desktop/window/desktopMainWindowPresence';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { readSessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -52,7 +52,7 @@ export function GuardStopWarningDesktopBanners(): null {
     const isSessionVisible = useSessionRecordingVisibility();
     const selectVisibleWarnings = React.useCallback((state: ReturnType<typeof storage.getState>) =>
         selectWarnings(state, isSessionVisible), [isSessionVisible]);
-    const signature = storage(selectVisibleWarnings);
+    const signature = useStorage(selectVisibleWarnings);
     React.useEffect(() => {
         const now = Date.now();
         for (const warning of JSON.parse(signature) as Warning[]) {

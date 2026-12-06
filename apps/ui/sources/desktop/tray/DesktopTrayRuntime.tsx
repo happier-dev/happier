@@ -20,7 +20,7 @@ import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readAppHomeSessionCount } from '@/desktop/thisComputer/thisComputerSessionVisibility';
 import { projectThisComputerServiceRowsForApp } from '@/sync/domains/server/relayDrift/thisComputerConnection';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { t } from '@/text';
 import { isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
@@ -101,7 +101,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     const readStatus = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status, [runner]);
     const status = React.useSyncExternalStore(subscribe, readStatus, readStatus);
     // A13-07: running sessions for the app's Home, only when the app can see them (one owner with Quit).
-    const appHomeSessionCount = storage((state) => readAppHomeSessionCount({
+    const appHomeSessionCount = useStorage((state) => readAppHomeSessionCount({
         status,
         isDataReady: state.isDataReady,
         appAccountId: accountId,

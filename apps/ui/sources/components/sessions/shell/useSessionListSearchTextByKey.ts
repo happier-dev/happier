@@ -8,7 +8,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
@@ -301,10 +301,10 @@ export function useSessionListSearchTextByKey(
     organization?: SessionListSearchOrganization,
 ): SessionListSearchTextProjection {
     const searchRuns = enabled && items.some((item) => item.type === 'workflow_run');
-    const workflowRunScope = getStorage()(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
+    const workflowRunScope = useStorage(useShallow((state) => searchRuns ? state.profileScope ?? null : null));
     const selector = React.useMemo(
         () => createSessionListSearchTextProjectionSelector(items, enabled, organization, workflowRunScope),
         [enabled, items, organization, workflowRunScope],
     );
-    return getStorage()(useShallow(selector));
+    return useStorage(useShallow(selector));
 }

@@ -50,7 +50,7 @@ import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { getStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useWorkflowRun } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useWorkflowRun } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sessionAbort } from '@/sync/ops/sessions';
@@ -477,7 +477,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         [mountedRef],
     );
     const [contentScopeKey, setContentScopeKey] = React.useState<string | null>(null);
-    const reviewBuffers = getStorage()((state) => state.getWorkflowRunReviewBuffers(runId ?? '', activeAccountScope));
+    const reviewBuffers = useStorage((state) => state.getWorkflowRunReviewBuffers(runId ?? '', activeAccountScope));
     // The review card retires after Use; its confirmation belongs to the Run.
     const [acceptedReview, setAcceptedReview] = React.useState<Readonly<{ contentIdentity: string; invocationId: string }> | null>(null);
     const contentScopeKeyRef = React.useRef(contentScopeKey);
@@ -510,7 +510,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const attentionRefreshNeededRef = React.useRef(true);
     // Private content and its row token are one exact observation, never
     // separately refreshed maps that could arm a new row with an old blob.
-    const storedInvocations = getStorage()((state) => (activelyViewed && runId ? state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, activeAccountScope)] ?? null : null));
+    const storedInvocations = useStorage((state) => (activelyViewed && runId ? state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, activeAccountScope)] ?? null : null));
     const invocationFacts = storedInvocations?.factsById ?? null;
     const invocationEvidenceById = React.useMemo(() => new Map(Object.entries(invocationFacts ?? {}).flatMap(
         ([id, fact]) => fact.opened ? [[id, fact.opened] as const] : [],

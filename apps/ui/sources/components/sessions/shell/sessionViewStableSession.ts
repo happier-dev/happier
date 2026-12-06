@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -198,14 +198,14 @@ export function useSessionViewShellSession(sessionId: string, expectedServerId?:
             return previousSession;
         };
     }, [sessionId, expectedServerId]);
-    return storage(selectShellSession);
+    return useStorage(selectShellSession);
 }
 
 export function useSessionViewShellSessionSeq(sessionId: string): number {
-    return storage((state) => state.sessions[sessionId]?.seq ?? 0, { sessions: [sessionId] });
+    return useStorage((state) => state.sessions[sessionId]?.seq ?? 0, { sessions: [sessionId] });
 }
 
 /** The Session's turn status, for the leaf that reads it; the shell Session does not carry it live. */
 export function useSessionViewLatestTurnStatus(sessionId: string): Session['latestTurnStatus'] | null {
-    return storage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null, { sessions: [sessionId] });
+    return useStorage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null, { sessions: [sessionId] });
 }

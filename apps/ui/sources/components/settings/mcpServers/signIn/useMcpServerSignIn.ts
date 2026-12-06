@@ -11,7 +11,7 @@ import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happi
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { runConnectedAccountAuthenticationAction } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
 import { readMcpOAuthOpenerMessage } from '@/sync/ops/connectedAccounts/mcpOAuthCallback';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -101,7 +101,7 @@ export function useMcpServerSignIn(
   );
   const execution = useMountedActionExecution(scope);
   const execute = execution.execute;
-  const profiles = getStorage()((state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null);
+  const profiles = useStorage((state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null);
   const grant = server ? findMcpSignInGrant(profiles, server.id) : null;
   const diagnostics = useMcpSignInGrantDiagnostics(signsIn && grant ? [grant] : null, scope);
   // A configuration CAS can precede a provider refusal. Only a new credential

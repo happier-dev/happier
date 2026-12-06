@@ -21,7 +21,7 @@ import {
 } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -195,7 +195,7 @@ function usePlaceAccountLines(
   places: readonly DeploymentPlatformTarget[],
   open: boolean,
 ) {
-  const accounts = storage(
+  const accounts = useStorage(
     (state) =>
       open && lifetime && state.profile.id === lifetime.scope.accountId
         ? (state.profile.connectedAccountsV4 ?? NO_ACCOUNTS)

@@ -5,7 +5,7 @@ import { useActiveRetainedSessionListQueryStates } from '@/components/sessions/s
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { isSessionRoutePathActive } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { buildScopedSessionRouteHref, createSessionRouteServerScope, listSessionRouteHomeServerIds, readSessionRouteServerId } from './sessionRouteServerScope';
 
 type SessionRouteParams = Readonly<Record<string, string | string[] | undefined>>;
@@ -34,7 +34,7 @@ export function useSessionRouteQualification(input: Readonly<{
     const profilesGeneration = useServerProfilesGeneration();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the profile publication is the list's identity.
     const homeServerIds = React.useMemo(listSessionRouteHomeServerIds, [profilesGeneration]);
-    const [resolvedServerId, ...candidateServerIds] = storage(useShallow((state) => {
+    const [resolvedServerId, ...candidateServerIds] = useStorage(useShallow((state) => {
         const scope = createSessionRouteServerScope(input.params, state, { queryStates, homeServerIds });
         return [scope.serverId, ...scope.candidateAddresses.map((address) => address.serverId)] as const;
     }));

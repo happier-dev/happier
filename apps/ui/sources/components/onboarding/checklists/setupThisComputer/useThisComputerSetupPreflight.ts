@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { storage as syncStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { useRelayDriftBannerFromLocalControl } from '@/components/settings/server/useRelayDriftBanner';
@@ -13,7 +13,7 @@ import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 
 export function useThisComputerSetupPreflight(options: Readonly<{ runner?: SystemTaskRunner; enabled?: boolean }> = {}): ThisComputerSetupPreflight {
-    const uiAccountId = syncStorage((state) => state.profile?.id ?? null);
+    const uiAccountId = useStorage((state) => state.profile?.id ?? null);
     const runner = options.runner ?? getSystemTasksRunner();
     const daemon = useLocalDaemonControl({ ...options, runner });
     const relayDriftBanner = useRelayDriftBannerFromLocalControl(daemon, runner);

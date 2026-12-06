@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { sessionListRuntimeClock, useSessionListRuntimeNowMs, useSessionListRuntimeWake } from '@/hooks/session/sessionListRuntimeClock';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { getSessionStatus, readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
@@ -25,7 +25,7 @@ export function useDestinationInstanceTabPresentations(entries: readonly Destina
     // The selector runs on every storage publish; a tab whose row and time are unchanged reuses its
     // answer, so unrelated publishes (navigation, settings) derive nothing.
     const derived = React.useRef(new Map<string, Readonly<{ row: object; nowMs: number; selected: string }>>()).current;
-    const statuses = storage(useShallow((state) => {
+    const statuses = useStorage(useShallow((state) => {
         const selected: Record<string, string> = {};
         for (const entry of sessionEntries) {
             const row = readSessionListRowForServerId(

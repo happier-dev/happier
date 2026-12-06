@@ -5,7 +5,7 @@ import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-d
 import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { Profile } from '@/sync/domains/profiles/profile';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -49,7 +49,7 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const hasTargets = targets.length > 0;
     // Sync and update-account already publish these display facts. Reading a
     // matching Profile must not wait on a second Account request per route.
-    const syncedSource = storage(useShallow(state => binding && hasTargets
+    const syncedSource = useStorage(useShallow(state => binding && hasTargets
         && state.profileScope?.accountId === binding.accountId
         && areServerProfileIdentifiersEquivalent(state.profileScope.serverId, binding.serverId)
         && state.profile.id === binding.accountId

@@ -8,7 +8,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
@@ -46,7 +46,7 @@ export function useDeploymentActorPresentations(input: Readonly<{
     const addresses = React.useMemo(() => sessionIds.map(sessionId => ({ serverId: scope.serverId, sessionId })), [sessionIds, scope.serverId]);
     useSessionContentDemand(addresses, { tag: 'deployment-actor-presentations', hydrate: 'unsettled',
         contentDemand: 'list-display', active });
-    const targets = getStorage()(useShallow(state => sessionIds.map(sessionId =>
+    const targets = useStorage(useShallow(state => sessionIds.map(sessionId =>
         readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId)?.agentTargetKey ?? null)));
     const namesBySessionId = React.useMemo(() => new Map(sessionIds.map((sessionId, index) => {
         const target = targets[index];
@@ -65,7 +65,7 @@ export function useDeploymentActorPresentations(input: Readonly<{
     }> | null>(null);
     // A raw direct detail can retain its server-readable placeholder name.
     // Store pushes invalidate the display observation; only the opener supplies names.
-    const automationDisplaySignals = getStorage()(useShallow(state => automationIds.map(automationId => {
+    const automationDisplaySignals = useStorage(useShallow(state => automationIds.map(automationId => {
         const definition = state.profileScope && areServerAccountScopesEqual(state.profileScope, scope)
             ? state.automations[automationId] : null;
         return definition ? JSON.stringify([definition.templateVersion, definition.name]) : null;
@@ -73,7 +73,7 @@ export function useDeploymentActorPresentations(input: Readonly<{
     const namesByAutomationId = React.useMemo(() => new Map(active && automationDisplayRead?.lifetime === accountLifetime
         ? automationDisplayRead.names.map(value => [value.automationId, value.displayName] as const) : []),
     [active, accountLifetime, automationDisplayRead]);
-    const runTitles = getStorage()(useShallow(state => runIds.map(runId => {
+    const runTitles = useStorage(useShallow(state => runIds.map(runId => {
         const metadata = state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.metadata;
         return metadata?.kind === 'available' ? metadata.value.title : null;
     })));

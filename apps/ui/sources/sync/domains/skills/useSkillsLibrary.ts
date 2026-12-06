@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { skillUsageObservedSinceV1 } from '@happier-dev/protocol/prompts/library/skills/skillUsageV1';
 import { isMigratedReachRuleIdV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { resolveArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
@@ -196,13 +196,13 @@ export function useSkillsLibrary(
   const readsActiveScope = areServerAccountScopesEqual(scope, activeScope);
   // The selected destination observes K ids, so an unrelated Artifact publication
   // neither renders it nor invalidates its admitted list read.
-  const sourceKey = getStorage()(state => contentKey(!readsActiveScope ? [] : selectedIds
+  const sourceKey = useStorage(state => contentKey(!readsActiveScope ? [] : selectedIds
     ? selectedIds.flatMap(id => state.artifactSkillRevisions[id] ? [state.artifactSkillRevisions[id]] : [])
     : Object.values(state.artifactSkillRevisions)));
   const sourceRevisions = React.useMemo<readonly string[]>(() => JSON.parse(sourceKey), [sourceKey]);
-  const inventoryUnreadyCount = getStorage()(state => selectedIds
+  const inventoryUnreadyCount = useStorage(state => selectedIds
     ? selectedIds.filter(id => state.artifacts[id]?.isDecrypted === false).length : state.artifactInventoryUnreadyCount);
-  const inventoryReady = getStorage()(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
+  const inventoryReady = useStorage(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
     && state.artifactInventoryUnreadyCount === 0);
   const inventoryComplete = inventoryReady && areServerAccountScopesEqual(scope, activeScope);
   const rules = usePromptLibraryCatalogSelection('skill-rules', readRules, scope, demand);

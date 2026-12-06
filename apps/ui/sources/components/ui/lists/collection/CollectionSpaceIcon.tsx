@@ -7,7 +7,7 @@ import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken
 import { useWorkspaceFavicon } from '@/components/sessions/shell/useWorkspaceFavicon';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useSetting } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
 
@@ -63,7 +63,7 @@ function ProjectSpaceIcon(
       return last;
     };
   }, [projectKey, serverId]);
-  const baseline = getStorage()(selectBaseline);
+  const baseline = useStorage(selectBaseline);
   const enabled = useSetting('workspaceFaviconsEnabled') !== false;
   const favicon = useWorkspaceFavicon({
     enabled,

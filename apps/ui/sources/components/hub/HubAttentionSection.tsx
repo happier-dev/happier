@@ -28,7 +28,7 @@ import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccou
 import { describeConnectedAccountsNeedingSignIn, listConnectedAccountsNeedingSignIn, projectSignInFacts } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { describeUpdatesSettingsSubtitle } from '@/components/updates/describeUpdatesSummary';
@@ -122,7 +122,7 @@ function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
             return facts;
         };
     }, []);
-    const profile = storage(selectFacts, { profile: ['connectedServicesV2', 'connectedAccountsV4'] });
+    const profile = useStorage(selectFacts, { profile: ['connectedServicesV2', 'connectedAccountsV4'] });
     const accountTransport = resolveConnectedAccountUiNegotiation(useServerFeaturesRuntimeSnapshot());
     const registry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();

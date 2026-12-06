@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { TeamGroupNameProjectionV1 } from '@happier-dev/protocol/teams';
 
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionContextFacts, type SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
@@ -81,7 +81,7 @@ export function useSessionAudienceContext(addresses: readonly SessionAddress[]) 
         // A profile publication can change which canonical row bucket an address reads.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [stableAddresses, profileGeneration]);
-    const targets = storage(selectTargets);
+    const targets = useStorage(selectTargets);
     const serverIds = React.useMemo(() => [...new Set(stableAddresses.map(([, address]) => address.serverId))], [stableAddresses]);
     const credentialBindingsByServerId = useServerCredentialAccountScopeBindings(serverIds);
     const scopes = React.useMemo(() => new Map<string, ServerAccountScope>(

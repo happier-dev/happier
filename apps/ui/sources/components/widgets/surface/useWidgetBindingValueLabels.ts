@@ -6,7 +6,7 @@ import { MachineTargetV1Schema } from '@happier-dev/protocol/machines/machineAcc
 import { readWidgetInputTargetV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import { storage, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { useStorage, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceDisplayPresentation } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -55,11 +55,11 @@ export function useWidgetBindingValueLabels(
     useSessionContentDemand(addresses, { tag: 'widgets.hydrateBoundSessions', hydrate: 'unsettled' });
     const sessionNames = useSessionDisplayNameProjections(addresses, sessionName);
     // Select the displayed words only: unrelated workspace changes do not invalidate these pins.
-    const workspaceNames = storage(useShallow(state => entries.map(entry => entry.workspace ? resolveWorkspaceDisplayPresentation({
+    const workspaceNames = useStorage(useShallow(state => entries.map(entry => entry.workspace ? resolveWorkspaceDisplayPresentation({
         scope: entry.workspace, workspaceRefs: readProjectWorkspaceRefs(state), fallbackPathLabel: entry.workspace.rootPath,
         legacyLabel: entry.workspace.label,
     }).displayTitle : null)));
-    const machineNames = storage(useShallow(state => entries.map(entry => {
+    const machineNames = useStorage(useShallow(state => entries.map(entry => {
         if (!entry.machine) return null;
         const machine = resolveExactServerScopedMachine({ ...entry.machine,
             activeServerId: getActiveServerSnapshot().serverId, activeMachines: Object.values(state.machines),

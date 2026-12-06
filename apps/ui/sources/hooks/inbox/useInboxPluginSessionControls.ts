@@ -9,7 +9,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { InboxPluginSessionControl, InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
 import { dispatchPluginDeclarativeButton, type PluginDeclarativeButtonDispatchOutcome } from '@/components/plugins/surfaces/pluginDeclarativeButtonDispatch';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
@@ -40,7 +40,7 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
     const lifetime = runtime.accountLifetime;
     const projection = runtime.pluginUiProjection;
     const localize = usePluginLocalizedTextResolver({ projection });
-    const settings = storage(useShallow(state => ({
+    const settings = useStorage(useShallow(state => ({
         current: areAccountSettingsScopesEqual(state.settingsScope, lifetime?.scope),
         raw: state.settings.actionsSettingsV1,
     })), { settings: ['actionsSettingsV1'], settingsScope: true });

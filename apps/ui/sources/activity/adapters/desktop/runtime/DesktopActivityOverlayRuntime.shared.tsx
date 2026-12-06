@@ -38,7 +38,7 @@ import { isUnsafeNotificationServerUrl } from '@/activity/notifications/notifica
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { storage, useLocalSetting } from '@/sync/domains/state/storage';
+import { storage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';
 import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { registerMountedDesktopOverlayPresentation, type DesktopOverlayPresentationTarget } from '@/components/appShell/workspace/desktopOverlayPresentationRuntime';
@@ -364,7 +364,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
     const [quotaSummaries, setQuotaSummaries] = React.useState<readonly ConnectedServiceQuotaSummary[]>([]);
     const source = useDesktopActivityOverlaySource({ detailDemanded, detailAddresses: detailAddresses ?? undefined, quotaSummaries });
     const isSessionVisible = useSessionRecordingVisibility();
-    const localSettings = storage(useShallow(state => Object.fromEntries(
+    const localSettings = useStorage(useShallow(state => Object.fromEntries(
         DESKTOP_OVERLAY_SETTING_KEYS.map(key => [key, (state.localSettings as Readonly<Record<string, unknown>>)[key]]),
     )), { localSettings: DESKTOP_OVERLAY_SETTING_KEYS });
     const previousPrimaryRef = React.useRef<{

@@ -98,7 +98,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         { getState: () => storageState },
     );
     const module = createStorageModuleStub({ storage });
-    return { storage: module.storage, getStorage: module.getStorage };
+    return { storage: module.storage, getStorage: module.getStorage, useStorage: module.useStorage };
 });
 
 vi.mock('expo-image', () => ({ Image: 'Image' }));

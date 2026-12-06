@@ -10,7 +10,7 @@ import {
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
@@ -34,7 +34,7 @@ export type MachineNeedingAttention = Readonly<{
 export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[] {
     const fleet = useMachineResourceFleetAttention();
     const keysJson = JSON.stringify(fleet.needsYou);
-    const json = storage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
+    const json = useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
         const keys = JSON.parse(keysJson) as { serverId?: string | null; machineId: string }[];
         const rows = keys.flatMap((key) => {
             const machine = resolveServerScopedMachine(state, key.serverId ?? null, key.machineId);

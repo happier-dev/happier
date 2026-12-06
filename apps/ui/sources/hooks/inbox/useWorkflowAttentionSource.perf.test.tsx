@@ -19,12 +19,8 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         },
     }));
     storeRef.current = store;
-    return { storage: store, getStorage: () => store };
+    return { storage: store, getStorage: () => store, useStorage: store };
 });
-
-vi.mock('@/sync/domains/server/serverProfiles', () => ({
-    areServerProfileIdentifiersEquivalent: (a: string, b: string) => a === b,
-}));
 
 vi.mock('@/components/workflows/gating/workflowsAvailability', () => ({
     useWorkflowsAvailability: () => ({ available: true, phase: 'ready' }),

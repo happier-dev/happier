@@ -4,7 +4,7 @@ import { apiSocket } from '@/sync/api/session/apiSocket';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
@@ -108,7 +108,7 @@ function isSocketRoom(method: string): boolean {
 /** Currently reachable Machines share the existing reconnect-safe reverse-RPC channel. */
 export function ClientActionReverseRuntime(): null {
     const { serverId, generation } = useActiveServerSnapshot();
-    const accountId = storage(state => state.profile?.id ?? null);
+    const accountId = useStorage(state => state.profile?.id ?? null);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
     const actions = Object.values(pluginUiProjection?.actionsById ?? {});

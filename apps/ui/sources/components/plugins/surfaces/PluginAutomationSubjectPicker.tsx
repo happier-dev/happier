@@ -5,7 +5,7 @@ import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/p
 import type { PluginUiAutomationPresentationScope } from './pluginUiPrivatePresentationHost';
 import { useAutomationSubjectPicker, type AutomationSubjectPickerInput } from '@/sync/domains/workflows/useAutomationSubjectPicker';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { getPluginSurfaceTargetAuthorityKey } from './pluginSurfaceContext';
@@ -23,7 +23,7 @@ export function PluginAutomationSubjectPicker(props: PluginAutomationSubjectPick
     const targetKey = getPluginSurfaceTargetAuthorityKey(props.target);
     const sessionId = props.target.kind === 'session' ? props.target.sessionId : null;
     const serverId = props.accountLifetime?.scope.serverId;
-    const sessionMachineId = getStorage()(React.useCallback(state => sessionId && serverId
+    const sessionMachineId = useStorage(React.useCallback(state => sessionId && serverId
         ? resolveMachineControlTargetForSessionFromState(state, { sessionId, serverId })?.machineId ?? null : null,
     [sessionId, serverId]));
     const checkout = props.target.kind === 'project' ? props.target.checkout

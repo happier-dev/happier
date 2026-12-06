@@ -7,7 +7,7 @@ import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerS
 import { BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION, BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID, readSessionVoiceSettingFieldV1, type SessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { VoiceProviderSettingsJsonValueV1Schema, type VoiceProviderSettingsJsonValueV1 } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import {
   getExternalVoiceProviderRegistrationsRevision,
   subscribeExternalVoiceProviderRegistrations,
@@ -112,7 +112,7 @@ export function useBundledConversationProviderSettings(voice: VoiceSettings): Re
   const resolved = React.useMemo(() => owner ? resolveRealtimeProviderConfig(owner, envelope) : null, [envelope, owner]);
   const config = resolved?.status === 'ready' ? resolved.config : null;
   const machineId = useVoiceExecutionMachineId();
-  const scope = storage(state => state.settingsScope);
+  const scope = useStorage(state => state.settingsScope);
   const sessionChoice = React.useMemo<ConversationSessionVoiceChoice | null>(() => {
     if (!providerId) return null;
     const local = providerId === 'local_conversation' ? readLocalConversationVoiceSettings(voice)

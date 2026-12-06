@@ -9,14 +9,14 @@ import type { AccountSettingsScope } from '../domains/settings/scope/accountSett
 import { loadAccountSettings, readAccountSettingsPersistenceMutationToken } from '../domains/state/accountSettingsPersistence';
 import { subscribeAccountSettingsPersistenceMutations } from '../domains/state/accountSettingsPersistenceSubscriptions';
 import { retainDeep } from '../domains/state/structuralSharing';
-import { getStorage } from '../domains/state/storageStore';
+import { getStorage, useStorage } from '../domains/state/storageStore';
 import type { StorageSubscriptionScope } from '../domains/state/storageSubscriptions';
 import type { StorageState } from './types';
 import { settingsPreviewScopeMatches, useLocalSettingPreviewValue, useSettingsPreviewStore } from './settingsPreview';
 
 // Shared presentation reads the existing store without importing command hooks.
 export function useSettings(): Settings {
-  return getStorage()(useShallow((state) => state.settings ?? settingsDefaults));
+  return useStorage(useShallow((state) => state.settings ?? settingsDefaults));
 }
 
 type SharedSettingsSubscription = { listeners: Set<() => void>; stop: () => void };
@@ -136,12 +136,12 @@ export function usePersistedAccountSettingsValues<K extends keyof Settings>(
 }
 
 export function useSettingsVersion(): number | null {
-  return getStorage()((state) => state.settingsVersion);
+  return useStorage((state) => state.settingsVersion);
 }
 
 /** Readiness consumers do not need every accepted Account settings revision. */
 export function useSettingsReady(): boolean {
-  return getStorage()((state) => state.settingsVersion !== null);
+  return useStorage((state) => state.settingsVersion !== null);
 }
 
 const selectSettingsScope = (state: StorageState) => state.settingsScope;
@@ -170,15 +170,15 @@ function settingRead(name: keyof Settings): SettingRead {
 }
 
 export function useSetting<K extends keyof Settings>(name: K): Settings[K] {
-  const scope = getStorage()(selectSettingsScope);
+  const scope = useStorage(selectSettingsScope);
   const preview = useSettingsPreviewStore(state => settingsPreviewScopeMatches(scope, state.scope) ? state.account[name] : undefined);
   const read = settingRead(name);
-  const value = getStorage()(read.select, read.scope, shallow) as Settings[K];
+  const value = useStorage(read.select, read.scope, shallow) as Settings[K];
   return preview ? preview.value : value;
 }
 
 export function useLocalSettings(): LocalSettings {
-  return getStorage()(useShallow((state) => state.localSettings));
+  return useStorage(useShallow((state) => state.localSettings));
 }
 
 export function useLocalSetting<K extends keyof LocalSettings>(name: K, select?: undefined, enabled?: boolean): LocalSettings[K];
@@ -190,7 +190,7 @@ export function useLocalSetting<K extends keyof LocalSettings, T>(name: K, selec
     const value = preview === undefined ? state.localSettings[name] : preview;
     return select ? select(value) : value;
   }, [name, preview, select]);
-  return getStorage()(read, enabled ? localSettingScope(name) : inactiveLocalSettingScope, shallow);
+  return useStorage(read, enabled ? localSettingScope(name) : inactiveLocalSettingScope, shallow);
 }
 
 const inactiveLocalSettingScope = Object.freeze({ localSettings: Object.freeze([]) }) satisfies StorageSubscriptionScope;

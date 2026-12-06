@@ -10,7 +10,7 @@ import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpS
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScopeLifetime, useMachineField } from '@/sync/store/hooks';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -67,7 +67,7 @@ export function useInstalledPluginSetup(input: Readonly<{
     const canUseAccountFacts = lifetime !== null && (serverId === null
         || areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId));
     const observeConnections = needsConnections && canUseAccountFacts;
-    const connections = getStorage()(state => {
+    const connections = useStorage(state => {
         if (!observeConnections || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)) return null;
         const profile = state.profile;
         return profile.id === lifetime.scope.accountId

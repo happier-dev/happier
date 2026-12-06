@@ -9,7 +9,7 @@ import type { ConnectSheetAccountRequest } from '@/components/settings/connected
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog, type HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { holdsEntitledTeamResourceForService } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
@@ -56,7 +56,7 @@ export function useFirstConnection(
   const awaiting = acknowledged && acknowledged.lifetime === lifetime && service
     && buildQualifiedPluginContributionKey(acknowledged.account.service) === buildQualifiedPluginContributionKey(service)
     ? acknowledged.account : null;
-  const inventory = storage((state) => {
+  const inventory = useStorage((state) => {
     const accountId = lifetime?.scope.accountId ?? state.profileScope?.accountId ?? null;
     if (!service || accountId === null || state.profile.id !== accountId) return awaiting ? 'settling' : 'unknown';
     const accounts = state.profile.connectedAccountsV4 ?? [];

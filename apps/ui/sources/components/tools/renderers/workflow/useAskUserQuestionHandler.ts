@@ -5,7 +5,7 @@ import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/pe
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
@@ -47,7 +47,7 @@ export function useAskUserQuestionHandler(
   useServerProfilesGeneration();
   const resolveScopeId = captureServerProfileScopeResolver();
   const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
-  const manager = getStorage()(useShallow((state) => {
+  const manager = useStorage(useShallow((state) => {
     if (!serverId) return null;
     const sourceRow = explainUnavailableManager
       ? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, source.sessionId, resolveScopeId) : null;

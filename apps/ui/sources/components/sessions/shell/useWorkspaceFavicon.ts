@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { readWorkspaceFaviconResult, resolveWorkspaceFavicon, subscribeWorkspaceFaviconResult, type WorkspaceFavicon } from '@/sync/ops/workspaceFavicon';
-import { getStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -73,7 +73,7 @@ export function useWorkspaceFaviconSourceReachable(
     source: Readonly<{ serverId: string; machineId: string }> | null | undefined,
     enabled: boolean,
 ): boolean | undefined {
-    const scope = getStorage()((state) => state.profileScope);
+    const scope = useStorage((state) => state.profileScope);
     const inScope = Boolean(enabled && source && scope && areServerProfileIdentifiersEquivalent(scope.serverId, source.serverId));
     const machine = useServerScopedMachine(inScope ? source!.serverId : '', inScope ? source!.machineId : '');
     useMachineReachabilityRevision(inScope && machine !== null, scope ?? undefined, source?.machineId);

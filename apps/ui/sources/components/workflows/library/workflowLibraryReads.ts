@@ -15,7 +15,7 @@ import {
 } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
@@ -1046,10 +1046,10 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         readStatus,
     );
     const owned = status.scopeKey === scopeKey && scopeKey !== null;
-    const storedIds = getStorage()((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined);
-    const activeWaits = getStorage()((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined);
-    const storedProjection = getStorage()((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined);
-    const hasNextCursor = getStorage()((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null);
+    const storedIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined);
+    const activeWaits = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined);
+    const storedProjection = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined);
+    const hasNextCursor = useStorage((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null);
     const runIds = enabled && owned && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
     const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, scope);
     const needsPromotion = !membershipOnly && storedProjection === 'membership';

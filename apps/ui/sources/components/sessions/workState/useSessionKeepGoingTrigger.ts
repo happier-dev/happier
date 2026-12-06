@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL } from '@/sync/store/domains/automations';
 
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -59,9 +59,9 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
     const machineId = params.target?.machineId ?? null;
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const selector = React.useMemo(() => createWorkflowTriggerSetSelector(`session:${sessionId}`), [sessionId]);
-    const sets = getStorage()(params.enabled ? selector : selectNoSets);
+    const sets = useStorage(params.enabled ? selector : selectNoSets);
     const changeSelector = React.useMemo(() => createWorkflowTriggerChangeSelector(sessionId), [sessionId]);
-    const changeSignal = getStorage()(params.enabled ? changeSelector : selectNoChanges);
+    const changeSignal = useStorage(params.enabled ? changeSelector : selectNoChanges);
     const attachment = React.useMemo(() => readKeepGoingAttachment(sets, sessionId), [sets, sessionId]);
     const readAttachment = React.useCallback(() => readKeepGoingAttachment(selector(getStorage().getState()), sessionId), [selector, sessionId]);
     const [phase, setPhase] = React.useState<SessionKeepGoingTrigger['phase']>('idle');

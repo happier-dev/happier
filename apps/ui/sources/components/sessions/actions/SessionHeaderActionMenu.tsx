@@ -33,7 +33,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWorkspaceOpenActions';
 
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
-import { storage, useProfile, useSetting, useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import { storage, useStorage, useProfile, useSetting, useSessionOrganizationProjection } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -589,8 +589,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   // Open, the executable target follows the live row. Closed, the header needs only which Actions the
   // row offers, so it subscribes to those decisions: a streamed row write (seq, activity, thinking) or
   // a text-only message revision commits nothing, while a read, access or lifecycle change does.
-  const openSessionActionSnapshot = storage((state) => detailPresented ? readSessionActionSnapshot(state) : null);
-  const closedSessionActionDecisions = storage((state) => detailPresented
+  const openSessionActionSnapshot = useStorage((state) => detailPresented ? readSessionActionSnapshot(state) : null);
+  const closedSessionActionDecisions = useStorage((state) => detailPresented
     ? null
     : describeSessionActionTargetDecisions(buildSessionActionTarget(readSessionActionSnapshot(state))));
   const sessionActionTarget = React.useMemo(

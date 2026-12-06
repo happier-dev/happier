@@ -13,7 +13,7 @@ import { actionOperationSelectors, compareProjectServiceActionOperations } from 
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/store/hooks';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
@@ -149,7 +149,7 @@ function ScopedObservationProvider(props: Readonly<{
       || !areServerProfileIdentifiersEquivalent(activeScope.serverId, props.source.serverId)) return;
     return sync.observeArtifactInventory(activeScope, { kinds: [startKind], approvalStates: pendingStartApprovalStates }, { refreshOnAdmission: true });
   }, [props.binding, activeScope?.serverId, activeScope?.accountId, props.source.serverId, startKind]);
-  const approvalHeaders = storage(useShallow(state => props.binding?.isCurrent() && activeScope?.accountId === props.binding.accountId
+  const approvalHeaders = useStorage(useShallow(state => props.binding?.isCurrent() && activeScope?.accountId === props.binding.accountId
     && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.source.serverId)
     ? selectApprovalSubjectRows(state, startKind, pendingStartApprovalStates).map(row => row.header)
     : []));

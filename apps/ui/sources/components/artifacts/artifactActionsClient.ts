@@ -11,7 +11,7 @@ import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/m
 import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
@@ -236,7 +236,7 @@ const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
 export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
     const client = useArtifactActionsClient(selection?.home);
     const follow = selection?.followStorageRevision !== false;
-    const storageRevision = getStorage()((state) => (follow ? state.artifactsStorageRevision : 0));
+    const storageRevision = useStorage((state) => (follow ? state.artifactsStorageRevision : 0));
     const [attempt, setAttempt] = React.useState(0);
     const key = JSON.stringify({ scope: selection?.scope ?? null, kinds: selection?.kinds ?? null });
     const input = React.useMemo((): StorageInventoryInputV1 => ({

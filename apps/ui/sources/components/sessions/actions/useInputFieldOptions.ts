@@ -5,7 +5,7 @@ import type { InputFieldHint  as ActionInputFieldHint} from '@happier-dev/protoc
 import { accountInputTypeOptionsSourceId, inputTypeOptionsSourceId, projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { readInputFieldOptionsConstraint, readInputFieldOptionsSourceId } from '@happier-dev/protocol/inputs/runtime';
 
-import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -116,7 +116,7 @@ export function useInputFieldOptions(params: Readonly<{
             optionsRequest: { optionsSourceId: inputTypeOptionsSourceId(request.field.inputType) },
             accountLifetime: params.accountLifetime,
         }) : null);
-    const sessionMachines = getStorage()(useShallow(state => requests.map(request => {
+    const sessionMachines = useStorage(useShallow(state => requests.map(request => {
         const selected = request.consumer?.kind === 'widget' ? request.consumer.selectedSession : undefined;
         const sessionId = params.sessionId === undefined ? selected?.sessionId : params.sessionId;
         const serverId = selected?.serverId ?? optionServerId;

@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
 import { matchAccountPlan } from './DeploymentTargetPlans';
@@ -29,7 +29,7 @@ function useServiceAccount(
   service: DeploymentPlatformTarget['service'],
 ) {
   const serviceKey = buildQualifiedPluginContributionKey(service);
-  return storage(
+  return useStorage(
     (state): QualifiedConnectedAccountProfileV4 | null | undefined => {
       const accountId = lifetime?.scope.accountId ?? null;
       if (accountId === null || state.profile.id !== accountId)

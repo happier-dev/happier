@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { WorkflowRunListWindowId } from '@/sync/store/domains/workflowRuns';
@@ -102,7 +102,7 @@ function useApprovalHeldRunIds(window: WorkflowAttentionSource): ReadonlySet<str
             return previousKey;
         };
     }, [runIds, serverId]);
-    const key = storage(select);
+    const key = useStorage(select);
     return React.useMemo(() => key ? new Set(key.split('\n')) : EMPTY_OCCURRENCES, [key]);
 }
 

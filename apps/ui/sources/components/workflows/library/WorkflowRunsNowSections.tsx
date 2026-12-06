@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -168,7 +168,7 @@ function useWorkflowRunsBotPause(serverId: string | null): Readonly<{
   pauseAll: () => void;
   resume: () => void;
 }> {
-  const rows = storage((state) => (serverId === null ? undefined : state.sessionListBotRowsByServerId[serverId]));
+  const rows = useStorage((state) => (serverId === null ? undefined : state.sessionListBotRowsByServerId[serverId]));
   const previous = React.useRef<WorkflowRunsBotPause | undefined>(undefined);
   const botPause = React.useMemo(() => {
     previous.current = projectWorkflowRunsBotPause(rows, previous.current);

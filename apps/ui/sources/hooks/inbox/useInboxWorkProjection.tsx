@@ -12,7 +12,7 @@ import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentati
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useWorkflowRunRows, useSessionOrganizationProjections, useMachineDisplayById } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -71,9 +71,9 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const source = useActivityAttentionSource({ detailAddresses });
     // Grouping lists every open request: the full Inbox census while this projection is mounted.
     useInboxArtifactRowDemand();
-    const openApprovalEntries = storage(state => state.artifactListedOpenApprovals);
+    const openApprovalEntries = useStorage(state => state.artifactListedOpenApprovals);
     const artifactSource = useInboxArtifactSource();
-    const profileScope = storage(state => state.profileScope);
+    const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
     const executionRuns = useInboxExecutionRunSource();
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource();
@@ -90,7 +90,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     [loadedWorkflowRuns, workflowAttention.runIds, workflowRunOnceDeliveries]);
     const automationAttention = useAutomationAttentionSource();
     const automationRuns = useWorkflowRunRows(automationAttention.runIds);
-    const attentionStandings = storage((state) => state.sessionOrganizationAttentionStandingsBySessionKey) ?? EMPTY_STANDINGS;
+    const attentionStandings = useStorage((state) => state.sessionOrganizationAttentionStandingsBySessionKey) ?? EMPTY_STANDINGS;
     const appearanceHomes = React.useMemo(() => [...new Set(overview.candidates.flatMap(candidate => {
         const home = candidate.address?.serverId ?? candidate.serverId;
         return home ? [home] : [];
@@ -125,7 +125,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     }, [appearanceHomes, appearanceOrganizations, overview.candidates, source.sessionListIndexByServerId, source.workspaceRefsV1, source.activeServerId]);
     const appearanceTargets = useMachineDisplayById(selectAppearanceTargets);
     const selectAppearanceColors = React.useMemo(() => createEffectiveSessionAppearanceColorsSelector(appearanceTargets), [appearanceTargets]);
-    const appearanceColorsBySessionKey = storage(selectAppearanceColors);
+    const appearanceColorsBySessionKey = useStorage(selectAppearanceColors);
     const baseSessionPresentation = React.useMemo(
         () => buildInboxSessionPresentation({
             appearanceColorsBySessionKey,

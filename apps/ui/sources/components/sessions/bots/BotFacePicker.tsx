@@ -23,7 +23,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
-import { storage, usePeripheralFeedDemand, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, usePeripheralFeedDemand, useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { BotFace } from './face/BotFace';
@@ -448,7 +448,7 @@ function usePetChoices(): Readonly<{ enabled: boolean; choices: readonly PetChoi
   const syncEnabled = useFeatureDecision('pets.sync')?.state === 'enabled';
   const accountPets = enabled && syncEnabled;
   usePeripheralFeedDemand('accountPets', accountPets);
-  const library = storage((state) => state.accountPetsById);
+  const library = useStorage((state) => state.accountPetsById);
   return React.useMemo(() => {
     const own: PetChoice[] = accountPets
       ? Object.values(library).map((pet) => ({

@@ -13,7 +13,7 @@ import { workStatusWordStyle } from '@/components/work/status/workStatusTreatmen
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { Typography } from '@/constants/Typography';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
@@ -62,7 +62,7 @@ const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
 
 /** The session's context line, read from its own row by this card only. */
 const SessionContext = React.memo(function SessionContext(props: Readonly<{ serverId: string; sessionId: string }>) {
-    const subtitle = getStorage()((state) => {
+    const subtitle = useStorage((state) => {
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
         return row ? getSessionWorkContext(row, props.serverId) : null;
     });
@@ -220,7 +220,7 @@ export function BoardCardActionButton(props: Readonly<{
 
 function BoardTaskSessionButton(props: Readonly<{ cardKey: string; serverId: string; sessionId: string; onOpen: () => void; disabled?: boolean }>) {
     const isSessionVisible = useSessionRecordingVisibility();
-    const name = getStorage()(state => {
+    const name = useStorage(state => {
         if (!isSessionVisible(props)) return t('boards.kinds.session');
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, props.serverId, props.sessionId);
         return row ? getSessionName(row) : props.sessionId;

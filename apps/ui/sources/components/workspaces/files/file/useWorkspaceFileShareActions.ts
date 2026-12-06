@@ -19,7 +19,7 @@ import { buildFileShareClipboardRequest, resolveFileShareActionScope, type FileS
 import { desktopHostKind, desktopHostPlatform, invokeDesktopHost } from '@/utils/platform/desktopHost';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { OriginalFileActions } from './fileMenus';
 import { canOpenFileInDefaultApp } from '@/sync/runtime/files/saveFileBytes';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
@@ -89,7 +89,7 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
     const thisComputerMachineId = useThisComputerMachineId(undefined, sessionId !== null);
     const isLocalFile = thisComputerMachineId !== null && thisComputerMachineId === input.workspaceScope?.machineId;
     const serverId = input.workspaceScope?.serverId;
-    const sessionWorkspaceRoot = storage(state => {
+    const sessionWorkspaceRoot = useStorage(state => {
         if (!isLocalFile || !sessionId || !serverId) return null;
         const session = resolveMachineControlTargetForSessionFromState(state, { sessionId, serverId });
         return session?.machineId === thisComputerMachineId ? session.basePath : null;

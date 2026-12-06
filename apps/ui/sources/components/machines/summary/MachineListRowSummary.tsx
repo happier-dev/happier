@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { t } from '@/text';
 
@@ -18,7 +18,7 @@ function useMachinePublishedResources(serverId: string, machineId: string | null
         const daemonState: unknown = resolveServerScopedMachine(state, serverId, machineId ?? '')?.daemonState;
         return daemonState !== null && typeof daemonState === 'object' ? (daemonState as { resources?: unknown }).resources ?? null : null;
     }, [machineId, serverId]);
-    const resources = storage(selectResources);
+    const resources = useStorage(selectResources);
     return React.useMemo(() => resources === null ? null : readMachinePublishedResources({ resources }), [resources]);
 }
 

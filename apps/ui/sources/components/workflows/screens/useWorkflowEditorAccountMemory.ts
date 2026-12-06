@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -19,9 +19,9 @@ export function useWorkflowEditorAccountMemory(accountLifetime?: ServerAccountSc
     const readWorkspaces = demand?.workspaceRefs !== false;
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
     const useActiveMemory = accountLifetime === undefined;
-    const activeRecent = getStorage()(state => useActiveMemory ? state.authoringMemory.recentMachinePaths : authoringMemoryDefaults.recentMachinePaths);
-    const activeProjects = getStorage()(state => useActiveMemory ? state.authoringMemory.workflowProjectTargetsByDefinitionId : authoringMemoryDefaults.workflowProjectTargetsByDefinitionId);
-    const activeWorkspaceRefs = getStorage()(state => useActiveMemory && readWorkspaces ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACES);
+    const activeRecent = useStorage(state => useActiveMemory ? state.authoringMemory.recentMachinePaths : authoringMemoryDefaults.recentMachinePaths);
+    const activeProjects = useStorage(state => useActiveMemory ? state.authoringMemory.workflowProjectTargetsByDefinitionId : authoringMemoryDefaults.workflowProjectTargetsByDefinitionId);
+    const activeWorkspaceRefs = useStorage(state => useActiveMemory && readWorkspaces ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACES);
     const applyActive = useApplyAuthoringMemoryDelta();
     const [state, setState] = React.useState(() => ({ lifetime: accountLifetime, memory: authoringMemoryDefaults }));
     const [owner, setOwner] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime;

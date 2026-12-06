@@ -33,7 +33,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
 vi.mock('@/sync/domains/state/storageStore', async () => {
     const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const storage = createStorageStoreMock({});
-    return { storage, getStorage: () => storage };
+    return { storage, getStorage: () => storage, useStorage: storage };
 });
 
 vi.mock('@/utils/web/radixCjs', async () => {

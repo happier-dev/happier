@@ -6,7 +6,7 @@ import type { ConnectedAccountServiceKey } from '@happier-dev/protocol/connect/c
 import type { PluginProjectedAgentConnectedAccountPurposeV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Profile } from '@/sync/domains/profiles/profile';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
@@ -48,7 +48,7 @@ export function useNewSessionConnectedServiceOptions(
     const requestedServiceIds = React.useMemo(() => new Set(selections?.length === 0 ? []
         : [...supportedServiceIds, ...(selections?.map(selection => selection.serviceId) ?? [])]),
         [selections, supportedServiceIds]);
-    const rows = storage(useShallow(React.useCallback((state: StorageState) => {
+    const rows = useStorage(useShallow(React.useCallback((state: StorageState) => {
         const result: Record<string, Account | Group | Revision> = {};
         if (requestedServiceIds.size === 0) return result;
         for (const account of state.profile.connectedAccountsV4) {

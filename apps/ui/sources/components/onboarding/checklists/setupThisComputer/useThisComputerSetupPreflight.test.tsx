@@ -44,9 +44,11 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/sync/domains/state/storageStore', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/domains/state/storageStore')>();
+    const storage = (selector: (state: any) => unknown) => selector({ profile: { id: 'acct_1' } });
     return {
         ...actual,
-        storage: (selector: (state: any) => unknown) => selector({ profile: { id: 'acct_1' } }),
+        storage,
+        useStorage: storage,
     };
 });
 

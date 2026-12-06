@@ -29,7 +29,7 @@ import type { ActionApprovalContinuation } from '@/components/approvals/actionAp
 import type { SessionReminderPresetIntent } from '@happier-dev/protocol/account/settings/sessionReminderPresetsV1';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -47,14 +47,14 @@ export function applyLocalSettingsFromDesktopMcpBridge(delta: Partial<LocalSetti
 }
 
 export function useAccountSettingsScope(): AccountSettingsScope | null {
-  return getStorage()((state) => state.settingsScope);
+  return useStorage((state) => state.settingsScope);
 }
 
 function useAccountSettingsMutationSnapshot(): Readonly<{
   scope: AccountSettingsScope | null;
   version: number | null;
 }> {
-  return getStorage()(useShallow((state) => ({
+  return useStorage(useShallow((state) => ({
     scope: state.settingsScope,
     version: state.settingsVersion,
   })));
@@ -147,7 +147,7 @@ export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'las
 export function useApplyVoiceSettingsEdit(): (before: VoiceSettings, next: VoiceSettings) => Promise<void> {
   const expectedScope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(expectedScope);
-  const providerId = getStorage()((state) => state.settings.voice.providerId, { settings: ['voice'] });
+  const providerId = useStorage((state) => state.settings.voice.providerId, { settings: ['voice'] });
   const registryRevision = React.useSyncExternalStore(
     voiceSettingsEditRegistry.subscribe ?? (() => () => {}),
     voiceSettingsEditRegistry.getRevision ?? (() => 0),

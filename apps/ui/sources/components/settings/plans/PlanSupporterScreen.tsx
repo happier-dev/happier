@@ -43,7 +43,7 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { checkPurchaseAgain, openBillingManage, openPlanCheckout, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t, type TranslationKeyNoParams } from '@/text';
 
@@ -103,8 +103,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const { entry, cloudPlans, isCloudServer } = props;
-    const accountId = storage((state) => state.profile.id);
-    const firstName = storage((state) => state.profile.firstName);
+    const accountId = useStorage((state) => state.profile.id);
+    const firstName = useStorage((state) => state.profile.firstName);
     const hostedCheckout = supportsHostedCheckout();
     const storeCheckout = supportsStoreCheckout();
     const purchasable = hostedCheckout || storeCheckout;

@@ -21,7 +21,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { storage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
+import { storage, useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
 import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
 import {
@@ -416,8 +416,8 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         },
         [readRecoverySession],
     );
-    const recoverySessionOwnerMetadata = storage(selectRecoverySessionOwnerMetadata, { sessions: recoverySessionId ? [recoverySessionId] : [] });
-    const recoverySessionServerId = normalizeNonEmptyString(storage(selectRecoverySessionServerId, { sessions: recoverySessionId ? [recoverySessionId] : [] }));
+    const recoverySessionOwnerMetadata = useStorage(selectRecoverySessionOwnerMetadata, { sessions: recoverySessionId ? [recoverySessionId] : [] });
+    const recoverySessionServerId = normalizeNonEmptyString(useStorage(selectRecoverySessionServerId, { sessions: recoverySessionId ? [recoverySessionId] : [] }));
     const runtimeRecoveryTarget = React.useMemo<VoiceAttemptRecoveryRuntimeTarget | null>(() => {
         if (expectedAttempt) return resolveVoiceAttemptRecoveryRuntimeTarget({
             agentRuntime: snap.recoveryTarget?.agentRuntime ?? null,

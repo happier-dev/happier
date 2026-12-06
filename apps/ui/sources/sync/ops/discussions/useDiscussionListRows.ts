@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { buildDiscussionListAttention, type DiscussionListRow } from '@/activity/attention/buildDiscussionListAttention';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { storage, useDiscussionApprovalAttentionEntries, useArtifactsLoaded, useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
+import { useStorage, useDiscussionApprovalAttentionEntries, useArtifactsLoaded, useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 
@@ -22,7 +22,7 @@ export function useDiscussionListRows(scope: ServerAccountScope | null, items: r
     const sessionRows = useSessionListRowRenderablesForItems(memberItems);
     // Attention consumes the Inbox's open membership, not settled approval history.
     const artifactsLoaded = useArtifactsLoaded('inboxOpen');
-    const artifactScope = storage(state => state.profileScope);
+    const artifactScope = useStorage(state => state.profileScope);
     const activeScope = scope !== null && areServerAccountScopesEqual(scope, artifactScope);
     useArtifactInventoryRead(activeScope && !artifactsLoaded, activeScope ? 'inboxOpen' : NO_ARTIFACT_KINDS);
     const previous = React.useRef<readonly DiscussionListRow[]>([]);

@@ -4,7 +4,7 @@ import { shallow } from 'zustand/shallow';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import type { SessionListBotRowsByServerId } from '@/sync/store/domains/sessionListBotSelection';
 import { resolveSessionListOrganizationServerIds } from '@/sync/domains/session/organization/sessionListOrganizationServerIds';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -129,7 +129,7 @@ function useBotsSelection<T>(
     if (serverIds.some(id => state.sessionListBotRowsByServerId[id] !== previous.sessionListBotRowsByServerId[id])) listener();
   }), [serverIds]);
   const nowMs = useSessionListRuntimeDeadlineNowMs(nextRefresh, enabled, undefined, subscribeDeadlineChanges);
-  return storage(state => read(state.sessionListBotRowsByServerId, Math.max(nowMs, sourceNowMs.current ?? nowMs)));
+  return useStorage(state => read(state.sessionListBotRowsByServerId, Math.max(nowMs, sourceNowMs.current ?? nowMs)));
 }
 
 /** N3/N4 consume the full projection; closed entries alone take three faces. */
@@ -167,7 +167,7 @@ export function useBotsSummary(enabled = true): BotsSummary {
  * The Bots' names in roster order, subscribed to the Homes represented in the row.
  */
 export function useOrderedBotNames(bots: readonly OrderedBot[]): readonly string[] {
-  return storage((state) => bots.map((bot) => {
+  return useStorage((state) => bots.map((bot) => {
     const session = state.sessionListBotRowsByServerId[bot.serverId]?.[bot.sessionId];
     return session ? getSessionName(session, bot.serverId, { snapshotOnly: true }) : '';
   }), { sessionListBotRowsByServerId: [...new Set(bots.map(bot => bot.serverId))] }, shallow);

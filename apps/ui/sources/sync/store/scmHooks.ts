@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveSessionScmScopeFromState } from './domains/managedSessionScmScope';
@@ -26,7 +26,7 @@ function useScmValue<T>(scope: WorkspaceScopeBase | null, read: (state: StorageS
 
 function useSessionScmValue<T>(sessionId: string | null, serverId: string | null | undefined,
     read: (state: StorageState) => T, gate?: ActiveSignal): T {
-    const scope = getStorage()(useShallow(state => {
+    const scope = useStorage(useShallow(state => {
         if (!sessionId) return null;
         return resolveSessionScmScopeFromState(state, sessionId, serverId)
             ?? (serverId == null ? state.getProjectForSession(sessionId)?.key ?? null : null);
@@ -35,7 +35,7 @@ function useSessionScmValue<T>(sessionId: string | null, serverId: string | null
 }
 
 function useProjectScmValue<T>(projectId: string | null, read: (state: StorageState) => T): T {
-    const scope = getStorage()(useShallow(state => projectId ? state.getProject(projectId)?.key ?? null : null));
+    const scope = useStorage(useShallow(state => projectId ? state.getProject(projectId)?.key ?? null : null));
     return useScmValue(scope, read);
 }
 

@@ -6,7 +6,7 @@ import type { Href } from 'expo-router';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useAuth } from '@/auth/context/AuthContext';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresentation';
 import { PairingLinkEntryForm } from '@/components/account/restore/PairingLinkEntryForm';
 import { t } from '@/text';
@@ -41,7 +41,7 @@ type ScanAuthQrScreenProps = ScanAuthQrScreenBaseProps & (
 
 function PairingConnectionWarning(props: Readonly<{ testID: string }>) {
     const { isAuthenticated } = useAuth();
-    const showWarning = getStorage()((state) => state.endpointStatus === 'offline'
+    const showWarning = useStorage((state) => state.endpointStatus === 'offline'
         || state.endpointStatus === 'auth_failed'
         || (isAuthenticated && !socketPresentsHomeOnline(state.socketStatus)));
     if (!showWarning) return null;

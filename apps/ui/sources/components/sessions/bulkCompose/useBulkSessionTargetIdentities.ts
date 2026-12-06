@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { selectSessionDisplayNameSource } from '@/sync/store/hooks';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -32,7 +32,7 @@ export function useBulkSessionTargetNames(
       return previous;
     };
   }, [store, targets]);
-  return store(selector, {
+  return useStorage(selector, {
     sessions: targets.map((target) => target.sessionId),
     sessionListRowsByServerId: [...new Set(targets.map((target) => target.serverId))],
   });
@@ -55,7 +55,7 @@ export function useBulkSessionMachineLabels(
       return previous;
     };
   }, [store, machines]);
-  return store(selector, { machines: true, machineListByServerId: true, profileScope: true });
+  return useStorage(selector, { machines: true, machineListByServerId: true, profileScope: true });
 }
 
 /** The id the Machine-scoped Agent catalog knows a target's Agent by (bundled, installed or contributed). */

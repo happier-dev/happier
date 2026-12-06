@@ -13,7 +13,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
@@ -224,7 +224,7 @@ function PluginOriginPickerGroups(props: Readonly<{
     machineCandidates: readonly MachineAdministrationCandidateV1[];
     children: (groups: readonly ServerScopedMachineGroup<PresentedPluginOrigin>[]) => React.ReactNode;
 }>) {
-    const machines = getStorage()(useShallow((state) => props.candidates.map((candidate) => {
+    const machines = useStorage(useShallow((state) => props.candidates.map((candidate) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
         const machine = resolveServerScopedMachine(state, origin.serverIdentityId, getPluginMachineExecutionOriginRef(origin).machineId);
         return machine;

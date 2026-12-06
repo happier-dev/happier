@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { SessionInstrumentStripConnectionStatus } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
 import { newSessionBackgroundLaunches, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { useActiveServerAccountScope, useSession } from '@/sync/store/hooks';
@@ -29,7 +29,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
     // and the row says why instead of a success it never had (R75), with the way back to its kept draft.
-    const launchFailure = getStorage()((state) => (state.sessionPending[sessionId]?.messages ?? EMPTY_PENDING)
+    const launchFailure = useStorage((state) => (state.sessionPending[sessionId]?.messages ?? EMPTY_PENDING)
         .find((message) => message.pendingLaunch?.state === 'failed')?.pendingLaunch) ?? null;
     // The Session's start-failure banner is the one voice for why it did not start; the receipt repeats its words.
     const startFailure = session

@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { AdmittedDocRead } from '@/components/artifacts/ArtifactEditProposal';
 import type { ArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -25,7 +25,7 @@ export function DiscussionProposalDocRead(
   }>,
 ) {
   const { artifactId, client, accountLifetime, onRead } = props;
-  const revisionKey = getStorage()((state) => {
+  const revisionKey = useStorage((state) => {
     if (!areServerAccountScopesEqual(state.profileScope, client.scope)) return '';
     const artifact = state.artifacts[artifactId];
     return artifact

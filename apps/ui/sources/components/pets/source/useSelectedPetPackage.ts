@@ -10,17 +10,17 @@ import {
     type SelectedPetPackageSource,
 } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { storage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
 
 export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
     const petsEnabled = useSetting('petsEnabled');
     const petsSelectedPetRef = useSetting('petsSelectedPetRef');
     const petsEnabledOverride = useLocalSetting('petsEnabledOverride');
     const petsSelectedPetOverride = useLocalSetting('petsSelectedPetOverride');
-    const accountPet = storage((state) => petsSelectedPetRef.kind === 'accountPet'
+    const accountPet = useStorage((state) => petsSelectedPetRef.kind === 'accountPet'
         ? state.accountPetsById[petsSelectedPetRef.accountPetId]
         : undefined);
-    const localPetSource = storage((state) => petsSelectedPetOverride.kind === 'detectedCodexHome'
+    const localPetSource = useStorage((state) => petsSelectedPetOverride.kind === 'detectedCodexHome'
         || petsSelectedPetOverride.kind === 'happierManagedLocal'
         ? state.localPetSourcesBySourceKey[petsSelectedPetOverride.sourceKey]
         : undefined);

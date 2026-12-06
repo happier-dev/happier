@@ -49,7 +49,7 @@ import { useLocalServicePreviewState } from '@/sync/domains/local/services/previ
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -199,7 +199,7 @@ function useServiceStarterNames(rows: readonly ServiceRow[], viewerAccountId: st
         .map((row) => row.target.startedByAccountId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0 && id !== viewerAccountId))].sort(),
     [rows, viewerAccountId]);
-    return getStorage()(useShallow(React.useCallback((state: ReturnType<ReturnType<typeof getStorage>['getState']>) => {
+    return useStorage(useShallow(React.useCallback((state: ReturnType<ReturnType<typeof getStorage>['getState']>) => {
         const names: Record<string, string | null> = {};
         for (const id of ids) {
             const user = state.users[id];

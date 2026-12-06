@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { createCustomSessionAppearanceColorsSelector, selectSessionAppearanceColor, selectEffectiveSessionAppearanceColor, selectSessionAppearancesSupported, type SessionAppearanceSelectorState } from '@/sync/store/selectors/sessionAppearance';
@@ -7,7 +7,7 @@ import { createCustomSessionAppearanceColorsSelector, selectSessionAppearanceCol
 type SessionAppearanceHookOptions = Readonly<{ enabled?: boolean }>;
 const NO_CUSTOM_COLORS: readonly `#${string}`[] = Object.freeze([]);
 function useEnabledStorageSelection<T>(enabled: boolean, select: (state: SessionAppearanceSelectorState) => T, inert: T): T {
-    return getStorage()(React.useCallback(state => enabled ? select(state) : inert, [enabled, inert, select]));
+    return useStorage(React.useCallback(state => enabled ? select(state) : inert, [enabled, inert, select]));
 }
 
 export function useSessionAppearancesSupported(serverId: string | null | undefined, options?: SessionAppearanceHookOptions): boolean {

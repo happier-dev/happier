@@ -5,7 +5,7 @@ import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScop
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfilesGeneration, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useMachinePresenceSummary, useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -122,7 +122,7 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
         ? undefined : resolveServerScopedMachine(state, serverId, input.machineId)?.daemonStateVersion,
     [input.machineId, input.observeDaemonStateVersion, serverId]);
     const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
-    const reportedVersion = storage(selectVersion, input.observeDaemonStateVersion === false ? undefined : subscription);
+    const reportedVersion = useStorage(selectVersion, input.observeDaemonStateVersion === false ? undefined : subscription);
     const online = input.online !== false && input.online !== null && presence.reachability === 'reachable';
     const enabled = identity.enabled && online;
     return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding,

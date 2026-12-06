@@ -3,17 +3,17 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { sync } from '@/sync/sync';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** Exact Doc labels consume the canonical opened header, never an independently retained title. */
 export function useArtifactTitleProjections(scope: ServerAccountScope | null, artifactIds: readonly string[], active = true, openedArtifactId?: string | null): readonly (string | null | undefined)[] {
     const presentedSignal = useLayoutPresentationSignal();
-    const current = storage(state => areServerAccountScopesEqual(state.profileScope, scope));
+    const current = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope));
     // `undefined` while the Artifact hasn't been opened yet (its title is on its way); `null` once opened without one
     // or unreadable, so a list draws a pending title rather than a stand-in word (U8 R8 L3).
-    const titles = storage(useShallow(state => artifactIds.map(id => {
+    const titles = useStorage(useShallow(state => artifactIds.map(id => {
         if (!areServerAccountScopesEqual(state.profileScope, scope)) return null;
         const artifact = state.artifacts[id];
         return !artifact ? undefined : artifact.isDecrypted ? artifact.title ?? null : null;

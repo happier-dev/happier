@@ -23,7 +23,7 @@ import {
 } from '@/components/widgets/widgetCatalog';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
 import {
   readCurrentProjectAccountRows,
@@ -89,13 +89,13 @@ function DashboardProject(
   }>,
 ) {
   const { serverId, projectKey } = props;
-  const ref = getStorage()((state) =>
+  const ref = useStorage((state) =>
     readProjectBaselineRef(readProjectWorkspaceRefs(state), {
       serverId,
       projectKey,
     }),
   );
-  const label = getStorage()(
+  const label = useStorage(
     (state) =>
       readCurrentProjectAccountRows(state)?.organizations.find(
         (row) =>

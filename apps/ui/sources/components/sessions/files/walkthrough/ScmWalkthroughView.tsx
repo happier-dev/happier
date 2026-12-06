@@ -21,7 +21,7 @@ import { getSessionComposerDraftSnapshot, writeExistingSessionDraft } from '@/sy
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ScmDiffSummaryStartOptions, scmDiffSummaryPrerequisiteOf, scmDiffSummaryStartOptionsOf, useOpenExplainChangesSetting, useSummaryModelChoice } from '@/components/sessions/files/comparison/ScmDiffSummaryStartOptions';
 import { applySavedScmDiffSummaryResult } from '@/sync/ops/scmDiffSummary/generate';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -85,7 +85,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const displayHomeId = scope?.serverId ?? props.serverId;
     // Subscribe to attribution, not heartbeat objects. Exact Home lookup and
     // machine naming stay at their existing owners while the machine is offline.
-    const machineName = getStorage()(state => getMachineSentenceName(
+    const machineName = useStorage(state => getMachineSentenceName(
         resolveServerScopedMachine(state, displayHomeId, props.displayMachineId ?? '') ?? { absence: 'unlisted' },
     ));
     const observedAtMs = viewModel?.observedAtMs ?? null;

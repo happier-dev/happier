@@ -51,7 +51,7 @@ import { isSessionBoardVisibleInDetails } from "@/components/sessions/board/sess
 import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecutionRunsSupported";
 import { Modal } from "@/modal";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { useWorkspaceRefs, storage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { useWorkspaceRefs, storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
 import { readSessionContentAvailability } from "@/sync/domains/session/encryptedContentAvailability";
 import { appendSessionDraftText } from "@/components/sessions/composer/sessionDraftAppendAction";
@@ -385,7 +385,7 @@ const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessages
     sessionId: string;
     sessionAccepted: boolean;
 }>) {
-    const pendingVersion = storage((state) => state.sessions[sessionId]?.pendingVersion ?? null, { sessions: [sessionId] });
+    const pendingVersion = useStorage((state) => state.sessions[sessionId]?.pendingVersion ?? null, { sessions: [sessionId] });
 
     React.useEffect(() => {
         if (!sessionAccepted) return;
@@ -601,7 +601,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
         isLocallyAttached,
         pendingMessagesCount,
     });
-    const transcriptLoadIssue = storage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const transcriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
     const { shouldRenderChatTimelineImmediately } = resolveTranscriptTimelinePresence({
         committedMessagesCount, pendingMessagesCount, isLoaded, shouldRenderChatTimeline, shouldForceRenderTranscriptFooter,
         hasTranscriptLoadIssue: transcriptLoadIssue !== null,
@@ -712,7 +712,7 @@ type SessionTranscriptLoadIssueNoticeProps = Readonly<{
 
 const SessionTranscriptLoadIssueNotice = React.memo(function SessionTranscriptLoadIssueNotice(props: SessionTranscriptLoadIssueNoticeProps) {
     // Only an issue mounts the transcript render-state read: the seat stays still on ordinary sequence updates.
-    const hasTranscriptLoadIssue = storage((state) => state.sessionTranscriptLoadIssues[props.sessionId] != null);
+    const hasTranscriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[props.sessionId] != null);
     return hasTranscriptLoadIssue ? <SessionTranscriptLoadIssueBody {...props} /> : null;
 });
 
@@ -765,7 +765,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     agentId,
     retainedTranscriptVisible = false,
 }: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; retainedTranscriptVisible?: boolean }>) {
-    const issue = storage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const issue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
     // The same catalog identity the header mark reads names the Agent in a format failure.
     const agentName = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry.title ?? null;
     const [retrying, setRetrying] = React.useState(false);
@@ -837,7 +837,7 @@ const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceh
         isLocallyAttached,
         pendingMessagesCount,
     });
-    const transcriptLoadIssue = storage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const transcriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
 
     if (shouldRenderChatTimeline) return null;
 

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readRecentSessionFolderFacts } from '@/utils/sessions/recentPaths';
 
@@ -11,8 +11,8 @@ import { readRecentSessionFolderFacts } from '@/utils/sessions/recentPaths';
  * needs live history publications. No Session snapshots are retained here.
  */
 export function useNewSessionPlacementSessions(subscribeToHistory = false): () => Session[] | null {
-    const ready = storage(state => state.isDataReady);
-    const folderFacts = storage(state => subscribeToHistory && state.isDataReady
+    const ready = useStorage(state => state.isDataReady);
+    const folderFacts = useStorage(state => subscribeToHistory && state.isDataReady
         ? readRecentSessionFolderFacts(Object.values(state.sessions))
         : null, undefined, shallow);
     return React.useCallback(() => {

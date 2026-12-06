@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 
 import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
 
@@ -28,8 +28,8 @@ export function useVoiceSurfaceStoreState(params: Readonly<{
         (state: ReturnType<typeof storage.getState>) => (surfaceSessionId ? state.sessions[surfaceSessionId] ?? null : null),
         [surfaceSessionId],
     );
-    const activeControlSession = storage(selectActiveControlSession, { sessions: activeControlSessionId ? [activeControlSessionId] : [] });
-    const currentSession = storage(selectCurrentSession, { sessions: surfaceSessionId ? [surfaceSessionId] : [] });
+    const activeControlSession = useStorage(selectActiveControlSession, { sessions: activeControlSessionId ? [activeControlSessionId] : [] });
+    const currentSession = useStorage(selectCurrentSession, { sessions: surfaceSessionId ? [surfaceSessionId] : [] });
     const {
         openConversationSessionId,
         fallbackOpenConversationControlSessionId,

@@ -25,7 +25,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunUnavailableHomes } from '@/sync/domains/session/listing/sessionListWorkFilter';
-import { getStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows, useMachineListByServerId } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows, useMachineListByServerId } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -85,8 +85,8 @@ export function useBoardAddSources(homes: BoardHomes): {
     const machineLists = useMachineListByServerId();
     const library = useWorkflowDefinitionLibrary();
     const runs = useWorkflowRunWindow('all');
-    const sessionsOpening = getStorage()(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)));
-    const machinesLoading = getStorage()(state => homes.mountedServerIds.some(serverId => {
+    const sessionsOpening = useStorage(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)));
+    const machinesLoading = useStorage(state => homes.mountedServerIds.some(serverId => {
         const inventory = resolveServerScopedMachineInventory<Machine>({ serverId, activeServerId: '', activeMachines: [],
             machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId });
         return inventory.status === 'loading' || inventory.machines === null && inventory.status !== 'error' && inventory.status !== 'signedOut';
@@ -100,7 +100,7 @@ export function useBoardAddSources(homes: BoardHomes): {
 }
 
 function useBoardMachineLists(enabled: boolean) {
-    return getStorage()((state) => enabled ? state.machineListByServerId : NO_MACHINES);
+    return useStorage((state) => enabled ? state.machineListByServerId : NO_MACHINES);
 }
 
 type BoardWorkflowEntry = Readonly<{
@@ -216,7 +216,7 @@ function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYo
 }
 
 function useMachineRefs(enabled: boolean, homes: BoardHomes, machineLists: Readonly<Record<string, Machine[] | null>>) {
-    const statuses = getStorage()(state => enabled ? state.machineListStatusByServerId : null);
+    const statuses = useStorage(state => enabled ? state.machineListStatusByServerId : null);
     const bindings = useServerCredentialAccountScopeBindings(enabled ? homes.mountedServerIds : NO_IDS);
     const selectionKey = JSON.stringify(homes.mountedServerIds);
     const credentialScopeKey = JSON.stringify([...bindings].map(([id, binding]) => [id, binding.accountId, binding.revision, binding.isCurrent()]));
@@ -607,7 +607,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     const sessionRefs = React.useMemo(() => sessionMembers.map(member => member.ref), [sessionMembers]);
     // One narrow selector retains the last settled source during a re-read. The Account lifetime
     // and demanded refs bound its continuity; another Account can never inherit it.
-    const sessionSources = getStorage()(useShallow(state => projectSessions(state, sessionRefs)));
+    const sessionSources = useStorage(useShallow(state => projectSessions(state, sessionRefs)));
     // Machine counts read the already-loaded rows of the mounted Homes, only when a machine is on the board.
     const machineSessionProjection = React.useMemo(() => createBoardMachineSessionProjection(), [lifetime]);
     // Admit at the canonical selector, before React can batch two writer publications. Its
@@ -643,7 +643,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         });
         return groups;
     }, [machineMembers]);
-    const machines = getStorage()(useShallow(state => {
+    const machines = useStorage(useShallow(state => {
         const rows: Array<Machine | null> = Array(machineMembers.length).fill(null);
         for (const [serverId, group] of machineGroups) {
             const inventory = resolveServerScopedMachineInventory<Machine>({ serverId, activeServerId: '', activeMachines: [],
@@ -653,7 +653,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         }
         return rows;
     }));
-    const machineSourceStates = getStorage()(useShallow(state => machineMembers.map(member => readBoardMachineSourceState(state, member.ref))));
+    const machineSourceStates = useStorage(useShallow(state => machineMembers.map(member => readBoardMachineSourceState(state, member.ref))));
     const missingRun = runIds.some(id => !runRows.some(row => row.id === id && row.summary !== null));
     const exactRunWindowId = React.useMemo(() => exactWorkflowRunWindowId(runIds), [runIds]);
     const runWindow = useWorkflowRunWindow(exactRunWindowId, { enabled: missingRun });

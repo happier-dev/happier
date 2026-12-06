@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
@@ -16,7 +16,7 @@ export function usePinnedDesktopOverlayConversation(params: Readonly<{
     reachable: boolean;
 }>): PinnedDesktopOverlayConversation {
     const { serverId, accountId, sessionId } = params.target;
-    const selected = storage(state => {
+    const selected = useStorage(state => {
         const transcript = params.hidden ? undefined : readStoredSessionTranscriptForAddress(state, params.target) ?? undefined;
         const loaded = transcript?.isLoaded === true;
         return { loaded, messages: readRecentActivityMessages(loaded ? transcript : undefined, params.hidden) };

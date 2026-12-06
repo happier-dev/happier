@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import {
   useActiveServerAccountScope,
   useMachineCliDetectionTargets,
@@ -49,7 +49,7 @@ export function useVoiceDiagnosticsRuntimeSync(rawVoiceSettings: unknown): void 
   // Daemon-state versions also advance for resources, services, and transfers.
   // Control registration publishes startedAt on each ready connection. That
   // fact, rather than unrelated publications, invalidates in-memory policy.
-  const machineRuntimeStarts = storage(useShallow((state) => {
+  const machineRuntimeStarts = useStorage(useShallow((state) => {
     const starts: Record<string, number | null> = {};
     for (const id of machineId ? [machineId, ...formerMachineIds] : formerMachineIds) {
       starts[id] = state.machines[id]?.daemonState?.startedAt ?? null;

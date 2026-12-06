@@ -38,7 +38,7 @@ import {
 } from './useSessionListViewFilters';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
 import type { SessionListSpaceMembership } from '@/sync/domains/session/listing/sessionListWorkFilter';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectSessionSpaceMemberships, selectSessionSpaceMembershipTags } from '@/sync/domains/session/organization/spaceMembership';
 
 export type SessionListCorpusStorage = 'active' | 'archived';
@@ -169,7 +169,7 @@ export function useSessionListViewFilterController(
     const accountScopeResolutions = useServerCredentialAccountScopeResolutions(credentialServerIds);
     const viewerAccountIdByServerId = React.useMemo(() => new Map([...accountScopeResolutions].flatMap(([serverId, resolution]) =>
         resolution.kind === 'bound' ? [[serverId, resolution.scope.accountId] as const] : [])), [accountScopeResolutions]);
-    const membershipTags = getStorage()(useShallow(state => selectSessionSpaceMembershipTags(state.sessionOrganizationTagsByTagKey, spaceSettingsScope)));
+    const membershipTags = useStorage(useShallow(state => selectSessionSpaceMembershipTags(state.sessionOrganizationTagsByTagKey, spaceSettingsScope)));
     const spaces = React.useMemo(() => projectSessionSpaceMemberships(catalogSpaces, membershipTags, viewerAccountIdByServerId),
         [catalogSpaces, membershipTags, viewerAccountIdByServerId]);
     const selectedSpace = spaces.find(space => space.id === catalogSelectedSpace?.id) ?? null;

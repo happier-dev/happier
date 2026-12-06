@@ -35,7 +35,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { Text } from '@/components/ui/text/Text';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -220,7 +220,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       : (acknowledged ?? props.disposition ?? { state: 'open' as const });
   // The Doc's revision as the app already holds it (kept current by sync, as the Doc page reads it): when
   // another edit lands, this suggestion's currency is read again rather than left as it was on mount.
-  const storedRevisionKey = getStorage()((state) => {
+  const storedRevisionKey = useStorage((state) => {
     if (!areServerAccountScopesEqual(state.profileScope, client.scope)) return '';
     const stored = state.artifacts[artifactId];
     return stored?.bodyVersion === undefined ? '' : `${stored.headerVersion}:${stored.bodyVersion}`;

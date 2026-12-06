@@ -5,7 +5,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useIsMachineListSettled } from '@/sync/store/hooks';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -40,7 +40,7 @@ export function useAppLocalServicesGlance(inputServerId: string): AppLocalServic
     const serverId = resolveMachineDaemonReadServerId(inputServerId);
     const presented = useLayoutPresentationActive();
     const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const machineIds = storage(useShallow(state => resolveVisibleMachinesForActiveServerFromState(state, { serverId }).map(machine => machine.id)));
+    const machineIds = useStorage(useShallow(state => resolveVisibleMachinesForActiveServerFromState(state, { serverId }).map(machine => machine.id)));
     const settled = useIsMachineListSettled(serverId);
     const presence = useMachinePresenceSummaries(serverId, machineIds);
     const onlineIdsKey = JSON.stringify(machineIds.filter((_id, index) => presence[index]?.reachability === 'reachable'));

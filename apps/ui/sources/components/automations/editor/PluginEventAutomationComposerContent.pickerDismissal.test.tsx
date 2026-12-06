@@ -75,7 +75,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     const defaults = createStorageStoreMock({}).getState();
     const storage = createStorageStoreMock({ localSettings: { ...defaults.localSettings,
         uiContentWidthMode: 'medium', uiFontScale: 1, uiItemDensity: 'comfortable' } });
-    return { storage, getStorage: () => storage };
+    return { storage, getStorage: () => storage, useStorage: storage };
 });
 
 vi.mock('@/components/plugins/shared/installedPluginBrandPresentation', () => ({

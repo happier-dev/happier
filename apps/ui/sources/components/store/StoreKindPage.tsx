@@ -80,7 +80,7 @@ import { accountPetRegistryKey, collectAddedRegistryPets, projectStorePetCard, t
 import { STORE_PET_CARD_MIN_WIDTH, STORE_PET_CARD_MIN_WIDTH_PHONE, useStorePetCardAnatomy } from './storePetCardAnatomy';
 import { useCreatePetSession } from '@/components/pets/useCreatePetSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { storage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
+import { useStorage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
@@ -567,7 +567,7 @@ function PetDirectory(props: Readonly<{ list: StoreKindList<'pet'>; query: strin
   const sourceTitle = useSourceTitle();
   const syncEnabled = useFeatureEnabled('pets.sync');
   usePeripheralFeedDemand('accountPets', props.presented && syncEnabled);
-  const accountPetsById = storage(state => state.accountPetsById);
+  const accountPetsById = useStorage(state => state.accountPetsById);
   const held = React.useMemo(() => collectAddedRegistryPets(accountPetsById), [accountPetsById]);
   const isAdded = React.useCallback((item: RegistryCatalogItemSummary) => held.has(accountPetRegistryKey(item.sourceId, item.itemId)), [held]);
   const registryItems = React.useMemo(() => props.list.items.filter(isRegistryPet), [props.list.items]);

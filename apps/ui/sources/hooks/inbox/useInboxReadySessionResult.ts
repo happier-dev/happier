@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import { buildInboxReadySessionResult, readInboxReadySessionTurnId, readInboxReadySessionTurn, readInboxReadySessionMessage, type InboxReadySessionResult } from '@/activity/presentation/buildInboxReadySessionResult';
 import type { Message } from '@happier-dev/session-core/messages';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useWorkflowRun } from '@/sync/store/hooks';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -40,7 +40,7 @@ export function useInboxReadySessionResult(
         tag: 'inbox.hydrateReadySessionRow', hydrate: 'unsettled', active,
         resultTurnId,
     });
-    const turns = storage(state => {
+    const turns = useStorage(state => {
         if (!active || !candidate) return null;
         const session = state.sessions[sessionId];
         return session && areServerProfileIdentifiersEquivalent(session.serverId, serverId) ? session.sessionTurns : null;
@@ -63,8 +63,8 @@ export function useInboxReadySessionResult(
             return selected;
         };
     }, [active, turn, sessionId]);
-    const message = storage(selectMessage, { sessionMessages: active && turn ? [sessionId] : NO_SESSION_IDS });
-    const profileScope = storage(state => state.profileScope);
+    const message = useStorage(selectMessage, { sessionMessages: active && turn ? [sessionId] : NO_SESSION_IDS });
+    const profileScope = useStorage(state => state.profileScope);
     const scope = selectActiveServerAccountScopeForServer(profileScope, serverId);
     const run = useWorkflowRun(turn?.workflowInvocation?.runId, { enabled: active && scope !== null, scope });
     return React.useMemo(() => candidate ? buildInboxReadySessionResult({ candidate, turns, selection: options.selection,

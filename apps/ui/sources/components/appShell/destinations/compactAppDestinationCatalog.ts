@@ -57,7 +57,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
 import { appDestinationKeyboardCommandId, readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
-import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { t, tLoose, type TranslationKeyNoParams } from '@/text';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
@@ -1674,7 +1674,7 @@ export function useDestinationInstanceTitleSources(
         return () => { disposed = true; disposers.forEach(dispose => dispose()); };
     }, [accountLifetime, hasProviders, hasProfiles, hasMcp]);
     const runEntries = React.useMemo(() => projections.filter(entry => entry.managedRunId), [projections]);
-    const unreadRunIdsKey = getStorage()(state => runEntries.length === 0 ? '[]' : JSON.stringify([...new Set(runEntries.flatMap(entry => {
+    const unreadRunIdsKey = useStorage(state => runEntries.length === 0 ? '[]' : JSON.stringify([...new Set(runEntries.flatMap(entry => {
         const { ref } = entry.entry;
         return state.profileScope && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
             && !state.workflowRunsById[workflowRunStoreKey(entry.managedRunId!, state.profileScope)] ? [entry.managedRunId!] : [];

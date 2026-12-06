@@ -3,7 +3,7 @@ import type { McpServerCatalogEntryV1, McpServersSettingsV1 } from '@happier-dev
 
 import { useReachMachines } from '@/sync/domains/capabilities/reach/useReachProjection';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 
 import { aggregateMcpMachineOnline, findMcpSignInGrant, mcpSignInGrantView, type McpSignInView } from './mcpSignInGrantView';
 import { useMcpSignInGrantDiagnostics } from './useMcpSignInGrantDiagnostics';
@@ -16,7 +16,7 @@ export function useMcpSignInViewOf(
   settings: McpServersSettingsV1,
   scope: AccountSettingsScope | null | undefined,
 ): (serverId: string) => McpSignInView | null {
-  const grants = getStorage()((state) => state.profile.connectedAccountsV4);
+  const grants = useStorage((state) => state.profile.connectedAccountsV4);
   const { machines } = useReachMachines();
   const diagnostics = useMcpSignInGrantDiagnostics(
     grants,

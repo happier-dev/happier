@@ -22,7 +22,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGuardStore';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { getPreferredLanguage, t } from '@/text';
 
 import {
@@ -124,7 +124,7 @@ function useActivityMachineDemand(target: MachineWidgetTarget | null, serverId: 
 
 /** Each machine's name, custody and whether any automatic rule is on, from the machine list owner. */
 function useActivityMachineFacts(serverId: string, machineIds: readonly string[]) {
-  const signature = storage(
+  const signature = useStorage(
     React.useCallback(
       (state: ReturnType<typeof storage.getState>) =>
         JSON.stringify(
@@ -149,7 +149,7 @@ function useActivityMachineFacts(serverId: string, machineIds: readonly string[]
 }
 
 function OfflineActivityState(props: Readonly<{ serverId: string; machineId: string; machineName: string; testID: string }>) {
-  const machine = storage(React.useCallback(
+  const machine = useStorage(React.useCallback(
     (state: ReturnType<typeof storage.getState>) => resolveServerScopedMachine(state, props.serverId, props.machineId),
     [props.serverId, props.machineId],
   ));

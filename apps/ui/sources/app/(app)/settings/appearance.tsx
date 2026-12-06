@@ -36,7 +36,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { storage, useSetting, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
+import { useStorage, useSetting, useSettingMutable, useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
@@ -89,7 +89,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const { theme } = useUnistyles();
     // On a phone the theme counts would be squeezed beside the summary, so they join it instead.
     const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
-    const scope = storage(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const resetAction = useMountedActionExecution(scope, { retainInvocation: true });
     const deviceType = useDeviceType();
     const foldMetrics = useWindowFoldMetrics();

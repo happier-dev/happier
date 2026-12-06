@@ -16,7 +16,7 @@ import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { hasSessionSideQuestionPromotion } from '@/sync/domains/session/subagents/sideQuestions/deriveLastSessionSideQuestion';
 import {
   addSessionSideQuestionToMessage,
@@ -132,7 +132,7 @@ export function useSessionSideQuestion(
   const state = useSessionSideQuestionState(sessionId, scope);
   const refusal = state.presentation === 'dismissed' ? undefined : state.refusal;
   const savedRun = state.presentation === 'dismissed' ? null : state.run;
-  const promoted = storage(
+  const promoted = useStorage(
     snapshot => savedRun !== null && hasSessionSideQuestionPromotion(snapshot.sessionMessages[sessionId], savedRun),
     { sessionMessages: savedRun ? [sessionId] : [] },
   );

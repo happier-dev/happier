@@ -8,7 +8,7 @@ import type { AccountSettings } from '@happier-dev/protocol/account/settings/acc
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useChangelog } from '@/hooks/inbox/useChangelog';
 import { useUpdates } from '@/hooks/inbox/useUpdates';
-import { storage, useFriendRequestCount, useLocalSetting } from '@/sync/domains/state/storage';
+import { useStorage, useFriendRequestCount, useLocalSetting } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -124,7 +124,7 @@ function useLocalActivityBadgeSnapshot(
         () => createLocalActivityBadgeSnapshotSelector(params),
         [params],
     );
-    const snapshot = storage(useShallow(selector));
+    const snapshot = useStorage(useShallow(selector));
     useActivityBoundaryRefresh(snapshot.nextRefreshAtMs, advanceBoundary);
     return snapshot;
 }

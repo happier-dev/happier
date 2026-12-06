@@ -9,7 +9,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import type { SettingRef, SettingValue } from './settingDeclarations';
 
 export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?: string; target?: SettingsDeclarationTargetV1 }>;
@@ -18,7 +18,7 @@ export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?:
 export function useSettingActionWriter(options: Readonly<{ serverId?: string; beforeLocalCommit?: () => void;
     executorOptions?: NonNullable<Parameters<typeof useMountedActionExecution>[1]>['executorOptions'];
 }> = {}) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     // The same Account can become available after this control mounts, or reconnect after
     // retiring its previous runtime. Scope identity alone does not identify that lifetime.
     const lifetime = useActiveServerAccountScopeLifetime();

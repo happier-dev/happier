@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -48,7 +48,7 @@ export function useSkillMakers(items: readonly SkillMakerInput[], scope: ServerA
             return selected;
         };
     }, [creators, scope?.accountId, scope?.serverId, resolveScopeId]);
-    const rows = getStorage()(selector);
+    const rows = useStorage(selector);
     return React.useCallback((item: SkillMakerInput) => {
         const id = item.creator?.kind === 'agent' ? item.creator.sessionId : undefined;
         const maker = presentSkillMaker(item, scope, id ? rows.get(id)?.row : undefined);

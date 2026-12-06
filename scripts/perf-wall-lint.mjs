@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
@@ -64,6 +64,40 @@ function binding(source, node) {
     if (definition) return definition.node;
   }
   return undefined;
+}
+
+function storageHookVisitors(source, file, report) {
+  const owner = 'apps/ui/sources/sync/domains/state/';
+  function isStorageImport(node) {
+    if (node?.type !== 'ImportDeclaration' || node.importKind === 'type') return false;
+    const path = node.source.value;
+    const resolved = path.startsWith('@/')
+      ? 'apps/ui/sources/' + path.slice(2)
+      : path.startsWith('.') ? posix.join(posix.dirname(file), path) : '';
+    return resolved === owner + 'storage' || resolved === owner + 'storageStore';
+  }
+  function imports(node, name) {
+    if (node?.type !== 'Identifier') return false;
+    const specifier = binding(source, node);
+    return specifier?.type === 'ImportSpecifier' && specifier.importKind !== 'type'
+      && (specifier.imported.name ?? specifier.imported.value) === name && isStorageImport(specifier.parent);
+  }
+  function readsStore(node) {
+    return node?.type === 'CallExpression' && imports(node.callee, 'getStorage');
+  }
+  if (!source.ast.body.some(isStorageImport)) return {};
+  return {
+    CallExpression(node) {
+      const { callee } = node;
+      if (readsStore(callee) || imports(callee, 'storage')) {
+        report(node);
+      } else if (callee.type === 'Identifier') {
+        const definition = binding(source, callee);
+        if (definition?.type === 'VariableDeclarator' && definition.parent.kind === 'const'
+          && definition.id.type === 'Identifier' && readsStore(definition.init)) report(node);
+      }
+    },
+  };
 }
 
 function isAwaitedImport(node) {
@@ -197,6 +231,9 @@ function isRepeatedByLoop(node) {
 export default {
   meta: { name: 'perf-wall' },
   rules: {
+    'require-use-storage-hook': wallRule('require-use-storage-hook',
+      'Call useStorage for React subscriptions to application storage.', storageHookVisitors,
+      file => file.startsWith('apps/ui/sources/')),
     'no-direct-owned-state-bypass': wallRule('no-direct-owned-state-bypass',
       'Use the canonical owned-state or client lifecycle entry point instead of calling this primitive directly.', ownedStateVisitors),
     'require-setinterval-owner-comment': wallRule('require-setinterval-owner-comment',

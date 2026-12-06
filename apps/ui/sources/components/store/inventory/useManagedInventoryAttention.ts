@@ -3,7 +3,7 @@ import { useInboxArtifactItems, useInboxArtifactSource } from '@/hooks/inbox/use
 import { useMachinesNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSetting } from '@/sync/store/hooks';
 import { useHeldMcpServerMachineTests } from '@/components/settings/mcpServers/status/useMcpServerMachineTests';
 import { findMcpSignInGrant, mcpSignInGrantView, mcpSignInFact } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
@@ -38,8 +38,8 @@ export function useManagedInventoryAttention(query: ManagedInventoryQuery, famil
     const source = useInboxArtifactSource();
     const items = useInboxArtifactItems();
     const machineAttention = useMachinesNeedingAttention();
-    const profileScope = storage(state => state.profileScope);
-    const grants = storage(state => state.profile.connectedAccountsV4);
+    const profileScope = useStorage(state => state.profileScope);
+    const grants = useStorage(state => state.profile.connectedAccountsV4);
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const tests = useHeldMcpServerMachineTests();
     const readSecrets = React.useCallback(() => getSavedSecretCatalogSnapshot(scope), [scope]);

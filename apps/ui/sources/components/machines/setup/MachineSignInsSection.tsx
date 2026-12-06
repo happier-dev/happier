@@ -10,7 +10,7 @@ import {
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { showAgentSignInTerminalSheet } from '@/components/machines/agents/AgentSignInTerminalSheet';
@@ -168,7 +168,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
     },
     [hostUser, isCurrent, props.machineId, props.machineName, props.serverId, start, terminalHost],
   );
-  const accounts = getStorage()((state) => state.profile.connectedAccountsV4);
+  const accounts = useStorage((state) => state.profile.connectedAccountsV4);
   const defaultAccounts = useSetting('connectedServicesDefaultProfileByServiceId');
   const useConnected = React.useCallback((row: MachineCliSignInRow, serviceId: string) => {
     const choice = row.connectedLaunch ? resolveMachineSignInConnectedChoice(row.connectedLaunch, accounts, defaultAccounts) : null;

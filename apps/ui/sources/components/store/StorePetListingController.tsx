@@ -18,7 +18,7 @@ import {
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
-import { storage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
+import { useStorage, usePeripheralFeedDemand } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -120,7 +120,7 @@ function RegistryPetListing(
     presented,
   );
   const sourceTitle = useRegistrySourceDescriptor(props.sourceId, presented)?.title ?? t('capabilities.store.unnamedCatalog');
-  const accountPetsById = storage((state) => state.accountPetsById);
+  const accountPetsById = useStorage((state) => state.accountPetsById);
   const held = React.useMemo(
     () =>
       collectAddedRegistryPets(accountPetsById).get(

@@ -8,7 +8,7 @@ import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/pr
 import { useConnectedServiceAccountIdentities } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames, presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { storage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useMachineListForServerSelection } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
@@ -82,7 +82,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   );
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const scope = useActiveServerAccountScope();
-  const groups = storage(state => areServerAccountScopesEqual(state.profileScope, scope)
+  const groups = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
     ? state.profile.connectedAccountGroupsV4 : NO_GROUPS);
   const admittedPools = React.useMemo(() => baseProjection.pools.filter(pool => groups.some(group =>
     group.ref.groupId === pool.groupId && group.ref.service.pluginId === pool.service.pluginId

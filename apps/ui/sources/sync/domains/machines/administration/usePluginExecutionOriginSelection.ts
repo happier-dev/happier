@@ -15,7 +15,7 @@ import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import {
     type OneShotAccountSettingsMutationResult,
 } from '@/sync/engine/settings/syncSettings';
@@ -381,7 +381,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const selectStoredTarget = React.useCallback((state: StorageState) => params.contextualTarget !== undefined ? null
         : readPluginMachineExecutionTargetPreference(state.settings.machineAdministrationTargetsLocalV1, params.pluginId),
     [params.pluginId, params.contextualTarget !== undefined]);
-    const storedTarget = storage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] },
+    const storedTarget = useStorage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] },
         (left, right) => left?.serverIdentityId === right?.serverIdentityId && left?.machineId === right?.machineId);
     const expectedSettingsScope = useAccountSettingsScope();
     const expectedAccountLifetime = captureActiveServerAccountScopeLifetime();

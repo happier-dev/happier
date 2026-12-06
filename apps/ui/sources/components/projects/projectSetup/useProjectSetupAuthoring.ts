@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiNewSessionSeedOriginV1 } from '@happier-dev/protocol/plugins/ui';
@@ -37,7 +37,7 @@ export function useProjectAuthoringReturn(origin: PluginUiNewSessionSeedOriginV1
     const router = useRouter();
     // Subscribe only to the Account and Project rows which can change admission.
     const workspaceRef = useProjectAccountWorkspaceRef(origin?.workspace.workspaceId ?? null, origin?.workspace.serverId);
-    const profileScope = storage(state => state.profileScope);
+    const profileScope = useStorage(state => state.profileScope);
     const destination = React.useMemo(() => resolveCurrentProjectAuthoringReturn(origin), [origin, profileScope, workspaceRef]);
     const onReturnToProject = React.useCallback(() => {
         const current = resolveCurrentProjectAuthoringReturn(origin);

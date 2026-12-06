@@ -49,7 +49,7 @@ import {
 } from '@/sync/store/hooks';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areServerAccountScopesEqual, createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useWorkspaceRefs, storage } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, storage, useStorage } from '@/sync/domains/state/storage';
 
 import {
     captureActiveServerAccountScopeLifetime,
@@ -403,7 +403,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         sourceScoped: source !== undefined, sessionId: scope.sessionId,
     });
     const dirtyTargetMachineLists = useMachineListByServerId();
-    const dirtyTargetMachineListStatus = storage(state => state.machineListStatusByServerId);
+    const dirtyTargetMachineListStatus = useStorage(state => state.machineListStatusByServerId);
     const workspaceRefs = useWorkspaceRefs();
     const sessionOrganizationProjection = useSessionOrganizationProjection(canonicalScopeServerId);
     const sessionOrganizationProjections = useSessionOrganizationProjections(sessionSearchServerIds);

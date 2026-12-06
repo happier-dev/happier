@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectAiLaunchProfileForLegacyUi, readUiProfileCatalogSnapshot, readUiVisibleProfileCatalogSnapshot,
     readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -14,12 +14,12 @@ const PROFILE_SELECTION_SETTINGS = ['favoriteProfiles', 'profileEnabledById'] as
 
 /** Profile consumers subscribe only to the existing Artifact store's profile documents. */
 export function useLaunchProfileArtifacts() {
-    return getStorage()(useShallow((state) => Object.fromEntries(Object.entries(state.artifacts)
+    return useStorage(useShallow((state) => Object.fromEntries(Object.entries(state.artifacts)
         .filter(([, artifact]) => artifact.header?.kind === 'launch-profile.v1'))));
 }
 
 export function useAiLaunchProfiles(enabled = true) {
-    const scope = getStorage()(useShallow((state) => enabled ? state.settingsScope : null));
+    const scope = useStorage(useShallow((state) => enabled ? state.settingsScope : null));
     return useHomeAiLaunchProfiles(scope);
 }
 
@@ -33,7 +33,7 @@ export function useAiLaunchProfilesForLegacyUi(enabled = true) {
  * that offers "no profiles" must tell an empty answer from a read still on its way (a cold open).
  */
 export function useAiLaunchProfilesWithReadState(enabled = true) {
-    const scope = getStorage()(useShallow((state) => enabled ? state.settingsScope : null));
+    const scope = useStorage(useShallow((state) => enabled ? state.settingsScope : null));
     const catalog = useHomeAiLaunchProfileCatalog(scope);
     const profiles = React.useMemo(() => catalog.profiles.map(projectAiLaunchProfileForLegacyUi), [catalog.profiles]);
     return { profiles, loading: catalog.status === 'loading' && profiles.length === 0, unavailableReason: catalog.unavailableReason };
@@ -70,7 +70,7 @@ export function useHomeAiLaunchProfileCatalog(
     const legacyProfiles = snapshot?.legacyProfiles;
     // Management lists keep their raw-row subscription. Only an addressed selection needs preference evidence.
     const evidenceScope = selectedProfileId ? scope : null;
-    const liveEvidence = getStorage()(useShallow(state => evidenceScope && areAccountSettingsScopesEqual(state.settingsScope, evidenceScope)
+    const liveEvidence = useStorage(useShallow(state => evidenceScope && areAccountSettingsScopesEqual(state.settingsScope, evidenceScope)
         ? [state.settings.favoriteProfiles, state.settings.profileEnabledById, state.authoringMemory.lastUsedProfile] as const : null),
         { settings: PROFILE_SELECTION_SETTINGS, settingsScope: true, authoringMemory: ['lastUsedProfile'] });
     const persistedEvidence = usePersistedAccountSettingsValues(liveEvidence === null ? evidenceScope : null, PROFILE_SELECTION_SETTINGS);

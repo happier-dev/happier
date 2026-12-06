@@ -57,12 +57,9 @@ vi.mock('@/utils/platform/platform', () => ({
     isRunningOnMac: () => false,
 }));
 
-vi.mock('@/sync/domains/state/storageStore', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/state/storageStore')>();
-    return {
-        ...actual,
-        storage: () => vi.fn(),
-    };
+vi.mock('@/sync/domains/state/storageStore', async () => {
+    const { createStorageModuleStub, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({ storage: createStorageStoreMock({ settingsScope: null }) });
 });
 
 vi.mock('@/sync/domains/profiles/profile', async (importOriginal) => {

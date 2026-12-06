@@ -11,7 +11,7 @@ import { useCorePageWidgetAreaBinding } from '@/components/widgets/area/useCoreP
 import { useWidgetAreaLayout, type WidgetAreaLayout, type WidgetAreaPort } from '@/components/widgets/area/useWidgetAreaLayout';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 
 const EMPTY_CONTEXT: WidgetSurfaceContext = Object.freeze({});
 const UNAVAILABLE_PORT: WidgetAreaPort = { execute: async () => ({ ok: false,
@@ -40,7 +40,7 @@ export function usePublicProfileWidgetArea(serverId: string,
     ? [...new Set(flattenWidgetLayoutWidgetsV1(state.items).flatMap(item => item.instance.definition.kind === 'artifact'
       ? [item.instance.definition.artifactId] : []))] : [], [state.status === 'ready' ? state.items : null]);
   // Definition edits invalidate only copies using those definitions, never every Account Artifact.
-  const artifacts = storage(useShallow(store => artifactIds.map(id => store.artifacts[id] ?? null)));
+  const artifacts = useStorage(useShallow(store => artifactIds.map(id => store.artifacts[id] ?? null)));
   const selection = React.useMemo<WidgetAreaLayoutV1 | null>(() => state.status === 'ready'
     ? { v: 1, surface: state.surface, items: state.items } : null,
   [state.status === 'ready' ? state.surface : null, state.status === 'ready' ? state.items : null]);

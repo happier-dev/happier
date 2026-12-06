@@ -22,7 +22,7 @@ import { t } from '@/text';
 import { ManagedFieldRow } from './MachinePresetDetail';
 import { presetGitHostingProviders, selectPresetGitHostingProvider, withPresetGitAccount } from './presetGitAccount';
 import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { useFirstConnection } from '@/components/projects/deployments/useFirstConnection';
@@ -170,7 +170,7 @@ function PresetGitAccountRow(props: Readonly<{
 }>) {
   const { value, onChange } = props;
   const catalog = useDaemonScmContributionCatalog({ machineId: props.machineId, serverId: props.serverId });
-  const accounts = storage((state) => state.profile.connectedAccountsV4, GIT_ACCOUNT_INVENTORY_KEYS);
+  const accounts = useStorage((state) => state.profile.connectedAccountsV4, GIT_ACCOUNT_INVENTORY_KEYS);
   // The host the row chose while no account is stored yet; a stored account names its own host.
   const [chosenHostId, setChosenHostId] = React.useState<string | null>(null);
   const hosts = presetGitHostingProviders(catalog.hostingProviders);

@@ -12,7 +12,7 @@ import {
 
 import { randomUUID } from '@/platform/randomUUID';
 import { apiSocket, type SyncSocketState } from '@/sync/api/session/apiSocket';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import {
     getFocusedSessionAddress,
     subscribeSessionSurfaceVisibility,
@@ -63,7 +63,7 @@ type PresentationSyncBinding = Readonly<{
 
 export const CurrentSessionPresentationRuntime = React.memo(function CurrentSessionPresentationRuntime() {
     const clientIdRef = React.useRef<string>(randomUUID());
-    const scope = storage(state => state.profileScope);
+    const scope = useStorage(state => state.profileScope);
     const methods = useMountedClientActionMethods(scope?.serverId ?? null, scope?.accountId ?? null);
 
     React.useEffect(() => {

@@ -6,7 +6,7 @@ import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/acco
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readAccountProfiles } from '@/components/account/readAccountProfiles';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 
@@ -34,7 +34,7 @@ export function useDiscussionParticipantProfiles(input: Readonly<{
     const accountIds = roster ? [...new Set([roster.ownerAccountId, ...roster.grants.flatMap(grant =>
         grant.principal.kind === 'account' ? [grant.principal.accountId] : [])])].sort() : [...new Set(input.accountIds ?? [])].sort();
     const accountIdsKey = JSON.stringify(accountIds);
-    const cachedProfiles = getStorage()(useShallow(state => areServerAccountScopesEqual(state.profileScope, scope)
+    const cachedProfiles = useStorage(useShallow(state => areServerAccountScopesEqual(state.profileScope, scope)
         ? accountIds.map(id => state.users[id]) : []));
     const admittedAccounts = React.useMemo(() => {
         const actors = new Map<string, SessionMessageAccountActorV1>();

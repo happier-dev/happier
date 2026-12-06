@@ -13,7 +13,7 @@ import {
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import {
-  storage,
+  useStorage,
   usePeripheralFeedDemand,
   useSetting,
 } from '@/sync/domains/state/storage';
@@ -58,7 +58,7 @@ export const PortablePetFace = React.memo(function PortablePetFace(
       digest: computeAccountPetPackageDigestV1(manifest, decodeBase64(spritesheet.data)),
     };
   }, [companion, sync, source]);
-  const heldId = storage((state) =>
+  const heldId = useStorage((state) =>
     identity
       ? (findMatchingAccountPetV1(
           Object.values(state.accountPetsById),

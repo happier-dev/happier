@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useProjectAtmosphere, useSetting } from '@/sync/store/hooks';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import type { ProjectAtmosphere, AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AtmosphereEditor } from './atmosphereEditor';
@@ -13,7 +13,7 @@ import { useAtmosphere } from '../useAtmosphere';
 export function useProjectAtmosphereEditor(project: Readonly<{ serverId: string; projectKey: string }>): AtmosphereEditor {
     const home = useSetting('homeAtmosphere');
     const override = useProjectAtmosphere(project);
-    const storedOverride = storage(state => readProjectAtmosphere(state, project));
+    const storedOverride = useStorage(state => readProjectAtmosphere(state, project));
     const setPreview = useProjectAtmospherePreview(project);
     const atmosphere = useAtmosphere({ project });
     const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: project.serverId });

@@ -138,7 +138,7 @@ import {
     createSessionCopyMenuItem,
 } from '@/components/sessions/debug/sessionDebugMenuItem';
 import {
-    storage,
+    storage, useStorage,
     useActiveServerAccountScope,
     useLocalSetting,
     useSetting,
@@ -712,7 +712,7 @@ const SessionItemContent = React.memo(
             sessionId: resolvedSession.id,
             anchorRef: contextMenuAnchorRef,
         });
-        const isRailPinned = storage(state => serverId
+        const isRailPinned = useStorage(state => serverId
             ? state.sessionOrganizationPinsBySessionKey[buildSessionOrganizationSessionKey(serverId, resolvedSession.id)]?.railPinned === true
             : false);
         const sessionActionTarget = React.useMemo(() => createSessionActionTarget({

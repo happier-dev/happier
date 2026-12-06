@@ -6,7 +6,7 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { sync } from '@/sync/sync';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
@@ -77,7 +77,7 @@ export function RunReportCard(
       return last;
     };
   }, [activeServerId, props.serverId, runId, sameHome, sessionId]);
-  const { loaded, report } = getStorage()(selector, {
+  const { loaded, report } = useStorage(selector, {
     sessionMessages: [sessionId],
   });
   React.useEffect(() => {

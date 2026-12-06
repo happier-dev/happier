@@ -4,7 +4,7 @@ import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { createManagedChromiumBrowserAnnotationCaptureProvider } from '@/sync/domains/browser/context';
 import { useBrowserDaemonControlTransport } from '@/sync/domains/browser/control';
 import { useSessionWorkspaceTarget } from '@/hooks/session/useSessionWorkspaceTarget';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 
 import { useSessionBrowserContextRuntimeContext } from './sessionBrowserContextRuntime';
 
@@ -22,7 +22,7 @@ export function useSessionBrowserContextProductModel(input: Readonly<{
     const machineId = input.machineId ?? null;
     const serverId = input.serverId ?? null;
     const previewScope = useSessionWorkspaceTarget(runtime?.sessionTarget?.sessionId, runtime?.sessionTarget?.serverId);
-    const machineHappyHomeDir = getStorage()(state => machineId && serverId
+    const machineHappyHomeDir = useStorage(state => machineId && serverId
         ? state.machineListByServerId?.[serverId]?.find(machine => machine.id === machineId)?.metadata?.happyHomeDir ?? null
         : null);
     const sendCommand = useBrowserDaemonControlTransport({ machineId, serverId, sessionId: runtime?.sessionTarget?.sessionId });

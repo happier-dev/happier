@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import type { Settings, SettingsWriteDelta } from '../domains/settings/settings';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { ProjectAtmosphere, AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
-import { getStorage } from '../domains/state/storageStore';
+import { getStorage, useStorage } from '../domains/state/storageStore';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '../domains/settings/scope/accountSettingsScope';
 import { buildBuiltInAccountSettingMutationV1, readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { ProjectAtmosphereSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -93,7 +93,7 @@ export function holdSettingWrite(setting: Readonly<{ anchor: string; target?: Se
 }
 
 export function useSettingPreview<K extends keyof Settings>(name: K) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const [owner] = React.useState(() => Symbol(name));
     const preview = React.useCallback((value: Settings[K] | undefined) => {
         useSettingsPreviewStore.setState(state => {
@@ -137,7 +137,7 @@ export function useLocalSettingPreviewValue<K extends keyof LocalSettings>(name:
 }
 
 export function useSettingPreviewValue<K extends keyof Settings>(name: K) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     return useSettingsPreviewStore(state => settingsPreviewScopeMatches(scope, state.scope) ? state.account[name]?.value : undefined);
 }
 
@@ -146,7 +146,7 @@ export function projectAtmospherePreviewKey(project: Readonly<{ serverId: string
 }
 
 export function useProjectAtmospherePreview(project: Readonly<{ serverId: string; projectKey: string }>) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const key = projectAtmospherePreviewKey(project);
     const [owner] = React.useState(() => Symbol(key));
     const preview = React.useCallback((value: ProjectAtmosphere | undefined) => {
@@ -168,7 +168,7 @@ export function useProjectAtmospherePreview(project: Readonly<{ serverId: string
 
 /** Private profile drafts share the gesture lifetime, while their real Action still owns edits. */
 export function usePublicProfileAtmospherePreview(serverId: string) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     const [owner] = React.useState(() => Symbol(serverId));
     const preview = React.useCallback((value: AtmospherePresentation | undefined) => {
         useSettingsPreviewStore.setState(state => {
@@ -189,7 +189,7 @@ export function usePublicProfileAtmospherePreview(serverId: string) {
 }
 
 export function usePublicProfileAtmospherePreviewValue(serverId: string | undefined) {
-    const scope = getStorage()(state => state.settingsScope);
+    const scope = useStorage(state => state.settingsScope);
     return useSettingsPreviewStore(state => serverId && settingsPreviewScopeMatches(scope, state.scope)
         ? state.profiles[serverId]?.value : undefined);
 }

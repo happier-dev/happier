@@ -6,7 +6,7 @@ import {
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 
 import type { MachineResourceKey } from './machineRpc';
 
@@ -28,7 +28,7 @@ export function useMachineMonitoringMode(
   const active = useActiveServerSnapshot(!input.serverId);
   const serverId = input.serverId?.trim() || active.serverId;
   const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
-  const metadata: unknown = storage(
+  const metadata: unknown = useStorage(
     React.useCallback(
       (state: ReturnType<typeof storage.getState>) =>
         resolveServerScopedMachine(state, serverId, input.machineId)

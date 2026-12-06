@@ -10,7 +10,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import type { UiSessionOrganizationFolder } from '@/sync/domains/session/organization/types';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -79,8 +79,8 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
     const serverId = lifetime?.scope.serverId ?? null;
     const demanded = focused && ids.length > 0;
     const store = getStorage();
-    const folders = store(state => state.sessionOrganizationFoldersByFolderKey);
-    const assignments = store(state => serverId === null ? undefined : state.organizationWorkflowFolderAssignmentsByServerId[serverId]);
+    const folders = useStorage(state => state.sessionOrganizationFoldersByFolderKey);
+    const assignments = useStorage(state => serverId === null ? undefined : state.organizationWorkflowFolderAssignmentsByServerId[serverId]);
     const sections = React.useMemo(() => serverId === null ? [] : projectWorkflowSections(serverId, folders), [serverId, folders]);
     const { executeValue } = useMountedActionExecution(lifetime?.scope);
     React.useEffect(() => {

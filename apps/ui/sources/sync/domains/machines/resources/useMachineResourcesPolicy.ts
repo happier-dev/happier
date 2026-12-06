@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { MachineResourcesPolicyMutationResultV1Schema, type MachineResourcesPolicyGetResultV1, type MachineResourcesPolicyPatchV1, type MachineResourcesPolicyV1, type MachineResourcesPolicyMutationResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readSyncedMachineResourcesPolicy, readMachineResourcesPolicyReadOnlyReason, readMachineResourcesPolicySnapshot, selectMachineResourcesPolicyEditInputs, selectMachineResourcesPolicySnapshotInputs, type MachineResourcesPolicyReadOnlyReason } from './machineResourcesPolicy';
@@ -49,7 +49,7 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
     const scope = binding?.isCurrent() ? binding.scope : null;
     const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined, machineId);
     const subscription = React.useMemo(() => serverScopedMachineSubscription([machineId]), [machineId]);
-    const [metadata, metadataVersion, locked, presence, resources, canManage] = storage(
+    const [metadata, metadataVersion, locked, presence, resources, canManage] = useStorage(
         React.useCallback((state: ReturnType<typeof storage.getState>) => {
             const machine = resolveServerScopedMachine(state, serverId, machineId);
             return [...selectMachineResourcesPolicySnapshotInputs(machine), ...selectMachineResourcesPolicyEditInputs(machine, scope)] as const;

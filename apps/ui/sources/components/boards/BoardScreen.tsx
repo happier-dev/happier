@@ -33,7 +33,7 @@ import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from '
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -315,7 +315,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [binding, targetId, getBounds]);
 
     // ---- configured widgets (lab `dashboards` L1, G1): one writer, the Board's widget intents ----
-    const boardOwnerAccountId = storage(state => state.artifacts[board.id]?.ownerAccountId);
+    const boardOwnerAccountId = useStorage(state => state.artifacts[board.id]?.ownerAccountId);
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;

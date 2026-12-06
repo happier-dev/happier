@@ -7,7 +7,7 @@ import { getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
@@ -56,12 +56,12 @@ function selectMachineDisplayName(machine: Machine | null): string | null {
 /** The session facts a terminal's description needs, each selected as a primitive. */
 export function useSessionTerminalDescribeContext(sessionId: string, serverId: string | null): SessionTerminalDescribeContext {
     const useStore = getStorage();
-    const agentId = useStore((state) => {
+    const agentId = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         return session ? readSessionPresentationAgentId(session) : null;
     });
-    const agentAsking = useStore((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)));
-    const agentTerminalHost = useStore((state) => {
+    const agentAsking = useStorage((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)));
+    const agentTerminalHost = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         const mode = session ? readSessionOwnerMetadataView(session)?.terminal?.mode : undefined;
         return typeof mode === 'string' && mode !== 'plain' ? mode : null;

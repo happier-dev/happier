@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useActiveMachineFacts, useMachineListByServerId } from '@/sync/domains/state/storage';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -130,7 +130,7 @@ export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {})
     const serverId = React.useMemo(() => explicitId || resolveServerProfileIdForUrl(serverUrl), [explicitId, serverUrl]);
     const presenceScopeId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
     // Retained presence rows read current activity through the Machine activity owner.
-    const presenceById = storage(state => !enabled ? undefined : presenceScopeId
+    const presenceById = useStorage(state => !enabled ? undefined : presenceScopeId
         ? state.machinePresenceByServerId[presenceScopeId]
         : !serverUrl ? state.machinePresenceById : undefined);
     const machineListKnown = serverId !== null ? Array.isArray(machineListByServerId[serverId]) : !serverUrl && activeMachineListKnown;

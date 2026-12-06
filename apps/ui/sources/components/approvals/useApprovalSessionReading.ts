@@ -1,6 +1,6 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
@@ -70,7 +70,7 @@ export function useApprovalSessionReading(serverId: string | null, value: string
         { ...(serverId ? { serverId } : {}), hydrateMessages: false });
     // Read the list owner's exact Home fact. Other Homes and non-session references
     // must not subscribe this reading to the complete Home observation map.
-    const homeObservation = storage(state => !candidate || !serverId ? null
+    const homeObservation = useStorage(state => !candidate || !serverId ? null
         : state.concurrentSessionListCacheByServerId[serverId]?.listObservation
             ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null) ?? null);
     const status: ApprovalSessionReadingStatus = !value ? 'none'

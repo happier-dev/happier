@@ -1,7 +1,7 @@
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { storage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 
 /** Sessions (not archived) that currently carry this role; a number, so only a change re-renders the reader. */
 export function selectRoleSessionCount(state: ReturnType<typeof storage.getState>, roleId: string): number {
@@ -14,5 +14,5 @@ export function selectRoleSessionCount(state: ReturnType<typeof storage.getState
 }
 
 export function useRoleSessionCount(roleId: string): number {
-    return storage((state) => selectRoleSessionCount(state, roleId));
+    return useStorage((state) => selectRoleSessionCount(state, roleId));
 }

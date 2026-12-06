@@ -9,7 +9,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sync } from '@/sync/sync';
 import { useAccountSettingsScope, useRetainArtifactBodies } from '@/sync/store/hooks';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -107,7 +107,7 @@ export function useSessionApprovalConsents(
       },
     );
   }, [key, profilesGeneration]);
-  const artifact = getStorage()((state) =>
+  const artifact = useStorage((state) =>
     sessionId
       ? selectSessionApprovalConsentsArtifact(state, sessionId)
       : undefined,

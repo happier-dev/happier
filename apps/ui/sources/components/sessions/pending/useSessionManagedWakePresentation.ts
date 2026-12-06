@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { deriveManagedWakeProjection, readManagedWakeAuthorization } from '@/sync/domains/pending/managedWakeProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { storage, useMachineListStatusForServer } from '@/sync/domains/state/storage';
+import { useStorage, useMachineListStatusForServer } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { useManagedPendingWakeObservation } from './useManagedPendingWakeObservation';
 import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
@@ -19,14 +19,14 @@ export function useSessionManagedWakePresentation(input: Readonly<{
     active?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
 }>) {
     const authorization = input.session ? readManagedWakeAuthorization(input.session) : null;
-    const reconnectSignal = storage(state => authorization ? state.socketLastConnectedAt : null);
+    const reconnectSignal = useStorage(state => authorization ? state.socketLastConnectedAt : null);
     const observation = useManagedPendingWakeObservation({
         sessionId: input.session?.id ?? '', authorization, accountLifetime: input.accountLifetime,
         reconnectSignal,
         ...(input.active ? { active: input.active } : {}),
     });
     const inventoryStatus = useMachineListStatusForServer(authorization ? input.accountLifetime?.scope.serverId ?? '' : '');
-    const resumingAt = storage(state => authorization && input.session ? state.sessions[input.session.id]?.resumingAt ?? null : null);
+    const resumingAt = useStorage(state => authorization && input.session ? state.sessions[input.session.id]?.resumingAt ?? null : null);
     const machineInventoryState = inventoryStatus === 'loading' ? 'loading' as const : 'read' as const;
     const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(input.pendingMessages, input.session, false),
         [input.pendingMessages, input.session?.active, input.session?.activeAt, input.session?.pendingActivationAuthorization,

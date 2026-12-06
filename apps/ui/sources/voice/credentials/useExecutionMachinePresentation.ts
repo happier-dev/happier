@@ -1,4 +1,4 @@
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { shallow } from 'zustand/vanilla/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { useShallow } from 'zustand/react/shallow';
@@ -81,7 +81,7 @@ function useVoiceExecutionMachineState<Value>(select: (state: ReturnType<typeof 
   // A fresh selector on render also observes local auto-target and scope wakes.
   // The settings owner wakes selection only for Voice; machine and scope reads
   // are still tracked by the storage selector, without broad settings demand.
-  return storage(useShallow(select), { settings: [] });
+  return useStorage(useShallow(select), { settings: [] });
 }
 
 /** Execution consumers subscribe to selection, without machine label presentation. */

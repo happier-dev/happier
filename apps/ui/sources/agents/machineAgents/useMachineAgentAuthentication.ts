@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -24,7 +24,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     sourceMachineId?: string;
 }>) {
     const { lifetime, serverId, enabled } = input;
-    const profileSlice = getStorage()(useShallow(state => ({ scope: state.profileScope,
+    const profileSlice = useStorage(useShallow(state => ({ scope: state.profileScope,
         connectedServicesV2: state.profile.connectedServicesV2, connectedAccountsV4: state.profile.connectedAccountsV4,
         connectedAccountGroupsV4: state.profile.connectedAccountGroupsV4 })));
     const savedProfile = React.useMemo(() => lifetime ? loadAccountProfile(lifetime.scope) : profileDefaults, [lifetime]);

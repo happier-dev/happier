@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { isSharedWithYouWorkflowDefinition, useWorkflowDefinitionLibrary } from '@/components/workflows/library/workflowLibraryReads';
 import { captureDaemonMergedProjectionReader } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { getStorage, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/domains/state/storage';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -63,7 +63,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     const artifactIds = React.useMemo(() => [...new Set(requested.flatMap(({ parsed }) => parsed?.kind === 'artifact' ? [parsed.artifactId] : []))], [requested]);
     const pluginsEnabled = enabled && requested.some(({ parsed }) => parsed?.kind === 'plugin');
     const useStore = getStorage();
-    const headers = useStore(useShallow(state => artifactIds.map(id => {
+    const headers = useStorage(useShallow(state => artifactIds.map(id => {
         const artifact = state.artifacts[id];
         const current = enabled && lifetime?.isCurrent() && areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope);
         // undefined: not in the store yet (its read may be in flight); null: read, with no readable header.
@@ -120,7 +120,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     }, [addressedReadEnabled, artifactKey, lifetime]);
     const addressedTitles = addressedReadEnabled && addressedRead?.lifetime === lifetime
         && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
-    const machineInputs = useStore(useShallow(state => pluginsEnabled && lifetime?.isCurrent()
+    const machineInputs = useStorage(useShallow(state => pluginsEnabled && lifetime?.isCurrent()
         ? [state.machines, state.machineListByServerId, state.machineListStatusByServerId] as const : null));
     const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled && lifetime != null, lifetime?.scope);
     const pluginRefs = React.useMemo(() => new Set(requested.flatMap(({ ref, parsed }) => parsed?.kind === 'plugin' ? [ref] : [])), [requested]);

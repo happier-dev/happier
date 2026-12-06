@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -60,7 +60,7 @@ export function useDiscussionListSearch(input: Readonly<{
         row.anchor?.kind === 'doc' && areServerProfileIdentifiersEquivalent(row.anchor.doc.ref.serverId, scope.serverId)
             ? [row.anchor.doc.ref.artifactId] : []))] : [], [searching, visible.items, scope.serverId]);
     // Artifact headers already opened for this exact Account/Home are sufficient. No source body read.
-    const docTitles = getStorage()(useShallow(storage => docIds.map(id => {
+    const docTitles = useStorage(useShallow(storage => docIds.map(id => {
         if (!areServerAccountScopesEqual(storage.profileScope, scope)) return null;
         const artifact = storage.artifacts[id];
         return artifact?.isDecrypted === true && !artifact.draft ? artifact.title : null;

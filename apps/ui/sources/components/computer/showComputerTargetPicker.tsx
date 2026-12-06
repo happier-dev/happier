@@ -15,7 +15,7 @@ import {
 } from '@/sync/domains/computer/computerControlClient';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { t } from '@/text';
@@ -114,8 +114,8 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
         [props.scope.machineId, props.scope.serverId]);
     const driverRepair = useComputerDriverRepair(props.scope, accountLifetime, picker.retry, picker.recovery);
     // The person's own Ask-first preferences for the agent (the existing Actions approval owner).
-    const asksBeforeScreenshots = getStorage()((current) => isActionApprovalRequiredInState(current, 'computer.capture', { surface: 'agent' }));
-    const asksBeforeInput = getStorage()((current) => isActionApprovalRequiredInState(current, 'computer.input', { surface: 'agent' }));
+    const asksBeforeScreenshots = useStorage((current) => isActionApprovalRequiredInState(current, 'computer.capture', { surface: 'agent' }));
+    const asksBeforeInput = useStorage((current) => isActionApprovalRequiredInState(current, 'computer.input', { surface: 'agent' }));
     const policy = React.useMemo(() => ({ asksBeforeScreenshots, asksBeforeInput }), [asksBeforeInput, asksBeforeScreenshots]);
     const router = useRouter();
     const compact = useDeviceType() === 'phone';

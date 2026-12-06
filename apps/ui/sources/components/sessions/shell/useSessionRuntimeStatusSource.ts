@@ -5,7 +5,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import {
     deriveLatestPendingRequestObservedAtFromSession,
@@ -92,7 +92,7 @@ export function useSessionRuntimeStatusSource(session: Session | null): SessionR
     const sessionId = session?.id ?? '';
     const activeServerId = useActiveServerSnapshot().serverId;
     const archiving = useSessionArchivePending(normalizeSessionAddress(session?.serverId ?? activeServerId, sessionId));
-    const runtimeFields = storage(
+    const runtimeFields = useStorage(
         useShallow((state) => {
             const liveSession = sessionId.length > 0 ? state.sessions[sessionId] ?? null : null;
             const pendingMessages = sessionId.length > 0

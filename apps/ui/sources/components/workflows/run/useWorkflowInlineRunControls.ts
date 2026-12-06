@@ -18,7 +18,7 @@ import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTa
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary, workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -143,7 +143,7 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
         previousIds.current = params.runIds;
     }
     const runIds = previousIds.current;
-    const facts = getStorage()(useShallow(state => runIds.map(id =>
+    const facts = useStorage(useShallow(state => runIds.map(id =>
         state.workflowRunInvocationsByRunId[workflowRunStoreKey(id, accountLifetime.scope)])));
     const [errors, setErrors] = React.useState<Readonly<Record<string, WorkflowProblemPresentation>>>({});
     const requestRef = React.useRef<((ids: readonly string[]) => void) | null>(null);
@@ -201,9 +201,9 @@ export function useWorkflowInlineInvocationRetry(params: Readonly<{
     const { run, invocation, accountLifetime, canEdit } = params;
     const contentDemand = useTranscriptRowContentDemand();
     const actions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
-    const opened = getStorage()(state => state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, accountLifetime.scope)]
+    const opened = useStorage(state => state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, accountLifetime.scope)]
         ?.factsById[invocation.index.id]?.opened ?? invocation);
-    const recoveryAvailability = getStorage()(state => {
+    const recoveryAvailability = useStorage(state => {
         const observations = state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, accountLifetime.scope)];
         return observations?.factsById[invocation.index.id]?.opened
             ? selectWorkflowInvocationRecoveryAvailability(observations, invocation.index.id) : invocation.recoveryAvailability;

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
@@ -147,7 +147,7 @@ export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversatio
         ),
         [openConversationSessionId, transcriptEnabled],
     );
-    const conversationMessagesSlice = storage(
+    const conversationMessagesSlice = useStorage(
         selectConversationMessagesSlice,
         { sessionMessages: transcriptEnabled && openConversationSessionId ? [openConversationSessionId] : [] },
     );

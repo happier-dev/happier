@@ -40,7 +40,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import {
-  storage,
+  useStorage,
   useSessionOrganizationProjections,
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -84,7 +84,7 @@ export function useAppRailBotHomes(): readonly AppRailBotHome[] {
       ).filter(isSessionVisible),
     [projections, serverIds, isSessionVisible],
   );
-  const rows = storage(
+  const rows = useStorage(
     useShallow((state) => {
       const next: Record<string, SessionListRenderableSession | undefined> = {};
       for (const { serverId, sessionId } of pinned) {

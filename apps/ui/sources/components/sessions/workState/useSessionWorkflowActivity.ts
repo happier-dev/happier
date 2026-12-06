@@ -9,7 +9,7 @@ import type {
 
 import { observeWorkflowRunSnapshot } from '@/sync/ops/sessionWorkflowActivity';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
 import {
@@ -62,7 +62,7 @@ export function useSessionWorkflowActivity(params: Readonly<{
     metadata: unknown;
     enabled?: boolean;
 }>): SessionWorkflowActivityState {
-    const accountScope = storage((state) => state.profileScope);
+    const accountScope = useStorage((state) => state.profileScope);
     const serverId = params.serverId;
     const ownerKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId, serverId, params.sessionId]);
     const enabled = params.enabled ?? true;
@@ -180,7 +180,7 @@ export function useWorkflowRunForToolUseId(params: Readonly<{
     runHeadline: SessionWorkflowRunHeadlineV1 | null;
     detail: WorkflowRunDetailState | null;
 }> {
-    const accountScope = storage((state) => state.profileScope);
+    const accountScope = useStorage((state) => state.profileScope);
     const serverId = params.serverId;
     const ownerKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId, serverId, params.sessionId]);
     const runHeadline = React.useMemo(

@@ -12,7 +12,7 @@ import { machineSetupSourceOriginKeyV1 } from '@happier-dev/protocol/machines/se
 import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { useAutomations } from '@/sync/store/hooks';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { machineSetupSourceName } from '@/components/machines/setup/machineSetupSourceName';
@@ -237,7 +237,7 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
     const triggerId = selection?.triggerId;
     const automations = React.useMemo(() => automationId === undefined ? allAutomations
         : allAutomations.filter(row => row.id === automationId), [allAutomations, automationId]);
-    const ready = getStorage()(state => listed && state.isDataReady);
+    const ready = useStorage(state => listed && state.isDataReady);
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
     // A saved trigger already in the catalog is enough demand for its independent reads.
     const needsCheckFacts = listed && automations.some(native => native.triggers.some(trigger =>

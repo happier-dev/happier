@@ -8,7 +8,7 @@ import { resolveApprovalDisplayStatus } from '@/components/approvals/approvalSta
 import { isConfidentialSecretApprovalAction, readConfidentialActionInputsApproval } from '@/components/approvals/confidentialSecretApprovalModel';
 import { readTranscriptOperationsProducedResults } from '@/components/sessions/transcript/references/transcriptOperationsProducedResults';
 import { EMPTY_OPERATIONS_RUN_PRODUCED_RESULTS } from '@/sync/domains/workflows/operationsRunOutcome';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { failureInvestigationSubjectKey, type createAccountNoticeInvestigation,
     type FailureInvestigationExecutionOptions } from './accountNoticeInvestigation';
@@ -43,7 +43,7 @@ export function useInvestigationSessionResult(
     }, [owner, key, acquisition, externalActionTarget]);
     const address = read?.owner === owner && read.key === key ? read.session : null;
     const sessionId = address?.sessionId ?? '';
-    const session = storage(state => {
+    const session = useStorage(state => {
         const value = state.sessions[sessionId];
         return address && value && areServerProfileIdentifiersEquivalent(value.serverId, address.serverId) ? value : null;
     }, { sessions: address ? [sessionId] : [] });

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useContextManagedWorkflowRuns } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { discussionWorkflowRunListFilterId, workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 
 /** Demand-mounted timeline data, including Runs that have not published their first reply yet. */
@@ -18,7 +18,7 @@ export function useDiscussionManagedWorkflowRuns(params: Readonly<{
     const { accountLifetime, discussion } = params;
     const windowId = discussion ? workflowRunListWindowStoreKey(discussionWorkflowRunListFilterId(discussion.discussionId), accountLifetime.scope) : null;
     // A Run acknowledged by Start is already linked even before it posts its first reply.
-    const hasKnownRuns = getStorage()(state => windowId !== null && (state.workflowRunListWindows[windowId]?.runIds.length ?? 0) > 0);
+    const hasKnownRuns = useStorage(state => windowId !== null && (state.workflowRunListWindows[windowId]?.runIds.length ?? 0) > 0);
     const state = useContextManagedWorkflowRuns({ resource: discussion ? { kind: 'discussion', id: discussion.discussionId } : null,
         serverId: discussion?.serverId ?? accountLifetime.scope.serverId, accountLifetime,
         enabled: discussion !== null && params.enabled !== false && (params.demanded !== false || hasKnownRuns)

@@ -19,7 +19,7 @@ import { formatNextScheduledRunAccessibilityLabel, formatScheduledRunQualifier, 
 import type { WorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { HappierTriggerRow, type HappierTriggerRowHost } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { getStorage, useUser } from '@/sync/domains/state/storage';
+import { useStorage, useUser } from '@/sync/domains/state/storage';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
 
 /**
@@ -132,7 +132,7 @@ const triggerRowHost: HappierTriggerRowHost = {
 };
 
 export const TriggerRow = React.memo(function TriggerRow(props: TriggerRowProps) {
-    const profileScope = getStorage()((state) => state.profileScope);
+    const profileScope = useStorage((state) => state.profileScope);
     const cachedProfile = useUser(props.sourceSavedBy?.kind === 'person' ? props.sourceSavedBy.accountId : '');
     const viewerAccountId = props.viewerAccountId === undefined ? profileScope?.accountId : props.viewerAccountId;
     const editedBy = resolveEditedByLabel({ savedBy: props.sourceSavedBy, viewerAccountId, viewerOwnSave: 'omit',

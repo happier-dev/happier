@@ -16,7 +16,7 @@ import { findWorkflowBlockListRef } from '@happier-dev/protocol/workflows/workfl
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { readWorkflowRunInvocationProgress, refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -74,7 +74,7 @@ function selectWorkflowTestStepRead(invocations: WorkflowRunInvocations | undefi
 }
 
 function WorkflowTestStepState(props: StepProps): React.ReactElement | null {
-    const fact = storage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
+    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
     if (!fact) return null;
     return <WorkflowLifecycleStatus lifecycle={fact.lifecycle} blockKind={fact.opened?.progress.blockKind}
         testID={`workflow-editor-test-${props.blockId}-status`} />;
@@ -84,8 +84,8 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     const router = useRouter();
     const lifetime = useActiveServerAccountScopeLifetime();
     const visible = useDestinationVisibility();
-    const fact = storage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
-    const read = storage((state) => selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
+    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
+    const read = useStorage((state) => selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
     const invocationId = read?.id;
     const contentRevision = read?.contentRevision;
     useHostActivelyViewedEffect((activelyViewed) => {

@@ -12,7 +12,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { storage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -143,7 +143,7 @@ export function useWidgetAreaLayouts(
   }, [interest]);
   const approval = useActionApprovalContinuation({ scopeKey: surfaceKey ?? '', serverId: scope?.serverId ?? '', onExecuted: () => {} });
   const publicationSurfaceKey = React.useMemo(() => surface ? widgetAreaLayoutSurfaceKey(surface) : null, [surface]);
-  const publications = storage(store => publicationSurfaceKey
+  const publications = useStorage(store => publicationSurfaceKey
     ? store.artifactWidgetAreaLayoutPublications.bySurface.get(publicationSurfaceKey) : undefined);
 
   const run = React.useCallback(

@@ -3,7 +3,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { buildSessionListHomeObservations } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import {
     getActiveServerSnapshot,
     getServerProfilesGeneration,
@@ -146,7 +146,7 @@ function useActivityAttentionSourceContext(includeSessionMessages: boolean, deta
     const subscriptionScope = React.useMemo(() => includeSessionMessages && detailAddresses
         ? { sessionMessages: detailAddresses.map(address => address.sessionId) }
         : undefined, [includeSessionMessages, detailAddresses]);
-    const summarySource = storage(useActivityAttentionStoreSelector(includeSessionMessages, detailAddresses, changeDetection), subscriptionScope);
+    const summarySource = useStorage(useActivityAttentionStoreSelector(includeSessionMessages, detailAddresses, changeDetection), subscriptionScope);
     const audienceAddresses = React.useMemo(() => collectActivityAudienceAddresses(summarySource), [
         summarySource.ordinarySessionListMembershipByServerId,
         summarySource.personalSessionListMembershipByServerId,
@@ -231,7 +231,7 @@ function createActivityAudienceAddressesKeySelector(membership: ActivityPersonal
 export function useActivityStoreSourceDetail(): ActivitySourceDetail {
     const membership = useActivityPersonalSessionMembership();
     const selectAudienceAddressesKey = React.useMemo(() => createActivityAudienceAddressesKeySelector(membership), [membership]);
-    const audienceAddressesKey = storage(selectAudienceAddressesKey);
+    const audienceAddressesKey = useStorage(selectAudienceAddressesKey);
     const audienceAddresses = React.useMemo(() => JSON.parse(audienceAddressesKey) as SessionAddress[], [audienceAddressesKey]);
     return useActivitySourceDetail(audienceAddresses);
 }

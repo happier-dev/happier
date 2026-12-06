@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { SessionTriggerPullRequestLinksV1, WorkflowAttachedTriggerPageV1, WorkflowTriggerHealthSourceV1, WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL, type AutomationsDomain } from '@/sync/store/domains/automations';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -147,7 +147,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     React.useLayoutEffect(() => { committedIdentity.current = identity; }, [identity]);
     const selector = React.useMemo(() => focused && !health ? createWorkflowTriggerSetSelector(queryKey, workflow !== null)
         : () => EMPTY_SETS, [focused, health, queryKey, workflow]);
-    const sets = getStorage()(selector);
+    const sets = useStorage(selector);
     const changeSelector = React.useMemo<(state: AutomationsDomain) => object | number>(() => {
         if (!readDemanded) return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
         if (retainFocusedSettlement) return getStorage().getState().selectFocusedAccountTriggerRevision;
@@ -155,7 +155,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         return createWorkflowTriggerChangeSelector(sessionId, workflow, requestedScope,
             readRequest && 'managedTarget' in readRequest ? readRequest.managedTarget : undefined);
     }, [readDemanded, retainFocusedSettlement, selected, health, focused, queryKey, sessionId, workflow, requestedScope, readRequest]);
-    const changeSignal = getStorage()(changeSelector);
+    const changeSignal = useStorage(changeSelector);
     // Start from the held rows while any refresh required by the query owner runs.
     const [state, setState] = React.useState<{ identity: object; status: 'loading' | 'ready' | 'failed'; failure?: unknown }>(
         () => ({ identity, status: request === null

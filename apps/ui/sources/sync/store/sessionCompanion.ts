@@ -5,7 +5,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
 import { HIDDEN_SESSION_COMPANION_PREFERENCE_V1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '../domains/state/persistentUiState';
-import { getStorage } from '../domains/state/storageStore';
+import { getStorage, useStorage } from '../domains/state/storageStore';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import { resolveSessionLocalPreferenceRealm } from '../domains/settings/sessionLocalPreferenceKey';
 import { normalizeSessionId } from '../domains/session/normalizeSessionId';
@@ -70,7 +70,7 @@ export function readSessionCompanionPreferenceSlotFromState(state: CompanionStat
 export function useSessionCompanionPreferenceSlot(sessionId: string | null, serverId?: string | null): SessionCompanionPreferenceSlot {
     const activeServer = useActiveServerSnapshot();
     // Keep selector snapshots stable; compose the separately keyed interaction subscription afterward.
-    const slot = getStorage()(useShallow(state => readRawSlot(state, sessionId, activeServer.serverId, serverId)));
+    const slot = useStorage(useShallow(state => readRawSlot(state, sessionId, activeServer.serverId, serverId)));
     const interaction = usePersistentUiStateValue(interactionState, slot.storageKey);
     return React.useMemo(() => ({ ...slot, stored: overlayInteraction(slot.stored, interaction) }), [slot, interaction]);
 }

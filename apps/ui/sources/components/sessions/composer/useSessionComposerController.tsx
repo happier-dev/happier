@@ -125,7 +125,7 @@ import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessag
 import { useTeamCredentialSelectionCoordinator } from "@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator";
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
-import { storage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
+import { storage, useStorage, useLocalSetting, useMachine, useServerScopedMachine, useSetting, useSocketStatus, useWorkspaceReviewCommentsDrafts } from "@/sync/domains/state/storage";
 import { useSettingsValues } from "@/sync/store/settingsReadHooks";
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/providers/catalog/reasoningEffort";
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
@@ -3093,7 +3093,7 @@ export function useSessionComposerController({
     const armedContinuationInputLocalId = activeArmedContinuationOutcome?.kind === 'outcome'
         ? activeArmedContinuationOutcome.localId
         : inSessionAgentPicker.armedContinuationSubmission?.localId ?? null;
-    const armedContinuationInputCustody = storage(
+    const armedContinuationInputCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
                 state,
@@ -3669,7 +3669,7 @@ export function useSessionComposerController({
         writeMainAttachmentDrafts,
     ]);
     const appliedArmedContinuationDraftClearRef = React.useRef<string | null>(null);
-    const armedContinuationSubmissionCustody = storage(
+    const armedContinuationSubmissionCustody = useStorage(
         React.useCallback(
             (state: StorageState) => selectCanonicalOutboundHandoffForLocalId(
                 state,

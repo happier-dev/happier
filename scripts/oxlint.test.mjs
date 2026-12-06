@@ -321,6 +321,42 @@ test('perf wall rejects direct owned-state and client bypasses outside the decla
   ]);
 });
 
+test('perf wall requires the statically named storage hook in UI production', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-storage-hook-' });
+  await copyLintConfig(fixture);
+  const file = 'apps/ui/sources/hooks.ts';
+  const ownerFile = 'apps/ui/sources/sync/domains/state/hooks.ts';
+  const source = [
+    "import { getStorage as getStore, storage, useStorage } from '@/sync/domains/state/storage';",
+    "import { storage as otherStorage } from './otherStorage';",
+    'export function useExample(selector) {',
+    '  const store = getStore();',
+    '  getStore()(selector);',
+    '  storage(selector);',
+    '  store(selector);',
+    '  storage.getState();',
+    '  storage.setState({});',
+    '  getStore().subscribe(() => {});',
+    '  store.getState();',
+    '  useSyncExternalStore(store.subscribe, store.getState);',
+    '  otherStorage(selector);',
+    '  return useStorage(selector);',
+    '}',
+    'export function decode(storage, getStore) { storage(); getStore()(); }',
+  ].join('\n');
+  await writeLintSources(fixture, {
+    [file]: source,
+    [ownerFile]: "import { storage as read } from './storageStore';\nexport const useExample = selector => read(selector);",
+    'apps/ui/sources/hooks.test.ts': source,
+    'apps/server/sources/hooks.ts': source,
+  });
+  const rule = 'perf-wall(require-use-storage-hook)';
+  await assertPerfWall(fixture, [
+    ...[5, 6, 7].map(line => [file, rule, line]),
+    [ownerFile, rule, 2],
+  ]);
+});
+
 test('perf wall requires an adjacent owner or reason and a stop condition on intervals', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-interval-' });
   await copyLintConfig(fixture);

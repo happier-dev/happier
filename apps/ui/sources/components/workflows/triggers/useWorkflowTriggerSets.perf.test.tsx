@@ -49,13 +49,14 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         selectFocusedAccountTriggerRevision: (state: { focusedTriggerRevision: number }) => state.focusedTriggerRevision,
         hasSettledFocusedAccountTriggerRead: () => mocks.settledFocusedRead,
     }));
-    return { storage: store, getStorage: () => store };
+    return { storage: store, getStorage: () => store, useStorage: store };
 });
 
 vi.mock('@/sync/domains/state/storage', async () => {
-    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const { getStorage, useStorage } = await import('@/sync/domains/state/storageStore');
     return {
         getStorage,
+        useStorage,
         useActiveServerAccountScopeLifetime: () => mocks.activeLifetime,
     };
 });

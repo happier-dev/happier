@@ -5,6 +5,7 @@
   "categories": { "correctness": "off" },
   "rules": {
     "request-origin/declared-purpose": "warn",
+    "perf-wall/require-use-storage-hook": "error",
     "perf-wall/no-direct-owned-state-bypass": "error",
     "perf-wall/require-setinterval-owner-comment": "error",
     "perf-wall/no-prisma-await-in-loop": "error",

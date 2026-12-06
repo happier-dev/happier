@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { storage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -38,7 +38,7 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
     const contextScope = adapterId
         ? resolveVoiceAdapterContextChannel(adapterId, voiceSettings)?.hostAuthoredContext ?? null
         : null;
-    const machine = storage((state) => executionMachineId
+    const machine = useStorage((state) => executionMachineId
         ? resolveMachineForActiveServerFromState(state, executionMachineId)
         : null);
     const scopeCurrent = activeScope !== null

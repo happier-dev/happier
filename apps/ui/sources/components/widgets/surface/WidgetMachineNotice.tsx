@@ -8,7 +8,7 @@ import { useClaimableSurfaceNotice } from '@/components/ui/surfaces/claimableSur
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { t } from '@/text';
@@ -40,9 +40,9 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
     const router = useRouter();
     const addMachineAction = useAddMachineAction(router);
     // Primitive selections keep each snapshot stable by value while the stores change.
-    const sentence = storage(() => source?.()?.sentence ?? null, MACHINE_NOTICE_INPUTS);
-    const addMachine = storage(() => source?.()?.addMachine === true, MACHINE_NOTICE_INPUTS);
-    const managePluginId = storage(() => source?.()?.managePluginId ?? null, MACHINE_NOTICE_INPUTS);
+    const sentence = useStorage(() => source?.()?.sentence ?? null, MACHINE_NOTICE_INPUTS);
+    const addMachine = useStorage(() => source?.()?.addMachine === true, MACHINE_NOTICE_INPUTS);
+    const managePluginId = useStorage(() => source?.()?.managePluginId ?? null, MACHINE_NOTICE_INPUTS);
     const suppressedAdd = addMachine && surroundingAddRecovery && props.missingMachineReason === undefined;
     const action = React.useMemo(() => suppressedAdd ? null : addMachine
         ? addMachineAction

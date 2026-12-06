@@ -13,7 +13,7 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { useSettingMutable } from '@/sync/domains/state/storage';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { readSessionPresentationControl, type SessionPresentationRecord,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriters';
@@ -38,7 +38,7 @@ export const InboxSessionRowMenu = React.memo(function InboxSessionRowMenu(props
     const [reminderPresets] = useSettingMutable('sessionReminderPresetsV1');
     const applyReminderPresetIntent = useApplySessionReminderPresetIntent();
     const standingKey = buildSessionOrganizationSessionKey(props.presentationSource?.serverId ?? props.session.serverId ?? '', props.session.id);
-    const standing = storage((state) => state.sessionOrganizationAttentionStandingsBySessionKey?.[standingKey]);
+    const standing = useStorage((state) => state.sessionOrganizationAttentionStandingsBySessionKey?.[standingKey]);
     const { session, settle, setReminder } = props;
     // Closed menus need only identity. Materialize the full control input only on an intent.
     const readControlSession = () => readSessionPresentationControl({ record: session,

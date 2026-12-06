@@ -6,7 +6,7 @@ import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewI
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { selectArtifactInventoryRows } from '@/sync/store/domains/artifactInventoryIndex';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -25,7 +25,7 @@ function Requests(props: Readonly<{ environmentId: string; scope: AccountSetting
         approvalStates: ['open'] as const,
     }), [props.environmentId]);
     const { failed, retry } = useArtifactInventoryRead(true, selection);
-    const candidates = storage(useShallow(state => {
+    const candidates = useStorage(useShallow(state => {
         if (!areServerAccountScopesEqual(state.profileScope, props.scope)) return [];
         return Object.values(selectArtifactInventoryRows(state, selection)).filter(artifact =>
             state.artifactInboxEntries[artifact.id]?.listedApproval
