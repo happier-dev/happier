@@ -408,6 +408,7 @@ describe('web shell Docked composer', () => {
       expect(input()).toBeDefined();
     }, { timeout: 10_000 });
     await act(async () => input()!.props.onChangeText('Keep this folded draft'));
+    const retainedInput = input();
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(iconButton(screen, 'new-session-docked-collapse')).toHaveLength(1);
@@ -417,16 +418,28 @@ describe('web shell Docked composer', () => {
     await act(async () => {});
 
     counter.start();
-    for (const pathname of ['/inbox', '/settings/appearance', '/']) {
+    for (const pathname of ['/reviews', '/discussions', '/machines']) {
       boundary.pathname = pathname;
       await screen.update(measured());
     }
     boundary.width = 1280;
     await screen.update(measured());
     await act(async () => {});
+    for (let index = 0; index < 6; index += 1) {
+      await act(async () => {
+        const state = getStorage().getState();
+        state.applySettingsLocal({ usePathPickerSearch: !state.settings.usePathPickerSearch });
+      });
+    }
     const hidden = counter.read();
     counter.stop();
     expect(hidden.rendersFor(NewSessionScreen)).toBe(0);
+    expect(hidden.renders.get('NewSessionScreenInner') ?? 0).toBe(0);
+    boundary.pathname = '/';
+    await screen.update(measured());
+    await screen.pressByTestIdAsync('new-session-docked-pill');
+    await vi.waitFor(() => expect(input()?.props.value).toBe('Keep this folded draft'));
+    expect(input()).toBe(retainedInput);
     await act(async () => screen.unmount());
   });
 

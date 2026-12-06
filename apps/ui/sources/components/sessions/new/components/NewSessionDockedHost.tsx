@@ -28,6 +28,7 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { NativeBackLayerBoundary } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { ScrimBand } from '@/components/ui/overlays/ScrimBand';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -218,9 +219,12 @@ function NewSessionDockedRuntime() {
                 aria-hidden={active ? undefined : true}
                 importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
                 style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
-                <React.Suspense fallback={null}>
-                    <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
-                </React.Suspense>
+                {/* Closing retires document access; let that lifecycle update through even if folded. */}
+                <RetainedPanelSurface isActive={active || !shell.retained} presentationActive={active} suspendWhenHidden>
+                    <React.Suspense fallback={null}>
+                        <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
+                    </React.Suspense>
+                </RetainedPanelSurface>
             </View>
         </PluginSurfaceFocusEligibilityProvider> : null}
         {shell?.visible && shell.collapsed ? <DockedPill /> : null}
