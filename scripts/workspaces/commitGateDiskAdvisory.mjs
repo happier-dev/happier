@@ -7,6 +7,7 @@ import { BOARD_PATH, postBoardEntry, readBoardHeadings } from '../board/postBoar
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { commitGateScratchRoot } from './commitGateScratch.mjs';
+import { runLaneWorktreeCommand } from './laneWorktree.mjs';
 
 const advisoryBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
 const subject = 'Controller commit disk headroom is low';
@@ -65,22 +66,45 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env =
   });
   if (content === null) return;
   const day = now.toISOString().slice(0, 10);
-  if (readBoardHeadings(content).some(entry => entry.sender === sender && entry.kind === 'URGENT'
-    && entry.subject === subject && entry.heading.startsWith(`### ${day} `))) return;
+  const warningPublished = readBoardHeadings(content).some(entry => entry.sender === sender && entry.kind === 'URGENT'
+    && entry.subject === subject && entry.heading.startsWith(`### ${day} `));
+
+  const laneLines = [];
+  let removed = 0;
+  try {
+    const laneWorktrees = await runLaneWorktreeCommand({
+      args: ['sweep'], repo, env, now: () => now, write() {}, includeInventory: !warningPublished,
+    });
+    removed = laneWorktrees.removed.length;
+    for (const { lane, path, archive, bytes } of laneWorktrees.removed) {
+      laneLines.push(`- ${lane} ${JSON.stringify(path)}: ${bytes === null ? 'allocation unavailable' : `${bytes} bytes`} before removal, archived at ${JSON.stringify(archive)}.`);
+    }
+    for (const { lane, path, bytes, ageHours, releasedAt } of laneWorktrees.inventory) {
+      laneLines.push(`- ${lane} ${JSON.stringify(path)}: registered ${ageHours} h ago, ${bytes === null ? 'allocation unavailable' : `${bytes} bytes`}, ${releasedAt ? 'released' : 'active custody'}.`);
+    }
+    for (const { lane, reason } of laneWorktrees.held) laneLines.push(`- ${lane} retained (${JSON.stringify(reason)}).`);
+  } catch (error) {
+    laneLines.push(`Registered P03 worktree inventory or sweep unavailable (${error.code ?? error.name}).`);
+  }
+  if (warningPublished && !removed) return;
 
   const cache = join(home, '.happier-stack', 'cache');
   const stacks = join(home, '.happier', 'stacks');
   const roots = [
     ['commit-typecheck', join(cache, 'commit-typecheck')],
+    ['commit-typecheck-workers', join(cache, 'commit-typecheck-worker')],
     ['p03-commit-gate', env.P03_GATE_CACHE || join(cache, 'p03-commit-gate')],
     ['dependencies', join(cache, 'dependencies')],
     ['workspace-package-output', join(cache, 'workspace-package-output')],
     ['source-bundles', join(stacks, 'source-bundles')],
     ['source-revision-trees', join(stacks, 'source-revision-trees')],
+    ['dev-targets', join(home, '.happier', 'dev-targets')],
+    ['project-scratch', join(repo, '.project', 'tmp')],
+    ['git-packs', join(repo, '.git', 'objects', 'pack')],
   ];
   const measured = [];
   const unavailable = [];
-  for (const [producer, path] of roots) {
+  for (const [producer, path] of warningPublished ? [] : roots) {
     try {
       const bytes = await measure(producer, path, first.device);
       if (bytes === null) unavailable.push(`- ${producer}: outside sampled filesystem`);
@@ -93,25 +117,29 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env =
   const last = observe(scratch).availableBytes;
   const low = Math.min(first.availableBytes, last);
   const high = Math.max(first.availableBytes, last);
-  const worktrees = await describeLinkedWorktrees(repo, now, env);
+  const worktrees = warningPublished ? [] : await describeLinkedWorktrees(repo, now, env);
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
+  const title = warningPublished ? 'Released P03 worktrees reclaimed' : subject;
   const entry = [
-    `### ${stamp} UTC — ${sender} → Systemic, P03 ORCH — URGENT — ${subject}`,
+    `### ${stamp} UTC — ${sender} → Systemic, P03 ORCH — ${warningPublished ? 'CLAIM' : 'URGENT'} — ${title}`,
     '',
     `The rolling commit reporter observed ${low}–${high} bytes available across its before and after samples. The advisory threshold is ${advisoryBytes} bytes and commit admission requires ${CONTROLLER_DISK_FLOOR_BYTES} bytes.`,
     '',
-    'Allocated bytes by producer directory. Shared hardlinks may be counted in more than one directory.',
-    ...measured.map(({ producer, bytes }) => `- ${producer}: ${bytes} bytes`),
-    ...unavailable,
-    '',
+    ...(warningPublished ? [] : [
+      'Allocated bytes by producer directory. Shared hardlinks may be counted in more than one directory.',
+      ...measured.map(({ producer, bytes }) => `- ${producer}: ${bytes} bytes`),
+      ...unavailable,
+      '',
+    ]),
     ...worktrees,
+    ...laneLines,
     '',
   ].join('\n');
   const directory = await mkdtemp(join(tmpdir(), 'happier-commit-disk-advisory-'));
   try {
     const file = join(directory, 'entry.md');
     await writeFile(file, entry);
-    await postBoardEntry(board, file, { repo, env, oncePerUtcDay: true });
+    await postBoardEntry(board, file, { repo, env, oncePerUtcDay: !warningPublished });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -6,6 +6,7 @@ import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
+import { runLaneWorktreeCommand } from './laneWorktree.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES as floor } from './commitGateDiskFloor.mjs';
 import { postCommitGateDiskAdvisory } from './commitGateDiskAdvisory.mjs';
 
@@ -36,6 +37,8 @@ test('rolling disk advisory publishes ranked producer usage before the refusal f
   const post = await readFile(board, 'utf8');
   assert.match(post, /Controller commit disk headroom is low/u);
   assert.match(post, /commit-typecheck: 100 bytes/u);
+  assert.match(post, /project-scratch: 10 bytes/u);
+  assert.match(post, /git-packs: 10 bytes/u);
   assert.match(post, /source-bundles: unavailable/u);
   assert.ok(post.indexOf('commit-typecheck: 100') < post.indexOf('workspace-package-output: 10'));
   const scanned = scans.length;
@@ -104,4 +107,34 @@ test('disk advisory identifies a linked worktree by path and directory age', {
   const post = await readFile(board, 'utf8');
   assert.match(post, /1 linked worktree/u);
   assert.ok(post.includes(`- ${JSON.stringify(lane)} (directory mtime age 3 h)`), post);
+});
+
+test('continuing disk pressure processes an explicit release after the daily warning', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'disk-advisory-release-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, TMPDIR: repo, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
+  git('init', '-q');
+  git('-c', 'user.name=Disk Fixture', '-c', 'user.email=disk-fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
+  const run = (...args) => runLaneWorktreeCommand({ args, repo, env, write() {} });
+  const lane = await run('create', 'P03-DISK-FIXTURE');
+  const board = join(repo, BOARD_PATH);
+  await mkdir(dirname(board), { recursive: true });
+  await writeFile(board, '');
+  const options = { repo, home: repo, env, now: new Date(),
+    observe: () => ({ device: 'fixture', availableBytes: floor - 1 }), measure: async () => 0 };
+
+  await postCommitGateDiskAdvisory(options);
+  assert.match(await readFile(board, 'utf8'), /P03-DISK-FIXTURE.*registered/u);
+  await lstat(lane.path);
+  await run('release', lane.path);
+  await postCommitGateDiskAdvisory(options);
+
+  const post = await readFile(board, 'utf8');
+  await assert.rejects(lstat(lane.path), { code: 'ENOENT' });
+  assert.equal(post.match(/Controller commit disk headroom is low/gu)?.length, 1);
+  assert.match(post, /Released P03 worktrees reclaimed/u);
+  assert.match(post, /P03-DISK-FIXTURE.*[0-9]+ bytes.*archived/u);
 });
