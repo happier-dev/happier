@@ -1,0 +1,79 @@
+{
+  "dbw-1206-machine-sqlite": {
+    "basis": "Authenticated Machine Worktree SQLite, with a selected target and visible catalogue. Shared Home boot and plugin-host traffic have separate owners. Endpoint bytes round the required fixture envelope to the next KiB.",
+    "responseBytes": "responseBodyWireBytes",
+    "operations": [
+      {
+        "id": "target-admission",
+        "consumer": "Workbench connection descriptor",
+        "reason": "security",
+        "why": "One proof for the target snapshot dispatch on the measured host route.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
+            "count": 1,
+            "bytes": 6144
+          }
+        ]
+      },
+      {
+        "id": "target-snapshot",
+        "consumer": "Workbench connection descriptor",
+        "reason": "correctness",
+        "why": "Read the selected mounted target snapshot once when the watch has not supplied it.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke",
+            "count": 1,
+            "bytes": 10240
+          }
+        ]
+      },
+      {
+        "id": "insights-reads",
+        "consumer": "Workbench Insights and Catalogue",
+        "reason": "feature",
+        "why": "The visible rail needs schemas and the expanded relation page. One Statements capability read returns the typed unavailable view without executing native statistics SQL.",
+        "rpc": [
+          {
+            "endpoint": "RPC daemon.plugins.structuredMessages.actions.execute",
+            "count": 3,
+            "bytes": 9216
+          }
+        ]
+      }
+    ]
+  },
+  "dbw-1206-environment-postgresql": {
+    "basis": "Authenticated Environment PostgreSQL, with a selected Data Target Link and visible catalogue. Shared Home placement and plugin-host traffic have separate owners. Endpoint bytes sum the necessary envelopes rounded to the next KiB.",
+    "responseBytes": "responseBodyWireBytes",
+    "operations": [
+      {
+        "id": "execution-admission",
+        "consumer": "Workbench Environment Action executions",
+        "reason": "security",
+        "why": "One proof per needed invocation.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
+            "count": 4,
+            "bytes": 21504
+          }
+        ]
+      },
+      {
+        "id": "insights-reads",
+        "consumer": "Workbench Insights and Catalogue",
+        "reason": "feature",
+        "why": "One target snapshot, schemas, the expanded relation catalogue and one bounded PostgreSQL Statements observation.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke",
+            "count": 4,
+            "bytes": 57344
+          }
+        ]
+      }
+    ]
+  }
+}

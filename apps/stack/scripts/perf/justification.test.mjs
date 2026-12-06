@@ -100,3 +100,28 @@ test('a retained destination can declare a zero-network minimum', async () => {
   assert.equal(opened.failed, true);
   assert.match(opened.output, /UNJUSTIFIED picker http GET \/v1\/features featureApi\.ts#refresh/);
 });
+
+test('a journey uses the minimum for the measured fixture', async () => {
+  const { checkJustifications } = await import('./justification.mjs');
+  const responseBytes = 'responseBodyWireBytes';
+  const rpc = 'RPC daemon.fixture.read';
+  const http = 'POST /v1/fixture/read';
+  const ledger = (basis, kind, endpoint) => ({ basis, responseBytes, operations: [{
+    id: 'read', consumer: 'Fixture display', reason: 'feature', why: 'Show the selected value.',
+    [kind]: [{ endpoint, count: 1, bytes: 100 }],
+  }] });
+  const journeys = { read: { fixtureJustifications: {
+    local: ledger('Local fixture', 'rpc', rpc), remote: ledger('Remote fixture', 'http', http),
+  } } };
+  const read = { status: 'ok', requests: 0, requestDetails: [{
+    endpoint: rpc, requestBytes: 10, sqlStatements: 0,
+  }] };
+  const run = { fixture: 'local', flows: { read } };
+  assert.equal(checkJustifications(run, journeys).failed, false);
+  assert.equal(read.justification.totals.rpc.minimum, 1);
+  run.fixture = 'remote';
+  assert.equal(checkJustifications(run, journeys).failed, true);
+  assert.equal(read.justification.totals.http.minimum, 1);
+  run.fixture = 'unregistered';
+  assert.throws(() => checkJustifications(run, journeys), /requires a justification fixture/);
+});

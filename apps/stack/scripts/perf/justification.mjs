@@ -108,7 +108,12 @@ export function checkJustifications(run, journeys) {
   let failed = false;
   let incomplete = false;
   for (const [name, row] of Object.entries(run.flows)) {
-    const ledger = journeys[name]?.justification;
+    const journey = journeys[name];
+    const byFixture = journey?.fixtureJustifications;
+    if (byFixture && !Object.hasOwn(byFixture, run.fixture)) {
+      throw new Error(`Journey ${name} requires a justification fixture: ${Object.keys(byFixture).join(', ')}`);
+    }
+    const ledger = byFixture ? byFixture[run.fixture] : journey?.justification;
     if (!ledger) continue;
     const result = checkFlow(row, ledger);
     row.justification = result;

@@ -24,6 +24,8 @@ import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { t
 import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
 import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
 import dbwConsoleRunMinimum from './dbw-console-run.minimum.json' with { type: 'json' };
+import dbwInsightsWorkerMinimum from './dbw-insights-worker.minimum.json' with { type: 'json' };
+import dbwOpenDataMinimum from './dbw-open-data.minimum.json' with { type: 'json' };
 import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
 import machineMinimum from './machine.minimum.json' with { type: 'json' };
 import machineProcessesMinimum from './machineProcesses.minimum.json' with { type: 'json' };
@@ -311,9 +313,9 @@ export const journeys = Object.freeze({
   'open-store': { justification: openStoreMinimum, browser: { definition: true } },
   'open-workflows': { justification: openWorkflowsMinimum, browser: { definition: true } },
   'open-command-palette': { justification: openCommandPaletteMinimum, browser: { definition: true } },
-  'dbw-open-data': { browser: { definition: true, fixtureOverride: true } },
+  'dbw-open-data': { fixtureJustifications: dbwOpenDataMinimum, browser: { definition: true, fixtureOverride: true } },
   'dbw-console-run': { justification: dbwConsoleRunMinimum, browser: { definition: true, fixtureOverride: true } },
-  'dbw-insights-worker': { browser: { definition: true, fixtureOverride: true } },
+  'dbw-insights-worker': { fixtureJustifications: dbwInsightsWorkerMinimum, browser: { definition: true, fixtureOverride: true } },
   home: { browser: route('/') },
   turn: { browser: { operation: 'turn', option: 'session' } },
   stream: { browser: { operation: 'stream', option: 'session' } },
