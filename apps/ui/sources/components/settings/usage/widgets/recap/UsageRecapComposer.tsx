@@ -24,14 +24,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
 import {
   getUsagePeriodDefinition,
   type UsagePeriod,
@@ -42,9 +41,6 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { RECAP_STAGE_INSET_PX, RecapComposerFrame } from './RecapComposerFrame';
 import { UsageRecapPublicOutput, type UsageRecapPublicOutputKind } from './UsageRecapPublicOutput';
 import { t } from '@/text';
-import {
-  captureUsageViewPng,
-} from '../../usageImageFile';
 import { UsageStatCard } from './UsageStatCard';
 import {
   buildUsageStatCardModel,
@@ -74,8 +70,6 @@ const DEFAULT_FIELDS: readonly UsageRecapField[] = [
   'work',
   'cache',
 ];
-
-type UsageRecapRender = NonNullable<UsageActionPorts['renderRecap']>;
 
 export type UsageRecapComposerProps = Readonly<{
   /** The widget's shown scope/calendar; the composer owns period and execution-source choice. */
@@ -261,9 +255,7 @@ function UsageRecapImageOutput(
     'copy' | 'save' | 'share' | null
   >(null);
   const [notice, setNotice] = React.useState<string | null>(null);
-  const cardRef = React.useRef<React.ElementRef<typeof View>>(null);
   const execution = useMountedActionExecution(props.serverId);
-  const CommandBridge = useCurrentUiContextCommandBridge();
   const { isCurrent: executionIsCurrent } = execution;
   // The compose effect keys on the selection, never on the hook's per-render callbacks.
   const executionRef = React.useRef(execution);
@@ -373,7 +365,7 @@ function UsageRecapImageOutput(
   const deliver = React.useCallback(
     async (intent: 'copy' | 'save' | 'share', invocation: CurrentUiContextCommandInvocation, commandSignal?: AbortSignal) => {
       if (!executionIsCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
-      if (!composed || state.kind !== 'ready' || !cardRef.current) {
+      if (state.kind !== 'ready') {
         return { ok: false as const, code: 'usage_recap_export_unavailable', errorCode: 'usage_recap_export_unavailable' };
       }
       if (deliveryController.current !== null) {
@@ -385,24 +377,13 @@ function UsageRecapImageOutput(
       setDelivery(intent);
       setNotice(null);
       try {
-        // The render port captures this mounted preview, so it travels with the invocation.
-        const render = {
-          signal: cancellation.signal, executorOptions: { usageRecapRender: async (
-            result: Parameters<UsageRecapRender>[0], context: Parameters<UsageRecapRender>[1],
-          ): ReturnType<UsageRecapRender> => {
-            // Capture the existing preview only when its exact selected/as-of model is still current.
-            if (JSON.stringify(result) !== JSON.stringify(composed) || !cardRef.current) {
-              return (await import('./renderUsageRecapImage')).renderUsageRecapImage(result, context, CommandBridge);
-            }
-            return { kind: 'rendered' as const, base64: await captureUsageViewPng(cardRef.current,
-              { signal: context.signal, isCurrent: executionIsCurrent }) };
-          } } };
+        const operation = { signal: cancellation.signal };
         // The same source that composed the card delivers it: public through the public Action, never a private fallback.
         const executed = state.query === null
           ? await invocation.execute(execution, USAGE_PUBLIC_RECAP_ACTION_IDS.deliver, { source: { kind: 'public_profile' }, style, format,
-            selectedFields: fields.filter(isPublicRecapField), intent }, render)
+            selectedFields: selectedFields.filter(isPublicRecapField), intent }, operation)
           : await invocation.execute(execution, USAGE_PRIVATE_RECAP_ACTION_IDS.deliver,
-            { query: state.query, sourceSelection, style, format, selectedFields: [...fields], intent }, render);
+            { query: state.query, sourceSelection, style, format, selectedFields, intent }, operation);
         cancellation.signal.throwIfAborted();
         if (!executionIsCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
         if (!executed.ok) {
@@ -438,7 +419,7 @@ function UsageRecapImageOutput(
         }
       }
     },
-    [composed, state, execution, executionIsCurrent, sourceSelection, style, format, fields, CommandBridge],
+    [state, execution, executionIsCurrent, sourceSelection, style, format, selectedFields],
   );
 
   const toggle = React.useCallback((field: UsageRecapField, on: boolean) => {
@@ -580,7 +561,6 @@ function UsageRecapImageOutput(
             }}
           >
             <UsageStatCard
-              ref={cardRef}
               model={model}
               tone={tone}
               testID="usage-recap-composer.card"
