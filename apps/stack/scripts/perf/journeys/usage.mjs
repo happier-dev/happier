@@ -123,6 +123,25 @@ const definitions = {
       throw new Error('Borrowed pool requires member values and the headline aggregate from the same Limits widget');
     }
     return { steps: [open(usagePath('plans')), valuesVisible([...members, { ...aggregate, within: memberCount }], 'plans')] };
+  }, {
+    basis: 'Cut 91 small and large borrowed-a/b captures. The journey waits for two rendered member quota values and their aggregate.',
+    responseBytes: 'decodedBytes',
+    operations: [
+      {
+        id: 'qualified-pool-selection',
+        consumer: 'readUsageWidgetSelection (usageWidgetSelectionRead.ts)',
+        reason: 'feature',
+        why: 'One qualified selection identifies the borrowed pool. Each capture measured 869 outbound bytes.',
+        rpc: [{ endpoint: 'RPC daemon.connectedServices.pools.selection.get', count: 1, bytes: 869 }],
+      },
+      {
+        id: 'shared-usage-values',
+        consumer: 'useUsageWidgetResource',
+        reason: 'feature',
+        why: 'One shared batch supplies the quota values and other Usage slices. The captures measure the whole batch, so its quota byte allowance is unassigned.',
+        http: [{ endpoint: 'POST /v2/usage/query-batch', count: 1, bytes: 0 }],
+      },
+    ],
   }],
 };
 
@@ -2602,11 +2621,12 @@ const measuredBudgets = {
   },
 };
 
-export const usageJourneys = Object.fromEntries(Object.entries(definitions).map(([id, [start, end]]) => [id, {
+export const usageJourneys = Object.fromEntries(Object.entries(definitions).map(([id, [start, end, , justification]]) => [id, {
   browser: { definition: true, fixtureOverride: true, measureAde: true },
   steps: [start, end],
   fixtureBudgets: measuredBudgets[id],
   ade: { metric: id, start: 'usageActionStartMs', end: 'usageDataReadyMs' },
+  ...(justification && { justification }),
 }]));
 
 export function buildUsageJourney(id, fixture) {

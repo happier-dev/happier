@@ -7,6 +7,8 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { buildUsageJourney } from './usage.mjs';
 import { runBrowserJourneyStep } from './browser-steps.mjs';
+import { journeys } from './registry.mjs';
+import { checkJustifications } from '../justification.mjs';
 
 const witness = (testId, text) => ({ testId, text });
 
@@ -60,6 +62,32 @@ test('borrowed pool finishes only after both seeded member values and their aggr
   assert.equal(ready(steps, [memberA, memberB, { ...aggregate, text: '25%' }].map(element)), false);
   assert.equal(ready(steps, [memberA, memberB, aggregate].map(element)), true);
   assert.throws(() => buildUsageJourney('borrowedPoolQuota', { pool: { memberA, memberB: memberA, aggregate } }), /distinct/);
+});
+
+test('borrowed pool only budgets measured selection bytes and keeps the shared Usage batch separate', () => {
+  const selection = 'RPC daemon.connectedServices.pools.selection.get';
+  const batch = 'POST /v2/usage/query-batch';
+  for (const [fixture, decodedBytes] of [['small', 963220], ['large', 2577490]]) {
+    const check = (selectionBytes, selections = 1) => {
+      const requestDetails = [
+        { endpoint: batch, requestBytes: 868, decodedBytes, sqlStatements: 0 },
+        ...Array.from({ length: selections }, () => ({ endpoint: selection, requestBytes: selectionBytes, sqlStatements: 0 })),
+      ];
+      const row = { status: 'ok', requests: 1, requestDetails };
+      checkJustifications({ fixture, flows: { borrowedPoolQuota: row } }, journeys);
+      return row.justification;
+    };
+    const observed = check(869);
+    assert.deepEqual([observed.totals.http.minimum, observed.totals.rpc.minimum, observed.totals.bytes.minimum], [1, 1, 869]);
+    assert.deepEqual(observed.matches.map(({ endpoint, operation }) => [endpoint, operation]), [
+      [batch, 'shared-usage-values'], [selection, 'qualified-pool-selection'],
+    ]);
+    assert.deepEqual(observed.failures.map(({ kind, endpoint, excess }) => [kind, endpoint, excess]), [
+      ['bytes', batch, 868 + decodedBytes],
+    ]);
+    assert.ok(check(870).failures.some(({ kind, endpoint, excess }) => kind === 'bytes' && endpoint === selection && excess === 1));
+    assert.ok(check(1, 2).failures.some(({ kind, endpoint, excess }) => kind === 'rpc' && endpoint === selection && excess === 1));
+  }
 });
 
 test('borrowed accounts without comparable totals use the member count within the same Limits widget', () => {
