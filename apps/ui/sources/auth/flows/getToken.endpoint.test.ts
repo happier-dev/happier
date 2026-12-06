@@ -117,7 +117,10 @@ describe('explicit endpoint authentication foundations', () => {
         expect(authBody).not.toHaveProperty(serverIdentityId ? 'challenge' : 'challengeId');
     });
 
-    it('tries the current ML-DSA verifier and refreshes the challenge for one bootstrap retry', async () => {
+    it.each([
+        { refusal: 'Invalid signature', shouldRetry: true },
+        { refusal: 'account-disabled', shouldRetry: false },
+    ])('handles $refusal from a native response that cannot be cloned', async ({ refusal, shouldRetry }) => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         const issued: string[] = [];
         const proofs: Array<{ proofSuite?: string; challengeId: string; signature: string }> = [];
@@ -136,20 +139,25 @@ describe('explicit endpoint authentication foundations', () => {
             if (path === '/v1/auth') {
                 const proof = JSON.parse(String(init?.body)) as (typeof proofs)[number];
                 proofs.push(proof);
-                return proof.proofSuite === 'ml-dsa-65'
-                    ? jsonResponse({ error: 'Invalid signature' }, 401)
-                    : jsonResponse({ token: 'bootstrap-token' });
+                if (proof.proofSuite !== 'ml-dsa-65') return jsonResponse({ token: 'bootstrap-token' });
+                const response = jsonResponse({ error: refusal }, 401);
+                vi.spyOn(response, 'clone').mockImplementation(() => { throw new Error('Not implemented'); });
+                return response;
             }
             throw new Error(`Unexpected authentication request: ${path}`);
         });
-        await expect(authGetTokenAtEndpoint({
+        const credentials = authGetTokenAtEndpoint({
             endpointUrl: 'https://pq.example.test', serverIdentityId: 'srv_pq_home',
             secret: new Uint8Array(32).fill(54), requireKeyChallengeV2: true, proofSuite: 'discover',
-        })).resolves.toEqual({ token: 'bootstrap-token' });
-        expect(proofs).toMatchObject([
-            { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) },
-            { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' },
-        ]);
+        });
+        const initial = { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) };
+        if (shouldRetry) {
+            await expect(credentials).resolves.toEqual({ token: 'bootstrap-token' });
+            expect(proofs).toMatchObject([initial, { proofSuite: 'ed25519', challengeId: 'pq-challenge-1' }]);
+        } else {
+            await expect(credentials).rejects.toMatchObject({ kind: 'auth', status: 401, code: refusal });
+            expect(proofs).toMatchObject([initial]);
+        }
     });
 
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {

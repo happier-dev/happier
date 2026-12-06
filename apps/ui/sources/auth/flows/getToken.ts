@@ -272,11 +272,12 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite ?? 'ed25519';
     let response = await redeem(await prepareBody(suite));
     if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
-        const failure: unknown = await response.clone().json().catch(() => null);
-        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') {
-            suite = 'ed25519';
-            response = await redeem(await prepareBody(suite, false));
+        const failure: unknown = await response.json().catch(() => null);
+        if (!(typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature')) {
+            throw createAuthenticationFailure(response.status, failure, params.credentialTarget);
         }
+        suite = 'ed25519';
+        response = await redeem(await prepareBody(suite, false));
     }
     if (!response.ok) {
         await throwAuthenticationFailure(response, params.credentialTarget);
