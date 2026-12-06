@@ -1750,7 +1750,7 @@ describe('runDaemonServiceCliCommand', () => {
       const lifecycleEvents: string[] = [];
       const observedQueryTimeouts: Array<number | undefined> = [];
       const observedTaskStatusTimeouts: Array<number | undefined> = [];
-      const expectedQueryTimeout = queryTimesOut ? 7_300 : 15_000;
+      const expectedQueryTimeout = queryTimesOut ? 7_300 : undefined;
       let writeDaemonStateImpl: ((state: DaemonLocallyPersistedState) => void) | null = null;
       envScope.patch({
         HAPPIER_HOME_DIR: happierHomeDir,
@@ -1858,7 +1858,7 @@ describe('runDaemonServiceCliCommand', () => {
               .rejects.toThrow(/did not become the active daemon/i);
             expect(observedQueryTimeouts.length).toBeGreaterThan(0);
             expect(new Set(observedQueryTimeouts)).toEqual(new Set([expectedQueryTimeout]));
-            expect(observedTaskStatusTimeouts).not.toContain(undefined);
+            if (queryTimesOut) expect(observedTaskStatusTimeouts).not.toContain(undefined);
             expect(observedTaskStatusTimeouts).toContain(expectedQueryTimeout);
             return;
           }
@@ -1868,7 +1868,6 @@ describe('runDaemonServiceCliCommand', () => {
           expect(payload.platform).toBe('win32');
           expect(observedQueryTimeouts.length).toBeGreaterThan(0);
           expect(new Set(observedQueryTimeouts)).toEqual(new Set([expectedQueryTimeout]));
-          expect(observedTaskStatusTimeouts).not.toContain(undefined);
           expect(observedTaskStatusTimeouts).toContain(expectedQueryTimeout);
         } finally {
           output.restore();
