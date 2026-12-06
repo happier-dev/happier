@@ -41,6 +41,8 @@ export const journeys = Object.freeze({
   accountRecoveryRotation: {
     steps: ['rotate the Account recovery key', 'observe committed rotation in Account Security', 'verify retired-device refusal and re-pair with the current key'],
   },
+  'A10-open': { browser: { definition: true } },
+  A10: { browser: { definition: true, fixtureOverride: true } },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
   notifications: { browser: route('/settings/notifications') },
   providers: {
