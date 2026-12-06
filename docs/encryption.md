@@ -4722,13 +4722,15 @@ Repeated equal hints are no-ops. Needed labels use the same writer through
 `POST /v1/artifacts/query-hints/batch`, with ordered per-id results and no private
 payloads; HTTP-byte framing reuses the existing request budget. Each item retains
 the canonical update's transaction, authorization and CAS, rather than creating
-a cross-Artifact transaction. **Inventory and selective reads never write
-classification.** The prior automatic read-side repair was withdrawn after a
-live inventory-sized write burst.
+a cross-Artifact transaction.
 
-The approved replacement is one pass at the native daemon's Account bootstrap
-lifetime. In that same header-only pass it labels every openable owner legacy
-Artifact, across all type families, not only notices. Explicit paging through
+A typed UI selection publishes its readable inventory before repairing owned
+legacy hints from the selector's header walk. The repair uses the Account scope
+captured by the read. This lets a client with the owner's keys repair hints even
+when no daemon holds those keys. Ordinary unfiltered inventory reads are read-only.
+
+The native daemon also runs one header-only pass per Account bootstrap to label
+openable owned legacy Artifacts across all type families. Explicit paging through
 `unclassified=true&ownerAccountId=<actor>` covers owned null and old coarse
 values beyond the first page. The optional owner selector intersects existing
 authorization; it never grants access. Without it, discovery includes all
@@ -4756,10 +4758,9 @@ can provide a complete readable answer while classification remains partial;
 unreadable headers or required bodies still make the answer incomplete. Index
 backfill progress alone must not turn a resolved Role source into a refusal.
 
-The bootstrap retains one typed terminal result, including partial, unavailable,
-unsupported or retirement. Failures do not retry on inventory fetches,
-notifications or a timer; the next attempt is the next daemon bootstrap. No
-completion ledger, cache, second reader or operator backfill is introduced.
+The daemon bootstrap retains one typed terminal result, including partial,
+unavailable, unsupported or retirement. Its next attempt runs at the next
+daemon bootstrap.
 Implementation and loaded-runtime verification remain tracked in the performance
 program; this is a development contract, not a released availability claim.
 
