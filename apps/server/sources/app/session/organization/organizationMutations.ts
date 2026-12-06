@@ -943,9 +943,9 @@ async function validateSessionOrganizationTagIdsInTx(tx: SessionOrganizationTx, 
 }
 
 /**
- * Applies only the initial placement of a just-created Session. Callers must
- * use their surrounding Session-create transaction and turn a returned error
- * into a rollback; ordinary later folder/tag edits retain their public owners.
+ * Applies initial placement for a Session the caller just inserted for this
+ * Account in the same transaction. The new row has no prior assignments.
+ * Callers must turn a placement error into a rollback of the Session birth.
  */
 export async function applySessionCreationPlacementInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
@@ -955,11 +955,6 @@ export async function applySessionCreationPlacementInTx(tx: SessionOrganizationT
 }>): Promise<Readonly<{ folderId: string | null; tagIds: string[] }> | {
     error: "invalid-folder" | "invalid-session-tags";
 }> {
-    const ownedSession = await tx.session.findFirst({
-        where: { id: params.sessionId, accountId: params.accountId },
-        select: { id: true },
-    });
-    if (!ownedSession) return { error: "invalid-folder" };
     if (params.folderId !== null) {
         const targetFolder = await findActiveSessionOrganizationFoldersById({
             tx,
@@ -977,17 +972,11 @@ export async function applySessionCreationPlacementInTx(tx: SessionOrganizationT
         return { error: "invalid-session-tags" };
     }
 
-    await tx.sessionFolderAssignment.deleteMany({
-        where: { accountId: params.accountId, sessionId: params.sessionId },
-    });
     if (params.folderId !== null) {
         await tx.sessionFolderAssignment.create({
             data: { accountId: params.accountId, sessionId: params.sessionId, folderId: params.folderId },
         });
     }
-    await tx.sessionTagAssignment.deleteMany({
-        where: { accountId: params.accountId, sessionId: params.sessionId },
-    });
     if (params.tagIds.length > 0) {
         await tx.sessionTagAssignment.createMany({
             data: params.tagIds.map((tagId) => ({ accountId: params.accountId, sessionId: params.sessionId, tagId })),

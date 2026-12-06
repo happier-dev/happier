@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { FastifyInstance } from "fastify";
 
 import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 
@@ -15,6 +17,7 @@ describe("session create-or-load placement (SQLite integration)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-session-create-placement-",
             initAuth: false,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -49,7 +52,13 @@ describe("session create-or-load placement (SQLite integration)", () => {
         );
     }
 
-    it("creates a layout-v1 session with its requested folder and tag assignments", async () => {
+    it.each([
+        { tagCount: 0, expectedSqlCount: 45 },
+        { tagCount: 1, expectedSqlCount: 47 },
+        { tagCount: 50, expectedSqlCount: 47 },
+    ])("creates a layout-v1 session with a folder and $tagCount tags in $expectedSqlCount SQL statements", async ({
+        tagCount, expectedSqlCount,
+    }) => {
         const account = await db.account.create({
             data: { publicKey: "pk-create-placement", encryptionMode: "plain" },
             select: { id: true },
@@ -62,17 +71,21 @@ describe("session create-or-load placement (SQLite integration)", () => {
             },
             select: { id: true },
         });
-        const tag = await db.sessionOrganizationTag.create({
-            data: {
+        const tags = await db.sessionOrganizationTag.createManyAndReturn({
+            data: Array.from({ length: tagCount }, (_, index) => ({
                 accountId: account.id,
-                tagKey: "tag-create-placement",
-                tagHash: "tag-create-placement-hash",
-            },
+                tagKey: `tag-create-placement-${index}`,
+                tagHash: `tag-create-placement-hash-${index}`,
+            })),
             select: { id: true },
         });
+        const tagIds = tags.map(({ id }) => id).sort();
+
+        // Open the SQLite reader before counting the request so connection setup isn't measured.
+        await inReadSnapshot((tx) => tx.account.findUniqueOrThrow({ where: { id: account.id }, select: { id: true } }));
 
         await withApp(async (app) => {
-            const response = await app.inject({
+            const { result: response, summary } = await captureSqlTelemetry(() => app.inject({
                 method: "POST",
                 url: "/v1/sessions",
                 headers: {
@@ -90,17 +103,17 @@ describe("session create-or-load placement (SQLite integration)", () => {
                     encryptionMode: "plain",
                     organizationPlacement: {
                         folderId: folder.id,
-                        tagIds: [tag.id],
+                        tagIds,
                     },
                 },
-            });
+            }));
 
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({
                 created: true,
                 organizationPlacement: {
                     folderId: folder.id,
-                    tagIds: [tag.id],
+                    tagIds,
                 },
             });
 
@@ -116,7 +129,8 @@ describe("session create-or-load placement (SQLite integration)", () => {
                 where: { accountId: account.id, sessionId: session.id },
                 select: { tagId: true },
                 orderBy: { tagId: "asc" },
-            })).resolves.toEqual([{ tagId: tag.id }]);
+            })).resolves.toEqual(tagIds.map((tagId) => ({ tagId })));
+            expect(summary.sqlCount).toBe(expectedSqlCount);
         });
     });
 
