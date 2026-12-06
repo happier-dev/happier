@@ -223,7 +223,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
   const copyEntry = async (input: (Omit<FilesystemPreparedCopyInput, 'kind'> | Omit<FilesystemTargetCopyInput, 'kind'>) & Readonly<{ signal?: AbortSignal }>): Promise<FilesystemCopyOutput | ActionApprovalRequestCreatedResult> => {
     const custody = await mkdtemp(join(tmpdir(), 'happier-filesystem-entry-copy-'));
     let sourceTunnel: FiniteTransferMachineTunnel | undefined;
-    let destinationTunnel: FiniteTransferMachineTunnel | undefined;
+    let destinationTunnel: Awaited<ReturnType<typeof openCopyTunnel>> | undefined;
     let sourceReceipt: Extract<FilesystemDownloadOutput, { success: true; status: 'accepted' }> | undefined;
     let copyReceipt: Extract<FilesystemCopyOutput, { success: true; status: 'accepted' }> | undefined;
     let retainImports = false;
