@@ -110,18 +110,19 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     const deploymentId = databaseTarget?.kind === 'deployment_service' ? databaseTarget.deploymentId
         : 'deploymentId' in admission ? admission.deploymentId : undefined;
     if (!deploymentId) return null;
+    const receiptSelect = { ...select, targetLinkId: true, targetLink: { select: { ...select, environmentId: true } } };
     // The exact receipt selects its own link; an omitted id never reaches a lookup (Prisma reads undefined as no filter).
     const [environment, receipt] = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
         ? [preloadedEnvironment, await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-            select: { ...select, targetLinkId: true } })]
+            select: receiptSelect })]
         : await Promise.all([
             tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
             tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-                select: { ...select, targetLinkId: true } }),
+                select: receiptSelect }),
         ]);
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: receipt.targetLinkId, environmentId: admission.environmentId }, select });
+    const link = receipt.targetLink && receipt.targetLink.environmentId === admission.environmentId ? receipt.targetLink : null;
     return link ? { environment, artifactContents: [environment, link, receipt], receiptTargetLinkId: receipt.targetLinkId } : null;
 }
 
@@ -280,17 +281,18 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         const failures = await admitDeploymentStoredContentsInTx(tx, binding.accountId, source.owner, reads);
         return failures.some(failure => failure !== null) ? null : { ok: true, artifactIds: reads.map(read => read.reference.contentArtifactId) };
     }
+    const preloadedReceipt = !('targetLinkId' in admission && admission.targetLinkId !== undefined) && 'deploymentId' in admission
+        ? await tx.deployment.findUnique({ where: { id: admission.deploymentId } })
+        : undefined;
     const targetLinkId = 'targetLinkId' in admission && admission.targetLinkId !== undefined
         ? admission.targetLinkId
-        : 'deploymentId' in admission
-            ? (await tx.deployment.findUnique({ where: { id: admission.deploymentId }, select: { targetLinkId: true } }))?.targetLinkId
-            : undefined;
+        : preloadedReceipt?.targetLinkId;
     const loaded = await loadDeploymentEnvironmentForReadInTx(tx, binding.accountId, binding.serverIdentityId,
         admission.environmentId, authentication, {
             ...(targetLinkId ? { linkGrant: { kind: 'link', targetLinkId } } : {}),
         });
     if (!loaded.ok) return null;
-    const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
+    const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding, undefined, preloadedReceipt);
     const effectiveLinkId = target?.ok ? (target.receiptTargetLinkId ?? targetLinkId) : undefined;
     if (target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)) {
         return null;
@@ -328,6 +330,7 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     /** The restore mint admitted this installation as the person's own copy restore recipient: it opens its own
      * copy seal of the source backup credential, so it need not be a source member. */
     copySealRecipient?: true | (() => Promise<boolean>),
+    preloadedReceipt?: Awaited<ReturnType<Tx['deployment']['findUnique']>> | undefined,
 ): Promise<DeploymentTargetAuthorization> {
     const scope = admission.actionId === ACTION_INVOKE_ACTION_ID_V1 ? createDeploymentReadScopeV1()
         : getActionSpec(admission.actionId).deploymentReadScope;
@@ -344,7 +347,9 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     }
     if (!scope || !('deploymentId' in admission)) return null;
     // An omitted link resolves from the exact receipt; it never reaches a lookup as undefined (a Prisma wildcard).
-    const receipt = await tx.deployment.findUnique({ where: { id: admission.deploymentId } });
+    const receipt = preloadedReceipt !== undefined && (preloadedReceipt === null || preloadedReceipt.id === admission.deploymentId)
+        ? preloadedReceipt
+        : await tx.deployment.findUnique({ where: { id: admission.deploymentId } });
     const targetLinkId = admission.targetLinkId ?? receipt?.targetLinkId;
     const link = receipt && targetLinkId ? await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: environment.id },
         include: { machines: true } }) : null;

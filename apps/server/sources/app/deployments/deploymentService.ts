@@ -213,10 +213,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     input: DeploymentDeployAdmissionInputV1 | DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1 | DeploymentRollbackAdmissionInputV1 | DeploymentPromoteAdmissionInputV1 | DeploymentTeardownAdmissionInputV1, operation: 'deploy' | 'rollback' | 'promote' | 'teardown',
     authentication: DeploymentAuthentication = {},
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
-    admitted?: AdmittedDeploymentEnvironment,
+    admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    const loaded = admitted ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
+    const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (!(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
         : canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
@@ -253,7 +253,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (reviewed && (!prepared || !isDeepStrictEqual(projectDeploymentReviewedCandidateV1(prepared), reviewed))) {
         return deploymentFailure('deployment_conflict');
     }
-    const repeated = await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, requestKey);
+    // Promotion checks the same key for source provenance under the destination lock.
+    const repeated = admitted ? admitted.repeatedReceipt : await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, requestKey);
     if (repeated) {
         // Artifact identity pins the prepared intent. Its head versions may have
         // advanced through this same receipt's signed stage writer.
@@ -703,10 +704,12 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
                     steps: result?.steps ?? content.steps, platform: { ...content.platform, observation } }) }) };
         }
     }
+    let telemetryPublicationAccountIds: readonly string[] | undefined;
     if (contentUpdate) {
+        telemetryPublicationAccountIds = deliveredTelemetry
+            ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [];
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, contentUpdate,
-            DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, deliveredTelemetry
-                ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [], accountIds,
+            DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, telemetryPublicationAccountIds, accountIds,
             hosted?.outcome ? true : undefined);
         if (!updated.ok) return updated;
         nextContent = updated.reference;
@@ -724,7 +727,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (deliveredTelemetry) {
         await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, deliveredTelemetry, undefined,
             pendingVercelTelemetry ? { clearPending: true } : undefined);
-        await publishDeploymentTelemetryMachinesInTx(tx, [deliveredTelemetry.machineId]);
+        await publishDeploymentTelemetryMachinesInTx(tx, [deliveredTelemetry.machineId],
+            telemetryPublicationAccountIds ? new Map([[deliveredTelemetry.machineId, telemetryPublicationAccountIds]]) : undefined);
     }
     if (input.expectedTargetLinkRevision !== undefined) {
         await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: input.servingDeploymentId ?? row.id, state: 'deployed', revision: { increment: 1 } } });

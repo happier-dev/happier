@@ -3,11 +3,12 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture, type AdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { currentWorkspaceSource, replaceUnboundWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 
@@ -80,6 +81,38 @@ describe('folder deployment review from the Machine filesystem', () => {
             } finally {
                 await rm(root, { recursive: true, force: true });
             }
+        }
+    });
+
+    it('skips descending into gitignored directories like node_modules during SCM special-file walk', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'deploy-folder-ignored-'));
+        try {
+            execFileSync('git', ['init', '--quiet'], { cwd: root });
+            await writeFile(join(root, '.gitignore'), 'node_modules/\n');
+            await writeFile(join(root, 'compose.yaml'), 'services: {}\n');
+            for (let i = 0; i < 30; i += 1) {
+                const sub = join(root, 'node_modules', `pkg-${i}`, 'dist');
+                await mkdir(sub, { recursive: true });
+                await writeFile(join(sub, 'index.js'), 'module.exports = {};\n');
+            }
+            const source = currentWorkspaceSource();
+            let nodeModulesReaddirCalls = 0;
+            const restore = replaceUnboundWorkspaceSource({
+                ...source,
+                readdir: async (directory) => {
+                    if (directory.includes('node_modules')) nodeModulesReaddirCalls += 1;
+                    return await source.readdir(directory);
+                },
+            });
+            try {
+                const { paths } = await reviewFolder(root);
+                expect(paths).toContain('compose.yaml');
+                expect(nodeModulesReaddirCalls).toBe(0);
+            } finally {
+                restore();
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
         }
     });
 });

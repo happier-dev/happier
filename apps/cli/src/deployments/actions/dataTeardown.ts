@@ -73,7 +73,7 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 });
                 if (DeploymentProviderTeardownContentV1Schema.safeParse(preparedContent).success) {
                     const environment = await readEnvironment();
-                    const prepared = await projectTeardown.prepareProject(request, environment);
+                    const prepared = await projectTeardown.prepareProject(request, environment, preparedContent);
                     if (prepared) return prepared;
                 }
                 if (!('dataCreation' in input) && !('contentArtifactId' in input)) return failure('unsupported_action');

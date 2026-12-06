@@ -30,6 +30,33 @@ function isWithin(root: string, path: string): boolean {
     return !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith(`..${sep}`);
 }
 
+const CAPTURE_CONCURRENCY = 16;
+
+async function mapWithBoundedConcurrency<T, R>(
+    items: readonly T[],
+    limit: number,
+    worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    let failed = false;
+    const workerCount = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (!failed) {
+            const index = cursor++;
+            if (index >= items.length) return;
+            try {
+                results[index] = await worker(items[index]!, index);
+            } catch (error) {
+                failed = true;
+                throw error;
+            }
+        }
+    }));
+    return results;
+}
+
 /** The Deployment boundary is the one owner of the files covered by a folder review. */
 export async function captureDeploymentFolderSourceForHost(input: Readonly<{
     workspace: MachineWorkspaceRefV1;
@@ -43,28 +70,6 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
         workspaceTransfer: { contentOnly: true, includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
     });
     const unsupported = new Set(unsupportedFilePaths);
-    if (selectionSource === 'scm') {
-        // Git does not enumerate untracked special files. List only diagnostic
-        // candidates here; the SCM selection still owns the files we send.
-        const { unsupportedFilePaths: candidates } = await listWorkspaceExportFallbackEntries({
-            root,
-            readDirectory: async directory => {
-                input.signal?.throwIfAborted();
-                if (relative(directory, await source.realpath(directory)) !== '') return [];
-                return (await source.readdir(directory)).filter(entry => entry.name.toLowerCase() !== '.git'
-                    && !entry.isFile() && !entry.isSymbolicLink());
-            },
-        });
-        for (const relativePath of candidates) {
-            input.signal?.throwIfAborted();
-            const candidate = join(root, relativePath);
-            try {
-                if (relative(candidate, await source.realpath(candidate)) === '') unsupported.add(relativePath);
-            } catch (error) {
-                if (!isIgnorableWorkspaceExportAccessError(error)) throw error;
-            }
-        }
-    }
     const reasons = new Map<string, ExclusionReason>((excludedPaths ?? []).map(path => [path, 'gitIgnore']));
     const captureDirectory = createHappierTempDir({ purpose: 'deployment-folder-source' });
     const dispose = () => removeHappierTempDirAsync(captureDirectory);
@@ -109,7 +114,46 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             if (directory) ignoredDirectories.set(name, ignored);
             return ignored;
         };
-        const retained: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = [];
+        if (selectionSource === 'scm') {
+            // Git does not enumerate untracked special files. List only diagnostic
+            // candidates here; the SCM selection still owns the files we send.
+            const trackedParentDirs = new Set<string>();
+            for (const entry of entries) {
+                const parts = entry.relativePath.split('/');
+                for (let index = 1; index < parts.length; index++) {
+                    trackedParentDirs.add(parts.slice(0, index).join('/'));
+                }
+            }
+            const { unsupportedFilePaths: candidates } = await listWorkspaceExportFallbackEntries({
+                root,
+                readDirectory: async directory => {
+                    input.signal?.throwIfAborted();
+                    if (relative(directory, await source.realpath(directory)) !== '') return [];
+                    const dirEntries = (await source.readdir(directory)).filter(entry => entry.name.toLowerCase() !== '.git'
+                        && !entry.isFile() && !entry.isSymbolicLink());
+                    const relDir = relative(root, directory).split(sep).join('/');
+                    const kept: typeof dirEntries = [];
+                    for (const entry of dirEntries) {
+                        if (entry.isDirectory()) {
+                            const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+                            if (!trackedParentDirs.has(childRel) && await gitIgnored(childRel.split('/'), true)) continue;
+                        }
+                        kept.push(entry);
+                    }
+                    return kept;
+                },
+            });
+            await mapWithBoundedConcurrency(candidates, CAPTURE_CONCURRENCY, async (relativePath) => {
+                input.signal?.throwIfAborted();
+                const candidate = join(root, relativePath);
+                try {
+                    if (relative(candidate, await source.realpath(candidate)) === '') unsupported.add(relativePath);
+                } catch (error) {
+                    if (!isIgnorableWorkspaceExportAccessError(error)) throw error;
+                }
+            });
+        }
+        const toCapture: Array<{ relativePath: string; segments: string[] }> = [];
         for (const entry of entries) {
             input.signal?.throwIfAborted();
             if (unsupported.has(entry.relativePath)) continue;
@@ -124,8 +168,11 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
                 reasons.set(entry.relativePath, envFile ? 'env' : 'gitIgnore');
                 continue;
             }
+            toCapture.push({ relativePath: entry.relativePath, segments });
+        }
+        const capturedEntries = await mapWithBoundedConcurrency(toCapture, CAPTURE_CONCURRENCY, async ({ relativePath, segments }) => {
             const physicalParent = dirname(join(root, ...segments));
-            const acquired = await acquire(entry.relativePath, expected => {
+            const acquired = await acquire(relativePath, expected => {
                 if (expected.kind === 'file') return true;
                 if (expected.kind !== 'symlink') return false;
                 const target = expected.target;
@@ -136,14 +183,17 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
                 if (target.trim() !== target || isAbsolute(target) || win32.parse(target).root
                     || target.includes('\\') || (firstChild >= 0 && parts.slice(firstChild).includes('..'))
                     || !isWithin(root, resolve(physicalParent, target))) {
-                    reasons.set(entry.relativePath, 'symlink');
+                    reasons.set(relativePath, 'symlink');
                     return false;
                 }
                 return true;
             });
             // Git selects index paths too. A tracked file deleted from the working tree has no bytes to stage.
-            if (acquired.materialPath) retained.push({ relativePath: entry.relativePath, sourcePath: acquired.materialPath });
-        }
+            return acquired.materialPath ? { relativePath, sourcePath: acquired.materialPath } : null;
+        });
+        const retained: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = capturedEntries.filter(
+            (entry): entry is ScmWorkspaceIntegrationWorkspaceExportTransferEntry => entry !== null,
+        );
         input.signal?.throwIfAborted();
         const captured = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({ entries: retained });
         const manifest = captured.workspaceExportArtifacts.manifest;
@@ -180,16 +230,15 @@ export async function captureRetainedDeploymentFolderForHost(input: Readonly<{
     const captureDirectory = createHappierTempDir({ purpose: 'deployment-folder-source' });
     const dispose = () => removeHappierTempDirAsync(captureDirectory);
     try {
-        const entries: ScmWorkspaceIntegrationWorkspaceExportTransferEntry[] = [];
-        for (const { kind, relativePath } of input.manifest) {
-            if (kind === 'directory') continue;
+        const fileEntries = input.manifest.filter(entry => entry.kind !== 'directory');
+        const entries = await mapWithBoundedConcurrency(fileEntries, CAPTURE_CONCURRENCY, async ({ kind, relativePath }, index) => {
             const expected = await observeWorkspaceSyncEntryAtRoot({ ...input, relativePath });
             if (expected.kind !== kind) return refuseSource();
             const { materialPath } = await captureWorkspaceSyncEntryAtRoot({ ...input, relativePath, expected,
-                captureDirectory, operationId: String(entries.length) });
+                captureDirectory, operationId: String(index) });
             if (!materialPath) return refuseSource();
-            entries.push({ relativePath, sourcePath: materialPath });
-        }
+            return { relativePath, sourcePath: materialPath } satisfies ScmWorkspaceIntegrationWorkspaceExportTransferEntry;
+        });
         const captured = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({ entries });
         if (captured.workspaceExportArtifacts.manifest.fingerprint !== input.manifestFingerprint) {
             await captured.blobProvider.dispose?.();

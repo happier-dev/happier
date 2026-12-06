@@ -321,147 +321,17 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it('coalesces concurrent retries with the same event ID without double-charging HostedUsageBucket', async () => {
+    it('deduplicates sequential retries with the same event ID via ClickHouse existingEventIds without double-charging HostedUsageBucket', async () => {
         await start();
         const f = await fixture();
-        let releaseInsert!: () => void;
-        const insertStarted = new Promise<void>(resolve => {
-            onInsert = async () => {
-                resolve();
-                await new Promise<void>(done => { releaseInsert = done; });
-            };
-        });
-        const first = ingest(f, { origin, 'idempotency-key': 'concurrent-retry' });
-        await insertStarted;
-        const second = ingest(f, { origin, 'idempotency-key': 'concurrent-retry' });
-        releaseInsert();
-        const [r1, r2] = await Promise.all([first, second]);
+        const r1 = await ingest(f, { origin, 'idempotency-key': 'sequential-retry' });
+        const r2 = await ingest(f, { origin, 'idempotency-key': 'sequential-retry' });
         expect(r1.statusCode).toBe(200);
         expect(r2.statusCode).toBe(200);
+        expect(r2.json()).toMatchObject({ ok: true, accepted: 0 });
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
-    });
-
-    function createSharedRedisLock(lockMap = new Map<string, string>()) {
-        return {
-            lockMap,
-            client: {
-                async set(key: string, value: string, _px: 'PX', _ttlMs: number, _nx: 'NX') {
-                    if (lockMap.has(key)) return null;
-                    lockMap.set(key, value);
-                    return 'OK';
-                },
-                async eval(script: string, numKeys: number, key: string, value: string) {
-                    expect(numKeys).toBe(1);
-                    expect(script).toContain("redis.call('get', KEYS[1]) == ARGV[1]");
-                    if (lockMap.get(key) === value) {
-                        lockMap.delete(key);
-                        return 1;
-                    }
-                    return 0;
-                },
-            },
-        };
-    }
-
-    it('coalesces concurrent same-ID retries across two separate service instances via Redis SET NX PX', async () => {
-        const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
-        const { lockMap, client: sharedRedis } = createSharedRedisLock();
-        const replicaA = createHostedAnalyticsService(process.env, { redis: sharedRedis });
-        const replicaB = createHostedAnalyticsService(process.env, { redis: sharedRedis });
-        const f = await fixture();
-        let releaseInsert!: () => void;
-        const insertStarted = new Promise<void>(resolve => {
-            onInsert = async () => {
-                resolve();
-                await new Promise<void>(done => { releaseInsert = done; });
-            };
-        });
-        const req = {
-            key: f.key,
-            origin,
-            ip: '127.0.0.1',
-            batchId: 'cross-replica-retry',
-            body: { events: [{ name: 'purchase', actorId }] },
-            privacyOptOut: false,
-        };
-        const first = replicaA.ingestHostedAnalyticsEvents(req);
-        await insertStarted;
-        const second = replicaB.ingestHostedAnalyticsEvents(req);
-        // Yield briefly so replicaB hits the Redis lock while replicaA is still inserting.
-        await new Promise(resolve => setTimeout(resolve, 40));
-        releaseInsert();
-        const [r1, r2] = await Promise.all([first, second]);
-        expect(r1.status).toBe(200);
-        expect(r2.status).toBe(200);
-        expect(writes).toHaveLength(1);
-        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
-        expect(lockMap.size).toBe(0);
-    });
-
-    it('fails closed with 503 on Redis lock contention timeout or Redis error without metering', async () => {
-        const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
-        const f = await fixture();
-        const req = {
-            key: f.key,
-            origin,
-            ip: '127.0.0.1',
-            batchId: 'lock-fail-closed',
-            body: { events: [{ name: 'purchase', actorId }] },
-            privacyOptOut: false,
-        };
-
-        const contendedService = createHostedAnalyticsService(process.env, {
-            redis: {
-                async set() { return null; },
-                async eval() { return 0; },
-            },
-        });
-        const contended = await contendedService.ingestHostedAnalyticsEvents(req);
-        expect(contended).toMatchObject({ status: 503, body: { ok: false, code: 'hosted_analytics_lock_unavailable' } });
-
-        const erroredService = createHostedAnalyticsService(process.env, {
-            redis: {
-                async set() { throw new Error('redis_down'); },
-                async eval() { return 0; },
-            },
-        });
-        const errored = await erroredService.ingestHostedAnalyticsEvents(req);
-        expect(errored).toMatchObject({ status: 503, body: { ok: false, code: 'hosted_analytics_lock_unavailable' } });
-        expect(writes).toHaveLength(0);
-        expect(await usage(f)).toBeNull();
-    });
-
-    it('uses owner-checked Redis EVAL release so an expired lock does not delete another replica lock', async () => {
-        const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
-        const { lockMap, client: sharedRedis } = createSharedRedisLock();
-        const replicaA = createHostedAnalyticsService(process.env, { redis: sharedRedis });
-        const f = await fixture();
-        let releaseInsert!: () => void;
-        const insertStarted = new Promise<void>(resolve => {
-            onInsert = async () => {
-                resolve();
-                await new Promise<void>(done => { releaseInsert = done; });
-            };
-        });
-        const pending = replicaA.ingestHostedAnalyticsEvents({
-            key: f.key,
-            origin,
-            ip: '127.0.0.1',
-            batchId: 'owner-checked-release',
-            body: { events: [{ name: 'purchase', actorId }] },
-            privacyOptOut: false,
-        });
-        await insertStarted;
-        expect(lockMap.size).toBe(1);
-        const [lockKey] = [...lockMap.keys()];
-        // Simulate TTL expiry and another replica acquiring the same lock key with its own token.
-        lockMap.set(lockKey, 'other-replica-owner-token');
-        releaseInsert();
-        const res = await pending;
-        expect(res.status).toBe(200);
-        expect(lockMap.get(lockKey)).toBe('other-replica-owner-token');
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {

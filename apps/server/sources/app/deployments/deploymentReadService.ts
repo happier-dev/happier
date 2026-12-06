@@ -217,37 +217,30 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                 contentArtifact: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, deletedAt: null } },
             select: { id: true, environmentId: true, capturedPlacements: true,
                 contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
-                contentArtifact: { select: { account: { select: { encryptionMode: true } } } } },
+                contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
+                    body: true, bodyVersion: true, dataEncryptionKey: true,
+                    account: { select: { encryptionMode: true } } } } },
         });
-        const plainIds = [];
         for (const domain of active) {
             if (domain.contentArtifact.account.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
-                if (legacy.length) addOrigins(domain.environmentId, legacy);
-                else plainIds.push(domain.id);
+                if (legacy.length) {
+                    addOrigins(domain.environmentId, legacy);
+                } else {
+                    const artifact = domain.contentArtifact;
+                    const mode = 'plain' as const;
+                    const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
+                    const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
+                    const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
+                    if (!header || !body) continue;
+                    const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
+                    const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
+                    if (hostname) addOrigins(domain.environmentId, [`https://${hostname}`]);
+                }
             } else if (domain.contentArtifact.account.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
                 const refs = encryptedDomains.get(domain.environmentId) ?? [];
                 refs.push(deploymentContentReference(domain));
                 encryptedDomains.set(domain.environmentId, refs);
-            }
-        }
-        for (const domainIds of portableQueryChunks({ values: plainIds, bindingsPerValue: 1 })) {
-            const domains = await tx.deploymentDomain.findMany({
-                where: { id: { in: [...domainIds] } },
-                select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
-                    contentArtifact: { select: { id: true, accountId: true, header: true, headerVersion: true,
-                        body: true, bodyVersion: true, dataEncryptionKey: true } } },
-            });
-            for (const domain of domains) {
-                const artifact = domain.contentArtifact;
-                const mode = 'plain' as const;
-                const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };
-                const header = openArtifactStoredContentBytes({ ...address, field: 'header', content: artifact.header });
-                const body = openArtifactStoredContentBytes({ ...address, field: 'body', content: artifact.body });
-                if (!header || !body) continue;
-                const opened = projectPlainDeploymentStoredContent({ ...artifact, header, body, encryptionMode: mode }, domain, readDeploymentDomainArtifactV1);
-                const hostname = opened.ok ? readDeploymentDomainHostnameV1(opened.content?.hostname) : null;
-                if (hostname) addOrigins(domain.environmentId, [`https://${hostname}`]);
             }
         }
     }

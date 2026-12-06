@@ -58,7 +58,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
         return { lease, action, observeAction, preview, target, declaration: action ? readResolvedActionContribution(lease.registry.contributes, action) : null };
     }
     return {
-        async prepareProject(request: Request, environment: DeploymentEnvironmentDetailV1) {
+        async prepareProject(request: Request, environment: DeploymentEnvironmentDetailV1, preloadedContent?: unknown) {
             const { input, context } = request;
             const row = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId);
             if (row?.targetLink.role !== 'data' || row.targetLink.source.kind !== 'plugin') return null;
@@ -86,7 +86,9 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     const prior = !('contentArtifactId' in input) && input.requestKey ? await host.findReceipt({
                         environmentId: input.environmentId, targetLinkId: row.targetLink.id, requestKey: input.requestKey }, context) : null;
                     const retained = prior ? DeploymentProviderTeardownContentV1Schema.safeParse(prior.content)
-                        : 'contentArtifactId' in input ? DeploymentProviderTeardownContentV1Schema.safeParse(await host.readContent(input, context)) : null;
+                        : 'contentArtifactId' in input ? DeploymentProviderTeardownContentV1Schema.safeParse(
+                            preloadedContent !== undefined ? preloadedContent : await host.readContent(input, context),
+                        ) : null;
                     if (prior && (prior.deployment.operation !== 'teardown' || !retained?.success)) return failure('deployment_conflict');
                     if (retained && !retained.success) return failure('deployment_content_unavailable');
                     const content = retained?.success ? retained.data : DeploymentProviderTeardownContentV1Schema.parse({

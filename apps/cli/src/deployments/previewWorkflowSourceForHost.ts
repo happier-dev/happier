@@ -106,17 +106,22 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Reado
         readExistingPreview: async () => {
             const existing = (await readChildren())[0];
             if (!existing) return null;
-            const child = await readEnvironment({ serverId: input.templateRef.serverId, environmentId: existing.id });
-            const companionHeader = (await readCompanions(existing.id))[0];
-            const companion = companionHeader
-                ? await readEnvironment({ serverId: input.templateRef.serverId, environmentId: companionHeader.id }) : null;
-            const domains = selectedTemplate?.content.previewTemplate?.domain
-                ? await readDeploymentDomainInventoryForHost({ serverId: input.templateRef.serverId,
-                    environmentId: existing.id, signal: input.signal, list: async query => {
-                        const result = await input.executor.execute('deployments.domains.list', query, context);
-                        if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
-                        return DeploymentDomainListResultV1Schema.parse(result.result);
-                    } }) : undefined;
+            const [child, companion, domains] = await Promise.all([
+                readEnvironment({ serverId: input.templateRef.serverId, environmentId: existing.id }),
+                readCompanions(existing.id).then(async (companions) => {
+                    const companionHeader = companions[0];
+                    return companionHeader
+                        ? await readEnvironment({ serverId: input.templateRef.serverId, environmentId: companionHeader.id })
+                        : null;
+                }),
+                selectedTemplate?.content.previewTemplate?.domain
+                    ? readDeploymentDomainInventoryForHost({ serverId: input.templateRef.serverId,
+                        environmentId: existing.id, signal: input.signal, list: async query => {
+                            const result = await input.executor.execute('deployments.domains.list', query, context);
+                            if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
+                            return DeploymentDomainListResultV1Schema.parse(result.result);
+                        } }) : Promise.resolve(undefined),
+            ]);
             if (domains && domains.kind !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: domains.reason, error: domains.reason });
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
             return { environment: child.environment,
