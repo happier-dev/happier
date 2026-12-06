@@ -212,6 +212,7 @@ export const MonitoringBody = React.memo(function MonitoringBody(
             testID="monitoring.checks"
             rows={props.rows}
             scope={props.scope}
+            offlineObservers={offlineObservers}
             selection={props.selection}
             accessibilityLabel={t(`${m}.checks`)}
             grouping="attention"

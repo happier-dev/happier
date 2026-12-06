@@ -17,6 +17,24 @@ export type ManagedInventoryQuery = StoreInstalledInput & StoreDemand & Readonly
 }>;
 const HIDDEN_DEMAND: StoreDemand = Object.freeze({ presented: false });
 const PRESENTED_DEMAND: StoreDemand = Object.freeze({ presented: true });
+const EMPTY_ROWS: readonly ManagedInventoryRow[] = Object.freeze([]);
+const EMPTY_ATTENTION: ManagedInventoryView['attention'] = Object.freeze([]);
+const EMPTY_AVAILABLE_FAMILY = Object.freeze({ rows: Object.freeze([]), coverage: 'available' as const });
+const EMPTY_THEME_FAMILY = Object.freeze({ rows: Object.freeze([]), coverage: 'available' as const, appliesToScope: false });
+const EMPTY_NATIVE_FAMILIES = Object.freeze({
+    app: EMPTY_AVAILABLE_FAMILY,
+    browserExtension: EMPTY_AVAILABLE_FAMILY,
+    mcpServer: EMPTY_AVAILABLE_FAMILY,
+    skill: EMPTY_AVAILABLE_FAMILY,
+    agent: EMPTY_AVAILABLE_FAMILY,
+    provider: EMPTY_AVAILABLE_FAMILY,
+    plugin: EMPTY_AVAILABLE_FAMILY,
+    software: EMPTY_AVAILABLE_FAMILY,
+    theme: EMPTY_THEME_FAMILY,
+}) as unknown as ManagedInventoryFamilies;
+const EMPTY_WATCHED_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedWatchedServices>;
+const EMPTY_SETUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedSetup>;
+const EMPTY_BACKUP_FAMILY = EMPTY_AVAILABLE_FAMILY as unknown as ReturnType<typeof useManagedConfiguredBackups>;
 export type ManagedInventoryFamilies = Readonly<{
     [Kind in keyof typeof storeKinds as (typeof storeKinds)[Kind]['useInstalled'] extends undefined ? never : Kind]:
         ReturnType<Extract<(typeof storeKinds)[Kind]['useInstalled'], (...args: never[]) => unknown>>;
@@ -43,6 +61,36 @@ export function summarizeInstalledFamilies(results: readonly InstalledFamilyResu
         ? 'unavailable' : results.every(family => family.coverage === 'available')
             ? 'complete' : 'partial';
     return { loading, coverage } as const;
+}
+
+/** Lean single-family inventory for configuredCheck-only surfaces (Monitoring, Check detail) without mounting the other 12 families or attention. */
+export function useManagedConfiguredCheckInventory(query: ManagedInventoryQuery): ManagedInventoryView {
+    const input = React.useMemo<StoreInstalledInput>(() => ({ scope: query.scope, machine: query.machine,
+        projectKey: query.projectKey }), [query.scope, query.machine, query.projectKey]);
+    const demand = query.presented ? PRESENTED_DEMAND : HIDDEN_DEMAND;
+    const admitted = useInstalledScope(input);
+    const configuredCheck = useManagedConfiguredChecks(input, demand, admitted, query.configuredCheck, query.completeConfiguredChecks);
+    const operationalFamilies = React.useMemo(
+        () => ({
+            watchedService: EMPTY_WATCHED_FAMILY,
+            setup: EMPTY_SETUP_FAMILY,
+            configuredCheck,
+            configuredBackup: EMPTY_BACKUP_FAMILY,
+        }),
+        [configuredCheck],
+    );
+    const rows = React.useMemo<readonly ManagedInventoryRow[]>(
+        () => (query.presented ? configuredCheck.rows : EMPTY_ROWS),
+        [query.presented, configuredCheck.rows],
+    );
+    return React.useMemo(() => ({
+        families: EMPTY_NATIVE_FAMILIES,
+        operationalFamilies,
+        rows,
+        ...summarizeInstalledFamilies(input.machine ? [] : [configuredCheck]),
+        attention: EMPTY_ATTENTION,
+        noticeSource: null,
+    }), [operationalFamilies, rows, input.machine, configuredCheck]);
 }
 
 /** One Account admission; native adapters retain membership and acquisition authority. */

@@ -136,30 +136,47 @@ type RowInput = Readonly<{
 }>;
 const keyOfCheck = (row: ManagedConfiguredCheckRow) => row.key;
 
+type ServiceCheckListProps = Readonly<{
+  rows: readonly ManagedConfiguredCheckRow[];
+  scope: ServerAccountScope | null;
+  /** Precomputed offline observer set from a parent that already observed presence for these rows. */
+  offlineObservers?: ReadonlySet<string>;
+  selection: ServiceCheckSelection;
+  testID: string;
+  accessibilityLabel: string;
+  grouping?: 'attention';
+  presentation?: 'list' | 'grid';
+}>;
+
 /**
  * The Checks collection (lab svcChk with MONITOR-LAB-1115 A1/B1): one row per saved Check, named by what it checks,
  * with its last 30 checks as bars, its response, its 30-day uptime and its state when it speaks; healthy says nothing.
  * Services → Checks lists them; Monitoring groups the ones that need the person first (`grouping="attention"`) and can
  * show them as cards. Every fact comes from the Check presentation owner.
  */
-export function ServiceCheckList(
-  props: Readonly<{
-    rows: readonly ManagedConfiguredCheckRow[];
-    scope: ServerAccountScope | null;
-    selection: ServiceCheckSelection;
-    testID: string;
-    accessibilityLabel: string;
-    grouping?: 'attention';
-    presentation?: 'list' | 'grid';
+export function ServiceCheckList(props: ServiceCheckListProps) {
+  if (props.offlineObservers !== undefined) {
+    return <ServiceCheckListBody {...props} offlineObservers={props.offlineObservers} />;
+  }
+  return <ObservedServiceCheckList {...props} />;
+}
+
+function ObservedServiceCheckList(props: ServiceCheckListProps) {
+  const offlineObservers = useServiceCheckOfflineObservers(props.rows, props.scope);
+  return <ServiceCheckListBody {...props} offlineObservers={offlineObservers} />;
+}
+
+function ServiceCheckListBody(
+  props: Omit<ServiceCheckListProps, 'offlineObservers'> & Readonly<{
+    offlineObservers: ReadonlySet<string>;
   }>,
 ) {
-  const { rows, selection } = props;
+  const { rows, selection, offlineObservers } = props;
   const { onSelect, onSelectedRow } = selection;
   const input = React.useMemo<RowInput>(
     () => ({ scope: props.scope, machine: null, projectKey: null }),
     [props.scope],
   );
-  const offlineObservers = useServiceCheckOfflineObservers(rows, props.scope);
   // Results arrive for every check in one read: until they do, each row reserves its title and bars (lab B5 loading),
   // and no section is decided, so nothing is renamed or moved when they land.
   const settling = rows.some((row) => row.lastResults.kind === 'loading');

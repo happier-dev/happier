@@ -230,6 +230,95 @@ export async function readDeploymentDatabaseTargets(
     return DatabaseTargetsListResultV1Schema.parse(result);
 }
 
+type SharedDeploymentAccountHolder = Readonly<{
+    acquire(signal: AbortSignal): Promise<LazyActionAccountContext>;
+}>;
+
+const sharedDeploymentAccountHolders = new WeakMap<ServerAccountScopeLifetime, SharedDeploymentAccountHolder>();
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) {
+        return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            error => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+    });
+}
+
+function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime): SharedDeploymentAccountHolder {
+    const existing = sharedDeploymentAccountHolders.get(lifetime);
+    if (existing) return existing;
+    const retireController = new AbortController();
+    let settled: LazyActionAccountContext | undefined;
+    let pending: Promise<LazyActionAccountContext> | undefined;
+    let accountRetirement: Readonly<{ dispose(): void }> | undefined;
+    let lifetimeRetirement: Readonly<{ dispose(): void }> | undefined;
+    let retired = false;
+
+    const releaseAccount = (account: LazyActionAccountContext | undefined) => {
+        if (!account) return;
+        if (settled === account) settled = undefined;
+        accountRetirement?.dispose();
+        accountRetirement = undefined;
+        account.dispose();
+    };
+
+    const retire = () => {
+        if (retired) return;
+        retired = true;
+        retireController.abort();
+        sharedDeploymentAccountHolders.delete(lifetime);
+        lifetimeRetirement?.dispose();
+        lifetimeRetirement = undefined;
+        releaseAccount(settled);
+    };
+
+    lifetimeRetirement = lifetime.onRetire(retire);
+
+    const acquire = async (signal: AbortSignal): Promise<LazyActionAccountContext> => {
+        if (retired || !lifetime.isCurrent()) {
+            throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+        }
+        signal.throwIfAborted();
+        if (settled) {
+            if (settled.accountLifetime.isCurrent() && settled.accountId === lifetime.scope.accountId) {
+                return settled;
+            }
+            releaseAccount(settled);
+        }
+        if (!pending) {
+            const capture = captureLazyActionAccountContext(lifetime.scope.serverId, retireController.signal)
+                .then(account => {
+                    if (retired || !lifetime.isCurrent() || account.accountId !== lifetime.scope.accountId) {
+                        account.dispose();
+                        throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+                    }
+                    settled = account;
+                    accountRetirement = account.accountLifetime.onRetire(() => {
+                        if (settled === account) releaseAccount(account);
+                    });
+                    return account;
+                })
+                .finally(() => {
+                    if (pending === capture) pending = undefined;
+                });
+            // Keep per-caller aborts from turning a later failed shared capture into an unhandled rejection.
+            capture.catch(() => {});
+            pending = capture;
+        }
+        return raceWithAbortSignal(pending, signal);
+    };
+
+    const holder: SharedDeploymentAccountHolder = { acquire };
+    if (!retired) sharedDeploymentAccountHolders.set(lifetime, holder);
+    return holder;
+}
+
 /** The shared controller consumes the existing Action and mode-aware Account Artifact owners. */
 export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifetime): UiDeploymentReadTransport {
     const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -242,26 +331,40 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     };
     let latestHistory: (ReceiptReader & { documents: ReadonlyMap<string, ReceiptDocument> }) | undefined;
     let latestExact: (ReceiptReader & { document: ReceiptDocument }) | undefined;
+    const isScopeCurrent = (scope: DeploymentReadScopeV1) => lifetime.isCurrent() && scope.accountId === lifetime.scope.accountId
+        && areServerProfileIdentifiersEquivalent(scope.serverId, lifetime.scope.serverId);
+    async function scopedMetadata<T>(scope: DeploymentReadScopeV1, options: DeploymentReadOptionsV1,
+        read: () => Promise<DeploymentReadResultV1<T>>): Promise<DeploymentReadResultV1<T>> {
+        try {
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
+            options.signal.throwIfAborted();
+            const result = await read();
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
+            options.signal.throwIfAborted();
+            return result;
+        } catch (error) {
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
+            if (options.signal.aborted) return failure('cancelled');
+            return failureFromError(error);
+        }
+    }
     async function scoped<T>(scope: DeploymentReadScopeV1, options: DeploymentReadOptionsV1,
         read: (account: LazyActionAccountContext) => Promise<DeploymentReadResultV1<T>>): Promise<DeploymentReadResultV1<T>> {
-        let account: LazyActionAccountContext | undefined;
-        const current = () => lifetime.isCurrent() && scope.accountId === lifetime.scope.accountId
-            && areServerProfileIdentifiersEquivalent(scope.serverId, lifetime.scope.serverId);
         try {
-            if (!current()) return failure('action_account_scope_changed');
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
             options.signal.throwIfAborted();
-            account = await captureLazyActionAccountContext(lifetime.scope.serverId, options.signal);
-            if (!current() || account.accountId !== lifetime.scope.accountId) return failure('action_account_scope_changed');
+            const account = await getSharedDeploymentAccountHolder(lifetime).acquire(options.signal);
+            if (!isScopeCurrent(scope) || account.accountId !== lifetime.scope.accountId) return failure('action_account_scope_changed');
             const result = await read(account);
-            if (!current()) return failure('action_account_scope_changed');
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
             account.assertCurrent();
             options.signal.throwIfAborted();
             return result;
         } catch (error) {
-            if (!current()) return failure('action_account_scope_changed');
+            if (!isScopeCurrent(scope)) return failure('action_account_scope_changed');
             if (options.signal.aborted) return failure('cancelled');
             return failureFromError(error);
-        } finally { account?.dispose(); }
+        }
     }
     const home = { serverId: lifetime.scope.serverId };
     const readDomainHeaders = async (environmentId: string, query: Readonly<{ cursor?: string; limit?: number }>,
@@ -789,8 +892,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         observeEnvironmentHealth: environmentHealthObserver(lifetime),
         observeEnvironmentCollectionHealth: environmentCollectionHealthObserver(lifetime),
         observeDomainHealth: domainHealthObserver(lifetime, (scope, environmentId, options) =>
-            scoped(scope, options, () => readEnvironmentMetadata(scope, environmentId, options))),
-        readActivity: (scope, options) => scoped(scope, options, async () => {
+            scopedMetadata(scope, options, () => readEnvironmentMetadata(scope, environmentId, options))),
+        readActivity: (scope, options) => scopedMetadata(scope, options, async () => {
             const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute('deployments.environments.list',
                 { ...home, projectSourceId: scope.projectSourceId, projection: 'activity' }, { signal: options.signal }));
             if (!parsed.success) return failure('invalid_response');
@@ -1048,7 +1151,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     return { ...transport,
         listEnvironmentHeaders: (scope, query, options) => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
             ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
-            : scoped(scope, options, async () => {
+            : scopedMetadata(scope, options, async () => {
                 const metadata = await readEnvironmentPageMetadata(scope, query, options);
                 if (!metadata.ok) return metadata;
                 const page = metadata.value;
