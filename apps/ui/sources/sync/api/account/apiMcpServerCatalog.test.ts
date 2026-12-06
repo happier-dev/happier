@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
@@ -37,6 +37,7 @@ describe('MCP row HTTP inventory boundary', () => {
         let row: unknown = { status: 'absent' };
         let initialized: ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse> | null = null;
         let settingsReadsBeforeInitialization = 0;
+        let activationWrites = 0;
         setRuntimeFetch(async (url, init) => {
             const parsed = new URL(String(url));
             expect(parsed.origin).toBe(new URL(home.serverUrl).origin);
@@ -45,6 +46,7 @@ describe('MCP row HTTP inventory boundary', () => {
             if (parsed.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }));
             if (parsed.pathname === '/v2/account/settings') {
                 if (init?.method === 'POST') {
+                    activationWrites += 1;
                     const input = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
                     if (input.expectedVersion !== version) return Response.json({ success: false, error: 'version-mismatch',
                         currentVersion: version, currentContent: { t: 'plain', v: raw } });
@@ -56,6 +58,7 @@ describe('MCP row HTTP inventory boundary', () => {
             }
             if (parsed.pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
                 if (init?.method === 'POST') {
+                    activationWrites += 1;
                     initialized = McpServerCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
                     expect(initialized).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: version });
                     row = { status: 'present', revision: 0, content: initialized.content };
@@ -87,10 +90,29 @@ describe('MCP row HTTP inventory boundary', () => {
             return context.request(path, init, options);
         };
         try {
-            expect(await readMcpServerCatalogInContext({ ...context,
-                request: lendAccountEncryptionObservation(request, context.request) })).toMatchObject({
-                status: 'ready', authority: 'active', revision: 0, catalog,
-            });
+            const readContext = { ...context, request: lendAccountEncryptionObservation(request, context.request) };
+            const active = { status: 'ready', authority: 'active', revision: 0, catalog };
+            if (sourceKind === 'literal') {
+                vi.stubGlobal('document', { documentElement: { classList: { contains: () => true, remove: () => {} } } });
+                const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+                type Snapshot = Awaited<ReturnType<typeof readMcpServerCatalogInContext>>;
+                let onReady!: (snapshot: Snapshot) => void;
+                const publication = new Promise<Snapshot>(resolve => { onReady = resolve; });
+                const read = readMcpServerCatalogInContext(readContext, undefined, { onReady });
+                try {
+                    const snapshot = await Promise.race([publication, read]);
+                    expect(activationWrites).toBe(0);
+                    expect(snapshot).toMatchObject({ status: 'ready', authority: 'inactive', revision: 'absent', catalog });
+                } finally {
+                    finishLaunchCurtain();
+                    vi.unstubAllGlobals();
+                    await read;
+                }
+                expect(await read).toMatchObject(active);
+                expect(activationWrites).toBe(3);
+            } else {
+                expect(await readMcpServerCatalogInContext(readContext)).toMatchObject(active);
+            }
             expect(initialized).toMatchObject({ content: { t: 'plain', v: catalog } });
             // Legacy sources also reread their Settings head after writing the extracted strict policy.
             expect(settingsReadsBeforeInitialization).toBe(sourceKind === 'fresh' ? 1 : 2);

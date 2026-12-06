@@ -1,3 +1,5 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowReadResponseV1Schema,
@@ -10,7 +12,7 @@ import {
     type McpServerCatalogRowMutationResponseV1,
     type McpServerCatalogRowReadResponseV1,
 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { loadMcpServerCatalogV1, commitMcpServerCatalogMutationV1, readRetainedMcpServerCatalogSourceV1,
+import { loadMcpServerCatalogV1, commitMcpServerCatalogMutationV1, readRetainedMcpServerCatalogSourceV1, extractRetainedMcpServerCatalogPolicyV1,
     type McpServerCatalogSnapshotV1, type McpServerCatalogMutationV1,
     type McpServerCatalogMutationResponseV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -103,6 +105,11 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
     finishReady: (snapshot: McpServerCatalogSnapshotV1) => void): Promise<McpServerCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
+            const waitForMaintenance = async () => {
+                await whenLaunchUsable();
+                throwIfAborted(signal);
+                context.assertCurrent();
+            };
             const readSourceSnapshot = async () => {
                 const { encryption } = await context.resolveAccountEncryption();
                 const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
@@ -123,6 +130,7 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 }
                 if (!maintenanceCheckPending) return readSourceSnapshot();
                 maintenanceCheckPending = false;
+                if (publication?.onReady && !isLaunchUsable()) await waitForMaintenance();
                 const source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
                     { credentials: context.credentials, request: context.request, signal, readBaseline: readSourceSnapshot });
                 context.assertCurrent();
@@ -132,6 +140,16 @@ async function readMcpServerCatalogWithMaintenanceInContext(context: McpServerCa
                 activationSource = await readSourceSnapshot();
                 const retained = readRetainedMcpServerCatalogSourceV1(activationSource.raw);
                 if (retained.status === 'opened') {
+                    if (publication?.onReady && !isLaunchUsable() && Object.hasOwn(activationSource.raw, 'mcpServersSettingsV1')
+                        && extractRetainedMcpServerCatalogPolicyV1(activationSource.raw).status === 'ready') {
+                        const hasPendingCleanup = publication.hasPendingCleanup?.();
+                        const projection = await checkMcpServerCatalogAccountMode(context, mode, {
+                            status: 'ready', catalog: retained.catalog, revision: 'absent', authority: 'inactive', diagnostics: [],
+                        });
+                        publication.onReady(projection, context.accountLifetime.isCurrent);
+                        if (hasPendingCleanup || projection.status === 'unavailable') return projection;
+                        await waitForMaintenance();
+                    }
                     let needsPersonalImport: boolean;
                     try {
                         needsPersonalImport = listMcpServerCatalogSavedSecretRefsV1(retained.catalog)
