@@ -2301,7 +2301,10 @@ references, not passwords or private-key material. Identity-file and SSH-config
 paths remain device-local overrides.
 
 The normal captured Account loader performs an in-place cutover of retained
-development `remoteHostsV1` data, preserving host identities exactly. There is no
+development `remoteHostsV1` data, preserving host identities exactly. During
+launch, an observing UI can display the admitted retained hosts with SSH
+credential fields omitted. Cutover starts once the first destination is usable.
+Host operations still resolve the active catalog before acting. There is no
 released 0.2 source or transfer-control row for this domain. A present row or
 versioned deletion is authoritative and never falls back to the retired Settings
 root. Malformed host entries, duplicate identities, unrecognized reference

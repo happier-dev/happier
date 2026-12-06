@@ -23,6 +23,8 @@ export type RemoteHostCatalogProjectionPortsV1 = Readonly<{
   verifySource(source: RemoteHostRetainedSourceV1, hosts: readonly RemoteHostRecordV1[]): Promise<boolean>;
   cleanupSource(source: RemoteHostRetainedSourceV1, revision: number): Promise<boolean>;
   hasPendingCleanup?(): boolean;
+  /** Observing hosts can release initial rendering before doing retained-source writes. */
+  beforeMaintenance?(): Promise<void>;
   onReady?(catalog: RemoteHostCatalogSnapshotV1): void | Promise<void>;
 }>;
 export type RemoteHostCatalogProjectionLoaderV1 = (input: RemoteHostCatalogProjectionPortsV1) => Promise<RemoteHostCatalogSnapshotV1>;
@@ -52,6 +54,10 @@ export const loadRemoteHostCatalogProjectionV1: RemoteHostCatalogProjectionLoade
     await publish({ ...catalog, cleanup: 'pending' });
     let cleaned = false;
     try {
+      if (!source && input.beforeMaintenance) {
+        await input.beforeMaintenance();
+        assertCurrent();
+      }
       const captured = source ?? await input.readSource();
       assertCurrent();
       if (!Object.hasOwn(captured.raw, 'remoteHostsV1')) return publish(catalog);
@@ -80,6 +86,14 @@ export const loadRemoteHostCatalogProjectionV1: RemoteHostCatalogProjectionLoade
     if (!Object.prototype.hasOwnProperty.call(source.raw, 'remoteHostsV1')) return publish(initial);
     const retained = readRetainedRemoteHostCatalogV1(source.raw.remoteHostsV1);
     if (retained.status !== 'ready') return publish({ status: 'unavailable', reason: 'remote_host_source_incomplete' });
+    if (input.beforeMaintenance) {
+      const hosts = retained.hosts.map(({ ssh: { passwordEnc: _password, identityPrivateKeyEnc: _key, ...ssh }, ...host }) => ({
+        ...host, ssh,
+      }));
+      await publish({ status: 'partial', revision: 'absent', hosts, diagnostics: [] });
+      await input.beforeMaintenance();
+      assertCurrent();
+    }
     const prepared = await input.prepareSource(source, retained.hosts);
     try {
       assertCurrent();

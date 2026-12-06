@@ -1,3 +1,4 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowReadResponseV1Schema, loadRemoteHostCatalogV1,
     RemoteHostCatalogRowMutationV1Schema, RemoteHostCatalogRowMutationResponseV1Schema, sealRemoteHostCatalogContentV1,
     type RemoteHostCatalogRowReadResponseV1, type RemoteHostCatalogSnapshotV1, type RemoteHostRecordV1,
@@ -135,6 +136,7 @@ async function readCapturedRemoteHostCatalogProjection(context: RemoteHostAccoun
     };
     return loadRemoteHostCatalogProjectionV1({ mode, material, signal, assertCurrent: context.assertCurrent,
         hasPendingCleanup: publication?.hasPendingCleanup,
+        ...(publication?.onReady && !isLaunchUsable() ? { beforeMaintenance: whenLaunchUsable } : {}),
         readRow: () => readRemoteHostCatalogRowInContext(context, signal), readSource,
         prepareSource: async (_source, hosts) => {
             const resources: NonNullable<RemoteHostActionInputByIdV1['remote_hosts.save']['savedSecretResources']> = [];
