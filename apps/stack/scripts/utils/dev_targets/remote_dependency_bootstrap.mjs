@@ -8,7 +8,7 @@ import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/
 import { run } from '../proc/proc.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
-import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { adoptDependencyInstallation, assertDependenciesReady, isDependencyRefreshDisabled, withDependencyConsumption, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { ensureUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
 import { applyPackageManagerCachePaths, ensurePackageManagerStore, resolvePnpmStoreInvocation } from '../proc/package_manager_cache.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
@@ -113,6 +113,14 @@ export async function bootstrapRemoteDependencies({
   // owned by explicit strict/publication callers and the separate check lane.
   env = resolveRemoteValidationPreparationEnv(env, validationKind, defaultBuildMode);
   if (executionPlacement === 'remote') env = { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  const captureSource = String(env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? '').trim();
+  if (captureSource && resolve(captureSource) !== resolve(repoDir)) {
+    // Build captures already mount their source installation. They consume its
+    // publication, including ordinary frozen installs without Stack markers;
+    // they never adopt, repair or install into the borrowed view.
+    return await withDependencyConsumption({ installDir: captureSource, env, signal },
+      async () => ({ refreshed: false, reason: 'up-to-date' }));
+  }
   const componentDir = join(repoDir, 'apps', 'stack');
   if (isYarnWorkspace(await readJsonIfExists(join(repoDir, 'package.json')))) {
     // Programmatic validation preserves the predecessor's installed-tree owner.

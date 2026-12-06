@@ -36,6 +36,35 @@ import {
   bootstrapRemoteDependencies as bootstrapDependencies,
 } from './remote_dependency_bootstrap.mjs';
 
+test('local artifact capture consumes a fresh non-stack installation without adopting or refreshing it', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-artifact-capture-' });
+  const source = fixture.path('installed');
+  const capture = fixture.path('capture');
+  await mkdir(join(source, 'node_modules', '@fixture'), { recursive: true });
+  await mkdir(capture);
+  for (const dir of [source, capture]) {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+    await writeFile(join(dir, 'pnpm-lock.yaml'), '# installed inputs\n');
+  }
+  await writeFile(join(source, 'node_modules', '@fixture', 'tool.cjs'), 'module.exports = 42;');
+  const { mountCapturedWorkspaceDependencies } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+  await mountCapturedWorkspaceDependencies({ sourceDir: source, captureDir: capture, workspaceDirs: [] });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_REPO_DIR: capture, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: source,
+    HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
+  const prepare = () => bootstrapDependencies({ repoDir: capture, executionPlacement: 'local',
+    validationKind: 'runtime', defaultBuildMode: 'strict', componentRelativeDir: 'packages/analytics', env });
+  assert.deepEqual(await prepare(), { refreshed: false, reason: 'up-to-date' });
+  assert.equal(await readFile(join(capture, 'node_modules', '@fixture', 'tool.cjs'), 'utf8'), 'module.exports = 42;');
+  for (const dir of [source, capture]) {
+    await assert.rejects(stat(join(dir, 'node_modules', '.happier-stack-dependencies-ready')), { code: 'ENOENT' });
+  }
+  const generation = `${resolveDependencyRefreshLockPath(source, env)}.generation`;
+  await mkdir(dirname(generation), { recursive: true });
+  await writeFile(generation, JSON.stringify({ generation: 'unfinished-install', completedGeneration: null }));
+  await assert.rejects(prepare(), { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason: 'unfinished-installation' });
+});
+
 async function setupPrismaFreshness(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-prisma-freshness-' });
   const root = fixture.root;
