@@ -1595,9 +1595,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     const whereGroup = <>
           <ItemGroup
-            // Stepped, the host's step description asks the question; the group keeps the recommendation's reason.
+            // Stepped, the host's step description asks the question; omit the group header slot so head→choices matches f-c1 (28px).
+            header={stepped ? 'none' : undefined}
             title={stepped ? undefined : t('projects.deployments.whereTitle')}
-            description={deploymentRecommendationDescription(recommendation)}
+            description={stepped ? undefined : deploymentRecommendationDescription(recommendation)}
           >
             {/* One possible target is no choice: the Machine field carries its line instead of a lone radio (R13-D8). */}
             {props.platformAvailable && !soleTarget ? (

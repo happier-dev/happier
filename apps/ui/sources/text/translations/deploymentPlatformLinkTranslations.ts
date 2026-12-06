@@ -210,7 +210,7 @@ export const deploymentPlatformLinkTranslations = {
     grant: 'Give access',
     refused: 'Couldn’t check this project',
     linkRefused: 'Couldn’t link this project',
-    onMachine: 'A Machine',
+    onMachine: 'A machine you have',
     platformLater: 'You choose the platform project right after you create it.',
     deploysFrom: 'Deploys from',
     deploysFromBody: "Happier deploys to the platform from this Machine.",
