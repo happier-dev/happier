@@ -425,6 +425,7 @@ describe('production Ephemeral Runner composition', () => {
     boundary.io.mockImplementation((_serverUrl: string, options: Readonly<{
       auth?: Readonly<{ clientType?: string }>;
     }>) => options.auth?.clientType === 'session-scoped' ? sessionSocket : machineSocket);
+    const featureReads = { authenticated: 0, public: 0 };
     vi.stubGlobal('fetch', vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
       const url = typeof request === 'string'
         ? request
@@ -437,15 +438,16 @@ describe('production Ephemeral Runner composition', () => {
           headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' },
         });
       }
-      // The managed connection supervisor probes the Home's public projection
-      // before it dials the Session socket, so both projections must answer or
-      // the composition never reaches its Provider broker.
+      // The public projection remains available to connection recovery.
       if (url.endsWith('/v1/features/authenticated') || url.endsWith('/v1/features')) {
         if (url.endsWith('/v1/features/authenticated')) {
+          featureReads.authenticated += 1;
           const headers = new Headers(
             init?.headers ?? (request instanceof Request ? request.headers : undefined),
           );
           expect(headers.get('authorization')).toBe('Bearer runner-token');
+        } else {
+          featureReads.public += 1;
         }
         const features = FeaturesResponseSchema.parse({
           features: {
@@ -754,6 +756,8 @@ describe('production Ephemeral Runner composition', () => {
           }),
         }),
       ));
+
+      expect(featureReads).toEqual({ authenticated: 1, public: 0 });
 
       const followParams = {
         v: 1,

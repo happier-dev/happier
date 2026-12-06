@@ -23,7 +23,7 @@ import {
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerRegistrar, RpcRequest } from '@/api/rpc/types';
 import { resolveMachineSessionInputAdmissionCapability } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { registerMachinePeerTcpTunnelRelayRuntime } from '@/daemon/machine/registerMachinePeerTcpTunnelRelayRuntime';
 import { logger } from '@/ui/logger';
 
@@ -37,14 +37,12 @@ type RestrictedMachineRpcClientDependencies = Readonly<{
   createSupervisor(configuration: ManagedConnectionSupervisorConfig): ManagedConnectionSupervisor;
   createTransport: typeof createMachineSocketTransport;
   probeReadiness(params: Readonly<{ serverUrl: string; expectedServerIdentityId: string }>): () => Promise<ReadinessProbeResult>;
-  fetchFeatures: typeof fetchServerFeaturesSnapshot;
 }>;
 
 const productionDependencies: RestrictedMachineRpcClientDependencies = {
   createSupervisor: createManagedConnectionSupervisor,
   createTransport: createMachineSocketTransport,
   probeReadiness: createLoopbackHomeIdentityProbe,
-  fetchFeatures: fetchServerFeaturesSnapshot,
 };
 
 /**
@@ -56,6 +54,7 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
   homeServerIdentityId: string;
   runtimeOrigin: string;
   runtimeToken: string;
+  serverFeaturesSnapshot: CliServerFeaturesSnapshot;
   /** Activation-local allowlist; ambient proxy/provider configuration is excluded. */
   transportEnvironment: NodeJS.ProcessEnv;
   /**
@@ -111,7 +110,7 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
   let sessionFollowWakeReceiverCount = 0;
   const relayListeners = new Set<(payload: PeerTcpTunnelRelayEnvelope) => void | Promise<void>>();
   let relayRuntime: ReturnType<typeof registerMachinePeerTcpTunnelRelayRuntime> = null;
-  let serverFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
+  const { serverFeaturesSnapshot } = input;
   const buildCapabilities = () => ({
     ...CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
     ...(sessionFollowWakeReceiverCount > 0
@@ -286,34 +285,21 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
         });
       };
       try {
-        if (!relayRuntime) {
-          // Tunnel publication is an optional carrier owned by the shared Machine
-          // runtime. A temporarily unavailable feature projection must not take the
-          // restricted socket (and therefore files, previews, Follow and control)
-          // down with it. The Home still fails tunnel admission closed because no
-          // relay terminator is registered without a positive capability snapshot.
-          const snapshot = await awaitWhileCurrent(dependencies.fetchFeatures({
-            serverUrl: input.runtimeOrigin,
-            token: input.runtimeToken,
-            ...(signal ? { signal } : {}),
-          }).catch(() => null));
-          serverFeaturesSnapshot = snapshot ?? undefined;
-          if (snapshot?.status === 'ready') {
-            relayRuntime = registerMachinePeerTcpTunnelRelayRuntime({
-              accountId: input.principal.accountId,
-              machineId: input.principal.machineId,
-              serverFeatures: snapshot.features,
-              nowMs: () => Date.now(),
-              resolvePreviewApplication: input.resolvePreviewApplication,
-              eventPort: {
-                subscribe: (listener) => {
-                  relayListeners.add(listener);
-                  return () => relayListeners.delete(listener);
-                },
-                emit: (payload) => activeSocket?.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, payload),
+        if (!relayRuntime && serverFeaturesSnapshot.status === 'ready') {
+          relayRuntime = registerMachinePeerTcpTunnelRelayRuntime({
+            accountId: input.principal.accountId,
+            machineId: input.principal.machineId,
+            serverFeatures: serverFeaturesSnapshot.features,
+            nowMs: () => Date.now(),
+            resolvePreviewApplication: input.resolvePreviewApplication,
+            eventPort: {
+              subscribe: (listener) => {
+                relayListeners.add(listener);
+                return () => relayListeners.delete(listener);
               },
-            });
-          }
+              emit: (payload) => activeSocket?.emit(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, payload),
+            },
+          });
         }
         await awaitWhileCurrent(supervisor.start());
         await awaitWhileCurrent(currentCapabilityPublication);

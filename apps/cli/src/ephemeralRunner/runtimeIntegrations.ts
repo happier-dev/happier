@@ -679,6 +679,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           homeServerIdentityId: binding.homeServerIdentityId,
           runtimeOrigin: materialized.runtimeOrigin,
           runtimeToken: materialized.runtimeToken,
+          serverFeaturesSnapshot: featureSnapshot,
           transportEnvironment: localState.environment,
           irohEndpoint: providerMachineRuntime.endpoint,
           installationProof: materialized.installationProof,
@@ -694,6 +695,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               sessionId: binding.sessionId,
               runtimeOrigin: materialized.runtimeOrigin,
               runtimeToken: materialized.runtimeToken,
+              serverFeaturesSnapshot: featureSnapshot,
               stopSession: async (sessionId) => {
                 if (sessionId !== binding.sessionId) return { status: 'not_found' };
                 if (runtimeEnded) return { status: 'stopped' };

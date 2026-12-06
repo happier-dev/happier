@@ -19,7 +19,7 @@ import {
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/lifecycle/createStopSessionLifecycleActionExecutor';
 import type { SessionLifecycleMachineHandlers } from '@/session/actions/lifecycle/sessionLifecycleTypes';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   createDirectTransferServerLifecycle,
   type DirectTransferServerLifecycle,
@@ -42,6 +42,7 @@ export function registerRestrictedRunnerMachineServices(input: Readonly<{
   sessionId: string;
   runtimeOrigin: string;
   runtimeToken: string;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   stopSession: SessionLifecycleMachineHandlers['stopSession'];
   localServicesRuntime?: LocalServicesDaemonRuntime;
   publicPreviewRoutes?: LocalServicePublicPreviewRoutes;
@@ -94,9 +95,7 @@ export function registerRestrictedRunnerMachineServices(input: Readonly<{
   const localServicesRuntime = input.localServicesRuntime ?? createLocalServicesDaemonRuntime({
     machineId: input.machineId,
     accountId: input.accountId,
-    resolveServerFeaturesSnapshot: async () => await fetchServerFeaturesSnapshot({
-      serverUrl: input.runtimeOrigin,
-    }),
+    resolveServerFeaturesSnapshot: () => input.serverFeaturesSnapshot,
     // Runner-local annotations are process-local. The standalone endpoint must not share or
     // overwrite the ordinary Account daemon's Machine-wide label/forget store.
     inventoryAnnotations: { read: () => null, write: () => undefined },

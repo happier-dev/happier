@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/rpc';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,12 +23,40 @@ type Handler = (input: unknown, context?: RpcHandlerContext) => Promise<unknown>
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(temporaryDirectories.splice(0).map(async (directory) => {
     await rm(directory, { recursive: true, force: true });
   }));
 });
 
 describe('restricted Runner ordinary Machine services', () => {
+  it('serves repeated inventory requests without reading Home features', async () => {
+    const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-service-features-'));
+    temporaryDirectories.push(workingDirectory);
+    const fetchBoundary = vi.fn(async () => Response.json({ features: {} }));
+    vi.stubGlobal('fetch', fetchBoundary);
+    const handlers = new Map<string, Handler>();
+    const registration = registerRestrictedRunnerMachineServices({
+      rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler as Handler); } },
+      workingDirectory,
+      machineId: 'runner-machine',
+      sessionId: 'runner-session',
+      runtimeOrigin: 'https://runner-service-feature-count.test',
+      runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {} }), provenance: 'authenticated' },
+      stopSession: async () => ({ status: 'requested' }),
+    });
+    try {
+      const readInventory = handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)!;
+      for (const _ of [1, 2]) {
+        await expect(readInventory({ machineId: 'runner-machine' })).resolves.toMatchObject({ protocolVersion: 1 });
+      }
+      expect(fetchBoundary).toHaveBeenCalledTimes(0);
+    } finally {
+      await registration.dispose();
+    }
+  });
+
   it('refuses native application acquisition without borrowing Machine-wide preview authority', async () => {
     const runtime = createLocalServicesDaemonRuntime({
       machineId: 'runner-machine', inventoryEnabled: () => false, startLoop: false,
