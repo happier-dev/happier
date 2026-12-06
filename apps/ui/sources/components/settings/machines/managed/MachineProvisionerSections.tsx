@@ -144,6 +144,20 @@ const FLOW_MORE_TILE = '__more';
 /** A flow tile's description stops at two lines, so every tile in a row keeps one height (lab o-1). */
 const FLOW_TILE_DESCRIPTION_LINES = 2;
 
+/** The flow's tile grid (lab o-1): three columns, two on a phone. The skeleton draws the same grid. */
+function flowTileGrid(compact: boolean) {
+  const columns = compact ? 2 : 3;
+  return {
+    selectionMark: 'outline',
+    density: 'compact',
+    tileGap: 'tight',
+    descriptionPlacement: 'below',
+    subtitleLines: FLOW_TILE_DESCRIPTION_LINES,
+    minimumColumns: columns,
+    maximumColumns: columns,
+  } as const;
+}
+
 /**
  * The one-off flow's first step (lab machine-pick-1204 o-1): the same cards as Add a machine, as choice tiles in two
  * groups — what runs in the cloud on the person's accounts, then what runs on the Machine that manages them. A tile
@@ -161,6 +175,10 @@ export const MachineProvisionerFlowTiles = React.memo(
       compact: boolean;
       /** Where "turn on Isolation" leads for the Machine; absent, the line is not drawn. */
       onOpenIsolation?: () => void;
+      /** Which Machine runs the local kinds, when there is a choice: the flow's field, on its edge and in its rhythm. */
+      managedFrom?: React.ReactNode;
+      /** The step's state lines (a failed check, the Home's reach), on the flow's edge and in its group rhythm. */
+      lead?: React.ReactNode;
       testID: string;
     }>,
   ) {
@@ -168,13 +186,13 @@ export const MachineProvisionerFlowTiles = React.memo(
     const pluginTheme = usePluginUiTheme(theme);
     const [expanded, setExpanded] = React.useState(false);
     // Ready kinds lead (lab o-1: connected ones first, even when they'd be in "more"); each keeps the catalog's order.
-    // "In the cloud · your account is billed" holds only kinds the provider bills to the person's account; the rest
-    // (SSH, Coder, Crabbox) run on servers the person already has and get a group whose aside is true for them.
+    // "In the cloud · your account is billed" holds only kinds that declare the provider bills the person's account;
+    // the rest (SSH, Coder, Crabbox, or a kind that declares nothing) get the group whose aside claims no bill.
     const cloud = React.useMemo(() => {
-      const all = props.cards.filter((card) => card.location === 'cloud' && (card.billing ?? 'cloud') === 'cloud');
+      const all = props.cards.filter((card) => card.location === 'cloud' && card.billing === 'cloud');
       return [...all.filter(isFlowReady), ...all.filter((card) => !isFlowReady(card))];
     }, [props.cards]);
-    const own = React.useMemo(() => props.cards.filter((card) => card.location === 'cloud' && (card.billing ?? 'cloud') !== 'cloud'), [props.cards]);
+    const own = React.useMemo(() => props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud'), [props.cards]);
     const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
     const select = (id: string) => {
       if (id === FLOW_MORE_TILE) { setExpanded((open) => !open); return; }
@@ -213,17 +231,11 @@ export const MachineProvisionerFlowTiles = React.memo(
             options={options}
             value={props.selectedId}
             onChange={(next) => { if (next) select(next); }}
-            selectionMark="outline"
-            density="compact"
-            tileGap="tight"
-            descriptionPlacement="below"
-            subtitleLines={FLOW_TILE_DESCRIPTION_LINES}
-            minimumColumns={props.compact ? 2 : 3}
-            maximumColumns={props.compact ? 2 : 3}
+            {...flowTileGrid(props.compact)}
             renderOptionFooter={({ option }) => {
               const card = byId.get(option.id);
-              return card && isFlowInstallStep(card) ? (
-                <FlowInstallLine card={card} testID={`${props.testID}.${card.id}.guide`} />
+              return card && isFlowStepFirst(card) ? (
+                <FlowStepLine card={card} testID={`${props.testID}.${card.id}.${isFlowInstallStep(card) ? 'guide' : 'retry'}`} />
               ) : null;
             }}
           />
@@ -232,6 +244,12 @@ export const MachineProvisionerFlowTiles = React.memo(
     };
     return (
       <View style={styles.flow} testID={props.testID}>
+        {props.managedFrom ? (
+          <HappierField label={t('managedMachines.config.managedFrom')} theme={pluginTheme} testID="managed-picker.scope">
+            {props.managedFrom}
+          </HappierField>
+        ) : null}
+        {props.lead ? <View style={styles.flowLead}>{props.lead}</View> : null}
         {group(cloud, 'cloud', t('managedOneOff.cloudTitle'), t('managedOneOff.cloudAside'))}
         {group(own, 'own', t('managedOneOff.ownTitle'), t('managedOneOff.ownAside'))}
         {local.length > 0 ? (
@@ -265,14 +283,25 @@ function isFlowInstallStep(card: ManagedProvisionerCard): boolean {
   return card.action.kind === 'repair' && card.action.repair === 'install';
 }
 
+/** A kind whose own check failed: its reason in the description, Retry as its step, and not chosen until it answers. */
+function isFlowRetryStep(card: ManagedProvisionerCard): boolean {
+  return card.action.kind === 'retry';
+}
+
+/** A kind with a step to take before it can be chosen (install, or its check again): the step is the tile's floor. */
+function isFlowStepFirst(card: ManagedProvisionerCard): boolean {
+  return isFlowInstallStep(card) || isFlowRetryStep(card);
+}
+
 function flowTile(card: ManagedProvisionerCard, testID: string): SelectionTile<string> {
-  const install = isFlowInstallStep(card);
+  const install = isFlowStepFirst(card);
   const unusable = card.action.disabled === true && card.action.kind !== 'choose';
   const connect = card.action.repair === 'connect' || (card.needsSetup && card.action.kind === 'choose' && card.action.label === t('managedMachines.add.action.connect'));
   return {
     id: card.id,
     title: card.title,
-    ...(card.description ? { subtitle: card.description } : {}),
+    // A failed check says why after what the kind offers, as the Add page's card does (the reason, then Retry).
+    ...(isFlowRetryStep(card) ? { subtitle: managedProvisionerCardBody(card) } : card.description ? { subtitle: card.description } : {}),
     // The state in a word under the description; a kind that needs an account says what to do instead.
     ...(install ? {} : connect ? { status: t('managedOneOff.connectAccount') } : card.status.label ? { status: card.status.label } : {}),
     mark: card.mark(FLOW_TILE_GLYPH_SIZE),
@@ -282,12 +311,14 @@ function flowTile(card: ManagedProvisionerCard, testID: string): SelectionTile<s
   };
 }
 
-/** "Not installed · Guide": the state, then the kind's own install step as a link. */
-function FlowInstallLine(props: Readonly<{ card: ManagedProvisionerCard; testID: string }>) {
+/** "Not installed · Guide", "Unavailable · Retry": the state, then the kind's own step as a link. */
+function FlowStepLine(props: Readonly<{ card: ManagedProvisionerCard; testID: string }>) {
   return (
     <View style={styles.flowLine}>
       <Text variant="meta" style={styles.flowInstall}>{`${props.card.status.label} \u00b7`}</Text>
-      <TextLinkButton presentation="inline" size="meta" label={t('managedOneOff.guide')} onPress={props.card.action.onPress} testID={props.testID} />
+      <TextLinkButton presentation="inline" size="meta"
+        label={isFlowInstallStep(props.card) ? t('managedOneOff.guide') : props.card.action.label}
+        onPress={props.card.action.onPress} testID={props.testID} />
     </View>
   );
 }
@@ -300,11 +331,46 @@ const SKELETON_OFFERS = Array.from({ length: 6 }, (_, index) => `offer-${index}`
  * tile owner the offers use (a phone: the rows its offers become), so the answer replaces them in place.
  */
 export const MachineProvisionerSectionsSkeleton = React.memo(function MachineProvisionerSectionsSkeleton(
-  props: Readonly<{ compact: boolean; testID: string }>,
+  props: Readonly<{ compact: boolean; testID: string; /** The one-off flow's tile grid, on the flow's own edge. */ flow?: boolean }>,
 ) {
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   const label = t('managedMachines.providers.loading');
+  if (props.flow) {
+    const block = (width: `${number}%` | number, role: 'meta' | 'rowTitle' | 'sectionTitle' = 'meta') => (
+      <HappierSkeletonBlock width={width} height={happierPageTextMetrics(role).lineHeight - 4}
+        color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
+    );
+    return (
+      <View testID={props.testID} accessibilityLabel={label} aria-busy style={styles.flow}>
+        <View aria-hidden importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.skeletonField}>
+          {block(160, 'sectionTitle')}
+          <SelectionTiles<string>
+            options={SKELETON_OFFERS.map((id) => ({
+              id,
+              title: '',
+              mark: (
+                <View style={styles.skeletonHead}>
+                  <HappierSkeletonBlock width={FLOW_TILE_GLYPH_SIZE} height={FLOW_TILE_GLYPH_SIZE}
+                    color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
+                  {block(96, 'rowTitle')}
+                </View>
+              ),
+            }))}
+            value={null}
+            onChange={() => {}}
+            {...flowTileGrid(props.compact)}
+            renderOptionFooter={() => (
+              <View style={styles.skeletonFooter}>
+                {block('92%')}
+                {block('64%')}
+              </View>
+            )}
+          />
+        </View>
+      </View>
+    );
+  }
   if (props.compact) {
     return (
       <View testID={props.testID} accessibilityLabel={label}>
@@ -540,6 +606,9 @@ const styles = StyleSheet.create((theme) => ({
   flow: {
     gap: theme.space.s16,
   },
+  flowLead: {
+    gap: theme.space.s8,
+  },
   flowLocal: {
     gap: theme.space.s8,
   },
@@ -555,6 +624,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   flowInstall: {
     color: theme.colors.text.tertiary,
+  },
+  skeletonField: {
+    gap: theme.space.s8,
   },
   skeletonHead: {
     flexDirection: 'row',

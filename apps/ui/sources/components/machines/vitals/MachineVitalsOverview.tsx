@@ -121,11 +121,11 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     <MachineOfflineNotice
       testID="machine-vitals-offline"
       iconName="warning"
-      title={props.runtimePresence?.unreachableFromHome ? props.runtimePresence.label
-        : t('machineDetailPage.offlineBannerTitle', { machine: props.machineName })}
-      description={splitHappierBannerPoint(
-        (props.runtimePresence?.unreachableFromHome ? `${t('pluginSurfaces.originReason.home_unreachable')} ` : '')
-          + t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }), MACHINE_OFFLINE_HELP_COMMANDS)}
+      // The header already says the state and what it blocks; the banner names the machine once and holds the way back.
+      title={t(props.runtimePresence?.unreachableFromHome ? 'machineDetailPage.unreachableBannerTitle' : 'machineDetailPage.offlineBannerTitle',
+        { machine: props.machineName })}
+      description={splitHappierBannerPoint(t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }),
+        MACHINE_OFFLINE_HELP_COMMANDS)}
       retry={props.offlineRetry ? { ...props.offlineRetry, testID: 'machine-vitals-offline-retry' } : null}
     />
   ) : null;

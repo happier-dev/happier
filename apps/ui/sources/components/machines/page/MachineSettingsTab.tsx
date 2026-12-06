@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { MachineComputerUseCard } from '@/components/machines/computer/MachineComputerUseSection';
+import { useMachineRemoval } from '@/components/machines/details/useMachineRemoval';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { describeMachineIsolationTile } from '@/components/machines/security/isolation/machineIsolationSummary';
 import { useMachineIsolationPresets } from '@/components/machines/security/isolation/useMachineIsolationSummary';
@@ -53,19 +54,20 @@ export function MachineSettingsTab(props: MachinePageTabBodyProps) {
   return (
     <>
       <MachineSettingsBody {...props} machine={machine} machineName={target.machineSentenceName} />
-      <MachineThisMachineActions target={target} />
+      <MachineThisMachineActions target={target} machine={machine} />
     </>
   );
 }
 
 /**
- * This machine (b5): the machine's own actions, the same ones its header's ⋯ offers (Rename, Replace / Undo
- * replacement), from the header's owners.
+ * This machine (b5): the machine's own actions, Rename and Replace / Undo replacement from the header's owners, then
+ * Remove last from the one removal owner (its approval is the confirmation).
  */
-function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof useMachinePageState>['target'] }>) {
+function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof useMachinePageState>['target']; machine: Machine }>) {
   const { onRename } = useMachinePageState();
   const { binding } = useServerCredentialAccountScopeBinding(props.target.serverId);
   const replacement = useMachineReplacementActions(props.target, binding?.isCurrent() ? binding.scope : null);
+  const removal = useMachineRemoval({ machine: props.machine, serverId: props.target.serverId });
   return (
     <ItemGroup title={t('machineDetailPage.thisMachineTitle')}>
       {onRename ? <Item testID="machine-settings-rename" title={t('machine.renameTitle')} showChevron onPress={onRename} /> : null}
@@ -75,6 +77,11 @@ function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof u
           destructive={action.destructive} disabled={action.disabled} loading={action.loading} showChevron={false}
           onPress={() => { void action.onSelect(); }} />
       ))}
+      {removal.offered ? (
+        <Item testID="machine-settings-remove" title={t('machineDetailPage.settingsTab.removeTitle')}
+          subtitle={t('machineDetailPage.settingsTab.removeDescription')} accessibilityHint={removal.consequence}
+          destructive disabled={removal.disabled} loading={removal.loading} showChevron={false} onPress={removal.remove} />
+      ) : null}
     </ItemGroup>
   );
 }

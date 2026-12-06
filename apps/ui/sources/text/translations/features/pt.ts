@@ -9845,6 +9845,7 @@ const machineDetailPageTranslations = { pt: translated({
             offlineSentence: ({ time }) => `desde ${time}. As sessões dela esperam até ela voltar.`,
             offlineFact: ({ lastSeen }) => `Offline · visto pela última vez ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} está offline`,
+            unreachableBannerTitle: ({ machine }) => `Não é possível chegar a ${machine} a partir deste Home`,
             offlineBannerHelp: ({ machine }) => `Em ${machine}, execute happier daemon status; se estiver antigo, happier self update.`,
             replacedByFact: ({ machine }) => `Substituída por ${machine}`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9915,11 +9916,13 @@ const machineDetailPageTranslations = { pt: translated({
                 signIns: "Inícios de sessão",
             },
             settingsTab: {
+                replaceDescription: "Move as sessões, definições e verificações",
+                removeTitle: "Remover máquina…",
+                removeDescription: "As sessões ficam no teu histórico",
                 sessionsTitle: "Sessões aqui",
                 sessionsDescription: ({ machine }) => `Como as sessões em ${machine} são executadas, quem pode iniciá-las e o que podem alcançar.`,
                 workTitle: "Trabalho aqui",
                 workDescription: "O que os agentes podem usar aqui e o que o Happier executa por você: scripts “Qualquer worker” rodam numa cópia limpa do checkout.",
-                replaceDescription: "Move as sessões, definições e verificações",
                 healthTitle: "Manter saudável",
                 healthDescription: ({ machine }) => `O que o Happier pode fazer sozinho quando ${machine} fica sem recursos, e quando avisa você.`,
                 upkeepTitle: "Conexão e manutenção",
@@ -10829,6 +10832,11 @@ const machineDetailPageTranslations = { pt: translated({
                     setByOwner: ({ machine }) => `Os alertas de ${machine} são definidos pelo seu proprietário.`,
                     unreadable: "Não é possível ler as definições de alertas neste momento.",
                 },
+                card: {
+                    off: "Avisa quando a memória, o disco ou a CPU ficam altos.",
+                    onTwo: ({ first, second }) => `Vigia ${first} e ${second}.`,
+                    onThree: ({ first, second, third }) => `Vigia ${first}, ${second} e ${third}.`,
+                },
                 foot: {
                     off: 'Alertas desativados · ative um para saber quando a memória, o disco ou a CPU ficam altos',
                     onOne: ({ name, rule }) => `Alertas ativados para ${name} · é avisado quando ${rule}`,
@@ -10839,11 +10847,6 @@ const machineDetailPageTranslations = { pt: translated({
                     offline: ({ machine }) => `${machine} está offline. Pode alterar os alertas quando voltar; até lá, não disparam.`,
                     notCustodian: ({ machine }) => `Os alertas de ${machine} são definidos pelo seu proprietário.`,
                     olderHappier: ({ machine }) => `${machine} precisa do Happier 0.3 para informar recursos e enviar alertas.`,
-                card: {
-                    off: "Avisa quando a memória, o disco ou a CPU ficam altos.",
-                    onTwo: ({ first, second }) => `Vigia ${first} e ${second}.`,
-                    onThree: ({ first, second, third }) => `Vigia ${first}, ${second} e ${third}.`,
-                },
                 },
                 offline: {
                     title: "Máquina offline",

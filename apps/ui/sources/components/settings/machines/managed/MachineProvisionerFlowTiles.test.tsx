@@ -19,6 +19,7 @@ function card(
     description: `${id} description`,
     mark: () => null,
     location: 'cloud',
+    billing: 'cloud',
     acquire: 'account',
     canSetUpHere: true,
     status: { tone: 'ready', label: 'Ready' },
@@ -63,6 +64,12 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(screen.findByTestId(`${TID}.cloud.vercel`)).not.toBeNull();
     expect(screen.findByTestId(`${TID}.cloud.coder`)).toBeNull();
     expect(screen.findByTestId(`${TID}.own.coder`)).not.toBeNull();
+  });
+  it('never files a kind whose billing is undeclared under "your account is billed"', async () => {
+    const { screen } = await renderTiles([card('vercel'), card('undeclared', { billing: undefined })]);
+    expect(screen.findByTestId(`${TID}.cloud.vercel`)).not.toBeNull();
+    expect(screen.findByTestId(`${TID}.cloud.undeclared`)).toBeNull();
+    expect(screen.findByTestId(`${TID}.own.undeclared`)).not.toBeNull();
   });
   it('shows five cloud kinds, ready ones first, then one more tile that opens the rest in place and folds them back', async () => {
     const cloud = [
@@ -122,5 +129,23 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
     await screen.pressByTestIdAsync(`${TID}.cua.guide`);
     expect(guide).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why a kind is unavailable and offers its Retry, and does not let it be chosen', async () => {
+    const retry = vi.fn();
+    const lima = card('lima', {
+      location: 'local',
+      acquire: 'daemon',
+      needsSetup: true,
+      hint: 'Lima isn’t running on maya-mbp',
+      status: { tone: 'attention', label: 'Unavailable' },
+      action: { kind: 'retry', label: 'Retry', onPress: retry },
+    });
+    const { screen, onSelect } = await renderTiles([card('vercel'), lima]);
+    expect(screen.getTextContent()).toContain('Lima isn’t running on maya-mbp');
+    await screen.pressByTestIdAsync(`${TID}.local.lima`);
+    expect(onSelect).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`${TID}.lima.retry`);
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

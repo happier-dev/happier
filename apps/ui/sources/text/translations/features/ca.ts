@@ -9851,6 +9851,7 @@ const machineDetailPageTranslations = { ca: translated({
             offlineSentence: ({ time }) => `des de les ${time}. Les seves sessions esperen fins que torni.`,
             offlineFact: ({ lastSeen }) => `Fora de línia · vist per última vegada ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} està fora de línia`,
+            unreachableBannerTitle: ({ machine }) => `No es pot accedir a ${machine} des d’aquest Home`,
             offlineBannerHelp: ({ machine }) => `A ${machine}, executa happier daemon status; si és antic, happier self update.`,
             replacedByFact: ({ machine }) => `Substituïda per ${machine}`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9921,11 +9922,13 @@ const machineDetailPageTranslations = { ca: translated({
                 signIns: "Inicis de sessió",
             },
             settingsTab: {
+                replaceDescription: "Hi trasllada les sessions, la configuració i les comprovacions",
+                removeTitle: "Elimina la màquina…",
+                removeDescription: "Les seves sessions es queden al teu historial",
                 sessionsTitle: "Sessions aquí",
                 sessionsDescription: ({ machine }) => `Com s’executen les sessions a ${machine}, qui les pot iniciar i què poden abastar.`,
                 workTitle: "Feina aquí",
                 workDescription: "Què poden fer servir aquí els agents i què executa Happier per tu: els scripts “Qualsevol treballador” s’executen en una còpia neta del seu checkout.",
-                replaceDescription: "Hi trasllada les sessions, la configuració i les comprovacions",
                 healthTitle: "Mantenir-la en bon estat",
                 healthDescription: ({ machine }) => `Què pot fer Happier pel seu compte quan ${machine} va justa, i quan t’avisa.`,
                 upkeepTitle: "Connexió i manteniment",
@@ -10835,6 +10838,11 @@ const machineDetailPageTranslations = { ca: translated({
                     setByOwner: ({ machine }) => `Les alertes de ${machine} les defineix el seu propietari.`,
                     unreadable: "Ara mateix no es poden llegir els ajustos d’alertes.",
                 },
+                card: {
+                    off: "T’avisa quan la memòria, el disc o la CPU es mantenen alts.",
+                    onTwo: ({ first, second }) => `Vigila ${first} i ${second}.`,
+                    onThree: ({ first, second, third }) => `Vigila ${first}, ${second} i ${third}.`,
+                },
                 foot: {
                     off: 'Alertes desactivades · activa’n una per saber quan la memòria, el disc o la CPU es mantenen alts',
                     onOne: ({ name, rule }) => `Alertes activades per a ${name} · t’avisa quan ${rule}`,
@@ -10845,11 +10853,6 @@ const machineDetailPageTranslations = { ca: translated({
                     offline: ({ machine }) => `${machine} és fora de línia. Podràs canviar-ne les alertes quan torni; fins aleshores no s’activen.`,
                     notCustodian: ({ machine }) => `Les alertes de ${machine} les defineix el seu propietari.`,
                     olderHappier: ({ machine }) => `${machine} necessita Happier 0.3 per informar de recursos i enviar alertes.`,
-                card: {
-                    off: "T’avisa quan la memòria, el disc o la CPU es mantenen alts.",
-                    onTwo: ({ first, second }) => `Vigila ${first} i ${second}.`,
-                    onThree: ({ first, second, third }) => `Vigila ${first}, ${second} i ${third}.`,
-                },
                 },
                 offline: {
                     title: "Màquina fora de línia",

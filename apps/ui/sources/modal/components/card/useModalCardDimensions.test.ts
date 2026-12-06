@@ -22,6 +22,13 @@ describe('resolveModalCardDimensions', () => {
         expect(resolveModalCardDimensions({ width: 1440, height: 940 }, flow).maxHeight).toBe(827);
     });
 
+    it('lets a top-placed preset card grow into the window under it before its body scrolls (one-off step 1, 101 px unused)', () => {
+        // The one-off flow is an `md` card: the preset's own centred bound (760, 85%) no longer stops it short.
+        expect(resolveModalCardDimensions({ width: 1440, height: 900 }, { size: 'md', topPlacementDepth: 0 }).maxHeight).toBe(900 - 40 - 40);
+        // Centred, the preset keeps its bound.
+        expect(resolveModalCardDimensions({ width: 1440, height: 900 }, { size: 'md' }).maxHeight).toBe(760);
+    });
+
     it('falls back to a non-zero width when window dimensions are not yet available', () => {
         const dimensions = resolveModalCardDimensions(
             { width: 0, height: 0 },

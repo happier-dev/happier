@@ -310,6 +310,7 @@ export const english = {
         offlineSentence: ({ time }: { time: string }) => `since ${time}. Its sessions wait until it’s back.`,
         offlineFact: ({ lastSeen }: { lastSeen: string }) => `Offline · last seen ${lastSeen}`,
         offlineBannerTitle: ({ machine }: { machine: string }) => `${machine} is offline`,
+        unreachableBannerTitle: ({ machine }: { machine: string }) => `Can’t reach ${machine} from this Home`,
         offlineBannerHelp: ({ machine }: { machine: string }) => `On ${machine}, run happier daemon status; if it’s old, happier self update.`,
         replacedByFact: ({ machine }: { machine: string }) => `Replaced by ${machine}`,
         /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -381,6 +382,8 @@ export const english = {
         },
         settingsTab: {
             replaceDescription: "Moves its sessions, settings and checks",
+            removeTitle: "Remove machine…",
+            removeDescription: "Its sessions stay in your history",
             sessionsTitle: "Sessions here",
             sessionsDescription: ({ machine }: { machine: string }) => `How sessions on ${machine} run, who can start them, and what they can reach.`,
             workTitle: "Work here",
@@ -1293,16 +1296,16 @@ export const english = {
             },
             row: {
                 off: ({ machine }: { machine: string }) => `Off. Turn one on to hear when ${machine} stays short on memory, disk or CPU.`,
-            card: {
-                off: "Tells you when memory, disk or CPU stays high.",
-                onTwo: ({ first, second }: { first: string; second: string }) => `Watches ${first} and ${second}.`,
-                onThree: ({ first, second, third }: { first: string; second: string; third: string }) => `Watches ${first}, ${second} and ${third}.`,
-            },
                 onOne: ({ name, rule }: { name: string; rule: string }) => `On for ${name}. You hear when ${rule}.`,
                 onTwo: ({ first, second }: { first: string; second: string }) => `On for ${first} and ${second}.`,
                 onThree: ({ first, second, third }: { first: string; second: string; third: string }) => `On for ${first}, ${second} and ${third}.`,
                 setByOwner: ({ machine }: { machine: string }) => `Alerts for ${machine} are set by its owner.`,
                 unreadable: 'Alert settings can’t be read right now.',
+            },
+            card: {
+                off: "Tells you when memory, disk or CPU stays high.",
+                onTwo: ({ first, second }: { first: string; second: string }) => `Watches ${first} and ${second}.`,
+                onThree: ({ first, second, third }: { first: string; second: string; third: string }) => `Watches ${first}, ${second} and ${third}.`,
             },
             // The vitals sheet's foot (machine Overview, lab b1 `vitfoot`): the state first, the rule lower case after the dot.
             foot: {

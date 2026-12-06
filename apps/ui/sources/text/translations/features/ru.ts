@@ -9887,6 +9887,7 @@ const machineDetailPageTranslations = { ru: translated({
             offlineSentence: ({ time }) => `с ${time}. Её сессии ждут, пока она не вернётся.`,
             offlineFact: ({ lastSeen }) => `Не в сети · последний раз ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} не в сети`,
+            unreachableBannerTitle: ({ machine }) => `${machine} недоступна из этого Home`,
             offlineBannerHelp: ({ machine }) => `На ${machine} выполните happier daemon status; если он устарел — happier self update.`,
             replacedByFact: ({ machine }) => `Заменена на ${machine}`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9957,11 +9958,13 @@ const machineDetailPageTranslations = { ru: translated({
                 signIns: "Входы",
             },
             settingsTab: {
+                replaceDescription: "Переносит сеансы, настройки и проверки",
+                removeTitle: "Удалить машину…",
+                removeDescription: "Её сеансы останутся в истории",
                 sessionsTitle: "Сессии здесь",
                 sessionsDescription: ({ machine }) => `Как работают сессии на ${machine}, кто может их запускать и к чему у них есть доступ.`,
                 workTitle: "Работа здесь",
                 workDescription: "Что агенты могут здесь использовать и что Happier запускает за вас: скрипты «Любой воркер» выполняются в свежей копии своего checkout.",
-                replaceDescription: "Переносит сеансы, настройки и проверки",
                 healthTitle: "Поддержание в порядке",
                 healthDescription: ({ machine }) => `Что Happier может сделать сам, когда на ${machine} заканчиваются ресурсы, и когда он вам сообщит.`,
                 upkeepTitle: "Подключение и обслуживание",
@@ -10871,6 +10874,11 @@ const machineDetailPageTranslations = { ru: translated({
                     setByOwner: ({ machine }) => `Оповещения для ${machine} задаёт её владелец.`,
                     unreadable: "Сейчас не удаётся прочитать настройки оповещений.",
                 },
+                card: {
+                    off: "Сообщает, когда память, диск или CPU долго загружены.",
+                    onTwo: ({ first, second }) => `Следит за: ${first} и ${second}.`,
+                    onThree: ({ first, second, third }) => `Следит за: ${first}, ${second} и ${third}.`,
+                },
                 foot: {
                     off: 'Оповещения выключены · включите одно, чтобы узнавать, когда память, диск или CPU долго загружены',
                     onOne: ({ name, rule }) => `Оповещения включены для: ${name} · вы узнаете, когда ${rule}`,
@@ -10881,11 +10889,6 @@ const machineDetailPageTranslations = { ru: translated({
                     offline: ({ machine }) => `${machine} не в сети. Изменить её оповещения можно, когда она вернётся; до тех пор они не срабатывают.`,
                     notCustodian: ({ machine }) => `Оповещения для ${machine} задаёт её владелец.`,
                     olderHappier: ({ machine }) => `Чтобы ${machine} сообщала ресурсы и отправляла оповещения, нужен Happier 0.3.`,
-                card: {
-                    off: "Сообщает, когда память, диск или CPU долго загружены.",
-                    onTwo: ({ first, second }) => `Следит за: ${first} и ${second}.`,
-                    onThree: ({ first, second, third }) => `Следит за: ${first}, ${second} и ${third}.`,
-                },
                 },
                 offline: {
                     title: "Машина не в сети",

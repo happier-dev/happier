@@ -9745,6 +9745,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             offlineSentence: ({ time }) => `（自 ${time} 起）。它的工作階段會等到它恢復。`,
             offlineFact: ({ lastSeen }) => `離線 · 上次上線 ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} 已離線`,
+            unreachableBannerTitle: ({ machine }) => `無法從此 Home 連到 ${machine}`,
             offlineBannerHelp: ({ machine }) => `在 ${machine} 上執行 happier daemon status；如果版本較舊，執行 happier self update。`,
             replacedByFact: ({ machine }) => `已由 ${machine} 取代`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9815,11 +9816,13 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 signIns: "登入",
             },
             settingsTab: {
+                replaceDescription: "轉移它的工作階段、設定和檢查",
+                removeTitle: "移除機器…",
+                removeDescription: "它的工作階段會保留在你的歷史記錄中",
                 sessionsTitle: "此處的工作階段",
                 sessionsDescription: ({ machine }) => `${machine} 上的工作階段如何執行、誰可以啟動它們，以及它們能存取什麼。`,
                 workTitle: "此處的工作",
                 workDescription: "代理在這裡可以使用什麼，以及 Happier 為你執行什麼：「任意 worker」腳本在其簽出的全新副本中執行。",
-                replaceDescription: "轉移它的工作階段、設定和檢查",
                 healthTitle: "保持健康",
                 healthDescription: ({ machine }) => `當 ${machine} 資源不足時 Happier 可以自行做什麼，以及何時通知你。`,
                 upkeepTitle: "連線與維護",
@@ -10729,6 +10732,11 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     setByOwner: ({ machine }) => `${machine} 的提醒由其擁有者設定。`,
                     unreadable: "目前無法讀取提醒設定。",
                 },
+                card: {
+                    off: "記憶體、磁碟或 CPU 持續偏高時通知你。",
+                    onTwo: ({ first, second }) => `監視${first}和${second}。`,
+                    onThree: ({ first, second, third }) => `監視${first}、${second}和${third}。`,
+                },
                 foot: {
                     off: '提醒已關閉 · 開啟一項，即可在記憶體、磁碟或 CPU 持續偏高時收到通知',
                     onOne: ({ name, rule }) => `已為${name}開啟提醒 · 當${rule}時你會收到通知`,
@@ -10739,11 +10747,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     offline: ({ machine }) => `${machine} 已離線。待其恢復後即可變更提醒，在此之前不會觸發。`,
                     notCustodian: ({ machine }) => `${machine} 的提醒由其擁有者設定。`,
                     olderHappier: ({ machine }) => `${machine} 需要 Happier 0.3 才能回報資源並傳送提醒。`,
-                card: {
-                    off: "記憶體、磁碟或 CPU 持續偏高時通知你。",
-                    onTwo: ({ first, second }) => `監視${first}和${second}。`,
-                    onThree: ({ first, second, third }) => `監視${first}、${second}和${third}。`,
-                },
                 },
                 offline: {
                     title: "機器離線",

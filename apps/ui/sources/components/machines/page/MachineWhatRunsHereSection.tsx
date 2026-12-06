@@ -48,9 +48,10 @@ export function MachineWhatRunsHereSection(
     );
   }, [props.machineId, props.serverId, router]);
   if (!items || items.length === 0) return null;
+  // The rows are the section's own content, so they take the page column every other Overview sheet takes (they sat
+  // 16 px outside it as a sibling with a column of their own).
   return (
-    <>
-      <ItemGroup
+    <ItemGroup
         testID="machine.whatRunsHere"
         title={t('machineWhatRunsHere.title')}
         description={t('machineWhatRunsHere.description', {
@@ -66,14 +67,12 @@ export function MachineWhatRunsHereSection(
         }
         surface="none"
       >
-        {null}
-      </ItemGroup>
-      <AllDeploymentsGroups
-        items={items}
-        serverId={props.serverId}
-        lifetime={props.lifetime}
-        hereMachine
-      />
-    </>
+        <AllDeploymentsGroups
+          items={items}
+          serverId={props.serverId}
+          lifetime={props.lifetime}
+          hereMachine
+        />
+    </ItemGroup>
   );
 }

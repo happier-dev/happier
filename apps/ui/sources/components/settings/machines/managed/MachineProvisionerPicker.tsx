@@ -230,7 +230,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const local = readMachineProvisionerSessionPlacementV1(provisioner.descriptor, {})?.kind === 'controller-local';
         if (props.presetOnly) return [{ id, title,
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
-            location: local ? 'local' : 'cloud', enrollmentRole: provisioner.descriptor.enrollmentRole,
+            location: local ? 'local' : 'cloud', billing: provisioner.descriptor.billing.location, enrollmentRole: provisioner.descriptor.enrollmentRole,
             acquire: provisioner.acquireExecutionTarget === 'daemon' ? 'daemon' : 'account', canSetUpHere: true,
             mark: (size: number) => markFor(provisioner, size),
             status: { tone: 'none', label: '' }, action: { kind: 'choose', label: t('managedMachines.add.action.choose'),
@@ -394,6 +394,8 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
             tab: { id: 'security', page: 'isolation' } }) as never);
     } : undefined;
     const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
+    const homeCaveat = homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
+        action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null;
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : []);
@@ -403,7 +405,7 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
         {(props.presetOnly || !scope.hasCandidates) && !shown && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"
             title={t('managedMachines.providers.unavailable')} diagnosticCode={catalog.error}
             diagnosticDetail={describeManagedProvisionerFailure(catalog.error)} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
-            : reading ? <MachineProvisionerSectionsSkeleton compact={compact} testID="managed-picker.loading" />
+            : reading ? <MachineProvisionerSectionsSkeleton compact={compact} flow={flow !== undefined} testID="managed-picker.loading" />
             : props.presetOnly && !shown ? <SurfaceStateCard testID="managed-picker.empty" kind="empty" size="line" title={t('managedMachines.providers.empty')} />
             : !scope.hasCandidates && !shown && scope.machineList === 'unavailable' ? <SurfaceStateCard testID="managed-picker.machines-unavailable" kind="error"
             title={t('managedMachines.providers.unavailable')} action={{ label: t('common.retry'), onPress: retryMachineList }} />
@@ -411,17 +413,16 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
             title={t('managedMachines.add.noControllerTitle')} reason={t('managedMachines.add.noControllerReason')}
             action={{ label: t('managedMachines.add.setUpThisComputer'), onPress: setUpThisComputer }} />
             : shown ? <>
-                {/* The line is page content like the sections beneath it: an edge-only section gives it the page column. */}
-                {scopeState || homeUnreachable ? <ItemGroup surface="none">{scopeState}
-                    {homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
-                        action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null}
-                </ItemGroup> : null}
-                {flow ? <>
-                    {/* Several Machines can run the local kinds: which one stays a choice; one Machine needs no chip (lab o-1). */}
-                    {scope.chip && (scope.selection?.candidates.length ?? 0) > 1 ? <ManagedScopeRow testID="managed-picker.scope" chip={scope.chip} /> : null}
-                    <MachineProvisionerFlowTiles cards={cards} controllerName={controllerName} selectedId={chosenId} onSelect={setChosenId}
-                        compact={compact} onOpenIsolation={openIsolation} testID="managed-picker.provisioners" />
-                </> : <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
+                {/* The line is page content like the sections beneath it: an edge-only section gives it the page column.
+                    In the flow it leads the tile groups on the flow's own edge and rhythm instead. */}
+                {!flow && (scopeState || homeUnreachable) ? <ItemGroup surface="none">{scopeState}{homeCaveat}</ItemGroup> : null}
+                {flow ? <MachineProvisionerFlowTiles cards={cards} controllerName={controllerName} selectedId={chosenId} onSelect={setChosenId}
+                    compact={compact} onOpenIsolation={openIsolation} testID="managed-picker.provisioners"
+                    // Several Machines can run the local kinds: which one stays a choice, drawn as the flow's field, not a card;
+                    // one Machine needs none, and the "On <machine>" group names it (lab o-1).
+                    managedFrom={scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined}
+                    lead={scopeState || homeUnreachable ? <>{scopeState}{homeCaveat}</> : undefined} />
+                : <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
                     localCollapsed={waiting.length > 0 ? { names: waiting, waitingFor, onAddComputer: setUpThisComputer } : undefined}
                     localTitle={t('managedMachines.add.onThisComputer')} localDescription={localDescription}
                     onHandoff={showCloudHandoff} />}

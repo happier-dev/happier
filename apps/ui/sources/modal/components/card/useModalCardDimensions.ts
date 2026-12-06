@@ -132,13 +132,20 @@ export function resolveModalCardDimensions(
             : clamp(options.width, preset.minWidth, preset.maxWidth))
         : fittedWidth;
 
-    const verticalReserve = options.topPlacementDepth !== undefined
-        ? resolveModalCardTopPlacementOffset(windowDimensions.height, options.topPlacementDepth) + MODAL_CARD_TOP_PLACEMENT_GAP_PX
+    const topPlaced = options.topPlacementDepth !== undefined;
+    const verticalReserve = topPlaced
+        ? resolveModalCardTopPlacementOffset(windowDimensions.height, options.topPlacementDepth ?? 0) + MODAL_CARD_TOP_PLACEMENT_GAP_PX
         : viewportMargin.vertical * 2;
+    // A top-placed card that takes its preset's height is bounded by the window under its top edge less the gap it keeps
+    // below; the preset's centred share and cap don't stop it short (a flow's body scrolled with 101 px of window unused).
+    // A caller that names its own ratio (a command surface) keeps that ratio and the preset's cap.
+    const presetBound = !(topPlaced && options.maxHeightRatio === undefined);
+    const heightRatio = options.maxHeightRatio ?? (presetBound ? preset.heightRatio : 1);
+    const presetMaxHeight = presetBound ? preset.maxHeight : undefined;
     const availableHeight = hasWindowHeight
         ? Math.min(
             Math.max(0, Math.floor(windowDimensions.height - verticalReserve)),
-            Math.floor(windowDimensions.height * (options.maxHeightRatio ?? preset.heightRatio)),
+            Math.floor(windowDimensions.height * heightRatio),
         )
         : (preset.maxHeight ?? preset.minHeight);
 
@@ -148,7 +155,7 @@ export function resolveModalCardDimensions(
     const maxHeight = hasWindowHeight
         ? options.sheet
             ? Math.max(0, windowDimensions.height - MODAL_SHEET_TOP_BOUND_PX)
-            : Math.min(availableHeight, preset.maxHeight ?? availableHeight)
+            : Math.min(availableHeight, presetMaxHeight ?? availableHeight)
         : clamp(availableHeight, preset.minHeight, preset.maxHeight ?? availableHeight);
 
     return {

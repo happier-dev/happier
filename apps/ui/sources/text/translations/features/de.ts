@@ -9862,6 +9862,7 @@ const machineDetailPageTranslations = { de: translated({
             offlineSentence: ({ time }) => `seit ${time}. Seine Sessions warten, bis er zurück ist.`,
             offlineFact: ({ lastSeen }) => `Offline · zuletzt gesehen ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} ist offline`,
+            unreachableBannerTitle: ({ machine }) => `${machine} ist von diesem Home aus nicht erreichbar`,
             offlineBannerHelp: ({ machine }) => `Führe auf ${machine} happier daemon status aus; ist er veraltet, happier self update.`,
             replacedByFact: ({ machine }) => `Ersetzt durch ${machine}`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9932,11 +9933,13 @@ const machineDetailPageTranslations = { de: translated({
                 signIns: "Anmeldungen",
             },
             settingsTab: {
+                replaceDescription: "Verschiebt Sitzungen, Einstellungen und Prüfungen",
+                removeTitle: "Rechner entfernen…",
+                removeDescription: "Seine Sitzungen bleiben in deinem Verlauf",
                 sessionsTitle: "Sitzungen hier",
                 sessionsDescription: ({ machine }) => `Wie Sitzungen auf ${machine} laufen, wer sie starten kann und worauf sie zugreifen.`,
                 workTitle: "Arbeit hier",
                 workDescription: "Was Agenten hier nutzen können und was Happier für dich ausführt: „Beliebiger Worker“-Skripte laufen in einer frischen Kopie ihres Checkouts.",
-                replaceDescription: "Verschiebt Sitzungen, Einstellungen und Prüfungen",
                 healthTitle: "Gesund halten",
                 healthDescription: ({ machine }) => `Was Happier selbst tun darf, wenn ${machine} knapp wird, und wann es dir Bescheid gibt.`,
                 upkeepTitle: "Verbindung und Pflege",
@@ -10846,6 +10849,11 @@ const machineDetailPageTranslations = { de: translated({
                     setByOwner: ({ machine }) => `Die Warnungen für ${machine} legt der Besitzer fest.`,
                     unreadable: "Die Warneinstellungen können gerade nicht gelesen werden.",
                 },
+                card: {
+                    off: "Sagt dir, wenn Speicher, Festplatte oder CPU hoch bleiben.",
+                    onTwo: ({ first, second }) => `Überwacht ${first} und ${second}.`,
+                    onThree: ({ first, second, third }) => `Überwacht ${first}, ${second} und ${third}.`,
+                },
                 foot: {
                     off: 'Warnungen aus · schalte eine ein, um zu erfahren, wenn Speicher, Festplatte oder CPU hoch bleiben',
                     onOne: ({ name, rule }) => `Warnungen an für ${name} · du erfährst es, wenn ${rule}`,
@@ -10856,11 +10864,6 @@ const machineDetailPageTranslations = { de: translated({
                     offline: ({ machine }) => `${machine} ist offline. Du kannst die Warnungen ändern, sobald er wieder da ist; bis dahin lösen sie nicht aus.`,
                     notCustodian: ({ machine }) => `Die Warnungen für ${machine} legt der Besitzer fest.`,
                     olderHappier: ({ machine }) => `${machine} braucht Happier 0.3, um Ressourcen zu melden und Warnungen zu senden.`,
-                card: {
-                    off: "Sagt dir, wenn Speicher, Festplatte oder CPU hoch bleiben.",
-                    onTwo: ({ first, second }) => `Überwacht ${first} und ${second}.`,
-                    onThree: ({ first, second, third }) => `Überwacht ${first}, ${second} und ${third}.`,
-                },
                 },
                 offline: {
                     title: "Rechner offline",

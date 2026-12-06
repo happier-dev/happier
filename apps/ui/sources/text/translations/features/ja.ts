@@ -9805,6 +9805,7 @@ const machineDetailPageTranslations = { ja: translated({
             offlineSentence: ({ time }) => `（${time} から）。戻るまでセッションは待機します。`,
             offlineFact: ({ lastSeen }) => `オフライン · 最終確認 ${lastSeen}`,
             offlineBannerTitle: ({ machine }) => `${machine} はオフラインです`,
+            unreachableBannerTitle: ({ machine }) => `この Home から ${machine} に接続できません`,
             offlineBannerHelp: ({ machine }) => `${machine} で happier daemon status を実行し、古ければ happier self update を実行してください。`,
             replacedByFact: ({ machine }) => `${machine} に置き換え済み`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
@@ -9875,11 +9876,13 @@ const machineDetailPageTranslations = { ja: translated({
                 signIns: "サインイン",
             },
             settingsTab: {
+                replaceDescription: "セッション、設定、チェックを移します",
+                removeTitle: "マシンを削除…",
+                removeDescription: "セッションは履歴に残ります",
                 sessionsTitle: "ここでのセッション",
                 sessionsDescription: ({ machine }) => `${machine} でのセッションの実行方法、開始できる人、アクセスできる範囲。`,
                 workTitle: "ここでの作業",
                 workDescription: "ここでエージェントが使えるものと、Happier が代わりに実行するもの。「任意のワーカー」スクリプトはチェックアウトの新しいコピーで実行されます。",
-                replaceDescription: "セッション、設定、チェックを移します",
                 healthTitle: "健全に保つ",
                 healthDescription: ({ machine }) => `${machine} のリソースが不足したときに Happier が自動で行うことと、通知するタイミング。`,
                 upkeepTitle: "接続とメンテナンス",
@@ -10789,6 +10792,11 @@ const machineDetailPageTranslations = { ja: translated({
                     setByOwner: ({ machine }) => `${machine} のアラートは所有者が設定します。`,
                     unreadable: "現在アラート設定を読み取れません。",
                 },
+                card: {
+                    off: "メモリ、ディスク、CPU が高いままのときに知らせます。",
+                    onTwo: ({ first, second }) => `${first}と${second}を監視します。`,
+                    onThree: ({ first, second, third }) => `${first}、${second}、${third}を監視します。`,
+                },
                 foot: {
                     off: 'アラートはオフ · オンにすると、メモリ、ディスク、CPU が高いままのときにお知らせします',
                     onOne: ({ name, rule }) => `${name} のアラートはオン · ${rule}ときにお知らせします`,
@@ -10799,11 +10807,6 @@ const machineDetailPageTranslations = { ja: translated({
                     offline: ({ machine }) => `${machine} はオフラインです。アラートはオンラインに戻ってから変更できます。それまでは通知されません。`,
                     notCustodian: ({ machine }) => `${machine} のアラートは所有者が設定します。`,
                     olderHappier: ({ machine }) => `リソースの報告とアラートの送信には ${machine} で Happier 0.3 が必要です。`,
-                card: {
-                    off: "メモリ、ディスク、CPU が高いままのときに知らせます。",
-                    onTwo: ({ first, second }) => `${first}と${second}を監視します。`,
-                    onThree: ({ first, second, third }) => `${first}、${second}、${third}を監視します。`,
-                },
                 },
                 offline: {
                     title: "マシンがオフライン",

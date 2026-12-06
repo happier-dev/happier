@@ -211,9 +211,11 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
     expect(screen.findByTestId('machine-vitals-offline')).not.toBeNull();
     // One banner names the machine and the way back (lab b6): the daemon status check, then the update, as commands.
-    expect(screen.getTextContent()).toContain(t('settingsOverview.machineUnreachableFromHome'));
+    // The header already says "Can't reach from this Home"; the banner says it once more only to name the machine.
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.unreachableBannerTitle', { machine: 'Overview Machine' }));
+    expect(screen.getTextContent()).not.toContain(t('settingsOverview.machineUnreachableFromHome'));
     expect(screen.getTextContent()).not.toContain(t('machineDetailPage.offlineBannerTitle', { machine: 'Overview Machine' }));
-    expect(screen.getTextContent()).toContain(t('pluginSurfaces.originReason.home_unreachable'));
+    expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.originReason.home_unreachable'));
     const suggestions = (await import('@/components/hub/composer/suggestions/HubComposerSuggestions')).HubComposerSuggestionList;
     expect(screen.findAll(node => node.type === Reflect.get(suggestions, 'type')).flatMap(node => node.props.suggestions)
         .some(entry => entry.kind === 'notifyWhenBack')).toBe(false);

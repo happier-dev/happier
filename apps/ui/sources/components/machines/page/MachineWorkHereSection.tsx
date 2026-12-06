@@ -15,6 +15,7 @@ import { showMachineSessionsInSessionList } from '@/components/sessions/shell/se
 import { selectClientHome } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import {
@@ -51,6 +52,7 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
   const openSection = useOpenAppSection();
   const door = useMachinesDoor();
   const presented = useLayoutPresentationActive();
+  const phone = useDeviceType() === 'phone';
   const working = useMachineWorkingCount({
     serverId: props.serverId,
     machineId: props.machineId,
@@ -80,7 +82,8 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
           title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
           subtitle={summaries[page]}
           // Sessions opens the Sessions list filtered to this machine, not a page of its own (lab b1 "Open in Sessions").
-          detail={page === 'sessions' ? t('machineDetailPage.workHere.openInSessions') : undefined}
+          // A phone row has no room beside its title, and the row itself goes there: no label (lab b1 phone).
+          detail={page === 'sessions' && !phone ? t('machineDetailPage.workHere.openInSessions') : undefined}
           icon={<Icon name={ROW_ICONS[page]} />}
           showChevron
           disabled={page === 'sessions' && !props.accountScope}
