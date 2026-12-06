@@ -57,7 +57,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
-    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault] = await Promise.all([
+    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault, resets] = await Promise.all([
         readBucketMetersInTx(tx, { ownerKind, ownerId, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now),
         tx.machine.count({ where: { accountId: input.accountId, kind: 'persistent', revokedAt: null,
@@ -71,11 +71,17 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         readSandboxWalletInTx(tx, input.accountId),
         tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
             select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
+        tx.usageGrant.findMany({ where: { ownerKind: 'account', ownerId: input.accountId,
+            accountId: input.accountId, status: 'unredeemed', expiresAt: { gt: now } },
+            orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+            select: { id: true, meter: true, amount: true, expiresAt: true } }),
     ]);
     if (!voice.ok) return null;
     const granted = voice.monthlyGrantSeconds;
     const limit = entitlement.selfHosted ? null : voice.balance.monthlyIncludedSeconds;
     return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
+        resets: resets.flatMap(grant => grant.expiresAt ? [{ grantId: grant.id, meter: grant.meter,
+            amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }] : []),
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Math.max(0, wallet.availableIncluded + wallet.availablePurchased),

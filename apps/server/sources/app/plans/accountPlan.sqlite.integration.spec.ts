@@ -169,6 +169,38 @@ describe("Account plan state on a real database", () => {
             expiresAt: new Date('2027-02-01T00:00:00.000Z') });
     });
 
+    it("lists only claimable personal resets and redeems one by grant id exactly once", async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const stranger = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const claimExpiresAt = new Date(Date.now() + DAY_MS);
+        const grant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: owner.id,
+            accountId: owner.id, meter: 'analytics_events', amount: 12, status: 'unredeemed',
+            expiresAt: claimExpiresAt } });
+        await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: owner.id,
+            accountId: owner.id, meter: 'analytics_events', amount: 9, status: 'unredeemed',
+            expiresAt: new Date(Date.now() - DAY_MS) } });
+        const plan = AccountPlanResponseV1Schema.parse((await getPlan(owner.id, '?includeQuota=1')).json());
+        expect(plan.quota?.resets).toEqual([{ grantId: grant.id, meter: 'analytics_events', amount: 12,
+            claimExpiresAt: claimExpiresAt.toISOString() }]);
+        expect(JSON.stringify(plan.quota)).not.toContain('tokenHash');
+
+        async function redeem(accountId: string) {
+            let response: { statusCode: number; json: () => unknown } | undefined;
+            await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+                response = await app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
+                    headers: { 'x-test-user-id': accountId }, payload: { grantId: grant.id } });
+            });
+            if (!response) throw new Error('no response');
+            return response;
+        }
+        expect((await redeem(stranger.id)).statusCode).toBe(404);
+        const first = await redeem(owner.id);
+        expect(first.statusCode).toBe(200);
+        expect(first.json()).toMatchObject({ amount: 12, meter: 'analytics_events', period: expect.any(String) });
+        expect((await redeem(owner.id)).json()).toEqual(first.json());
+        expect(await db.usageGrant.count({ where: { id: grant.id, status: 'redeemed' } })).toBe(1);
+    });
+
     it("writes a real change once and a replay writes and publishes nothing", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const next = { plan: "plus", planSource: "polar" as const, planEndsAt: new Date(Date.now() + 30 * DAY_MS), planRenews: true };

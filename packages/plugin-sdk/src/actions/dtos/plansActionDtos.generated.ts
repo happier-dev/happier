@@ -84,6 +84,9 @@ export type PlansActionInputById = {
         units: number;
     };
     readonly "account.plan.get": ActionDtoShape_68e32215229391a8;
+    readonly "plans.reset.redeem": {
+        grantId: string;
+    };
     readonly "billing.checkout.open": {
         offerId: string;
         interval: 'month' | 'once' | 'year';
@@ -189,6 +192,12 @@ export type PlansActionResultById = {
                 limit: null | number;
                 remaining: null | number;
             }[];
+            resets?: undefined | {
+                grantId: string;
+                meter: string;
+                amount: number;
+                claimExpiresAt: string;
+            }[];
             live?: undefined | {
                 connectedMachines: number;
                 concurrentAgents: number;
@@ -268,6 +277,12 @@ export type PlansActionResultById = {
             };
             billingReference?: 'account' | 'supporter_code' | undefined;
         };
+    };
+    readonly "plans.reset.redeem": {
+        amount: number;
+        meter: string;
+        period: string;
+        expiresAt: string;
     };
     readonly "billing.checkout.open": void;
     readonly "billing.manage.open": void;

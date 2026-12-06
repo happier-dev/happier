@@ -101,11 +101,13 @@ export type RedeemUsageResetResult =
 /** The CAS is the one redemption authority; a retry returns its original period. */
 export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     accountId: string;
-    token: string;
     now: Date;
-}>): Promise<RedeemUsageResetResult> {
-    const tokenHash = createHash('sha256').update(input.token).digest('hex');
-    const grant = await tx.usageGrant.findUnique({ where: { tokenHash } });
+} & ({ token: string; grantId?: never } | { grantId: string; token?: never })>): Promise<RedeemUsageResetResult> {
+    const grant = input.grantId !== undefined
+        ? await tx.usageGrant.findUnique({ where: { id: input.grantId } })
+        : await tx.usageGrant.findUnique({ where: {
+            tokenHash: createHash('sha256').update(input.token).digest('hex'),
+        } });
     if (!grant || grant.accountId !== input.accountId) return { ok: false, error: 'reset_token_not_found' };
     if (grant.status === 'redeemed' && grant.period && grant.expiresAt) {
         return { ok: true, amount: grant.amount, meter: grant.meter, period: grant.period, expiresAt: grant.expiresAt };

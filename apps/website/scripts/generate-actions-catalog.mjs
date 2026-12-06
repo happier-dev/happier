@@ -149,6 +149,7 @@ const AREAS = [
       'usage',
       'identity',
       'billing',
+      'plans',
       'friends',
       'supporter',
     ],

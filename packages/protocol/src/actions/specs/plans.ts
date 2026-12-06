@@ -2,8 +2,10 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
-  AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema } from '../../plans/accountPlanV1.js';
-import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from '../actionIds.js';
+  AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
+  PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '../../plans/accountPlanV1.js';
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
@@ -112,6 +114,19 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Get account plan', fields: [] },
   },
+  homeDomainActionRow({
+    id: PLANS_RESET_REDEEM_ACTION_ID,
+    title: 'Use a plan reset',
+    description: 'Apply one available personal reset to the current UTC month.',
+    safety: 'safe', sideEffectClass: 'write',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    cliPath: ['plans', 'reset', 'redeem'],
+    path: '/v1/account/plan/resets/redeem',
+    inputSchema: PlanResetRedeemByGrantInputV1Schema,
+    outputSchema: PlanResetRedeemResultV1Schema,
+    inputHints: { fields: [{ path: 'grantId', title: 'Reset', widget: 'text', required: true }] },
+  }),
   {
     id: 'billing.checkout.open',
     title: 'Open checkout',

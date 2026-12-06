@@ -284,6 +284,13 @@ export const AccountPlanViaV1Schema = lazyZodSchema(() => z.enum(['account', 'te
 export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
   period: z.string(),
   expiresAt: z.iso.datetime(),
+  /** Personal reset tokens claimable by this Account; no bearer secret leaves the server. */
+  resets: z.optional(z.array(z.object({
+    grantId: z.string(),
+    meter: z.string(),
+    amount: z.int().check(z.minimum(1)),
+    claimExpiresAt: z.iso.datetime(),
+  }))),
   /** Current server-owned counts, read only for an explicit quota request. */
   live: z.optional(z.object({
     connectedMachines: z.int().check(z.minimum(0)),
@@ -306,6 +313,16 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
   })),
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
+
+export const PlanResetRedeemByGrantInputV1Schema = z.strictObject({
+  grantId: z.string().check(z.minLength(1)),
+});
+export const PlanResetRedeemResultV1Schema = z.object({
+  amount: z.int().check(z.minimum(1)),
+  meter: z.string(),
+  period: z.string(),
+  expiresAt: z.iso.datetime(),
+});
 
 export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
   quota: AccountPlanQuotaV1Schema,

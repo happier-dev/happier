@@ -1,4 +1,5 @@
 import { AccountPlanResponseV1Schema, readServerEnabledBit } from "@happier-dev/protocol";
+import { PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
@@ -45,9 +46,12 @@ export function registerAccountPlanRoute(app: Fastify): void {
     app.post('/v1/account/plan/resets/redeem', {
         preHandler: app.authenticate,
         schema: {
-            body: z.object({ token: z.string().check(z.minLength(1)) }),
+            body: z.union([
+                z.strictObject({ token: z.string().check(z.minLength(1)) }),
+                PlanResetRedeemByGrantInputV1Schema,
+            ]),
             response: {
-                200: z.object({ amount: z.number(), meter: z.string(), period: z.string(), expiresAt: z.string() }),
+                200: PlanResetRedeemResultV1Schema,
                 404: z.object({ error: z.literal('reset_token_not_found') }),
                 410: z.object({ error: z.literal('reset_token_expired') }),
             },
@@ -59,7 +63,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
             return reply.code(404).send({ error: 'reset_token_not_found' });
         }
         const result = await inTx(tx => redeemUsageResetTokenInTx(tx, {
-            accountId: request.userId, token: request.body.token, now: new Date(),
+            accountId: request.userId, ...request.body, now: new Date(),
         }));
         if (!result.ok) return reply.code(result.error === 'reset_token_expired' ? 410 : 404).send({ error: result.error });
         return reply.send({ amount: result.amount, meter: result.meter,
