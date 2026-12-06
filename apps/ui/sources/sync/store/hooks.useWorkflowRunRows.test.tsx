@@ -54,6 +54,26 @@ function seedRuns(): void {
 }
 
 describe('useWorkflowRunRows', () => {
+    it('does zero exact Run reads for an unrelated Run and updates its own Run', async () => {
+        const previous = storage.getState();
+        try {
+            seedRuns();
+            const reads = vi.spyOn(workflowRuns, 'workflowRunStoreKey');
+            let renders = 0;
+            const hook = await renderHook(() => { renders++; return useWorkflowRun('run-a'); });
+            const before = renders;
+            reads.mockClear();
+            await act(async () => storage.setState(state => ({ workflowRunsById: { ...state.workflowRunsById, unrelated: Object.values(state.workflowRunsById)[0]! } })));
+            expect(reads).toHaveBeenCalledTimes(0);
+            expect(renders).toBe(before);
+            await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: 'run-a', state: 'succeeded', revision: 2 }),
+            )]));
+            expect(hook.getCurrent()?.summary?.state).toBe('succeeded');
+            expect(renders).toBe(before + 1);
+            await hook.unmount();
+        } finally { vi.restoreAllMocks(); storage.setState(previous); }
+    });
     it('detaches an inactive exact Run reader and resumes with current facts when demanded', async () => {
         const previousState = storage.getState();
         try {

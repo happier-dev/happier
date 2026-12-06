@@ -391,6 +391,7 @@ export function useSessionDisplayNameProjections<T>(
 ): readonly T[] {
   return useStorage(
     useShallow((state) => addresses.map((address) => project(selectSessionDisplayNameSource(state, address.sessionId, address.serverId)))),
+    { sessions: addresses.map(address => normalizeSessionId(address.sessionId)) },
   );
 }
 
@@ -4082,7 +4083,8 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
     catchUpDeferredWorkflowRuns(lifetime, [activeRunId]);
     return release;
   }, [activeRunId, scope?.serverId, scope?.accountId]);
-  return useStorage((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null));
+  return useStorage((state) => (activeRunId ? state.workflowRunsById[workflowRunStoreKey(activeRunId, scope)] ?? null : null),
+    { workflowRunsById: activeRunId ? [workflowRunStoreKey(activeRunId, scope)] : [] });
 }
 
 /**
