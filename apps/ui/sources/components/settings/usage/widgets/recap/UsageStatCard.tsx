@@ -12,6 +12,7 @@ import Svg, {
 } from 'react-native-svg';
 import { createPlanetFrame } from '@happier-dev/brand/planet';
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
+import type { PlanetCanvasCapture } from '@/components/atmosphere/planetCanvas.types';
 import { CompositionStrip, formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -47,6 +48,7 @@ export const UsageStatCard = React.memo(
       tone: UsageStatCardTone;
       style?: StyleProp<ViewStyle>;
       testID?: string;
+      planetCapture?: PlanetCanvasCapture;
     }>
   >(function UsageStatCard(props, ref) {
     const { model } = props;
@@ -122,7 +124,8 @@ export const UsageStatCard = React.memo(
             height={size.height}
           />
         </Svg>
-        <CardPlanetArt model={model} palette={palette} tone={props.tone} width={size.width} height={size.height} />
+        <CardPlanetArt model={model} palette={palette} tone={props.tone} width={size.width} height={size.height}
+          capture={props.planetCapture} />
         {palette.art === 'terminal' ? (
           <TerminalPlanet
             tone={props.tone}
@@ -534,6 +537,7 @@ function PlanetDots(
     tone: UsageStatCardTone;
     warmth?: number;
     halo?: number;
+    capture?: PlanetCanvasCapture;
   }>,
 ) {
   const mark = React.useMemo(
@@ -548,25 +552,34 @@ function PlanetDots(
     [props.size, props.rows, props.tone, props.halo, props.warmth],
   );
   return (
-    <PlanetCanvas width={props.size} height={props.size} mark={mark} style={{ position: 'absolute', left: props.x, top: props.y }} />
+    <PlanetCanvas width={props.size} height={props.size} mark={mark}
+      style={{ position: 'absolute', left: props.x, top: props.y }}
+      capture={props.capture} testID={props.capture ? 'usage-recap-image.planet' : undefined} />
   );
 }
 
-function CardPlanetArt(props: ArtProps) {
+type PlanetArtProps = ArtProps & Readonly<{ capture?: PlanetCanvasCapture }>;
+
+function NoPlanetArt({ capture }: Readonly<{ capture: PlanetCanvasCapture }>) {
+  React.useLayoutEffect(() => { capture.onReady(); }, [capture]);
+  return null;
+}
+
+function CardPlanetArt(props: PlanetArtProps) {
   const wide = props.model.format === 'link-preview';
   switch (props.palette.art) {
     case 'planet': return <DaybreakArt {...props} />;
     case 'sigil': {
       const { radius, cx, cy } = sigilArtLayout(props);
-      return <PlanetDots x={cx - radius * 0.42} y={cy - radius * 0.42} size={radius * 0.84} rows={18} tone={props.tone} />;
+      return <PlanetDots x={cx - radius * 0.42} y={cy - radius * 0.42} size={radius * 0.84} rows={18} tone={props.tone} capture={props.capture} />;
     }
-    case 'rules': return <PlanetDots x={props.width - 120} y={52} size={72} rows={14} tone={props.tone} />;
-    case 'holo': return <PlanetDots x={props.width - (wide ? 230 : 210)} y={36} size={170} rows={30} tone="dark" warmth={0.2} />;
-    default: return null;
+    case 'rules': return <PlanetDots x={props.width - 120} y={52} size={72} rows={14} tone={props.tone} capture={props.capture} />;
+    case 'holo': return <PlanetDots x={props.width - (wide ? 230 : 210)} y={36} size={170} rows={30} tone="dark" warmth={0.2} capture={props.capture} />;
+    default: return props.capture ? <NoPlanetArt capture={props.capture} /> : null;
   }
 }
 
-function DaybreakArt(props: ArtProps) {
+function DaybreakArt(props: PlanetArtProps) {
   const story = props.model.format === 'story';
   const wide = props.model.format === 'link-preview';
   const size = story
@@ -586,6 +599,7 @@ function DaybreakArt(props: ArtProps) {
       rows={story ? 64 : 52}
       tone={props.tone}
       warmth={0.12}
+      capture={props.capture}
     />
   );
 }
