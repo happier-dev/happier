@@ -763,6 +763,30 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     }
   });
 
+  it('shows the Home refusal and its HTTP status when removing one Discussion file', async () => {
+    const disconnect = await serve(null, { refuseRemovalBlob: BLOB });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      const menu = () => screen.findAll((node) => Array.isArray(node.props.items)
+        && typeof node.props.onSelect === 'function' && node.props.triggerIcon === 'more'
+        && (node.props.items as Array<{ id: string }>).some((item) => item.id === 'remove')).at(0);
+      await vi.waitFor(() => expect(menu()).toBeDefined());
+      const { Modal } = await import('@/modal');
+      vi.mocked(Modal.alert).mockClear();
+      await act(async () => { await menu()!.props.onSelect('remove'); });
+      const failure = vi.mocked(Modal.alert).mock.calls.at(-1);
+      const details = failure?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+      expect(details).toBeDefined();
+      await act(async () => { details?.onPress?.(); });
+      const diagnostic = vi.mocked(Modal.alert).mock.calls.at(-1);
+      expect(diagnostic?.[0]).toBe('approvals.technicalDetails');
+      expect(diagnostic?.[1]).toContain('discussion_manage_denied');
+      expect(diagnostic?.[1]).toContain('403');
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
   it("lists only the kinds that hold something or whose size is not recorded in What's stored", async () => {
     const disconnect = await serve(null);
     try {
