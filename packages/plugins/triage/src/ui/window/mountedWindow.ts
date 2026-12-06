@@ -269,6 +269,24 @@ export function acquireTriageListWindow(
         });
         let observedClient: AccountDataObserver | null = null;
         let observation: AbortController | null = null;
+        // Scoped strictly to the live `watchAccountData` observation so subscribers
+        // share one initial/watched read and idle or watch changes always read fresh.
+        let activeConfiguredSourcesRead: ReturnType<typeof readStoredActiveConfiguredSourceRows> | null = null;
+        const startConfiguredSourcesRead = (
+          client: AccountDataObserver,
+          signal: AbortSignal,
+        ): ReturnType<typeof readStoredActiveConfiguredSourceRows> | null => {
+          if (typeof client.collection !== 'function') return null;
+          const read = readStoredActiveConfiguredSourceRows(
+            client.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
+            { signal },
+          );
+          activeConfiguredSourcesRead = read;
+          void read.catch(() => {
+            if (activeConfiguredSourcesRead === read) activeConfiguredSourcesRead = null;
+          });
+          return read;
+        };
         const observeChanges = () => {
           // Transport-only artifacts still share the window, but must not
           // suppress the live observation offered by another mounted surface.
@@ -276,6 +294,7 @@ export function acquireTriageListWindow(
           if (next === observedClient) return;
           observation?.abort();
           observation = null;
+          activeConfiguredSourcesRead = null;
           observedClient = next;
           if (!next) return;
           const controller = new AbortController();
@@ -293,10 +312,7 @@ export function acquireTriageListWindow(
                   || (snapshot.window !== undefined && snapshot.configuredSourcesReady === true))
                 && typeof next.collection === 'function'
               ) {
-                const read = readStoredActiveConfiguredSourceRows(
-                  next.collection(CORPUS_SOURCE_INSTANCES_COLLECTION),
-                  { signal: controller.signal },
-                );
+                const read = startConfiguredSourcesRead(next, controller.signal)!;
                 // The shell uses the same rows for its source controls and roster
                 // reconciliation. Without a shell, reconcile the retained window here.
                 const listeners = [...configuredSourceListeners];
@@ -386,6 +402,11 @@ export function acquireTriageListWindow(
           },
           subscribeConfiguredSources(listener) {
             configuredSourceListeners.add(listener);
+            if (observedClient !== null && observation !== null && !observation.signal.aborted) {
+              const read = activeConfiguredSourcesRead
+                ?? startConfiguredSourcesRead(observedClient, observation.signal);
+              if (read !== null) listener(read);
+            }
             return () => { configuredSourceListeners.delete(listener); };
           },
           setClientReadiness(client, next) {

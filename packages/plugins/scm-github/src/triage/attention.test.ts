@@ -221,4 +221,99 @@ describe('registered GitHub attention feed', () => {
         .every(request => new URL(request.url).searchParams.get('all') === 'true')).toBe(true);
     } finally { await kit.dispose(); }
   });
+
+  it('retains ETag and keeps the incremental URL stable across idle 200 responses so subsequent polls settle on 304', async () => {
+    const instance = configuredInstance();
+    const t1 = 'Fri, 30 Oct 2026 19:00:00 GMT';
+    const t2 = 'Fri, 30 Oct 2026 19:01:00 GMT';
+    const t3 = 'Fri, 30 Oct 2026 19:02:00 GMT';
+    let closed = false;
+    let poll = 0;
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
+      const url = new URL(request.url);
+      if (url.pathname === '/notifications') {
+        poll += 1;
+        if (poll === 1) {
+          return { status: 200, headers: { 'last-modified': t1, etag: '"e1"', 'x-poll-interval': '60' }, body: [reviewRequest] };
+        }
+        if (closed) {
+          return { status: 200, headers: { 'last-modified': t3, etag: '"e3"', 'x-poll-interval': '60' },
+            body: [{ ...reviewRequest, reason: 'state_change' }] };
+        }
+        // Simulate GitHub ignoring If-Modified-Since on `?since=` and advancing Last-Modified on empty 200 [],
+        // while honoring If-None-Match on the exact same `?since=` URL.
+        if (url.searchParams.get('since') === '2026-10-30T19:00:00Z' && request.headers['If-None-Match'] === '"e2"') {
+          return { status: 304, headers: { 'x-poll-interval': '60' } };
+        }
+        return { status: 200, headers: { 'last-modified': t2, etag: '"e2"', 'x-poll-interval': '60' }, body: [] };
+      }
+      if (url.pathname === '/repos/octo-org/example-app/pulls/1284') {
+        return { status: 200, body: closed ? { ...GITHUB_PULL_REQUEST_RESPONSE, state: 'closed', merged: true } : GITHUB_PULL_REQUEST_RESPONSE };
+      }
+      return undefined;
+    } });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const invoke = async (cursor?: { v: 1; token: string }) => {
+        const result = TriageReadAttentionResultV1Schema.parse(await kit.invokeAction('triage/read-github-attention',
+          { v: 1, instance, ...(cursor === undefined ? {} : { cursor }) }, { surface: 'plugin' }));
+        if (result.kind !== 'page') throw new Error('Provider page must be readable');
+        return result;
+      };
+      const first = await invoke();
+      // Poll 2: `?since=t1` + `If-Modified-Since: t1` -> server returns idle 200 [] with refreshed Last-Modified t2 and ETag "e2".
+      const second = await invoke(first.cursor);
+      expect(second.items).toEqual([]);
+      // Poll 3: must keep `?since=t1` (not advance to t2) and send `If-None-Match: "e2"`, settling on 304.
+      const third = await invoke(second.cursor);
+      expect(third.items).toEqual([]);
+      // Poll 4: must preserve `If-None-Match: "e2"` across 304 responses.
+      const fourth = await invoke(third.cursor);
+      expect(fourth.items).toEqual([]);
+      const notifRequests = transport.requests.filter(request => new URL(request.url).pathname === '/notifications');
+      expect(new URL(notifRequests[2]!.url).searchParams.get('since')).toBe('2026-10-30T19:00:00Z');
+      expect(notifRequests[2]?.headers).toMatchObject({ 'If-Modified-Since': t1, 'If-None-Match': '"e2"' });
+      expect(new URL(notifRequests[3]!.url).searchParams.get('since')).toBe('2026-10-30T19:00:00Z');
+      expect(notifRequests[3]?.headers).toMatchObject({ 'If-Modified-Since': t1, 'If-None-Match': '"e2"' });
+      // Poll 5: a real notification arrives -> advances Last-Modified to t3 and drops stale ETag for the new `?since=t3` URL.
+      closed = true;
+      const fifth = await invoke(fourth.cursor);
+      expect(fifth.items).toMatchObject([{ resolved: true }]);
+      await invoke(fifth.cursor);
+      const afterAdvance = transport.requests.filter(request => new URL(request.url).pathname === '/notifications')[5]!;
+      expect(new URL(afterAdvance.url).searchParams.get('since')).toBe('2026-10-30T19:02:00Z');
+      expect(afterAdvance.headers['If-Modified-Since']).toBe(t3);
+      expect(afterAdvance.headers['If-None-Match']).toBeUndefined();
+    } finally { await kit.dispose(); }
+  });
+
+  it('uses ETag conditional requests when GitHub omits Last-Modified on an empty initial feed', async () => {
+    const instance = configuredInstance();
+    let seenIfNoneMatch: string | undefined;
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
+      if (new URL(request.url).pathname !== '/notifications') return undefined;
+      if (request.headers['If-None-Match'] === '"empty-1"') {
+        seenIfNoneMatch = request.headers['If-None-Match'];
+        return { status: 304, headers: { 'x-poll-interval': '60' } };
+      }
+      return { status: 200, headers: { etag: '"empty-1"', 'x-poll-interval': '60' }, body: [] };
+    } });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const invoke = async (cursor?: { v: 1; token: string }) => {
+        const result = TriageReadAttentionResultV1Schema.parse(await kit.invokeAction('triage/read-github-attention',
+          { v: 1, instance, ...(cursor === undefined ? {} : { cursor }) }, { surface: 'plugin' }));
+        if (result.kind !== 'page') throw new Error('Provider page must be readable');
+        return result;
+      };
+      const first = await invoke();
+      const second = await invoke(first.cursor);
+      expect(second.items).toEqual([]);
+      expect(seenIfNoneMatch).toBe('"empty-1"');
+    } finally { await kit.dispose(); }
+  });
 });

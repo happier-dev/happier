@@ -46,12 +46,16 @@ const UNAVAILABLE_REASON =
   'Happier cannot reach your account right now, so configured sources cannot be changed.';
 const EMPTY_SOURCES: readonly TriageMountedConfiguredSourceV1[] = Object.freeze([]);
 
+type StoredConfiguredSourceRows = Awaited<ReturnType<typeof readStoredActiveConfiguredSourceRows>>;
+
 type ConfiguredSourceRead = Readonly<{
   collections: TriageDurableAccountV1['collections'];
-  sources: readonly TriageMountedConfiguredSourceV1[];
+  records: StoredConfiguredSourceRows;
   loaded: boolean;
   unavailableReason: string | null;
 }>;
+
+const EMPTY_RECORDS: StoredConfiguredSourceRows = Object.freeze([]);
 
 type SubscribeToConfiguredSourceReads = (
   listener: (read: ReturnType<typeof readStoredActiveConfiguredSourceRows>) => void,
@@ -76,7 +80,6 @@ export function useTriageConfiguredSources(
     () => readTargetedContributionAccountDataSourcesV1(surface.targetedContributions),
     [surface.targetedContributions],
   );
-  const accountDataSourcesKey = useMemo(() => JSON.stringify(accountDataSources), [accountDataSources]);
   const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
   const text = usePluginTranslation();
@@ -86,8 +89,24 @@ export function useTriageConfiguredSources(
   // Never carry one Account's configured rows through a replacement Data client,
   // including the render before its new read effect commits.
   const currentRead = acceptedRead?.collections === durable.collections ? acceptedRead : null;
-  const sources = currentRead?.sources ?? EMPTY_SOURCES;
   const loaded = currentRead?.loaded ?? false;
+  // Built-in Account-data declarations are a pure projection over the stored rows,
+  // so targeted-contribution updates never re-query `source-instances`.
+  const sources = useMemo<readonly TriageMountedConfiguredSourceV1[]>(() => {
+    if (currentRead === null || !currentRead.loaded) return EMPTY_SOURCES;
+    const result = projectActiveConfiguredSourceRows(currentRead.records, { accountDataSources });
+    return Object.freeze(result.records.map((record) => Object.freeze({
+      sourceInstanceId: record.value.configured.instance.sourceInstanceId,
+      configurationRowId: record.rowId,
+      configurationRevision: record.revision,
+      configured: record.value.configured,
+      displayLabel: record.value.configured.locator?.displayLabel ?? record.value.configured.localInstanceKey,
+      removable: !result.automaticSourceInstanceIds.includes(record.value.configured.instance.sourceInstanceId),
+      ...(record.value.configured.locator?.displayPath === undefined
+        ? {}
+        : { displayPath: record.value.configured.locator.displayPath }),
+    })));
+  }, [accountDataSources, currentRead]);
   const unavailableReason = durable.collections === null
     ? text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON)
     : currentRead?.unavailableReason ?? null;
@@ -95,7 +114,7 @@ export function useTriageConfiguredSources(
   const setUnavailableReason = useCallback((reason: string) => {
     setAcceptedRead(current => ({
       collections: durable.collections,
-      sources: current?.collections === durable.collections ? current.sources : EMPTY_SOURCES,
+      records: current?.collections === durable.collections ? current.records : EMPTY_RECORDS,
       loaded: current?.collections === durable.collections && current.loaded,
       unavailableReason: reason,
     }));
@@ -116,19 +135,7 @@ export function useTriageConfiguredSources(
         durable.collections.sourceInstances, { signal },
       ));
       if (signal.aborted || generation.current !== current) return false;
-      const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
-      const sources = Object.freeze(result.records.map((record) => Object.freeze({
-        sourceInstanceId: record.value.configured.instance.sourceInstanceId,
-        configurationRowId: record.rowId,
-        configurationRevision: record.revision,
-        configured: record.value.configured,
-        displayLabel: record.value.configured.locator?.displayLabel ?? record.value.configured.localInstanceKey,
-        removable: !result.automaticSourceInstanceIds.includes(record.value.configured.instance.sourceInstanceId),
-        ...(record.value.configured.locator?.displayPath === undefined
-          ? {}
-          : { displayPath: record.value.configured.locator.displayPath }),
-      })));
-      setAcceptedRead({ collections: durable.collections, sources, loaded: true, unavailableReason: null });
+      setAcceptedRead({ collections: durable.collections, records, loaded: true, unavailableReason: null });
       return true;
     } catch (error) {
       if (signal.aborted || generation.current !== current) return false;
@@ -136,7 +143,7 @@ export function useTriageConfiguredSources(
       await presentTriageMountedUiActionFailure(host, error, text);
       return false;
     }
-  }, [accountDataSources, durable.collections, host, setUnavailableReason, text]);
+  }, [durable.collections, host, setUnavailableReason, text]);
 
   const readConfiguredSources = useEffectEvent(read);
   const reportWatchFailure = useEffectEvent(async (error: unknown) => {
@@ -147,10 +154,14 @@ export function useTriageConfiguredSources(
     if (!active) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
+    let deliveredFromSubscription = false;
     const unsubscribe = dataClient && subscribeToReads?.(observedRead => {
+      deliveredFromSubscription = true;
       void readConfiguredSources(controller.signal, observedRead);
     });
-    void readConfiguredSources(controller.signal);
+    if (!deliveredFromSubscription) {
+      void readConfiguredSources(controller.signal);
+    }
     if (dataClient && !unsubscribe) {
       void dataClient.watchAccountData({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
         () => { void readConfiguredSources(controller.signal); }, { signal: controller.signal }).then(opened => {
@@ -162,7 +173,7 @@ export function useTriageConfiguredSources(
         });
     }
     return () => { controller.abort(); unsubscribe?.(); watch?.dispose(); };
-  }, [active, dataClient, durable.collections, accountDataSourcesKey, subscribeToReads]);
+  }, [active, dataClient, durable.collections, subscribeToReads]);
 
   const remove = useCallback(async (sourceInstanceId: string): Promise<boolean> => {
     if (!loaded || durable.collections === null || busySourceInstanceId !== null || unavailableReason !== null) {
