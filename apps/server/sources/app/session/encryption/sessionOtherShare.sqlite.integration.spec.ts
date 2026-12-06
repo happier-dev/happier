@@ -21,7 +21,7 @@ import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
@@ -32,7 +32,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { setSavedSecretResourceGrantsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { joinArtifactSignedInLinkAccessInTx } from "@/app/artifacts/artifactAccessService";
-import { createArtifact } from "@/app/artifacts/artifactWriteService";
+import { createArtifact, migrateArtifactAccountEncryptionInTx, updateArtifact } from "@/app/artifacts/artifactWriteService";
+import { storePlainArtifactDbBytes } from "@/app/artifacts/artifactStoredContent";
 import { migrateDiscussionAccountEncryptionInTx } from "@/app/discussions/accountEncryptionMigration";
 import { validateInitialDiscussionGrantsInTx } from "@/app/discussions/accessService";
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountEncryptionCurrentness";
@@ -43,6 +44,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
 import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -69,7 +71,7 @@ vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterAc
 describe("protected Session share", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-other-share-", initAuth: true, env: {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-other-share-", initAuth: true, initEncrypt: true, env: {
             HAPPIER_SERVER_IDENTITY_ID: "srv_session_other_share",
             HAPPIER_PUBLIC_SERVER_URL: "https://rotation.example.test",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
@@ -241,7 +243,10 @@ describe("protected Session share", () => {
             const rotatedProof = { binding: rotatedBinding, possessionSignature: encodeBase64(await signAccountMlDsa65(
                 createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedMlDsaSeed, randomBytes,
             ), "base64url") };
-            const token = await auth.createToken(recipient.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: recipient.id, kind: "account" }));
+            const token = await auth.createToken(recipient.id, undefined, {
+                signIn: { existing: signInId }, kind: "account", authority: "present_user",
+            });
             await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async rotationApp => {
                 const postRotation = (payload: object) => rotationApp.inject({
                     method: "POST", url: ACCOUNT_RECOVERY_ROTATION_PATH_V1,
@@ -309,17 +314,69 @@ describe("protected Session share", () => {
                 recipientPublicKey: legacyContentPublicKey, randomBytes });
             const currentArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "artifact", dataKey: ownerArtifactKey,
                 contentRoot: rotatedContentRoot, randomBytes });
-            const createOwnerArtifact = async (artifactId: string, dataEncryptionKey: Uint8Array) => createArtifact({
+            const ownerProvenanceKey = randomBytes(32);
+            const staleProvenanceWrap = sealEncryptedDataKeyEnvelopeV1({ dataKey: ownerProvenanceKey,
+                recipientPublicKey: legacyContentPublicKey, randomBytes });
+            const sealProvenance = (artifactId: string, bodyVersion: number) => sealSessionDataKeyBundleV0({
+                v: 1, artifactId, bodyVersion, provenance: { savedBy: { kind: "person", accountId: recipient.id } },
+            }, ownerProvenanceKey);
+            const plainArtifactId = randomUUID();
+            const plainHeader = encodePlainArtifactStoredContent({ title: "Plain before conversion" });
+            const plainBody = encodePlainArtifactStoredContent({ body: "Plain before conversion" });
+            const plainProvenance = encodePlainArtifactStoredContent({
+                v: 1, artifactId: plainArtifactId, bodyVersion: 1, provenance: { savedBy: { kind: "person", accountId: recipient.id } },
+            });
+            const storePlainField = (field: "header" | "body" | "provenance", encoded: string) => {
+                const stored = storePlainArtifactDbBytes({
+                    accountId: recipient.id, artifactId: plainArtifactId, field, content: decodeBase64(encoded),
+                });
+                if (!stored) throw new Error("Expected guarded Plain Artifact fixture");
+                return new Uint8Array(stored);
+            };
+            await db.artifact.create({ data: { id: plainArtifactId, accountId: recipient.id, seq: 1,
+                headerVersion: 1, bodyVersion: 1, dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                header: storePlainField("header", plainHeader), body: storePlainField("body", plainBody),
+                provenance: storePlainField("provenance", plainProvenance),
+            } });
+            const converted = { artifactId: plainArtifactId, expectedHeaderVersion: 1, expectedBodyVersion: 1,
+                expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, expectedProvenance: plainProvenance,
+                expectedProvenanceDataEncryptionKey: null, revisions: [], recipientKeyEnvelopes: [], blobs: [],
+                header: encodeBase64(await sealSessionDataKeyBundleV0({ title: "Converted" }, ownerArtifactKey)),
+                body: encodeBase64(await sealSessionDataKeyBundleV0({ body: "Converted" }, ownerArtifactKey)),
+                dataEncryptionKey: encodeBase64(currentArtifactWrap),
+                provenance: encodeBase64(await sealProvenance(plainArtifactId, 2)),
+                provenanceDataEncryptionKey: encodeBase64(staleProvenanceWrap),
+            };
+            expect.soft(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: recipient.id,
+                fromMode: "plain", toMode: "e2ee", directive: { action: "migrate", items: [converted] },
+            }))).toEqual({ status: "invalid_content" });
+            expect.soft(await db.artifact.findUnique({ where: { id: plainArtifactId }, select: {
+                bodyVersion: true, provenanceDataEncryptionKey: true,
+            } })).toEqual({ bodyVersion: 1, provenanceDataEncryptionKey: null });
+            const createOwnerArtifact = async (artifactId: string, dataEncryptionKey: Uint8Array, writeStaleProvenance?: true) => createArtifact({
                 actorUserId: recipient.id, artifactId, dataEncryptionKey,
                 header: await sealSessionDataKeyBundleV0({ title: "Artifact after rotation" }, ownerArtifactKey),
                 body: await sealSessionDataKeyBundleV0({ body: "Current custody" }, ownerArtifactKey),
+                ...(writeStaleProvenance ? {
+                    provenanceDataEncryptionKey: staleProvenanceWrap, provenance: await sealProvenance(artifactId, 1),
+                } : {}),
             });
             const staleArtifactId = randomUUID();
             expect.soft(await createOwnerArtifact(staleArtifactId, staleArtifactWrap)).toMatchObject({ ok: false, error: "invalid-params" });
             expect.soft(await db.artifact.findUnique({ where: { id: staleArtifactId } })).toBeNull();
+            const staleProvenanceArtifactId = randomUUID();
+            expect.soft(await createOwnerArtifact(staleProvenanceArtifactId, currentArtifactWrap, true))
+                .toMatchObject({ ok: false, error: "invalid-params" });
+            expect.soft(await db.artifact.findUnique({ where: { id: staleProvenanceArtifactId } })).toBeNull();
             const currentArtifactId = randomUUID();
             expect(await createOwnerArtifact(currentArtifactId, currentArtifactWrap)).toMatchObject({ ok: true });
+            expect.soft(await updateArtifact({ actorUserId: recipient.id, artifactId: currentArtifactId,
+                body: { expectedVersion: 1, bytes: await sealSessionDataKeyBundleV0({ body: "Add provenance" }, ownerArtifactKey) },
+                provenanceDataEncryptionKey: staleProvenanceWrap, provenance: await sealProvenance(currentArtifactId, 2),
+            })).toMatchObject({ ok: false, error: "invalid-params" });
             const storedArtifact = await db.artifact.findUniqueOrThrow({ where: { id: currentArtifactId } });
+            expect.soft(storedArtifact.bodyVersion).toBe(1);
+            expect.soft(storedArtifact.provenanceDataEncryptionKey).toBeNull();
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: storedArtifact.dataEncryptionKey,
                 contentRoot: rotatedContentRoot, purpose: "artifact" })).toEqual(new Uint8Array(ownerArtifactKey));
             const discussionOwnerKeys = tweetnacl.box.keyPair();

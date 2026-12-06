@@ -32,7 +32,7 @@ import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/art
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { classicalRecipientEnvelopeWriteFilter } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { canWriteClassicalRecipientEnvelopeSetInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
@@ -262,6 +262,14 @@ function artifactBytesEqual(
 
 function nullableArtifactBytesEqual(left: Uint8Array | null | undefined, right: Uint8Array | null | undefined): boolean {
     return left == null || right == null ? left == null && right == null : artifactBytesEqual(left, right);
+}
+
+function hasClassicalArtifactOwnerEnvelope(params: Readonly<{
+    dataEncryptionKey: Uint8Array;
+    provenanceDataEncryptionKey?: Uint8Array | null;
+}>): boolean {
+    return isLegacyEncryptedDataKeyEnvelopeV1(params.dataEncryptionKey)
+        || (params.provenanceDataEncryptionKey != null && isLegacyEncryptedDataKeyEnvelopeV1(params.provenanceDataEncryptionKey));
 }
 
 function privateDirectiveBytes(value: string | null | undefined): Uint8Array<ArrayBuffer> | null {
@@ -625,6 +633,11 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 packageAssetRelease: row.packageAssetRelease }, params.accountId).kind === "ordinary",
             revisions,
         });
+    }
+
+    if (pqcWriterActivationEnabled && params.toMode === "e2ee" && [...prepared.values()].some(hasClassicalArtifactOwnerEnvelope)
+        && !await canWriteClassicalRecipientEnvelopeSetInTx(params.tx, [params.accountId])) {
+        return { status: "invalid_content" };
     }
 
     const pluginIdByArtifactId = new Map(
@@ -1077,12 +1090,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         return { ok: false, error: "invalid-params" };
     }
 
-    if (pqcWriterActivationEnabled && mode === "e2ee"
-        && isLegacyEncryptedDataKeyEnvelopeV1(params.dataEncryptionKey)
-        && !await tx.account.findUnique({
-            where: { id: params.actorUserId, ...classicalRecipientEnvelopeWriteFilter() },
-            select: { id: true },
-        })) {
+    if (pqcWriterActivationEnabled && mode === "e2ee" && hasClassicalArtifactOwnerEnvelope(params)
+        && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [params.actorUserId])) {
         return { ok: false, error: "invalid-params" };
     }
 
@@ -1571,6 +1580,12 @@ export async function updateArtifactTx(
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
         provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey })) return { ok: false, error: "invalid-params" };
+
+    if (pqcWriterActivationEnabled && mode === "e2ee" && !current.provenanceDataEncryptionKey && params.provenanceDataEncryptionKey
+        && isLegacyEncryptedDataKeyEnvelopeV1(params.provenanceDataEncryptionKey)
+        && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, [ownerAccountId])) {
+        return { ok: false, error: "invalid-params" };
+    }
 
     const updateData: {
         lastUpdateOperation: string | null;
