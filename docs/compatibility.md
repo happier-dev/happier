@@ -2143,6 +2143,13 @@ development readers reject the extra field or its null value. The inspected
 `4df6e9e1a1c` has no matching Usage analytics contract or v2 query path. The
 grouped pricing operands, persisted formats and query wire epoch stay the same.
 
+Usage reads preserve historical vendor API-equivalent observations through
+their stored provenance tag. Reported totals include genuine provider-reported
+amounts and mark a subtotal partial when another basis is present. Vendor
+API-equivalent facts retain their own source alongside current catalog or
+user-priced API-equivalent facts. API-equivalent query selection uses the
+current tariff projection.
+
 ## Compact Usage transcript reads (unreleased 0.3)
 
 The UI Usage query accepts optional `deferUnconvertedTranscripts: true` for

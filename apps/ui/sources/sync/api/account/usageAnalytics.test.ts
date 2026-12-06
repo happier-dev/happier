@@ -4,6 +4,7 @@ import {
     buildUsageAnalyticsSummaryViewModel,
     buildUsageAnalyticsViewModel,
     buildUsageComposition,
+    buildUsageCostPerMtok,
     buildUsageEfficiency,
     buildUsageHourRhythm,
     buildUsageLeaderTrend,
@@ -26,6 +27,7 @@ import {
 import type { UsageDataPoint } from './apiUsage';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { addUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 
 const baseState: UsageFilterState = {
     period: '7days',
@@ -33,6 +35,19 @@ const baseState: UsageFilterState = {
     focus: null,
     costMode: 'auto',
 };
+
+it('uses the selected API price population when the vendor observation has the same amount', () => {
+    const tokens = { input: 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 100 };
+    const fact = { kind: 'api_equivalent', currency: 'USD', amountUsd: 1, eventCount: 1, asOfMs: 1, complete: true, tokens };
+    const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+        totals: { tokens, eventCount: 1, cost: { reportedUsd: 1, estimatedUsd: null, currency: 'USD',
+            costSource: 'provider_reported_api_equivalent', apiEquivalentUsd: 1, pricingSource: 'catalog' } },
+        costFacts: [{ ...fact, source: 'provider_reported_api_equivalent' },
+            { ...fact, source: 'catalog', tokens: { ...tokens, input: 200, total: 200 } }],
+    });
+    expect(buildUsageCostPerMtok(projectUsagePageCost(response, 'api_equivalent'))).toBe(5_000);
+    expect(buildUsageCostPerMtok(projectUsagePageCost(response, 'auto'))).toBe(10_000);
+});
 
 describe('exact model-mix amounts', () => {
     it('retains original per-series bucket amounts rather than reconstructing them from shares', () => {

@@ -18,6 +18,23 @@ function finishProjection<T>(steps: Generator<void, T, void>): T {
   return next.value;
 }
 
+it('retains the reported subtotal alongside a scoped vendor estimate', () => {
+  const rows: { id: string; cost: UsageObservationCost }[] = [
+    { id: 'vendor-turn', cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', reportedTotalId: 'vendor-total' } },
+    { id: 'vendor-total', cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD',
+      costSource: 'provider_reported_api_equivalent', reportedTotalContributionIds: ['vendor-turn'] } },
+    { id: 'provider-turn', cost: { reportedUsd: 1, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
+  ];
+  expect(resolveUsageCostBasis(aggregateUsageContributionCosts(rows, 'reported'), 'reported'))
+    .toMatchObject({ kind: 'reported', amountUsd: 1, partial: true });
+  expect(resolveUsageCostBasis(aggregateUsageContributionCosts(rows, 'auto'), 'auto'))
+    .toMatchObject({ kind: 'mixed', amountUsd: 3 });
+  const grouped = priceUsagePricingPopulation(buildUsagePricingPopulation(rows.map((row, index) => ({
+    ...row, observedAtMs: index + 1, modelId: null, tokens: createEmptyUsageTokens(), tokenCategories: null, eventCount: 1,
+  }))), bundledUsageModelPriceCatalog, {}, 'reported');
+  expect(grouped.selected).toMatchObject({ kind: 'reported', amountUsd: 1, partial: true });
+});
+
 it('skips contribution identity reads when no whole reported total can cover the population', () => {
   let identities = 0;
   const cost = { reportedUsd: 1.25, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
@@ -626,17 +643,19 @@ it('keeps a money-only final from invalidating fully priced token accounting', (
   expect(result.costFacts?.some(fact => fact.kind === 'unpriced')).toBe(false);
 });
 
-it('keeps vendor API-equivalent reports a separate reported fact regardless of current tariff availability', () => {
+it('keeps vendor API-equivalent reports separate from current tariffs and genuine reported cost', () => {
   const raw = { reportedUsd: 7, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported_api_equivalent' as const };
   const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
   const unpriced = repriceUsageObservationCost(raw, 'private-model', tokens, bundledUsageModelPriceCatalog);
-  expect(resolveUsageCostFacts(unpriced)).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 7,
+  expect(resolveUsageCostFacts(unpriced)).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 7,
     source: 'provider_reported_api_equivalent' }));
+  expect(resolveUsageCostBasis(unpriced, 'api_equivalent')).toBeNull();
+  expect(resolveUsageCostBasis(unpriced, 'reported')).toBeNull();
   const priced = repriceUsageObservationCost(raw, 'private-model', tokens, bundledUsageModelPriceCatalog,
     { 'private-model': { kind: 'rates', inputUsdPerMillion: 2, outputUsdPerMillion: 3 } }, 'api_equivalent');
   expect(priced).toMatchObject({ ...raw, apiEquivalentUsd: 2, effectiveUsd: 2 });
   expect(resolveUsageCostFacts(priced)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'reported', amountUsd: 7, source: 'provider_reported_api_equivalent' }),
+    expect.objectContaining({ kind: 'api_equivalent', amountUsd: 7, source: 'provider_reported_api_equivalent' }),
     expect.objectContaining({ kind: 'api_equivalent', amountUsd: 2 }),
   ]));
 });

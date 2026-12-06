@@ -99,6 +99,29 @@ describe("accountRoutes v2 usage", () => {
         });
     });
 
+    it('keeps vendor API-equivalent provenance out of the authenticated Reported subtotal', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-bases' } });
+        await db.usageEvent.createMany({ data: [
+            { accountId: account.id, observedAt: new Date(100), agentId: 'claude', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 7, totalTokens: 7, reportedCostUsd: 2,
+                costSource: 'provider_reported_api_equivalent' },
+            { accountId: account.id, observedAt: new Date(200), agentId: 'codex', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 11, totalTokens: 11, reportedCostUsd: 1,
+                costSource: 'provider_reported' },
+        ] });
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
+                headers: { 'x-test-user-id': account.id }, payload: { costMode: 'reported' } });
+            expect(response.statusCode).toBe(200);
+            const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
+            expect(result.totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1 });
+            expect(result.costFacts).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'reported', amountUsd: 1, source: 'provider_reported' }),
+                expect.objectContaining({ kind: 'api_equivalent', amountUsd: 2, source: 'provider_reported_api_equivalent' }),
+            ]));
+        });
+    });
+
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
         'reads raw Usage without building a projection through %s', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });

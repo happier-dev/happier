@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -58,7 +58,7 @@ type CostFact = NonNullable<UsageBodyProps['slice']['costFactTotals']>[number];
 function costFactTokensCaption(fact: CostFact, tokens: string | null): string | null {
   if (fact.amountUsd === null || tokens === null) return null;
   // The tokens on the rows that carried this money, not every token of the Agents that reported it.
-  return fact.kind === 'api_equivalent'
+  return fact.kind === 'api_equivalent' && !fact.sources.includes(vendorApiEquivalentUsageCostSource)
     ? t('usage.board.page.factApiTokens', { tokens })
     : t('usage.board.page.factCostTokens', { tokens });
 }
@@ -69,7 +69,7 @@ function readCostFactBasis(fact: CostFact, appCalls: boolean, unpricedNote: stri
   const exactTokens = formatHappierDataValue(tokens.total, getPreferredLanguage());
   const exactAmount = fact.amountUsd === null ? null : formatHappierDataValue(fact.amountUsd, getPreferredLanguage());
   return {
-    label: costFactTitle(fact.kind, appCalls),
+    label: costFactTitle(fact, appCalls),
     value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
     subtitle: [fact.amountUsd === null ? unpricedNote : costFactTokensCaption(fact, exactTokens),
       tokens.fromParts ? t('usage.board.page.tokensFromParts') : null,
@@ -77,8 +77,9 @@ function readCostFactBasis(fact: CostFact, appCalls: boolean, unpricedNote: stri
   };
 }
 
-function costFactTitle(kind: UsageAnalyticsCostFactKind, appCalls: boolean): string {
-  return kind === 'reported' ? usageCostKindPhrase(kind, appCalls, 'title') : t(KIND_TITLE[kind]);
+function costFactTitle(fact: CostFact, appCalls: boolean): string {
+  if (fact.sources.includes(vendorApiEquivalentUsageCostSource)) return t('usage.board.page.basisApiEquivalent');
+  return fact.kind === 'reported' ? usageCostKindPhrase(fact.kind, appCalls, 'title') : t(KIND_TITLE[fact.kind]);
 }
 
 /**
@@ -94,8 +95,6 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
-  // The page's basis selector may already say the lead's basis in the chip's word (API-equivalent): no chip repeats it.
-  const basisOnPage = useUsageCostBasisChipRepeatsPage(total?.selection.kind ?? null, appCalls);
   const facts = KIND_ORDER.flatMap((kind) => (props.slice.costFactTotals ?? []).filter((fact) => fact.kind === kind &&
       (fact.kind === 'unpriced'
         ? fact.eventCount > 0 || (resolveUsageMeasuredTokens(fact.tokens).total ?? 0) > 0
@@ -106,6 +105,9 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // amount), the lead says it once and carries that fact's token basis; the fact is not said again beneath it (design
   // review D2, Usage ruling 11-26, J-B76). Two figures that only print alike are never the same fact.
   const leadFact = pageCost ? readUsageSelectedCostFact(pageCost, facts) : undefined;
+  const leadKind = leadFact?.sources.includes(vendorApiEquivalentUsageCostSource)
+    ? vendorApiEquivalentUsageCostSource : total?.selection.kind ?? null;
+  const basisOnPage = useUsageCostBasisChipRepeatsPage(leadKind, appCalls);
   const shownFacts = leadFact ? facts.filter((fact) => fact !== leadFact) : facts;
   // One qualifier, said once: when every fact is partial the band says so once, not under each figure (R9).
   const partialOnce = facts.length > 1 && facts.every((fact) => !fact.complete);
@@ -139,8 +141,10 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
     if (bound === 'partial') notes.unshift(usagePartialHistoryLabel());
     if (shownFacts.length > 0) notes.push(t('usage.board.page.factsOverlap'));
     if (shownFacts.some(fact => fact.kind === 'unpriced')) notes.push(t('usage.board.page.factUnpricedOverlap'));
-    return <UsageCostBasisChip slice={props.slice} kind={total.selection.kind} appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
-      pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent')} notes={notes}
+    return <UsageCostBasisChip slice={props.slice} kind={leadKind ?? total.selection.kind}
+      appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
+      pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent'
+        && !fact.sources.includes(vendorApiEquivalentUsageCostSource))} notes={notes}
       testID={`${props.testID}.total.basis`} />;
   })() : null;
   // The prices behind API-equivalent money live with the money they make (U10); unpriced models
@@ -185,12 +189,13 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
         {lead ? <View style={styles.cell}>{lead}</View> : null}
         {shownFacts.map((fact) => {
           const tokens = resolveUsageMeasuredTokens(fact.tokens);
+          const factId = fact.sources.includes(vendorApiEquivalentUsageCostSource) ? vendorApiEquivalentUsageCostSource : fact.kind;
           const figure = <HappierDataMetric
-              testID={`${props.testID}.fact.${fact.kind}`}
+              testID={`${props.testID}.fact.${factId}`}
               theme={chartTheme}
               size="stat"
               showLabel
-              label={costFactTitle(fact.kind, appCalls)}
+              label={costFactTitle(fact, appCalls)}
               value={fact.amountUsd ?? tokens.total ?? '—'}
               {...(fact.amountUsd === null
                 ? { unit: t('usage.board.page.tokensUnit') }
@@ -204,9 +209,9 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
               // the page the header says it once. Its token basis is read on press.
               caption={fact.complete || partialOnce || pageHasDetail ? undefined : t('usage.board.page.factIncomplete')}
             />;
-          return <View key={`${fact.kind}:${fact.currency}`} style={styles.cell}>
+          return <View key={`${factId}:${fact.currency}`} style={styles.cell}>
             {/* Whether recorded money still covers unpriced tokens is the basis chip's caveat when there is one (81 R10). */}
-            <ChartDatum testID={`${props.testID}.fact.${fact.kind}.detail`}
+            <ChartDatum testID={`${props.testID}.fact.${factId}.detail`}
               datum={readCostFactBasis(fact, appCalls, basisChip ? null : t('usage.board.page.factUnpricedOverlap'))}>
               {figure}
             </ChartDatum>

@@ -21,6 +21,16 @@ export type UsageSelectedCostBasis = Omit<UsageCostBasis, 'kind'> & Readonly<{
 
 export type UsageSelectedCostMissing = NonNullable<NonNullable<UsageObservationCost['selectedBasis']>['missing']>;
 
+export const vendorApiEquivalentUsageCostSource = 'provider_reported_api_equivalent';
+
+function readVendorApiEquivalentUsageCost(cost: UsageObservationCost): UsageCostBasis | undefined {
+  const amountUsd = cost.reportedUsd;
+  if (cost.costSource !== vendorApiEquivalentUsageCostSource || amountUsd === null) return undefined;
+  return transferUsageMoney(cost, 'reportedUsd', amountUsd, {
+    kind: 'api_equivalent' as const, amountUsd, currency: cost.currency, source: vendorApiEquivalentUsageCostSource,
+  }, 'amountUsd');
+}
+
 /** Covered fallback facts remain readable, but are not another selected charge or attributed zero. */
 export function isUsageCostCoveredByReportedTotal(cost: UsageObservationCost, mode: UsageCostMode): boolean {
   return cost.reportedTotalId !== undefined && (mode === 'auto' || mode === 'reported');
@@ -142,6 +152,7 @@ export function isMonetaryUsageFact(fact: { kind: UsageAnalyticsCostFactKind | U
 }
 
 function hasMonetaryUsageCost(cost: UsageObservationCost): boolean {
+  if (readVendorApiEquivalentUsageCost(cost)) return true;
   return usageCostFactKinds.some(kind => {
     const fact = readUsageCostFact(cost, kind);
     return fact !== undefined && isMonetaryUsageFact(fact);
@@ -276,10 +287,10 @@ function readUsageCostFact(cost: UsageObservationCost, kind: UsageCostBasis['kin
   let field: string;
   if (kind === 'reported') {
     const value = cost.reportedUsd;
-    if (value === null) return undefined;
+    if (value === null || cost.costSource === vendorApiEquivalentUsageCostSource) return undefined;
     amountUsd = value;
-    if (!(amountUsd > 0 || cost.costSource === 'provider_reported' || cost.costSource === 'provider_reported_api_equivalent')) return undefined;
-    source = cost.costSource === 'provider_reported_api_equivalent' ? 'provider_reported_api_equivalent' : 'provider_reported';
+    if (!(amountUsd > 0 || cost.costSource === 'provider_reported')) return undefined;
+    source = 'provider_reported';
     field = 'reportedUsd';
   } else if (kind === 'estimated') {
     const value = cost.estimatedUsd;
@@ -304,7 +315,12 @@ function readUsageCostFact(cost: UsageObservationCost, kind: UsageCostBasis['kin
 const usageCostFactKinds = ['reported', 'estimated', 'invoice', 'api_equivalent'] as const satisfies readonly UsageCostBasis['kind'][];
 
 export function resolveUsageCostFacts(cost: UsageObservationCost): UsageCostBasis[] {
-  return usageCostFactKinds.flatMap(kind => { const fact = readUsageCostFact(cost, kind); return fact ? [fact] : []; });
+  const vendor = readVendorApiEquivalentUsageCost(cost);
+  return usageCostFactKinds.flatMap(kind => {
+    const fact = readUsageCostFact(cost, kind);
+    if (kind === 'api_equivalent' && vendor) return fact ? [vendor, fact] : [vendor];
+    return fact ? [fact] : [];
+  });
 }
 
 /** A monetary value is available only when its selected basis is witnessed. */
@@ -322,6 +338,10 @@ export function resolveUsageCostBasis(cost: UsageObservationCost, mode: UsageCos
   if (mode === 'api_equivalent') return readUsageCostFact(cost, mode) ?? null;
   if (cost.currency === 'MIXED' || cost.costSource === 'none' && cost.apiEquivalentUsd === undefined) return null;
   for (const kind of usageCostFactPriority(mode)) {
+    if (kind === 'api_equivalent') {
+      const vendor = readVendorApiEquivalentUsageCost(cost);
+      if (vendor) return vendor;
+    }
     const fact = readUsageCostFact(cost, kind);
     if (fact) return fact;
   }

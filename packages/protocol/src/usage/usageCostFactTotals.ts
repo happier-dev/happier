@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageAnalyticsCostFactValueSchema, type UsageAnalyticsCostFact } from './usageAnalyticsContracts.js';
 import { addUsageMeasuredTokens } from './usageAggregation.js';
 import { createUsageMoneyAccumulator, readUsageMoney, transferUsageMoney, usageMoneyToNumber, withUsageMoney } from './usageMoney.js';
+import { vendorApiEquivalentUsageCostSource } from './usageCostFacts.js';
 
 /** A total preserves every contributing source; it never impersonates one producer. */
 export const UsageCostFactTotalSchema = lazyZodSchema(() => z.safeExtend(UsageAnalyticsCostFactValueSchema, {
@@ -45,7 +46,8 @@ function createUsageCostFactGroups(separateSources: boolean) {
   const groups = new Map<string, Group>();
   return {
     add(fact: UsageAnalyticsCostFact, contributionCount = 1): void {
-      const key = JSON.stringify(separateSources ? [fact.kind, fact.currency, fact.source] : [fact.kind, fact.currency]);
+      const source = separateSources || fact.source === vendorApiEquivalentUsageCostSource ? fact.source : undefined;
+      const key = JSON.stringify([fact.kind, fact.currency, source]);
       const previous = groups.get(key);
       if (!previous) {
         const tokens = { ...fact.tokens };

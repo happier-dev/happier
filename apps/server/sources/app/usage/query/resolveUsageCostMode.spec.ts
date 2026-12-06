@@ -22,12 +22,14 @@ describe("usage cost basis", () => {
         expect(resolveEffectiveUsageCostUsd(combined, "auto")).toBe(3);
         expect(resolveUsageCostBasis(combined, 'auto')).toMatchObject({ kind: 'mixed', source: 'best_available', currency: 'USD' });
     });
-    it("retains vendor-reported API-equivalent money as a reported fact", () => {
+    it("excludes vendor API-equivalent money from Reported and labels Best Available as mixed", () => {
         const reported = { reportedUsd: 1, estimatedUsd: 0, currency: "USD", costSource: "provider_reported" as const };
         const equivalent = { reportedUsd: 2, estimatedUsd: 0, currency: "USD", costSource: "provider_reported_api_equivalent" as const };
         const mixed = addUsageCostForMode(addUsageCostForMode(reported, equivalent, "reported"), reported, "reported");
-        expect(withEffectiveUsageCost(mixed, "reported").effectiveUsd).toBe(4);
-        expect(resolveEffectiveUsageCostUsd(mixed, "reported")).toBe(4);
+        expect(withEffectiveUsageCost(mixed, "reported")).toMatchObject({ reportedUsd: 2, effectiveUsd: 2 });
+        expect(resolveUsageCostBasis(mixed, 'reported')).toMatchObject({ kind: 'reported', amountUsd: 2, partial: true });
+        expect(resolveUsageCostBasis(addUsageCostForMode(reported, equivalent, 'auto'), 'auto'))
+            .toMatchObject({ kind: 'mixed', amountUsd: 3 });
     });
     it("preserves measured free and paid costs while skipping unknown measurements", () => {
         const free = { reportedUsd: 0, estimatedUsd: 0, currency: "USD", costSource: "provider_reported" as const };

@@ -181,7 +181,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
       complete: row.eventCount !== undefined && completeCostEvidence };
-    for (const fact of existing) facts.add({ ...base, ...fact, currency: fact.kind === 'api_equivalent' ? 'USD' : fact.currency });
+    for (const fact of existing) facts.add({ ...base, ...fact });
     if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
       source: categories ? 'model_price_unknown' : 'token_categories_unknown', complete: false });
     contributions.push({ ...row, cost });

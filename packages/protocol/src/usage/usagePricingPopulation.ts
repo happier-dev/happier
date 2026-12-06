@@ -81,7 +81,7 @@ function restoreCost(cost: UsageObservationCost, exact: Record<string, Decimal>)
 }
 function selection(raw: UsageObservationCost, resolved: UsageObservationCost, mode: UsageCostMode): Group['selection']['auto'] {
     const basis = (resolved as AggregatedUsageCost)[usageCostAggregationBasis];
-    if (basis?.mode === mode) return basis.covered ? 'covered' : 'total';
+    if (basis?.mode === mode) return basis.covered ? 'covered' : basis.missing ? 'unavailable' : 'total';
     return hasUnresolvedUsageReportedTotalScope(raw, mode) ? 'unavailable' : 'plain';
 }
 // Length-prefix text operands so model ids and cost labels may contain any
@@ -285,7 +285,7 @@ export function priceUsagePricingPopulation(population: UsagePricingPopulation, 
         }
         const base = { tokens: group.tokens, eventCount: group.eventCount,
             asOfMs: group.asOfMs, complete: group.complete };
-        for (const fact of resolveUsageCostFacts(cost)) facts.add({ ...base, ...fact, currency: fact.kind === 'api_equivalent' ? 'USD' : fact.currency }, group.contributionCount);
+        for (const fact of resolveUsageCostFacts(cost)) facts.add({ ...base, ...fact }, group.contributionCount);
         if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
             source: categories ? 'model_price_unknown' : 'token_categories_unknown', complete: false }, group.contributionCount);
         // The group retains report scope admission after stripping the member IDs.

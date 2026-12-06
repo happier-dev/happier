@@ -1,4 +1,5 @@
-import { isMonetaryUsageFact, projectUsagePageCost, resolveEffectiveUsageCostUsd, resolveUsageCostPresentationSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, projectUsagePageCost, resolveEffectiveUsageCostUsd, resolveUsageCostPresentationSource,
+    resolveUsagePageCostSelectionMode, vendorApiEquivalentUsageCostSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageBucketBounds, resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageAccountingDayStreaks, resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
@@ -1560,7 +1561,13 @@ export function readUsageSelectedCostFact(
 ): UsageCostFactTotal | undefined {
     const { selection, amountUsd } = cost;
     if (!selection || amountUsd === null) return undefined;
+    const mode = resolveUsagePageCostSelectionMode(selection);
+    const presentation = cost.accounting.costPresentation;
+    const selectedSource = presentation?.mode === mode ? presentation.source
+        : resolveUsageCostPresentationSource(cost.accounting.totals.cost, mode);
+    const vendor = selectedSource === vendorApiEquivalentUsageCostSource;
     return facts.find(fact => fact.kind === selection.kind && fact.currency === selection.currency
+        && (fact.kind !== 'api_equivalent' || fact.sources.includes(vendorApiEquivalentUsageCostSource) === vendor)
         && fact.amountUsd === amountUsd && isMonetaryUsageFact(fact));
 }
 

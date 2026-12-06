@@ -166,7 +166,7 @@ export function UsageCostBasisChip(props: Readonly<{
   const colors = React.useMemo(() => ({ foreground: theme.colors.secondaryText, background: theme.colors.canvas,
     border: theme.colors.divider, focus: theme.colors.focus }), [theme]);
   const meaning = usageCostKindPhrase(props.kind, props.appCalls);
-  const apiPriced = props.kind === 'api_equivalent' || props.kind === 'provider_reported_api_equivalent';
+  const apiPriced = props.kind === 'api_equivalent';
   // The chip's short word beside the money; the whole basis, in sentence case, titles its Details (82 #5, #15).
   const label = usageCostBasisChipLabel(props.kind, props.appCalls);
   const title = meaning.charAt(0).toUpperCase() + meaning.slice(1);

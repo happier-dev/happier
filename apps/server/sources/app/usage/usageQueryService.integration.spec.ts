@@ -687,7 +687,7 @@ describe("usageQueryService scoped aggregation", () => {
         ] });
         const result = await querySession(owner.accountId, owner.sessionId, { breakdowns: ["model"], topLimit: 1 });
         expect(result.costFacts).toEqual(expect.arrayContaining([
-            expect.objectContaining({ kind: "reported", source: "provider_reported_api_equivalent", amountUsd: 0.2 }),
+            expect.objectContaining({ kind: "api_equivalent", source: "provider_reported_api_equivalent", amountUsd: 0.2 }),
             expect.objectContaining({ kind: "unpriced", amountUsd: null, tokens: expect.objectContaining({ total: 30 }) }),
         ]));
         expect(result.coverage?.ranked).toContainEqual({ dimension: "model", totalEntries: 2, returnedEntries: 1, complete: false });

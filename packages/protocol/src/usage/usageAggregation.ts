@@ -1,5 +1,5 @@
 import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationCost, UsageObservationTokens } from './usageAnalyticsContracts.js';
-import { readUsageSelectedCostMissing, resolveEffectiveUsageCostUsd, resolveUsageCostBasis, type UsageCostMode, type UsageSelectedCostBasis, type UsageSelectedCostMissing } from './usageCostFacts.js';
+import { readUsageSelectedCostMissing, resolveEffectiveUsageCostUsd, resolveUsageCostBasis, vendorApiEquivalentUsageCostSource, type UsageCostMode, type UsageSelectedCostBasis, type UsageSelectedCostMissing } from './usageCostFacts.js';
 import { addUsageMoney, createUsageMoneyAccumulator, hasUsageMoneyProvenance, readUsageMoney, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
 export function createEmptyUsageTokens(): UsageObservationTokens {
@@ -101,6 +101,7 @@ export function createUsageCostAccumulator(initial: UsageObservationCost) {
     const fields = ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const;
     const money = new Map<typeof fields[number], ReturnType<typeof createUsageMoneyAccumulator>>();
     const breakdownMoney = new Map<string, ReturnType<typeof createUsageMoneyAccumulator>>();
+    let vendorEquivalent: ReturnType<typeof createUsageMoneyAccumulator> | undefined;
     const addAmounts = (cost: UsageObservationCost): boolean => {
         let hasMoney = false;
         for (const field of fields) {
@@ -108,6 +109,11 @@ export function createUsageCostAccumulator(initial: UsageObservationCost) {
             if (value == null) continue;
             hasMoney = true;
             const operand = readUsageMoney(cost, field, value);
+            if (field === 'reportedUsd' && cost.costSource === vendorApiEquivalentUsageCostSource) {
+                if (vendorEquivalent) vendorEquivalent.add(operand);
+                else vendorEquivalent = createUsageMoneyAccumulator(operand);
+                continue;
+            }
             const accumulator = money.get(field);
             if (accumulator) accumulator.add(operand);
             else money.set(field, createUsageMoneyAccumulator(operand));
@@ -125,7 +131,7 @@ export function createUsageCostAccumulator(initial: UsageObservationCost) {
     addAmounts(initial);
     let { billingContext, costSource, currency } = initial;
     return { add(cost: UsageObservationCost) {
-        const hadMoney = money.size > 0 || breakdownMoney.size > 0;
+        const hadMoney = money.size > 0 || breakdownMoney.size > 0 || vendorEquivalent !== undefined;
         if (!addAmounts(cost)) return;
         if (!hadMoney) {
             ({ billingContext, costSource, currency } = cost);
@@ -136,6 +142,9 @@ export function createUsageCostAccumulator(initial: UsageObservationCost) {
         }
     }, value(): UsageObservationCost {
         const amounts = Object.fromEntries([...money].map(([field, value]) => [field, value.value()] as const));
+        // Keep the historical field for homogeneous vendor operands. Mixed
+        // results expose vendor money through their separately sourced facts.
+        if (costSource === vendorApiEquivalentUsageCostSource && vendorEquivalent) amounts.reportedUsd = vendorEquivalent.value();
         const breakdownAmounts = Object.fromEntries([...breakdownMoney].map(([key, value]) => [key, value.value()] as const));
         const breakdown = Object.keys(breakdownAmounts).length
             ? withUsageMoney(Object.fromEntries(Object.entries(breakdownAmounts).map(([key, value]) => [key, usageMoneyToNumber(value)])), breakdownAmounts) : undefined;
@@ -204,10 +213,12 @@ function mergeSelectedCostEvidence(left: SelectedCostEvidence, right: SelectedCo
     if (!right.basis) return { ...left, ...evidence };
     const a = left.basis;
     const b = right.basis;
-    if (a.currency !== b.currency || mode !== 'auto' && a.kind !== b.kind) return { available: false, basis: null, ...evidence };
+    const sameBasis = a.kind === b.kind
+        && (a.source === vendorApiEquivalentUsageCostSource) === (b.source === vendorApiEquivalentUsageCostSource);
+    if (a.currency !== b.currency || mode !== 'auto' && !sameBasis) return { available: false, basis: null, ...evidence };
     return { available: true, ...evidence,
-        basis: { kind: a.kind === b.kind ? a.kind : 'mixed', currency: a.currency,
-            source: a.kind === b.kind && a.source === b.source ? a.source : 'best_available' } };
+        basis: { kind: sameBasis ? a.kind : 'mixed', currency: a.currency,
+            source: sameBasis && a.source === b.source ? a.source : 'best_available' } };
 }
 function publishSelectedCost(state: SelectedCostOperands): UsageSelectedCostAccumulator {
     // A zero-token tariff identity is not evidence that an unpriced request was free.
@@ -270,8 +281,11 @@ function resolveCostsWithReportedTotalScope(rows: readonly UsageContributionCost
         if (row.id && completeTotals.has(row.id)) {
             const { reportedTotalContributionIds: _scope, ...raw } = row.cost;
             const selected = resolveUsageCostBasis(raw, mode);
+            const vendorOutsideReported = mode === 'reported' && raw.costSource === vendorApiEquivalentUsageCostSource;
             const cost: AggregatedUsageCost = { ...row.cost, [usageCostAggregationBasis]: { mode,
-                available: selected !== null, ...(selected ? { selected } : {}) } };
+                available: selected !== null || vendorOutsideReported,
+                ...(vendorOutsideReported ? { missing: 'basis_unavailable' as const } : {}),
+                ...(selected ? { selected } : {}) } };
             return cost;
         }
         return row.cost;
