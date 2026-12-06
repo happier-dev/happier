@@ -1,3 +1,5 @@
+import { TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION } from "./recipientMaterialMigration";
+import { runSqliteMigrationDeploy } from "../../../../scripts/migrate.sqlite.deploy";
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -98,6 +100,7 @@ describe("Team credential recipient material", () => {
             initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed",
             },
         });
         queryClient = await createQueryClient();
@@ -113,6 +116,51 @@ describe("Team credential recipient material", () => {
         if (originalTransaction) db.$transaction = originalTransaction;
         await queryClient?.$disconnect();
         await harness?.close();
+    });
+
+    it("seals new plain recipient material and opens it only for the admitted Account", async () => {
+        const fixture = await createTeamDirectActionMaterialFixture();
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: fixture.resource.id,
+            recipientAccountId: fixture.recipient.id,
+            sourceMemberKey: fixture.sourceMemberKey,
+        } };
+        const row = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(new TextDecoder().decode(row.storedMaterial)).not.toContain("shared-token");
+        await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
+
+        const foreign = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        await expect(fixture.readCurrent({ recipientAccountId: foreign.id }))
+            .resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+
+    });
+
+    it("migrates existing plain rows to sealed storage and still opens the admitted material", async () => {
+        const fixture = await createTeamDirectActionMaterialFixture();
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: fixture.resource.id,
+            recipientAccountId: fixture.recipient.id,
+            sourceMemberKey: fixture.sourceMemberKey,
+        } };
+        await db.teamCredentialRecipientMaterial.update({
+            where,
+            data: { storedMaterial: Buffer.from(JSON.stringify(fixture.stored)) },
+        });
+        // The marker is the only migration asset change. Remove it in this disposable database
+        // to model a database which has every predecessor migration already applied.
+        await db.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name = ${TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION}`;
+
+        const deploy = () => runSqliteMigrationDeploy({ runSchemaSync: async () => {} });
+        await expect(deploy()).resolves.toMatchObject({ applied: [TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION] });
+
+        const migrated = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(JSON.parse(new TextDecoder().decode(migrated.storedMaterial))).toEqual({
+            v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
+        });
+        await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
+        await expect(deploy()).resolves.toEqual({ applied: [] });
+        expect((await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where })).storedMaterial)
+            .toEqual(migrated.storedMaterial);
     });
 
     it('admits another Account’s declared finite Action once and applies direct grant withdrawal at the next admission', async () => {
@@ -836,6 +884,13 @@ describe("Team credential recipient material", () => {
 
         // The same rotation with every precondition satisfied still commits
         // publication and the accepted tuple together.
+        const where = { resourceId_recipientAccountId_sourceMemberKey: {
+            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
+        } };
+        await db.teamCredentialRecipientMaterial.update({
+            where,
+            data: { storedMaterial: Buffer.from(JSON.stringify(storedFor(sourceVersion, "legacy"))) },
+        });
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: custodian.id,
             resourceId: resource.id,
@@ -855,10 +910,11 @@ describe("Team credential recipient material", () => {
         })).resolves.toEqual({
             directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: "provider-source-v2" }),
         });
-        await expect(db.teamCredentialRecipientMaterial.findUniqueOrThrow({
-            where: { resourceId_recipientAccountId_sourceMemberKey: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey } },
-            select: { sourceVersion: true },
-        })).resolves.toEqual({ sourceVersion: "provider-source-v2" });
+        const updatedMaterial = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
+        expect(updatedMaterial.sourceVersion).toBe("provider-source-v2");
+        expect(JSON.parse(new TextDecoder().decode(updatedMaterial.storedMaterial))).toEqual({
+            v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
+        });
     });
 
     it("accepts only a currently enabled member of the pinned Connected Service Pool", async () => {

@@ -65,6 +65,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "team-credential-direct-consumer-",
+            initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",

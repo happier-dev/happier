@@ -7682,6 +7682,14 @@ use a server-only KeyTree derived from `HANDY_MASTER_SECRET`; they are not end-t
 encrypted. The server opens them for authorized application use and returns canonical
 plain envelopes, never the internal `sealed_v1`/`server_sealed` wrapper.
 
+In 0.3 development, Direct Team recipient material for plain Accounts uses the
+same credential sealing setting and storage owner as Saved Secrets. The at-rest
+key binds the material to its resource, recipient Account, and source member.
+When sealing is enabled, the server migration deploy rewrites retained raw
+plain envelopes before recording the migration as applied. The deploy needs
+the Home's existing at-rest key when it finds legacy material. E2EE recipient
+material continues to use the recipient's encrypted envelope.
+
 `none` stores the canonical plain representation directly in the database.
 `server_sealed` reduces exposure of database files and backups that do not also include
 the master secret. It does not protect against a compromised live server or an

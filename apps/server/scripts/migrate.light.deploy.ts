@@ -1,3 +1,4 @@
+import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
 import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { requireLightDataDir } from './migrate.light.deployPlan';
@@ -7,14 +8,6 @@ import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
 import { applyPostgresMigrations } from './prismaMigrations';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { join } from 'node:path';
-import {
-    hasSessionSystemRecordContractMigration,
-    runSessionSystemRecordFinalContractBackfill,
-} from '../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution';
-import {
-    runSessionSystemRecordMigrationDeployment,
-} from '../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
-import { runPluginCollectionUsageMigrationDeployment } from '../sources/app/plugins/data/collections/usageTotalsBackfill';
 
 async function main() {
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -53,24 +46,12 @@ async function main() {
         env.DATABASE_URL = url.toString();
 
         const migrationsDir = join(serverRoot, 'prisma', 'migrations');
-        await runSessionSystemRecordMigrationDeployment({
+        await deployServerMigrations({
             migrationsDir,
-            isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-                provider: 'pglite',
-                databaseUrl: env.DATABASE_URL,
-            }),
-            deploy: async (stage) => {
-                const totals = await runPluginCollectionUsageMigrationDeployment({ ...stage, provider: 'pglite', databaseUrl: env.DATABASE_URL, env,
-                    deploy: async target => await applyPostgresMigrations({ db: pglite!, migrationsDir: target.migrationsDir }),
-                });
-                return totals.final;
-            },
-            runFinalContractBackfill: async () => {
-                await runSessionSystemRecordFinalContractBackfill({
-                    provider: 'pglite',
-                    databaseUrl: env.DATABASE_URL,
-                });
-            },
+            provider: "pglite",
+            databaseUrl: env.DATABASE_URL,
+            env,
+            deploy: stage => applyPostgresMigrations({ db: pglite!, migrationsDir: stage.migrationsDir }),
         });
     } finally {
         await server?.stop().catch(() => {});

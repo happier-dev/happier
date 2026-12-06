@@ -1,3 +1,4 @@
+import { hasFinishedPrismaMigration } from "@/migrations/readPrismaMigrationLedger";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { backfillPluginCollectionUsageTotalsInTx } from './usageTotals';
 import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransactions';
@@ -34,23 +35,6 @@ export async function runPluginCollectionUsageBackfill(input: Readonly<{
     }
 }
 
-async function hasBackfilledMigration(input: Readonly<{ provider: DbProvider; databaseUrl?: string }>): Promise<boolean> {
-    const client = await createDbMaintenanceClient(input.provider, input.databaseUrl);
-    try {
-        await client.$connect();
-        const rows = await client.$queryRawUnsafe<Array<{ migration_name: string }>>(
-            `SELECT migration_name FROM _prisma_migrations WHERE migration_name = '${PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`,
-        );
-        return rows.length > 0;
-    } catch (error) {
-        const message = error instanceof Error ? error.message.toLowerCase() : '';
-        if (message.includes('no such table') || message.includes('does not exist') || message.includes("doesn't exist") || message.includes('unknown table')) return false;
-        throw error;
-    } finally {
-        await client.$disconnect();
-    }
-}
-
 /** Reuses the existing migration ledger/staging owner; no recurring runtime reconciliation. */
 export async function runPluginCollectionUsageMigrationDeployment<T>(input: Readonly<{
     provider: DbProvider; databaseUrl?: string; env?: NodeJS.ProcessEnv; migrationsDir: string; schemaPath?: string;
@@ -60,7 +44,9 @@ export async function runPluginCollectionUsageMigrationDeployment<T>(input: Read
         migrationsDir: input.migrationsDir,
         ...(input.schemaPath ? { schemaPath: input.schemaPath } : {}),
         migrationSequence: { expandMigration: PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, contractMigration: PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION },
-        isContractApplied: () => hasBackfilledMigration(input),
+        isContractApplied: () => hasFinishedPrismaMigration({
+            ...input, migrationName: PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION,
+        }),
         deploy: input.deploy,
         runFinalContractBackfill: async () => { await runPluginCollectionUsageBackfill(input); },
     });

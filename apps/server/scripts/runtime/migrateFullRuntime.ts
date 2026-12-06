@@ -1,3 +1,4 @@
+import { deployServerMigrations } from "../../sources/migrations/deployServerMigrations";
 import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { spawnSync } from 'node:child_process';
 import { stat } from 'node:fs/promises';
@@ -5,15 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { openPgliteMigrationSession } from '../pgliteMigrationSession';
 import { assertForwardRecoveryCapableUpdater } from '../../sources/app/runtime/updaterMigrationAdmission';
 import { resolveMigrationEnv } from '../migrationEnv';
-import { runPluginCollectionUsageMigrationDeployment } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
 
-import {
-    hasSessionSystemRecordContractMigration,
-    runSessionSystemRecordFinalContractBackfill,
-} from '../../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution';
-import {
-    runSessionSystemRecordMigrationDeployment,
-} from '../../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
 import {
     createDbMaintenanceClient,
     type DbProvider,
@@ -209,20 +202,13 @@ export async function runFullRuntimeMigration({
     };
 
     try {
-        await runSessionSystemRecordMigrationDeployment({
+        await deployServerMigrations({
             migrationsDir: migrationRoot,
             schemaPath,
-            isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-                provider,
-                databaseUrl,
-            }),
-            deploy: async (stage) => await runPluginCollectionUsageMigrationDeployment({
-                provider, databaseUrl, env, migrationsDir: stage.migrationsDir, schemaPath: stage.schemaPath!,
-                deploy: async (usageStage) => await deploy(usageStage.schemaPath!),
-            }),
-            runFinalContractBackfill: async () => {
-                await runSessionSystemRecordFinalContractBackfill({ provider, databaseUrl });
-            },
+            provider,
+            databaseUrl,
+            env,
+            deploy: stage => deploy(stage.schemaPath!),
         });
         return 0;
     } catch (error) {

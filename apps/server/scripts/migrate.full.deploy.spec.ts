@@ -48,6 +48,7 @@ class MaintenanceClient {
     async $queryRawUnsafe(): Promise<unknown[]> { return []; }
     async $transaction<T>(callback: (tx: this) => Promise<T>): Promise<T> { return callback(this); }
     sessionSystemRecord = { findMany: async () => [] };
+    teamCredentialRecipientMaterial = { findFirst: async () => null };
     account = { findFirst: async () => null };
 }
 prismaCache.exports = { ...prismaModule, PrismaClient: MaintenanceClient };

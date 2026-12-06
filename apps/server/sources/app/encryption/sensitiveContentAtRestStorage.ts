@@ -36,13 +36,14 @@ export function encodeSensitiveContentForAtRestStorage(params: Readonly<{
     contentMode: "plain" | "e2ee";
     keyPath: string[];
     content: StoredJsonContentEnvelope;
+    env?: NodeJS.ProcessEnv;
     /** A domain envelope can retain its declared value-free header fields. */
     contentSchema?: ContentSchema<StoredJsonContentEnvelope>;
 }>): string {
     const content = (params.contentSchema ?? StoredJsonContentEnvelopeSchema).parse(params.content);
     const json = JSON.stringify(content);
     const shouldServerSeal = params.contentMode === "plain"
-        && readEncryptionFeatureEnv(process.env).plainAccountCredentialsAtRest
+        && readEncryptionFeatureEnv(params.env ?? process.env).plainAccountCredentialsAtRest
             !== "none";
     const container: StoredContentAtRestContainerV1 = shouldServerSeal
         ? {

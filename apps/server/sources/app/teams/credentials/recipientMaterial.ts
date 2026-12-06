@@ -1,3 +1,4 @@
+import { decodeTeamCredentialRecipientMaterial, encodeTeamCredentialRecipientMaterial } from "./recipientMaterialStorage";
 import type { TeamCredentialActionOperationConsumerV1 } from '@happier-dev/protocol/teams/credentials/actionOperationV1';
 import { admitTeamCredentialDirectActionDeclarationInTx } from './actionDeclarationAdmission';
 import type { CurrentPluginDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -55,10 +56,6 @@ function isStoredTeamCredentialRecipientTupleCurrent(
         && (input.homeSourceVersion === null || (input.homeSourceVersion !== undefined
             && matchesTeamCredentialSourceVersionBasisV1(row.sourceVersion, input.homeSourceVersion)))
         && matchesTeamCredentialRecipientBinding(row, input.recipient);
-}
-
-function encodeStoredMaterial(stored: TeamCredentialDirectMaterialStoredV1): Buffer {
-    return Buffer.from(new TextEncoder().encode(JSON.stringify(stored)));
 }
 
 async function qualifyCurrentTeamCredentialSourceCustodianInTx(
@@ -279,18 +276,6 @@ export async function retainEntitledTeamCredentialRecipientMaterialInTx(
     });
 }
 
-function prismaBytes(value: Buffer): Uint8Array<ArrayBuffer> {
-    return value as unknown as Uint8Array<ArrayBuffer>;
-}
-
-function decodeStoredMaterial(value: Uint8Array): TeamCredentialDirectMaterialStoredV1 | null {
-    try {
-        return parseTeamCredentialDirectMaterialStoredV1(JSON.parse(new TextDecoder().decode(value)));
-    } catch {
-        return null;
-    }
-}
-
 function isModeCompatible(mode: RecipientMode, stored: TeamCredentialDirectMaterialStoredV1): boolean {
     return mode === "plain" ? stored.t === "plain" : stored.t === "encrypted";
 }
@@ -491,7 +476,7 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     if (row.recipientContentPublicKeyFingerprint !== input.expectedRecipientContentPublicKeyFingerprint) {
         return { ok: false, reason: "recipient_mode_mismatch" };
     }
-    const stored = decodeStoredMaterial(row.storedMaterial);
+    const stored = decodeTeamCredentialRecipientMaterial(input, row.storedMaterial);
     if (!stored || !isModeCompatible(input.recipientMode, stored)) return { ok: false, reason: "resource_corrupt" };
     return {
         ok: true,
@@ -848,6 +833,7 @@ export async function upsertTeamCredentialRecipientMaterialInTx(
         });
         if (published.count !== 1) return { ok: false, reason: "source_changed" };
     }
+    const storedMaterial = encodeTeamCredentialRecipientMaterial(input, stored);
     if (existing) {
         const updated = await tx.teamCredentialRecipientMaterial.updateMany({
             where: {
@@ -860,7 +846,7 @@ export async function upsertTeamCredentialRecipientMaterialInTx(
                 sourceVersion: input.sourceVersion,
                 recipientMode: input.recipientMode,
                 recipientContentPublicKeyFingerprint: input.recipientContentPublicKeyFingerprint,
-                storedMaterial: prismaBytes(encodeStoredMaterial(stored)),
+                storedMaterial,
             },
         });
         if (updated.count !== 1) return { ok: false, reason: "source_changed" };
@@ -872,7 +858,7 @@ export async function upsertTeamCredentialRecipientMaterialInTx(
             sourceVersion: input.sourceVersion,
             recipientMode: input.recipientMode,
             recipientContentPublicKeyFingerprint: input.recipientContentPublicKeyFingerprint,
-            storedMaterial: prismaBytes(encodeStoredMaterial(stored)),
+            storedMaterial,
         } });
     }
     return {

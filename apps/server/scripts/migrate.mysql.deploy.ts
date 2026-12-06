@@ -1,18 +1,11 @@
+import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
 import { pathToFileURL } from "node:url";
 import { readFileSync, readdirSync } from "node:fs";
 
 import { createDbMaintenanceClient } from "../sources/storage/db";
-import {
-    hasSessionSystemRecordContractMigration,
-    runSessionSystemRecordFinalContractBackfill,
-} from "../sources/app/session/systemRecords/sessionSystemRecordBackfillExecution";
-import {
-    runSessionSystemRecordMigrationDeployment,
-} from "../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 import { resolveServerWorkspaceRoot } from "./prismaCli";
 import { runPrismaMigrateCli } from "./prismaMigrateCli";
 import { join } from "node:path";
-import { runPluginCollectionUsageMigrationDeployment } from '../sources/app/plugins/data/collections/usageTotalsBackfill';
 
 export const MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION =
     "20260729102000_add_voice_conversation_grant_provenance";
@@ -391,24 +384,13 @@ export async function runMysqlMigrationDeployMain(): Promise<void> {
             database,
             env,
             deploy: async () => {
-                await runSessionSystemRecordMigrationDeployment({
+                await deployServerMigrations({
+                    provider: "mysql",
+                    databaseUrl: String(env.DATABASE_URL ?? "").trim(),
+                    env,
                     migrationsDir: join(serverRoot, "prisma", "mysql", "migrations"),
                     schemaPath: join(serverRoot, "prisma", "mysql", "schema.prisma"),
-                    isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-                        provider: "mysql",
-                        databaseUrl: String(env.DATABASE_URL ?? "").trim(),
-                    }),
-                    deploy: async (stage) => {
-                        await runPluginCollectionUsageMigrationDeployment({ ...stage, provider: 'mysql', databaseUrl: String(env.DATABASE_URL ?? '').trim(), env,
-                            deploy: async target => await runPrismaMigrateCli({ serverRoot, schemaPath: target.schemaPath!, args: ['deploy'], env }),
-                        });
-                    },
-                    runFinalContractBackfill: async () => {
-                        await runSessionSystemRecordFinalContractBackfill({
-                            provider: "mysql",
-                            databaseUrl: String(env.DATABASE_URL ?? "").trim(),
-                        });
-                    },
+                    deploy: stage => runPrismaMigrateCli({ serverRoot, schemaPath: stage.schemaPath!, args: ["deploy"], env }),
                 });
             },
         });

@@ -21,15 +21,18 @@ type BackfilledMigrationSequence = Readonly<{
 
 function resolveBackfilledMigrationSequence(
     migrationNames: readonly string[],
-    migrationSequence: Readonly<{ expandMigration: string; contractMigration: string }>,
+    migrationSequence: Readonly<{ expandMigration?: string; contractMigration: string }>,
 ): BackfilledMigrationSequence | null {
     const ordered = [...migrationNames].sort((left, right) => left.localeCompare(right));
-    const expandIndexes = ordered
-        .map((name, index) => name === migrationSequence.expandMigration ? index : -1)
-        .filter((index) => index >= 0);
     const contractIndexes = ordered
         .map((name, index) => name === migrationSequence.contractMigration ? index : -1)
         .filter((index) => index >= 0);
+    // Data-only backfills use the schema just before their completion marker.
+    const expandIndexes = migrationSequence.expandMigration === undefined
+        ? contractIndexes.map(index => index - 1)
+        : ordered
+            .map((name, index) => name === migrationSequence.expandMigration ? index : -1)
+            .filter((index) => index >= 0);
 
     if (expandIndexes.length === 0 && contractIndexes.length === 0) {
         return null;
@@ -121,7 +124,7 @@ export async function runBackfilledMigrationDeployment<T>(params: Readonly<{
     deploy: (stage: BackfilledMigrationStage) => Promise<T>;
     isContractApplied?: () => Promise<boolean>;
     runFinalContractBackfill: () => Promise<void>;
-    migrationSequence: Readonly<{ expandMigration: string; contractMigration: string }>;
+    migrationSequence: Readonly<{ expandMigration?: string; contractMigration: string }>;
 }>): Promise<BackfilledMigrationDeployResult<T>> {
     const migrationsDir = resolve(params.migrationsDir);
     const schemaPath = params.schemaPath ? resolve(params.schemaPath) : undefined;

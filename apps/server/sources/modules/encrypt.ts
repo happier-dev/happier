@@ -2,9 +2,9 @@ import { KeyTree, crypto } from "privacy-kit";
 
 let keyTree: KeyTree | null = null;
 
-export async function initEncrypt() {
+export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!) {
     keyTree = new KeyTree(await crypto.deriveSecureKey({
-        key: process.env.HANDY_MASTER_SECRET!,
+        key: masterSecret,
         usage: 'happy-server-tokens'
     }));
 }
