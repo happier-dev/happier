@@ -1,6 +1,6 @@
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { type HomeAuthenticationPolicyProjectionV1, type HomeAuthenticationOptionsV1, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeGovernanceEligibilityV1, type HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance/projection';
 
@@ -35,6 +35,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { applyUsageGrantInTx, applyUsageGrantsInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { readEffectiveAccountPlanPageInTx } from "@/app/plans/accountEntitlementSql";
 import { readNearLimitAccountIdsResultInTx } from "@/app/plans/nearLimitAccounts";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
@@ -124,18 +125,23 @@ export type HomeGovernanceResult<T> =
     | Readonly<{ status: "ok"; result: T }>
     | Readonly<{ status: "rejected"; code: HomeGovernanceRejectionCode }>;
 
-/** Billing People uses Account's reconciled columns, never a second grant merge. */
+/** Who a Billing row is about, so the owner's lists name people without a read per row. */
+const HOME_BILLING_PERSON_ROW_SELECT = { ...ACCOUNT_DISPLAY_PROFILE_SELECT, homeRole: true, status: true } as const;
+
+function projectHomeBillingPersonV1(row: AccountDisplayProfileRow & Readonly<{
+    homeRole: HomeRoleV1; status: HomeAccountRowV1["status"];
+}>) {
+    return { accountId: row.id, homeRole: row.homeRole, status: row.status, profile: projectAccountDisplayProfileV1(row) };
+}
+
 export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
-    filter: Readonly<{ planId?: string; source?: string; nearLimit?: boolean }>;
+    filter: Readonly<{ planId?: string; source?: string; nearLimit?: boolean; accountIds?: readonly string[] }>;
     cursor?: string | null;
     limit?: number;
     env: NodeJS.ProcessEnv;
     now: Date;
-}>): Promise<HomeGovernanceResult<Readonly<{
-    items: readonly Readonly<{ accountId: string; planId: string | null; source: string | null; planEndsAt: number | null }>[];
-    nextCursor: string | null;
-}>>> {
+}>): Promise<HomeGovernanceResult<HomeBillingPeopleListResultV1>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
@@ -143,7 +149,8 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
     if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) return { status: "rejected", code: "invalid_home_cursor" };
     const queryKey = `home-billing-people:v1:${input.filter.planId ?? ""}:${input.filter.source ?? ""}`
-        + (input.filter.nearLimit === true ? ":near" : "");
+        + (input.filter.nearLimit === true ? ":near" : "")
+        + (input.filter.accountIds ? `:ids:${[...input.filter.accountIds].sort().join(",")}` : "");
     const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
     const afterId = cursor?.status === "ok" && cursor.parts.length === 1
         ? readKeysetCursorIdV1(cursor.parts[0]) : null;
@@ -152,30 +159,33 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
         env: input.env, now: input.now, take: limit + 1,
         ...(input.filter.planId ? { planId: input.filter.planId } : {}),
         ...(input.filter.source ? { source: input.filter.source } : {}),
+        ...(input.filter.accountIds ? { accountIds: [...input.filter.accountIds] } : {}),
         ...(afterId ? { afterAccountId: afterId } : {}),
     }) : null;
     if (nearResult && !nearResult.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     const nearIds = nearResult?.accountIds ?? null;
-    const rows = await tx.account.findMany({
-        where: {
-            ...(nearIds ? { id: { in: nearIds.slice(0, limit) } } : {}),
-            ...(input.filter.planId ? { plan: input.filter.planId } : {}),
-            ...(input.filter.source ? { planSource: input.filter.source } : {}),
-            ...(!nearIds && afterId ? { id: { gt: afterId } } : {}),
-        },
-        orderBy: { id: "asc" },
-        take: limit + 1,
-        select: { id: true, plan: true, planSource: true, planEndsAt: true },
+    const idFilter = nearIds ? nearIds.slice(0, limit) : input.filter.accountIds;
+    const effective = await readEffectiveAccountPlanPageInTx(tx, {
+        env: input.env, now: input.now, take: limit + 1,
+        ...(input.filter.planId ? { planId: input.filter.planId } : {}),
+        ...(input.filter.source ? { source: input.filter.source } : {}),
+        ...(idFilter ? { accountIds: idFilter } : {}),
+        ...(afterId ? { afterAccountId: afterId } : {}),
     });
-    const page = rows.slice(0, limit);
+    if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+    const page = effective.rows.slice(0, limit);
+    const accounts = await tx.account.findMany({ where: { id: { in: page.map(row => row.accountId) } },
+        select: HOME_BILLING_PERSON_ROW_SELECT });
+    const byId = new Map(accounts.map(row => [row.id, row]));
     const last = page.at(-1);
     return { status: "ok", result: {
-        items: page.map((row) => ({
-            accountId: row.id, planId: row.plan, source: row.planSource,
-            planEndsAt: row.planEndsAt?.getTime() ?? null,
-        })),
-        nextCursor: (nearIds ? nearIds.length > limit : rows.length > limit) && last
-            ? encodeKeysetCursorV1({ queryKey, parts: [last.id] }) : null,
+        items: page.flatMap((row) => {
+            const account = byId.get(row.accountId);
+            return account ? [{ ...projectHomeBillingPersonV1(account), planId: row.effectivePlanId,
+                source: row.effectivePlanSource, planEndsAt: row.effectivePlanEndsAt?.getTime() ?? null }] : [];
+        }),
+        nextCursor: (nearIds ? nearIds.length > limit : effective.rows.length > limit) && last
+            ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
     } };
 }
 
@@ -218,7 +228,8 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
         ? readKeysetCursorIdV1(cursor.parts[0]) : null;
     if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
     const matched: Array<{ accountId: string; provider: BillingQueueFacts["provider"];
-        vault: BillingQueueFacts["vault"]; graceEndsAt: number | null; issueReasons: BillingQueueIssue[] }> = [];
+        vault: BillingQueueFacts["vault"]; graceEndsAt: number | null; issueReasons: BillingQueueIssue[];
+        planId: string | null; source: string | null }> = [];
     let scanAfterId = afterId ?? undefined;
     let exhausted = false;
     while (matched.length <= limit) {
@@ -242,7 +253,8 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
             if (!row.planConfigAvailable) issueReasons.push("quota_unavailable");
             if (input.issuesOnly && issueReasons.length === 0) continue;
             matched.push({ accountId: row.accountId, provider: fact.provider, vault: fact.vault,
-                graceEndsAt: row.graceEndsAt?.getTime() ?? null, issueReasons });
+                graceEndsAt: row.graceEndsAt?.getTime() ?? null, issueReasons,
+                planId: row.effectivePlanId, source: row.effectivePlanSource });
             if (matched.length > limit) break;
         }
         scanAfterId = page.at(-1)!.accountId;
@@ -250,12 +262,15 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
     }
     const items = matched.slice(0, limit);
     const accounts = await tx.account.findMany({ where: { id: { in: items.map(item => item.accountId) } },
-        select: { id: true, plan: true, planSource: true } });
+        select: HOME_BILLING_PERSON_ROW_SELECT });
     const byId = new Map(accounts.map(row => [row.id, row]));
     const last = items.at(-1);
     return { status: "ok", result: {
-        items: items.map(item => ({ ...item, planId: byId.get(item.accountId)?.plan ?? null,
-            source: byId.get(item.accountId)?.planSource ?? null })),
+        // The queue scans entitlement rows inside this snapshot, so every matched Account has its row here.
+        items: items.flatMap((item) => {
+            const account = byId.get(item.accountId);
+            return account ? [{ ...item, ...projectHomeBillingPersonV1(account) }] : [];
+        }),
         nextCursor: last && (!exhausted || matched.length > limit)
             ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
     } } as const;
@@ -272,17 +287,20 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" } as const;
     }
-    const account = await tx.account.findUnique({ where: { id: input.accountId },
-        select: { id: true, plan: true, planSource: true, planEndsAt: true } });
+    const effective = await readEffectiveAccountPlanPageInTx(tx, {
+        env: input.env, now: input.now, accountIds: [input.accountId], take: 1,
+    });
+    if (!effective.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
+    const account = effective.rows[0];
     if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
-    const provider = await readProviderPlanCandidatesInTx(tx, account.id);
+    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId);
     const quota = await readAccountQuotaSnapshotInTx(tx, {
-        accountId: account.id, env: input.env, now: input.now,
+        accountId: account.accountId, env: input.env, now: input.now,
     });
     return { status: "ok", result: {
-        accountId: account.id,
-        effective: { planId: account.plan, source: account.planSource,
-            endsAt: account.planEndsAt?.getTime() ?? null },
+        accountId: account.accountId,
+        effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
+            endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         providerFactsVerified: provider?.verified === true,
         providerPlans: provider?.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
@@ -313,6 +331,8 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     filter: Readonly<{ planId?: string; source?: string }>;
     meter: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ matchCount: number }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
@@ -321,10 +341,21 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     if (!isResettableUsageMetric(input.meter)) {
         return { status: "rejected", code: "home_billing_invalid_meter" };
     }
-    return { status: "ok", result: { matchCount: await tx.account.count({ where: {
-        ...(input.filter.planId ? { plan: input.filter.planId } : {}),
-        ...(input.filter.source ? { planSource: input.filter.source } : {}),
-    } }) } };
+    let matchCount = 0;
+    let afterAccountId: string | undefined;
+    while (true) {
+        const page = await readEffectiveAccountPlanPageInTx(tx, {
+            env: input.env, now: input.now, take: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1,
+            ...(input.filter.planId ? { planId: input.filter.planId } : {}),
+            ...(input.filter.source ? { source: input.filter.source } : {}),
+            ...(afterAccountId ? { afterAccountId } : {}),
+        });
+        if (!page.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
+        matchCount += page.rows.length;
+        if (page.rows.length < HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) break;
+        afterAccountId = page.rows.at(-1)!.accountId;
+    }
+    return { status: "ok", result: { matchCount } };
 }
 
 /** A persisted cursor lets a retry continue the same whole-filter grant batch. */
@@ -394,7 +425,8 @@ export async function applyHomeBillingBulk(input: Readonly<{
             const accountOwnerIds = new Set<string>();
             const teamOwnerIds = new Set<string>();
             for (const row of rows) {
-                if (row.ownerKind === 'team') teamOwnerIds.add(row.ownerId);
+                if (input.meter === "voice_seconds") accountOwnerIds.add(row.accountId);
+                else if (row.ownerKind === 'team') teamOwnerIds.add(row.ownerId);
                 else accountOwnerIds.add(row.ownerId);
             }
             await applyUsageGrantsInTx(tx, {

@@ -33,6 +33,53 @@ beforeAll(async () => {
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home Billing People route", () => {
+    it("shows a seated Team member's effective plan in People, detail, and queue", async () => {
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        const owner = await db.account.create({ data: {
+            publicKey: "billing-team-effective-owner", homeRole: "owner", encryptionMode: "plain",
+        } });
+        const member = await db.account.create({ data: {
+            publicKey: "billing-team-effective-member", plan: "lite", planSource: "manual", encryptionMode: "plain",
+        } });
+        const team = await db.team.create({ data: { name: "Billing effective Team", paidSeats: 1 } });
+        await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: member.id, role: "member", status: "active",
+        } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        try {
+            const post = (path: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url: path,
+                headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            const people = await post("/v1/home/billing/people/list", { filter: { planId: "pro", source: "team" } });
+            expect(people.statusCode).toBe(200);
+            expect(people.json().items).toContainEqual(expect.objectContaining({
+                accountId: member.id, planId: "pro", source: "team",
+            }));
+            const detail = await post("/v1/home/billing/people/get", { accountId: member.id });
+            expect(detail.statusCode).toBe(200);
+            expect(detail.json().effective).toMatchObject({ planId: "pro", source: "team" });
+            const queue = await post("/v1/home/billing/queue/list", { issuesOnly: false, limit: 100 });
+            expect(queue.statusCode).toBe(200);
+            expect(queue.json().items).toContainEqual(expect.objectContaining({
+                accountId: member.id, planId: "pro", source: "team",
+            }));
+        } finally {
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+            await app.close();
+        }
+    });
+
     it("filters near-limit usage before the People cursor", async () => {
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);

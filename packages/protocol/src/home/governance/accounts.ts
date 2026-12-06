@@ -125,6 +125,8 @@ export const HomeBillingPeopleListInputV1Schema = lazyZodSchema(() => z.strictOb
     planId: z.optional(z.string().check(z.minLength(1))),
     source: z.optional(z.string().check(z.minLength(1))),
     nearLimit: z.optional(z.boolean()),
+    /** One page of the People list, projected in one read: only these people, still under the other filters. */
+    accountIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
   }),
   cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1)))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
@@ -134,6 +136,9 @@ export type HomeBillingPeopleListInputV1 = z.infer<typeof HomeBillingPeopleListI
 export const HomeBillingPeopleListResultV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
     accountId: z.string().check(z.minLength(1)),
+    homeRole: HomeRoleV1Schema,
+    status: AccountStatusV1Schema,
+    profile: AccountDisplayProfileV1Schema,
     planId: z.nullable(z.string().check(z.minLength(1))),
     source: z.nullable(z.string()),
     planEndsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
@@ -156,6 +161,9 @@ const HomeBillingQueueProviderHealthV1Schema = lazyZodSchema(() => z.strictObjec
 export const HomeBillingQueueListResultV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
     accountId: z.string().check(z.minLength(1)),
+    homeRole: HomeRoleV1Schema,
+    status: AccountStatusV1Schema,
+    profile: AccountDisplayProfileV1Schema,
     planId: z.nullable(z.string()), source: z.nullable(z.string()),
     provider: z.strictObject({
       state: z.enum(['verified', 'unobserved', 'recovery_needed']),
@@ -199,6 +207,11 @@ export const HomeBillingPlanSetResultV1Schema = lazyZodSchema(() => z.discrimina
   z.strictObject({ kind: z.literal('grant'), grantId: z.string().check(z.minLength(1)), providerRecoveryNeeded: z.boolean() }),
   z.strictObject({ kind: z.literal('polar'), subscriptionId: z.string().check(z.minLength(1)), providerRecoveryNeeded: z.boolean() }),
 ]));
+export type HomeBillingPlanSetResultV1 = z.infer<typeof HomeBillingPlanSetResultV1Schema>;
+export type HomeBillingPlanSetInputV1 = z.infer<typeof HomeBillingPlanSetInputV1Schema>;
+export type HomeBillingPersonGetResultV1 = z.infer<typeof HomeBillingPersonGetResultV1Schema>;
+export type HomeBillingQueueListResultV1 = z.infer<typeof HomeBillingQueueListResultV1Schema>;
+export type HomeBillingQueueListInputV1 = z.infer<typeof HomeBillingQueueListInputV1Schema>;
 
 export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
@@ -220,6 +233,8 @@ export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discrim
     ]),
   }),
 ]));
+export type HomeBillingPlanCancelResultV1 = z.infer<typeof HomeBillingPlanCancelResultV1Schema>;
+export type HomeBillingPlanCancelInputV1 = z.infer<typeof HomeBillingPlanCancelInputV1Schema>;
 
 export const HomeBillingCreditsAdjustInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
@@ -295,6 +310,17 @@ export const HomeAccountSearchScopeV1Schema = lazyZodSchema(() => z.discriminate
   z.strictObject({ kind: z.literal('home') }),
   z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) }),
 ]));
+export type HomeBillingBulkApplyResultV1 = z.infer<typeof HomeBillingBulkApplyResultV1Schema>;
+export type HomeBillingBulkPreviewResultV1 = z.infer<typeof HomeBillingBulkPreviewResultV1Schema>;
+export type HomeBillingBulkApplyInputV1 = z.infer<typeof HomeBillingBulkApplyInputV1Schema>;
+export type HomeBillingBulkInputV1 = z.infer<typeof HomeBillingBulkInputV1Schema>;
+export type HomeBillingResetTokenIssueResultV1 = z.infer<typeof HomeBillingResetTokenIssueResultV1Schema>;
+export type HomeBillingResetTokenIssueInputV1 = z.infer<typeof HomeBillingResetTokenIssueInputV1Schema>;
+export type HomeBillingResetGrantResultV1 = z.infer<typeof HomeBillingResetGrantResultV1Schema>;
+export type HomeBillingResetGrantInputV1 = z.infer<typeof HomeBillingResetGrantInputV1Schema>;
+export type HomeBillingResyncResultV1 = z.infer<typeof HomeBillingResyncResultV1Schema>;
+export type HomeBillingCreditsAdjustResultV1 = z.infer<typeof HomeBillingCreditsAdjustResultV1Schema>;
+export type HomeBillingCreditsAdjustInputV1 = z.infer<typeof HomeBillingCreditsAdjustInputV1Schema>;
 
 export type HomeAccountSearchScopeV1 = z.infer<typeof HomeAccountSearchScopeV1Schema>;
 

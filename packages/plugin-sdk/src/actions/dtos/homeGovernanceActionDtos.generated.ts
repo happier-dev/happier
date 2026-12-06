@@ -45,6 +45,7 @@ export type HomeGovernanceActionInputById = {
             planId?: string | undefined;
             source?: string | undefined;
             nearLimit?: boolean | undefined;
+            accountIds?: string[] | undefined;
         };
         cursor?: null | string | undefined;
         limit?: number | undefined;
@@ -296,6 +297,9 @@ export type HomeGovernanceActionResultById = {
     readonly "home.billing.people.list": {
         items: {
             accountId: string;
+            homeRole: 'admin' | 'member' | 'owner';
+            status: 'active' | 'disabled' | 'suspended';
+            profile: ActionDtoShape_8ae433ff80aa2726;
             planId: null | string;
             source: null | string;
             planEndsAt: null | number;
@@ -378,6 +382,9 @@ export type HomeGovernanceActionResultById = {
     readonly "home.billing.queue.list": {
         items: {
             accountId: string;
+            homeRole: 'admin' | 'member' | 'owner';
+            status: 'active' | 'disabled' | 'suspended';
+            profile: ActionDtoShape_8ae433ff80aa2726;
             planId: null | string;
             source: null | string;
             provider: {

@@ -325,6 +325,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         const outcome = await inReadSnapshot((tx) => previewHomeBillingBulkInTx(tx, {
             actorAccountId: request.userId, filter: request.body.filter, meter: request.body.grant.meter,
+            env, now: new Date(),
         }));
         if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
         return await reply.send(outcome.result);

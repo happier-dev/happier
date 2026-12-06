@@ -5,6 +5,8 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happi
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
+import { applyUsageGrantsInTx } from "@/app/plans/usageGrants";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -20,6 +22,117 @@ beforeAll(async () => {
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing mutations", () => {
+    it("allocates a bulk Voice reset to a Team member's Account quota", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: {
+                publicKey: "billing-bulk-voice-owner", homeRole: "owner", encryptionMode: "plain",
+            } });
+            const member = await db.account.create({ data: {
+                publicKey: "billing-bulk-voice-member", plan: "lite", planSource: "manual",
+                encryptionMode: "plain",
+            } });
+            const team = await db.team.create({ data: { name: "Billing Voice Team", paidSeats: 1 } });
+            await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: member.id, role: "member", status: "active",
+            } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const before = await inTx((tx) => readAccountQuotaSnapshotInTx(tx, {
+                accountId: member.id, env: process.env,
+            }));
+            const batchId = "billing-bulk-voice-account-owner";
+            const response = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { batchId, filter: {}, grant: { meter: "voice_seconds", amount: 90 } },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(await db.usageGrant.count({ where: { batchId, ownerKind: "account",
+                ownerId: member.id, meter: "voice_seconds" } })).toBe(1);
+            expect(await db.usageGrant.count({ where: { batchId, ownerKind: "team", ownerId: team.id } })).toBe(0);
+            const after = await inTx((tx) => readAccountQuotaSnapshotInTx(tx, {
+                accountId: member.id, env: process.env,
+            }));
+            const granted = (snapshot: typeof before) => snapshot?.meters.find((meter) => meter.metric === "voice_seconds")?.granted ?? 0;
+            expect(granted(after)).toBe(granted(before) + 90);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
+    it("matches Team effective plans and grants Voice to each member while pooling bucket resets", async () => {
+        const saved = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        try {
+            const owner = await db.account.create({ data: {
+                publicKey: "billing-bulk-team-owner", homeRole: "owner", encryptionMode: "plain",
+            } });
+            const memberIds = Array.from({ length: 77 }, (_, index) => `billing-bulk-effective-${String(index).padStart(3, "0")}`);
+            await db.account.createMany({ data: memberIds.map((id) => ({
+                id, publicKey: id, plan: "lite", planSource: "manual", encryptionMode: "plain",
+            })) });
+            const team = await db.team.create({ data: { name: "Billing bulk effective Team", paidSeats: 77 } });
+            await db.teamMembership.createMany({ data: memberIds.map((accountId) => ({
+                teamId: team.id, accountId, role: "member", status: "active",
+            })) });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (action: "preview" | "apply", meter: string, batchId?: string) => app.inject({
+                method: "POST", url: `/v1/home/billing/bulk/${action}`,
+                headers: { authorization: `Bearer ${token}` },
+                payload: { filter: { planId: "pro", source: "team" }, grant: { meter, amount: 90 },
+                    ...(batchId ? { batchId } : {}) },
+            });
+            const before = await inTx((tx) => readAccountQuotaSnapshotInTx(tx, {
+                accountId: memberIds[0]!, env: process.env,
+            }));
+            const preview = await post("preview", "voice_seconds");
+            expect(preview.statusCode).toBe(200);
+            expect(preview.json().matchCount).toBeGreaterThanOrEqual(memberIds.length);
+            const voiceBatchId = "billing-bulk-team-voice";
+            const voice = await post("apply", "voice_seconds", voiceBatchId);
+            expect(voice.statusCode).toBe(200);
+            const voiceOwners = new Set((await db.usageGrant.findMany({ where: { batchId: voiceBatchId,
+                ownerKind: "account", meter: "voice_seconds" }, select: { ownerId: true } })).map((grant) => grant.ownerId));
+            for (const accountId of memberIds) expect(voiceOwners.has(accountId)).toBe(true);
+            expect(await db.usageGrant.count({ where: { batchId: voiceBatchId, ownerKind: "team" } })).toBe(0);
+            const after = await inTx((tx) => readAccountQuotaSnapshotInTx(tx, {
+                accountId: memberIds[0]!, env: process.env,
+            }));
+            const voiceMeter = (snapshot: typeof before) => snapshot?.meters.find((meter) => meter.metric === "voice_seconds");
+            expect(voiceMeter(after)?.granted).toBe((voiceMeter(before)?.granted ?? 0) + 90);
+
+            const bucketBatchId = "billing-bulk-team-bucket";
+            const bucket = await post("apply", "hosted_ingress_events", bucketBatchId);
+            expect(bucket.statusCode).toBe(200);
+            expect(await db.usageGrant.count({ where: { batchId: bucketBatchId,
+                ownerKind: "team", ownerId: team.id, meter: "hosted_ingress_events" } })).toBe(1);
+        } finally {
+            await app.close();
+            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = saved;
+        }
+    });
+
     it("reports an unavailable last-order refund beside a completed Polar cancellation", async () => {
         const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
         const savedToken = process.env.POLAR_ACCESS_TOKEN;
@@ -459,6 +572,7 @@ describe("Home billing mutations", () => {
                 method: "POST", url: `/v1/home/billing/bulk/${action}`,
                 headers: { authorization: `Bearer ${token}` }, payload: action === "apply" ? applyPayload : payload,
             });
+            const initialAuditCount = await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } });
             expect((await post("preview")).json()).toMatchObject({ matchCount: 5 });
             const missingKey = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` }, payload,
@@ -496,10 +610,10 @@ describe("Home billing mutations", () => {
             });
             expect(changedSelection.statusCode).toBe(409);
             expect(changedSelection.json()).toEqual({ error: "home_billing_batch_conflict" });
-            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(1);
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 1);
 
-            // The same Team owner appears on opposite sides of the provider-derived 76-recipient page.
-            const crossIds = Array.from({ length: 77 }, (_, i) => `billing-bulk-cross-${String(i).padStart(3, "0")}`);
+            // Resume a batch whose first 76 Account owners were committed before its response was lost.
+            const crossIds = Array.from({ length: 79 }, (_, i) => `billing-bulk-cross-${String(i).padStart(3, "0")}`);
             await db.account.createMany({ data: crossIds.map((id) => ({
                 id, publicKey: id, plan: "lite", planSource: "bulk_fixture",
             })) });
@@ -507,26 +621,32 @@ describe("Home billing mutations", () => {
             await db.teamMembership.createMany({ data: [crossIds[0]!, crossIds.at(-1)!].map((accountId) => ({
                 teamId: team.id, accountId, role: "member", status: "active",
             })) });
-            const unavailableId = "billing-bulk-cross-077";
-            await db.account.create({ data: { id: unavailableId, publicKey: unavailableId,
-                plan: "not_in_catalog", planSource: "bulk_fixture",
-            } });
             const crossPayload = { ...payload, batchId: "billing-bulk-batch-cross", filter: { source: "bulk_fixture" } };
-            const partial = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
-                headers: { authorization: `Bearer ${token}` }, payload: crossPayload,
-            });
-            expect(partial.json()).toEqual({ error: "home_billing_quota_unavailable" });
-            expect((await db.usageGrantBatch.findUniqueOrThrow({ where: { id: crossPayload.batchId } })).cursor).toBe(crossIds[75]);
-            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(1);
-            await db.account.update({ where: { id: unavailableId }, data: { plan: "lite" } });
+            const firstOwners = crossIds.slice(1, 77);
+            await db.usageGrantBatch.create({ data: {
+                id: crossPayload.batchId, meter: payload.grant.meter, amount: payload.grant.amount,
+                status: "running", cursor: firstOwners.at(-1), issuedByAccountId: owner.id,
+                selection: { filter: crossPayload.filter, note: crossPayload.note },
+            } });
+            await inTx((tx) => applyUsageGrantsInTx(tx, {
+                owners: firstOwners.map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
+                meter: "hosted_ingress_events", amount: payload.grant.amount, now: new Date(),
+                batchId: crossPayload.batchId,
+            }));
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 1);
             const cross = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` },
                 payload: crossPayload,
             });
             expect(cross.statusCode).toBe(200);
             expect(cross.json().affectedCount).toBe(77);
-            expect(await db.usageGrant.count({ where: { batchId: cross.json().batchId, ownerKind: "team", ownerId: team.id } })).toBe(1);
-            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(2);
+            expect(await db.usageGrant.count({ where: { batchId: cross.json().batchId, ownerKind: "team", ownerId: team.id } })).toBe(0);
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 2);
+            const crossReplay = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+                headers: { authorization: `Bearer ${token}` }, payload: crossPayload,
+            });
+            expect(crossReplay.json().affectedCount).toBe(77);
+            expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 2);
         } finally {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

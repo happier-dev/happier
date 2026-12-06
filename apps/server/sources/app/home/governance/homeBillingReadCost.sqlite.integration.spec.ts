@@ -80,7 +80,17 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         expect(peopleNext.result.items.map(item => item.accountId)).toEqual([rows[120]!.id]);
         expect(peopleNext.result.nextCursor).toBeNull();
         const peopleNextSelects = statements.filter(statement => /^\s*SELECT\b/i.test(statement)).length;
-        // Each People page reads authority, SQL-selected near IDs, and returned-row details.
-        expect([peopleFirstSelects, peopleNextSelects]).toEqual([3, 3]);
+        // Each People page reads authority, pre-cursor near IDs, effective plans, and returned-row details.
+        expect([peopleFirstSelects, peopleNextSelects]).toEqual([4, 4]);
+
+        const selectedNear = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: owner.id, env, now,
+            filter: { planId: 'lite', source: 'manual', nearLimit: true, accountIds: [rows[120]!.id] },
+            limit: 1,
+        }));
+        expect(selectedNear.status).toBe('ok');
+        if (selectedNear.status !== 'ok') throw new Error(selectedNear.code);
+        expect(selectedNear.result.items.map(item => item.accountId)).toEqual([rows[120]!.id]);
+        expect(selectedNear.result.nextCursor).toBeNull();
     } finally { await client.$disconnect(); }
 });

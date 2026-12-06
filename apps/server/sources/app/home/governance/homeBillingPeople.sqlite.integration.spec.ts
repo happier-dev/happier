@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -26,7 +27,7 @@ afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing People", () => {
     it("applies plan and source before the cursor and refuses an administrator", async () => {
-        const env = process.env;
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const now = new Date("2026-12-06T12:00:00.000Z");
         const first = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
             actorAccountId: "owner", filter: { planId: "pro", source: "manual" }, limit: 1, env, now,
@@ -42,5 +43,21 @@ describe("Home billing People", () => {
         expect(await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
             actorAccountId: "admin", filter: { planId: "pro" }, env, now,
         }))).toEqual({ status: "rejected", code: "home_governance_forbidden" });
+    });
+
+    it("names each person and projects only the asked page of people", async () => {
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        const page = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+            actorAccountId: "owner", filter: { accountIds: ["free", "admin", "missing"] }, env, now,
+        }));
+        expect(page).toMatchObject({ status: "ok", result: { nextCursor: null, items: [
+            { accountId: "admin", planId: "pro", source: "polar", homeRole: "admin", status: "active",
+                profile: { name: "Admin" } },
+            { accountId: "free", planId: null, source: null, homeRole: "member", status: "active",
+                profile: { name: "Gamma" } },
+        ] } });
+        if (page.status !== "ok") throw new Error("owner listing refused");
+        expect(page.result.items).toHaveLength(2);
     });
 });
