@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
 import tempfile
 import time
 
@@ -53,14 +54,20 @@ def run_case(kind):
         git("config", "user.email", "fixture@example.invalid")
         tracked = repo / "packet.txt"
         tracked.write_text("base\nkeep\nmore\nlast\n")
-        git("add", "--", "packet.txt")
+        peer = repo / "peer.txt"
+        peer.write_text("before\n")
+        git("add", "--", "packet.txt", "peer.txt")
         git("commit", "-qm", "fixture base")
         base = git("rev-parse", "HEAD").strip()
         tracked.write_text("landed\nkeep\nmore\nlast\n")
         patch = repo / "own.patch"
-        patch.write_text(git("diff", "--binary", "--full-index", "HEAD", "--", "packet.txt"))
+        peer.write_text("after\n")
+        patch.write_text(git("diff", "--binary", "--full-index", "HEAD", "--", "packet.txt", "peer.txt"))
+        peer.write_text("before\n")
         msg = repo / "message"
         msg.write_text("fix: fixture packet\n")
+        if kind == "clean":
+            tracked.write_text("base\nkeep\nmore\nlast\n")
         if kind == "foreign":
             tracked.write_text("base\nkeep\nmore\nforeign\n")
         if kind == "materialized":
@@ -78,11 +85,19 @@ def run_case(kind):
         else:
             assert git("rev-parse", "HEAD^").strip() == base, details
             assert git("show", "HEAD:packet.txt") == "landed\nkeep\nmore\nlast\n", details
-            assert ("HSTACK_COMMITTED_CHECKOUT_DRIFT packet.txt" in details) == (kind == "foreign"), details
+            checkout = "base\nkeep\nmore\nforeign\n" if kind == "foreign" else (
+                "landed\nkeep\nmore\nforeign\n" if kind == "materialized" else "landed\nkeep\nmore\nlast\n"
+            )
+            assert tracked.read_text() == checkout, details
+            assert ("WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT" in details) == (kind != "clean"), details
+            assert git("show", "HEAD:peer.txt") == "after\n", details
+            assert peer.read_text() == ("after\n" if kind == "clean" else "before\n"), details
+            if kind != "clean":
+                assert "\npacket.txt\npeer.txt\n" in result.stderr, details
         print(f"PASS {kind}")
 
 
-for case in ("foreign", "materialized", "dry"):
+for case in ("clean", "foreign", "materialized", "dry"):
     run_case(case)
 
 def test_closed_stdout_during_index_publication():
@@ -134,6 +149,9 @@ def test_closed_stdout_during_index_publication():
 
 
 test_closed_stdout_during_index_publication()
+
+if sys.argv[1:] == ["--checkout-sync"]:
+    sys.exit(0)
 
 
 def test_old_action_packet():
@@ -187,7 +205,9 @@ writeFileSync(out, JSON.stringify(['first', 'second'].map(file => readFileSync(f
         assert git("rev-parse", "HEAD^").strip() == winner, details
         assert git("show", f"HEAD:{asset}") == '["new","new"]\n', details
         assert git("show", "HEAD:second") == "new", details
-        assert "HSTACK_COMMITTED_CHECKOUT_DRIFT " + asset in details, details
+        assert (repo / asset).read_text() == '["new","new"]\n', details
+        assert (repo / "second").read_text() == "new", details
+        assert "HSTACK_COMMITTED_CHECKOUT_DRIFT" not in details, details
         print("PASS old Action packet")
 
 

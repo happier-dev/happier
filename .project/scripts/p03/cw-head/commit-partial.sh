@@ -61,41 +61,6 @@ compose() { # head -> $commit, $expected
   commit=$(git commit-tree "$tree" -p "$head" -F "$msg")
   diff <(git diff --no-renames --name-only "$head" "$commit" | sort) <(echo "$expected") || { echo "unexpected paths"; exit 1; }
 }
-# The ref update leaves the checkout untouched. For a dirty file, check if its
-# current bytes would change when the landed delta is merged on its exact parent.
-checkout_has_landed_change() {
-  local path=$1 old_mode=$2 new_mode=$3 old_blob=$4 new_blob=$5 audit=$packetDir/checkout-audit
-  case "$new_mode" in
-    000000) [[ ! -L "$path" && ( ! -e "$path" || -d "$path" ) ]]; return;;
-    120000) [ -L "$path" ] && [ "$(readlink -n -- "$path" | git hash-object --stdin)" = "$new_blob" ]; return;;
-    160000) [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse --verify HEAD)" = "$new_blob" ]; return;;
-  esac
-  [[ -f "$path" && ! -L "$path" ]] || return 1
-  if [ "$old_mode" != "$new_mode" ]; then
-    case "$new_mode" in
-      100644) [ ! -x "$path" ] || return 1;;
-      100755) [ -x "$path" ] || return 1;;
-    esac
-  fi
-  local observed
-  observed=$(git hash-object -- "$path") || return 1
-  [ "$observed" = "$new_blob" ] && return 0
-  [ "$observed" != "$old_blob" ] || return 1
-  [[ "$old_mode" = 100644 || "$old_mode" = 100755 ]] || return 1
-  mkdir -p -- "$audit" &&
-    git cat-file --filters --path="$path" "$old_blob" > "$audit/base" &&
-    git cat-file --filters --path="$path" "$new_blob" > "$audit/landed" &&
-    git merge-file -p -q -- "$path" "$audit/base" "$audit/landed" | cmp -s -- "$path" -
-}
-warn_checkout_drift() {
-  git diff-tree --no-commit-id --raw --no-abbrev --no-renames -r -z "$head" "$commit" |
-    while IFS= read -r -d '' entry && IFS= read -r -d '' path; do
-      read -r old_mode new_mode old_blob new_blob _ <<< "${entry#:}"
-      checkout_has_landed_change "$path" "$old_mode" "$new_mode" "$old_blob" "$new_blob" ||
-        printf 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT %q after %s (landed change missing or unverifiable)\n' "$path" "$commit" >&2
-    done
-}
-
 head=$(git rev-parse --verify "$ref")
 # A detached packet carries the commit it was authored against. Freeze it
 # there; the locked gate composes it over the current ref.
@@ -131,9 +96,15 @@ esac
 read -r verdict commit _ head < "$packetDir/verdict"
 [ "$verdict" = COMMITTED ]
 { git show --stat --format="%h %s" "$commit" | head -40; } 2>/dev/null || true
-expected=$(git diff --no-renames --name-only "$head" "$commit")
-printf '%s\n' 'commit-partial does not apply the patch to the shared checkout. The caller applies their own landed hunks.' >&2
-warn_checkout_drift
+# The gate may have replayed or regenerated the packet. Sync the actual landed delta.
+landedPatch=$packetDir/landed.patch
+if ! git diff --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color \
+     --src-prefix=a/ --dst-prefix=b/ -U3 "$head" "$commit" > "$landedPatch" ||
+   ! git -c apply.ignoreWhitespace=false apply --whitespace=nowarn --check "$landedPatch" ||
+   ! git -c apply.ignoreWhitespace=false apply --whitespace=nowarn "$landedPatch"; then
+  printf 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT after %s: landed patch could not be applied to the checkout; affected files:\n' "$commit" >&2
+  git diff --no-renames --name-only "$head" "$commit" >&2
+fi
 if [ -n "${P03_COMMIT_KICK:-}" ]; then
   $P03_COMMIT_KICK || true
 else
