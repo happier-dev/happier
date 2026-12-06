@@ -15,6 +15,7 @@ import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relation
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { observeLazyPrismaQuery } from './accountPublicationContention.testkit';
 import { markSessionProjectionRecipientsChanged } from '@/app/session/changeTracking/markSessionProjectionRecipientsChanged';
+import { recordDriverStatements, type DriverStatementEvent } from '@/testkit/driverStatements';
 
 function resolveContractProvider(): "postgres" | "mysql" {
     const raw = String(
@@ -32,6 +33,7 @@ const publicKeyPrefix = "dbcontract-account-change-coalescing-";
 
 describe("AccountChange coalescing database contract", () => {
     let dbConnected = false;
+    const statements: DriverStatementEvent[] = [];
 
     beforeAll(async () => {
         if (!process.env.DATABASE_URL) {
@@ -40,7 +42,7 @@ describe("AccountChange coalescing database contract", () => {
         if (provider === "mysql") {
             await initDbMysql();
         } else {
-            initDbPostgres();
+            initDbPostgres({ onDriverStatement: recordDriverStatements(statement => statements.push(statement)) });
         }
         await db.$connect();
         dbConnected = true;
@@ -57,6 +59,53 @@ describe("AccountChange coalescing database contract", () => {
 
     afterAll(async () => {
         if (dbConnected) await db.$disconnect();
+    });
+
+    it.skipIf(provider !== 'postgres')('publishes Session projection proofs and generic invalidations in one statement each', async () => {
+        const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
+        const publish = (hint?: unknown) => inTx(tx => markAccountChanged(tx, {
+            accountId: owner.id, kind: 'session', entityId: session.id, hint,
+        }));
+        await publish({
+            lastViewedSessionSeq: 3, followSourceChanged: false,
+            followReceiverAvailabilityChanged: true, usageLimitWaitChanged: true,
+            teamSharedResourcesAffect: false,
+        });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id },
+        } });
+        const prior = await read();
+        const publicationStatements = (offset: number) => statements.slice(offset).filter(({ query }) =>
+            query.includes('FROM "public"."AccountChange"') || query.includes('INSERT INTO "AccountChange"'));
+
+        const explicitOffset = statements.length;
+        await publish({ lastViewedSessionSeq: 3, followSourceChanged: false,
+            followSourceUnchangedSinceCursor: 999, memoryLocalityChanged: false });
+        const explicit = publicationStatements(explicitOffset);
+        const projection = await read();
+        expect(projection.hint).toMatchObject({
+            lastViewedSessionSeq: 3, followSourceUnchangedSinceCursor: 0,
+            memoryLocalityUnchangedSinceCursor: prior.cursor,
+        });
+
+        const offset = statements.length;
+        await publish();
+        const publication = publicationStatements(offset);
+        const changed = await read();
+        expect(changed.cursor).toBe(projection.cursor + 1);
+        expect(changed.hint).toMatchObject({
+            lastViewedSessionSeq: 3,
+            followReceiverAvailabilityChanged: true,
+            followReceiverAvailabilityChangedAtCursor: prior.cursor,
+            usageLimitWaitChangedAtCursor: prior.cursor,
+        });
+        expect(changed.hint).not.toHaveProperty('followSourceChanged');
+        expect(changed.hint).not.toHaveProperty('followSourceUnchangedSinceCursor');
+        expect(changed.hint).not.toHaveProperty('teamSharedResourcesAffect');
+        expect(changed.hint).not.toHaveProperty('usageLimitWaitChanged');
+        expect(explicit).toHaveLength(1);
+        expect(publication).toHaveLength(1);
     });
 
     it.each(['point', 'set'] as const)('preserves a structural count impact through repeated read-state coalescence (%s publisher)', async publisher => {

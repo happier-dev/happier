@@ -14,7 +14,7 @@ import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machi
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
-    mergeSessionCoalescedHint, sessionCoalescedHintSql } from './sessionProjectionChangeHint';
+    mergeSessionCoalescedHint, sessionCoalescedHintSql, sessionPointCoalescedHintSql } from './sessionProjectionChangeHint';
 import { acquireAccountSessionOwnerMetadataFencesInTx, acquireAccountSessionOwnerMetadataPublicationFencesInTx, type AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { logger } from '@/utils/logging/log';
 import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
@@ -870,12 +870,10 @@ async function publishAccountChanged(
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     if (dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
         // Terminal publication already holds PostgreSQL's Account writer fence.
-        // Discussion and Session share the ORM hint merge. Artifact projection
-        // and union stay in this statement beside the existing foreign-key read;
-        // encoded members are classified only by the protocol reader.
+        // The upsert retains Session display fields and stamps explicit projection proofs here.
         const persistedHint = kind === 'discussion'
             ? await coalesceDiscussionChangeHintInTx(tx, accountId, entityId, hint)
-            : kind === 'session' ? await coalesceSessionProjectionChangeHintInTx(tx, accountId, entityId, hint)
+            : kind === 'session' && hint !== undefined ? sessionChangeHint(hint)
             : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
             : hint;
         const rows = await (tx as {
@@ -908,7 +906,7 @@ async function publishAccountChanged(
                 next."seq",
                 $4,
                 CASE
-                    WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$5::jsonb', 'next."seq"')}
+                    WHEN $2 = 'session' THEN ${sessionPointCoalescedHintSql('NULL::jsonb', '$5::jsonb', 'next."seq"')}
                     WHEN $2 = 'artifact' THEN
                         ${artifactIncomingHintSql('$5::jsonb', '(SELECT "kind" FROM artifact_row)')}
                     ELSE $5::jsonb
@@ -924,7 +922,12 @@ async function publishAccountChanged(
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE
                     WHEN EXCLUDED."kind" = 'session' THEN
-                        ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
+                        ${sessionPointCoalescedHintSql(
+                            '"AccountChange"."hint"',
+                            '$5::jsonb',
+                            'EXCLUDED."cursor"',
+                            '"AccountChange"."cursor"',
+                        )}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'

@@ -8,18 +8,44 @@ function readDeletionHint(hint: unknown) {
     return deletion.success ? deletion.data : null;
 }
 
+const SESSION_CURSOR_FACTS = [
+    'followReceiverAvailabilityChangedAtCursor',
+    'transcriptRevisedAtCursor',
+    'pendingActivationHint',
+    'usageLimitWaitChangedAtCursor',
+    'workflowOriginUnchangedSinceCursor',
+    'teamSharedResourcesUnchangedSinceCursor',
+] as const;
+
+const PROJECTION_ONLY_FACTS = [
+    ['followSourceChanged', 'followSourceUnchangedSinceCursor', readSessionFollowProjectionOnlySinceCursorV1],
+    ['usageAccountingChanged', 'usageAccountingUnchangedSinceCursor', readSessionUsageAccountingProjectionOnlySinceCursorV1],
+    ['memoryInputsChanged', 'memoryInputsUnchangedSinceCursor', readSessionMemoryInputsProjectionOnlySinceCursorV1],
+    ['memoryLocalityChanged', 'memoryLocalityUnchangedSinceCursor', readSessionMemoryLocalityProjectionOnlySinceCursorV1],
+] as const;
+
+const SOURCE_PROJECTION_FACTS = [
+    'pendingActivationRequestId',
+    'usageLimitWaitChanged',
+    'followSourceChanged',
+    'followSourceUnchangedSinceCursor',
+    'usageAccountingChanged',
+    'usageAccountingUnchangedSinceCursor',
+    'memoryInputsChanged',
+    'memoryInputsUnchangedSinceCursor',
+    'memoryLocalityChanged',
+    'memoryLocalityUnchangedSinceCursor',
+    'teamSharedResourcesAffect',
+    'teamSharedResourcesUnchangedSinceCursor',
+] as const;
+
 export function sessionChangeHint(hint: unknown): Record<string, unknown> {
     const deletion = readDeletionHint(hint);
     if (deletion) return deletion;
     const record = hint && typeof hint === 'object' && !Array.isArray(hint) ? hint as Record<string, unknown> : {};
-    const result = { ...record, followReceiverAvailabilityChanged: record.followReceiverAvailabilityChanged === true };
-    // Cursor-stamped facts are server-owned: only the coalescing merge below writes them.
-    delete (result as Record<string, unknown>).followReceiverAvailabilityChangedAtCursor;
-    delete (result as Record<string, unknown>).transcriptRevisedAtCursor;
-    delete (result as Record<string, unknown>).pendingActivationHint;
-    delete (result as Record<string, unknown>).usageLimitWaitChangedAtCursor;
-    delete (result as Record<string, unknown>).workflowOriginUnchangedSinceCursor;
-    delete (result as Record<string, unknown>).teamSharedResourcesUnchangedSinceCursor;
+    const result: Record<string, unknown> = { ...record, followReceiverAvailabilityChanged: record.followReceiverAvailabilityChanged === true };
+    // Cursor-stamped facts are server-owned. Only the coalescing merge writes them.
+    for (const key of SESSION_CURSOR_FACTS) delete result[key];
     return result;
 }
 
@@ -124,21 +150,42 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
 export function retainSessionSourceChangeHint(hint: unknown): unknown {
     if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return hint;
     const retained = { ...(hint as Record<string, unknown>) };
-    delete retained.pendingActivationRequestId;
-    delete retained.usageLimitWaitChanged;
-    delete retained.followSourceChanged;
-    delete retained.followSourceUnchangedSinceCursor;
-    delete retained.usageAccountingChanged;
-    delete retained.usageAccountingUnchangedSinceCursor;
-    delete retained.memoryInputsChanged;
-    delete retained.memoryInputsUnchangedSinceCursor;
-    delete retained.memoryLocalityChanged;
-    delete retained.memoryLocalityUnchangedSinceCursor;
-    delete retained.teamSharedResourcesAffect;
-    delete retained.teamSharedResourcesUnchangedSinceCursor;
+    for (const key of SOURCE_PROJECTION_FACTS) delete retained[key];
     // A generic invalidation may retain display metadata, but it publishes no new Workflow delivery.
     if (retained.kind === 'workflow-run-delivery') delete retained.kind;
     return retained;
+}
+
+/** PostgreSQL form of the generic source invalidation before cursor coalescence. */
+export function sessionSourceChangeHintSql(existing: string): string {
+    const withdrawn = [...new Set([...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS])]
+        .map(key => `'${key}'`).join(', ');
+    return `(CASE WHEN ${existing}->>'lifecycle' = 'deleted' THEN ${existing}
+        ELSE (CASE WHEN jsonb_typeof(${existing}) = 'object'
+            THEN ${existing} - ARRAY[${withdrawn}]::text[] - CASE
+                WHEN ${existing}->>'kind' = 'workflow-run-delivery' THEN ARRAY['kind']::text[]
+                ELSE ARRAY[]::text[] END
+            ELSE '{}'::jsonb END) || jsonb_build_object('followReceiverAvailabilityChanged', false)
+        END)`;
+}
+
+/** PostgreSQL computes proof floors from the exact row being coalesced, under the Account writer fence. */
+export function sessionPointCoalescedHintSql(existing: string, next: string, cursor: string, previousCursor = '0'): string {
+    const incoming = `COALESCE(${next}, ${sessionSourceChangeHintSql(existing)})`;
+    const proofs = PROJECTION_ONLY_FACTS.map(([changed, unchangedSince]) => {
+        const previousProof = `${existing}->'${unchangedSince}'`;
+        const numericProof = `(${existing}->>'${unchangedSince}')::numeric`;
+        return `CASE WHEN ${next}->'${changed}' = 'false'::jsonb THEN
+            jsonb_build_object('${unchangedSince}', CASE
+                WHEN ${existing}->'${changed}' = 'false'::jsonb AND jsonb_typeof(${previousProof}) = 'number'
+                THEN CASE WHEN ${numericProof} >= 0 AND ${numericProof} = trunc(${numericProof})
+                    AND ${numericProof} < ${previousCursor}
+                    THEN ${previousProof} ELSE to_jsonb(${previousCursor}) END
+                ELSE to_jsonb(${previousCursor}) END)
+            ELSE '{}'::jsonb END`;
+    });
+    const coalesced = sessionCoalescedHintSql(existing, incoming, cursor, previousCursor);
+    return `(${coalesced}) || ${proofs.join(' || ')}`;
 }
 
 /** The existing Account publication fence protects this exact coalesced row. */
@@ -149,10 +196,7 @@ export async function coalesceSessionProjectionChangeHintInTx(
     const deletion = readDeletionHint(hint);
     if (deletion) return deletion;
     const projectionOnly = hint && typeof hint === 'object' && !Array.isArray(hint)
-        && ((hint as Record<string, unknown>).followSourceChanged === false
-            || (hint as Record<string, unknown>).usageAccountingChanged === false
-            || (hint as Record<string, unknown>).memoryInputsChanged === false
-            || (hint as Record<string, unknown>).memoryLocalityChanged === false);
+        && PROJECTION_ONLY_FACTS.some(([changed]) => (hint as Record<string, unknown>)[changed] === false);
     if (cursor === undefined && hint !== undefined && !projectionOnly) return sessionChangeHint(hint);
     const current = await tx.accountChange.findUnique({
         where: { accountId_kind_entityId: { accountId, kind: 'session', entityId } },
@@ -166,12 +210,7 @@ export async function coalesceSessionProjectionChangeHintInTx(
     if (!projectionOnly) return merge(hint === undefined ? retainSessionSourceChangeHint(current?.hint) : hint);
     const next = { ...(hint as Record<string, unknown>) };
     // One existing coalesced-row read owns both independent projection proofs.
-    for (const [changed, unchangedSince, readSince] of [
-        ['followSourceChanged', 'followSourceUnchangedSinceCursor', readSessionFollowProjectionOnlySinceCursorV1],
-        ['usageAccountingChanged', 'usageAccountingUnchangedSinceCursor', readSessionUsageAccountingProjectionOnlySinceCursorV1],
-        ['memoryInputsChanged', 'memoryInputsUnchangedSinceCursor', readSessionMemoryInputsProjectionOnlySinceCursorV1],
-        ['memoryLocalityChanged', 'memoryLocalityUnchangedSinceCursor', readSessionMemoryLocalityProjectionOnlySinceCursorV1],
-    ] as const) {
+    for (const [changed, unchangedSince, readSince] of PROJECTION_ONLY_FACTS) {
         if (next[changed] !== false) continue;
         const since = readSince(current?.hint);
         next[unchangedSince] = since !== null && current && since < current.cursor ? since : current?.cursor ?? 0;
