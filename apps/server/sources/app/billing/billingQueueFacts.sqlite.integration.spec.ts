@@ -22,6 +22,8 @@ describe("Billing queue facts", () => {
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const verified = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const missing = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const knownPayer = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: "lite", planSource: "polar" }, select: { id: true } });
+        const grantOverlay = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: "pro", planSource: "manual" }, select: { id: true } });
         const polar: PolarClient = {
             listSubscriptionsForRef: async () => ["one", "two"].map(id => ({
                 id, status: id === "one" ? "past_due" : "active", recurring_interval: "month",
@@ -34,12 +36,21 @@ describe("Billing queue facts", () => {
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${verified.id}`, value: now.toISOString() } });
         await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${missing.id}`,
             value: JSON.stringify({ v: 1, verified: true, candidates: [] }) } });
-        const rows = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [verified.id, missing.id] }));
+        await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${grantOverlay.id}`,
+            value: JSON.stringify({ v: 1, verified: false, candidates: [{ planId: "lite", source: "polar",
+                endsAtMs: null, renews: true, voiceBillingBlocked: false }] }) } });
+        const rows = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [verified.id, missing.id, knownPayer.id, grantOverlay.id] }));
         expect(rows.find(row => row.accountId === verified.id)?.provider).toMatchObject({
             state: "verified", polar: { lastVerifiedAt: now.toISOString(), livePlanSubscriptionCount: 2,
                 pastDue: true, cancelling: true },
         });
         expect(rows.find(row => row.accountId === missing.id)?.provider).toEqual({
+            state: "unobserved", polar: null, revenueCat: null,
+        });
+        expect(rows.find(row => row.accountId === knownPayer.id)?.provider).toEqual({
+            state: "recovery_needed", polar: null, revenueCat: null,
+        });
+        expect(rows.find(row => row.accountId === grantOverlay.id)?.provider).toEqual({
             state: "recovery_needed", polar: null, revenueCat: null,
         });
         expect(rows.find(row => row.accountId === verified.id)?.vault).toEqual({

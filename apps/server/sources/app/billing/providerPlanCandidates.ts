@@ -47,13 +47,13 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
 }
 
 export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readonly string[]): Promise<Map<string, Readonly<{
-    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null;
+    state: "verified" | "recovery_needed"; polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean;
 }>>> {
     const ids = [...new Set(accountIds)];
     const rows = await tx.simpleCache.findMany({ where: { key: { in: ids.map(keyFor) } }, select: { key: true, value: true } });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
     const result = new Map<string, Readonly<{ state: "verified" | "recovery_needed";
-        polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null }>>();
+        polar: QueueProviderHealth | null; revenueCat: QueueProviderHealth | null; hasCandidate: boolean }>>();
     for (const accountId of ids) {
         const raw = byKey.get(keyFor(accountId));
         let parsed: unknown;
@@ -61,8 +61,9 @@ export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readon
         const snapshot = SnapshotSchema.safeParse(parsed);
         const queue = snapshot.success && snapshot.data.verified && snapshot.data.queue
             && (snapshot.data.queue.polar || snapshot.data.queue.revenueCat) ? snapshot.data.queue : null;
-        result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat }
-            : { state: "recovery_needed", polar: null, revenueCat: null });
+        const hasCandidate = snapshot.success && snapshot.data.candidates.length > 0;
+        result.set(accountId, queue ? { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate }
+            : { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate });
     }
     return result;
 }
