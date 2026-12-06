@@ -548,6 +548,88 @@ describe('Saved Secrets request budget (G1)', () => {
     const savedSecretReads = (start: number) => harness.requests.slice(start)
         .filter(request => request.method !== 'POST' && (SAVED_SECRET_READ_PATHS as readonly string[]).includes(request.path)).length;
 
+    it('shares the owed census with overlapping Team repair and checks again on return for a late recipient', async () => {
+        const { default: nacl } = await import('tweetnacl');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+        const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        const { sealOwnerSavedSecretResourceEnvelope } = await import('@/sync/encryption/savedSecretOwnerEnvelope');
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const { repairTeamResourceEnvelopes } = await import('@/sync/ops/teams/resourceEnvelopeRepairs');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
+        const accountId = 'account-owner';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+        const serverUrl = 'https://secret-repair.test';
+        const serverIdentityId = 'srv_secret_repair';
+        const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl, serverIdentityId, accountId,
+            teamsEnabled: true, accountEncryptionMode: 'e2ee', currentAccount: true, credentials });
+        const repairCandidates = { savedSecrets: false, tasks: false, artifacts: false, machinePresets: false, teamLabels: false };
+        harness.answer(serverId, '/v1/account/profile', { body: { id: accountId, repairCandidates } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        await harness.selectHomes([serverId]);
+        connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
+            request: (input, init) => harness.request(input, init) });
+        const scope = getActiveServerAccountScope();
+        const encryption = getSyncSingleton().encryption;
+        if (!scope || !encryption) throw new Error('Expected the active custodian Account');
+        applySavedSecretCatalogPage({ scope, entries: [], observedAt: 1 });
+
+        const owedPath = SAVED_SECRET_READ_PATHS[1];
+        const repairPath = '/v1/account/saved-secrets/resources/envelopes/repair';
+        const firstCensus = createDeferred<void>();
+        const repairFromTeam = () => repairTeamResourceEnvelopes({ scope, credentials, encryption, isCurrent: () => true,
+            artifactDataKeys: new Map(), candidates: { ...repairCandidates, savedSecrets: true } });
+        harness.answer(scope.serverId, owedPath, { body: { resources: [] }, respondAfter: firstCensus.promise });
+        const teamRepair = repairFromTeam();
+        await vi.waitFor(() => expect(harness.requestsFor(owedPath)).toHaveLength(1));
+        const screen = await renderScreen(<SecretsSettingsScreen />);
+        await act(async () => {
+            firstCensus.resolve();
+            await teamRepair;
+        });
+        expect(harness.requestsFor(owedPath).map(request => request.method)).toEqual(['GET']);
+        expect(harness.requestsFor(repairPath)).toHaveLength(0);
+        await screen.unmount();
+
+        const secondCensus = createDeferred<void>();
+        harness.answer(scope.serverId, owedPath, { body: { resources: [] }, respondAfter: secondCensus.promise });
+        const returned = await renderScreen(<SecretsSettingsScreen />);
+        await vi.waitFor(() => expect(harness.requestsFor(owedPath).map(request => request.method)).toEqual(['GET', 'GET']));
+
+        const resourceId = 'secret-a';
+        const resourceDataKey = new Uint8Array(32).fill(19);
+        const lateRecipient = nacl.box.keyPair();
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = sealOwnerSavedSecretResourceEnvelope(scope.accountId, resourceDataKey, encryption.contentDataKey);
+        const secret = { ...entry(resourceId), encryptionMode: 'e2ee' as const };
+        const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
+            content: { v: 1, name: resourceId, kind: 'apiKey', value: 'synthetic-test-value' }, randomBytes: nacl.randomBytes });
+        harness.answer(scope.serverId, SAVED_SECRET_READ_PATHS[0], { body: { resources: [{ resourceId, encryptionMode: 'e2ee',
+            entry: secret, storedContent, recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint } }] } });
+        harness.answer(scope.serverId, owedPath, { body: { resources: [{ resourceId, revision: 3, recipients: [{
+            account: { kind: 'account', accountId: 'recipient', firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(lateRecipient.publicKey, 'base64'),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(lateRecipient.publicKey) }, envelopeStatus: 'missing',
+        }] }] } });
+        harness.answer(scope.serverId, repairPath, { body: { resourceId, revision: 3 } });
+        try {
+            publishHomeAccountChange(scope.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] });
+            const lateRepair = repairFromTeam();
+            await vi.waitFor(() => expect(harness.requestsFor(owedPath).map(request => request.method)).toEqual(['GET', 'GET', 'GET']));
+            await act(async () => { await lateRepair; });
+            expect(harness.requestsFor(repairPath).map(request => request.input)).toEqual([
+                expect.objectContaining({ resourceId, expectedRevision: 3, keyEnvelopes: [expect.objectContaining({ recipientAccountId: 'recipient' })] }),
+            ]);
+        } finally {
+            await returned.unmount();
+            secondCensus.resolve();
+        }
+    });
+
     it('opens and returns to Saved Secrets on a current catalog with no catalog read', async () => {
         let start = 0;
         const { screen } = await mount(false, false, async () => { start = harness.requests.length; });

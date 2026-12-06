@@ -40,7 +40,9 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readHomeAccountDepartures, readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { sealOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
@@ -392,6 +394,8 @@ export async function repairApprovedSavedSecretResourceEnvelopesBestEffort(param
     }).catch(() => false);
 }
 
+const owedSavedSecretEnvelopeSweeps = createScopedResolutionSingleFlight<void>();
+
 /**
  * Prepares the envelopes this Account owes as a custodian, without changing any
  * resource.
@@ -412,12 +416,16 @@ export async function repairApprovedSavedSecretResourceEnvelopesBestEffort(param
 export async function repairCustodiedSavedSecretResourceEnvelopesBestEffort(params: Readonly<{
     scope: ServerAccountScope;
     decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-    /** The surface's presence: closing it stops the sweep between steps and cancels its reads. */
+    /** Closing the surface releases its demand. A concurrent Team repair can keep the sweep running. */
     signal?: AbortSignal;
 }>): Promise<void> {
-    const signal = params.signal;
+    const { scope, signal } = params;
+    // Demand after a Home change or credential replacement must get its own census.
+    const key = JSON.stringify([serverAccountScopeKeySuffix(scope), readHomeAccountDepartures(scope.serverId),
+        readHomeAccountReadRevision(scope.serverId)]);
     try {
-        await sweepOwedSavedSecretResourceEnvelopes(params);
+        await owedSavedSecretEnvelopeSweeps.run(key, sharedSignal =>
+            sweepOwedSavedSecretResourceEnvelopes({ ...params, signal: sharedSignal }), { signal });
     } catch (error) {
         // Leaving the surface cancels the sweep; that is its end, not a failure.
         if (!signal?.aborted) throw error;
