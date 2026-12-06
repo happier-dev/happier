@@ -84,6 +84,34 @@ describe('mounted command palette Actions', () => {
         } finally { release(); }
     });
 
+    it('invokes an already available command without preparing the voice settings catalog', async () => {
+        const openAccount = vi.fn();
+        const prepareSettings = vi.fn(async () => { throw new Error('settings module unavailable'); });
+        const release = registerCommandPaletteActionCatalog(() => [
+            { id: 'account', title: 'Account', action: openAccount },
+        ], prepareSettings);
+        try {
+            await expect(executeCommandPaletteAction({ actionId: 'ui.command_palette.invoke', input: { commandId: 'account' }, context: {} }))
+                .resolves.toEqual({ ok: true, result: { invoked: true } });
+            expect(openAccount).toHaveBeenCalledOnce();
+            expect(prepareSettings).not.toHaveBeenCalled();
+        } finally { release(); }
+    });
+
+    it('prepares the catalog when a lazy settings operation is requested', async () => {
+        const openSetting = vi.fn();
+        const commandId = 'setting-operation:voice-test';
+        let prepared = false;
+        const release = registerCommandPaletteActionCatalog(() => prepared ? [
+            { id: commandId, title: 'Voice setting', action: openSetting },
+        ] : [], async () => { prepared = true; });
+        try {
+            await expect(executeCommandPaletteAction({ actionId: 'ui.command_palette.invoke', input: { commandId }, context: {} }))
+                .resolves.toEqual({ ok: true, result: { invoked: true } });
+            expect(openSetting).toHaveBeenCalledOnce();
+        } finally { release(); }
+    });
+
     it('retires mounts without clearing a newer owner and refuses cancelled or unmounted invocation', async () => {
         let invoked = false;
         const oldRelease = registerCommandPaletteActionCatalog(() => []);

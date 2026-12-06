@@ -9,6 +9,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 type CommandPaletteAction = NonNullable<ActionExecutorDeps['uiCommandPaletteAction']>;
 type CommandPaletteActionRequest = Parameters<CommandPaletteAction>[0];
 
+export const SETTING_OPERATION_COMMAND_PREFIX = 'setting-operation:';
+
 let mountedCatalog: Readonly<{
     read: (keyboardCommandId?: KeyboardCommandId) => readonly Command[];
     prepareSettingsCommands?: () => Promise<unknown> | undefined;
@@ -51,8 +53,13 @@ export async function executeCommandPaletteAction(request: CommandPaletteActionR
         return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_not_mounted' };
     }
     const catalog = mountedCatalog;
-    try { await catalog.prepareSettingsCommands?.(); }
-    catch { return { ok: false, errorCode: 'unsupported_action', error: 'settings_presentation_unavailable' }; }
+    const commandId = request.actionId === 'ui.command_palette.invoke'
+        ? (request.input as Readonly<{ commandId: string }>).commandId
+        : null;
+    if (commandId === null || commandId.startsWith(SETTING_OPERATION_COMMAND_PREFIX)) {
+        try { await catalog.prepareSettingsCommands?.(); }
+        catch { return { ok: false, errorCode: 'unsupported_action', error: 'settings_presentation_unavailable' }; }
+    }
     if (catalog !== mountedCatalog || request.context.signal?.aborted) {
         return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_not_mounted' };
     }
@@ -70,8 +77,7 @@ export async function executeCommandPaletteAction(request: CommandPaletteActionR
             },
         };
     }
-    const input = request.input as Readonly<{ commandId: string }>;
-    const command = commands.find((entry) => entry.id === input.commandId);
+    const command = commands.find((entry) => entry.id === commandId);
     if (!command || catalog !== mountedCatalog || request.context.signal?.aborted) {
         return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_entry_unavailable' };
     }

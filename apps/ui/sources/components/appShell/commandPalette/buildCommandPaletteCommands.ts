@@ -50,6 +50,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { resolveSessionScmReviewComparisonLabel } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { readSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
+import { SETTING_OPERATION_COMMAND_PREFIX } from './commandPaletteActionRuntime';
 import { buildSettingHref, settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
@@ -738,7 +739,7 @@ export function buildCommandPaletteCommands(
         const title = [operationTitle, catalogPage && t(catalogPage.titleKey), speechModels]
           .filter(Boolean).join(' · ');
         cmds.push({
-          id: `setting-operation:${ref.anchor}`, title, icon: 'gear',
+          id: `${SETTING_OPERATION_COMMAND_PREFIX}${ref.anchor}`, title, icon: 'gear',
           category: t('commandPalette.commands.voiceCategory'), action: () => nav.push(href),
         });
       }
