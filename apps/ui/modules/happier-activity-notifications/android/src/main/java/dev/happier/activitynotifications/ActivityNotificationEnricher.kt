@@ -162,7 +162,7 @@ object ActivityNotificationEnricher {
     if (prepared.encryptionMode !in setOf("e2ee", "legacy_e2ee") || sessionMode != "e2ee") return null
     val envelope = session.requiredString("dataEncryptionKey") ?: return null
     val machineKey = prepared.machineKey ?: return null
-    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, machineKey)
+    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, machineKey, prepared.sessionSelfWrappingKey)
   }
 
   private fun openContent(content: JSONObject, contentKey: String): JSONObject? {

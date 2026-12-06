@@ -146,7 +146,7 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       serverId: "home-1", apiEndpoint: URL(string: "https://home.example")!, accountId: "account-1",
       token: "token", encryptionMode: "plain", machineKey: nil, settingsVersion: 1,
       accountEncryptionVersion: 1, registrationId: "registration", pushToken: "push",
-      previewCeiling: "include_preview")
+      previewCeiling: "include_preview", sessionSelfWrappingKey: nil)
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": NSNull()], sessionMode: "plain", prepared: plainPrepared,
       openSessionDataKey: { _, _ in preconditionFailure("plain mode opened an E2EE envelope") }) == "")
@@ -157,7 +157,13 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       serverId: "home-1", apiEndpoint: URL(string: "https://home.example")!, accountId: "account-1",
       token: "token", encryptionMode: "e2ee", machineKey: "machine-key", settingsVersion: 1,
       accountEncryptionVersion: 1, registrationId: "registration", pushToken: "push",
-      previewCeiling: "include_preview")
+      previewCeiling: "include_preview", sessionSelfWrappingKey: nil)
+    let preparedSelfKey = "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY="
+    let preparedSelf = """
+    {"v":1,"homes":[{"v":1,"serverId":"home-1","apiEndpoint":"https://home.example","accountId":"account-1","credential":{"token":"token","encryptionMode":"e2ee","machineKey":"machine-key","sessionSelfWrappingKey":"\(preparedSelfKey)"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}
+    """
+    precondition(ActivityPreparedContext.parse(Data(preparedSelf.utf8))?.first?.sessionSelfWrappingKey == preparedSelfKey)
+    precondition(ActivityPreparedContext.parse(Data(preparedSelf.replacingOccurrences(of: preparedSelfKey, with: "PA==").utf8)) == nil)
 
     let machinePayload: [AnyHashable: Any] = [
       "type": "machine_alert", "v": 1, "serverId": "home-1", "accountId": "account-1",

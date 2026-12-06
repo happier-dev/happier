@@ -7004,6 +7004,13 @@ Action-authenticated and opaque-transport GET paths where a batch is not admitte
 Missing or unavailable legacy material remains unavailable, and captured Account
 currentness, credentials and Session-generation retirement still fence the result.
 
+In 0.3 development, the exact-Home native alert context supplies the derived
+Session SELF wrapping key when Account custody can derive it. The extension
+retains the predecessor opener for v0, and a predecessor context without the
+Session key still opens v0. Only the Session-purpose key crosses the prepared
+context boundary. OTHER envelopes keep the generic notification preview and are
+opened by the running app with its exact recipient context.
+
 ## On-wire formats (mode-aware fields)
 
 ```mermaid

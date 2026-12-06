@@ -6,11 +6,14 @@ import Foundation
 public enum HappierCryptoWorkerSessionCrypto {
   public static func openSessionDataKey(
     envelopeBase64: String,
-    recipientSecretKeyOrSeedBase64: String
+    recipientSecretKeyOrSeedBase64: String,
+    selfWrappingKeyBase64: String? = nil
   ) -> String? {
-    HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch([envelopeBase64], material: [
+    var material = [
       "recipientSecretKeyOrSeedBase64": recipientSecretKeyOrSeedBase64,
-    ]).first ?? nil
+    ]
+    if let selfWrappingKeyBase64 { material["selfWrappingKeyBase64"] = selfWrappingKeyBase64 }
+    return HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch([envelopeBase64], material: material).first ?? nil
   }
 
   public static func decryptSessionPayload(

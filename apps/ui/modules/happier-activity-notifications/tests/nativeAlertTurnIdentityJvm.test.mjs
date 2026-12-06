@@ -772,6 +772,9 @@ fun main(args: Array<String>) {
   val selfMaterial = mapOf("selfWrappingKeyBase64" to "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY=")
   check(HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(encodedEnvelopes, selfMaterial) ==
     listOf("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", null, null)) { "native SELF batch disagreed with the fixed envelope vector" }
+  check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key) == null)
+  check(HappierCryptoWorkerSessionCrypto.openSessionDataKey(encodedEnvelopes.first(), key, selfMaterial.getValue("selfWrappingKeyBase64")) ==
+    "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=") { "notification facade failed to open the fixed SELF vector" }
   for ((variant, ciphertext, expected64) in listOf(${rows})) {
     val opened = if (variant == "dataKey") HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to ciphertext, "keyBase64" to key))).single()
       else HappierCryptoWorker.decryptSecretboxJsonBatch(listOf(mapOf("ciphertextBase64" to ciphertext, "keyBase64" to key))).single()

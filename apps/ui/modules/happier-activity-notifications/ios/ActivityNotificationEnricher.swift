@@ -22,7 +22,7 @@ enum ActivityNotificationEnricher {
       requestJSON(url: detailURL, token: prepared.token, machineStoredContent: true) { root in
         guard let machine = root?["machine"] as? [String: Any],
               let name = openMachineName(machine: machine, alert: alert, prepared: prepared,
-                                        openDataKey: productionOpenSessionDataKey,
+                                        openDataKey: { productionOpenSessionDataKey($0, $1) },
                                         decryptPayload: productionDecryptMachinePayload) else { completion(nil); return }
         completion(Enrichment(title: name, body: nil))
       }
@@ -89,7 +89,9 @@ enum ActivityNotificationEnricher {
 
   static func fetchEnrichment(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
                               completion: @escaping (Enrichment?) -> Void) {
-    fetchEnrichment(alert: alert, prepared: prepared, openSessionDataKey: productionOpenSessionDataKey,
+    fetchEnrichment(alert: alert, prepared: prepared, openSessionDataKey: { envelope, machineKey in
+      productionOpenSessionDataKey(envelope, machineKey, selfWrappingKey: prepared.sessionSelfWrappingKey)
+    },
                  decryptSessionPayload: productionDecryptSessionPayload, completion: completion)
   }
 
@@ -264,10 +266,10 @@ enum ActivityNotificationEnricher {
     return title.isEmpty ? nil : title
   }
 
-  private static func productionOpenSessionDataKey(_ envelope: String, _ machineKey: String) -> String? {
+  private static func productionOpenSessionDataKey(_ envelope: String, _ machineKey: String, selfWrappingKey: String? = nil) -> String? {
     #if canImport(Clibsodium)
     return HappierCryptoWorkerSessionCrypto.openSessionDataKey(
-      envelopeBase64: envelope, recipientSecretKeyOrSeedBase64: machineKey)
+      envelopeBase64: envelope, recipientSecretKeyOrSeedBase64: machineKey, selfWrappingKeyBase64: selfWrappingKey)
     #else
     return nil
     #endif

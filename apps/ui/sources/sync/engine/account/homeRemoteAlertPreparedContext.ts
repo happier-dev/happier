@@ -1,7 +1,9 @@
 import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
-import { subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { encodeBase64 } from '@/encryption/base64';
+import { isDataKeyAuthCredentials, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
@@ -19,8 +21,7 @@ export type HomeRemoteAlertPreparedContextV1 = Readonly<{
     accountId: string;
     credential:
         | Readonly<{ token: string; encryptionMode: 'plain' }>
-        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee'; machineKey: string }>
-        | Readonly<{ token: string; encryptionMode: 'e2ee'; machineKey: string }>;
+        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; machineKey: string; sessionSelfWrappingKey?: string }>;
     settingsVersion: number;
     accountEncryptionVersion: number;
     registrationId: string;
@@ -47,15 +48,18 @@ function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV1['cred
     const row = value as Record<string, unknown>;
     const token = text(row.token);
     if (!token) return null;
-    if (row.encryptionMode === 'plain' && Object.keys(row).sort().join(',') === 'encryptionMode,token') {
+    const keys = Object.keys(row).sort().join(',');
+    if (row.encryptionMode === 'plain' && keys === 'encryptionMode,token') {
         return { token, encryptionMode: 'plain' };
     }
     const machineKey = text(row.machineKey);
-    if (machineKey && Object.keys(row).sort().join(',') === 'encryptionMode,machineKey,token') {
-        if (row.encryptionMode === 'legacy_e2ee') return { token, encryptionMode: 'legacy_e2ee', machineKey };
-        if (row.encryptionMode === 'e2ee') return { token, encryptionMode: 'e2ee', machineKey };
-    }
-    return null;
+    const { encryptionMode } = row;
+    if (!machineKey || (encryptionMode !== 'e2ee' && encryptionMode !== 'legacy_e2ee')) return null;
+    if (keys === 'encryptionMode,machineKey,token') return { token, encryptionMode, machineKey };
+    const sessionSelfWrappingKey = text(row.sessionSelfWrappingKey);
+    if (keys !== 'encryptionMode,machineKey,sessionSelfWrappingKey,token' || !sessionSelfWrappingKey
+        || readCanonicalPaddedBase64DecodedLength(sessionSelfWrappingKey) !== 32) return null;
+    return { token, encryptionMode, machineKey, sessionSelfWrappingKey };
 }
 
 function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
@@ -152,9 +156,20 @@ export function buildHomeRemoteAlertPreparedCredential(
     } catch {
         return null;
     }
-    // Native opens Session data-key envelopes sealed to the Account content public key.
+    // The extension receives the v0 opener and only the Session-purpose SELF key.
     const machineKey = encodeBase64(resolveAccountContentSecretKey(material), 'base64');
-    return { token: credentials.token, encryptionMode: material.type === 'legacy' ? 'legacy_e2ee' : 'e2ee', machineKey };
+    const encryptionMode = material.type === 'legacy' ? 'legacy_e2ee' : 'e2ee';
+    const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
+    if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
+    const contentRoot = material.type === 'legacy' ? deriveAccountContentRootV2(material.secret)
+        : storedRoot === undefined ? undefined : decodeBase64(storedRoot, 'base64');
+    if (!contentRoot) return { token: credentials.token, encryptionMode, machineKey };
+    try {
+        return { token: credentials.token, encryptionMode, machineKey,
+            sessionSelfWrappingKey: encodeBase64(deriveDataKeySelfWrappingKeyV1(contentRoot, 'session'), 'base64') };
+    } finally {
+        contentRoot.fill(0);
+    }
 }
 
 // Credential mutation is the canonical revocation/rotation choke point. Any

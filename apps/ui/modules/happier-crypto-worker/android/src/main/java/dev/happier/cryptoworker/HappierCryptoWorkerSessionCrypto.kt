@@ -13,12 +13,16 @@ public object HappierCryptoWorkerSessionCrypto {
     decryptSessionPayload(ciphertextBase64, machineDataKeyBase64)
 
   @JvmStatic
+  @JvmOverloads
   public fun openSessionDataKey(
     envelopeBase64: String,
     recipientSecretKeyOrSeedBase64: String,
-  ): String? = HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(listOf(envelopeBase64), mapOf(
-    "recipientSecretKeyOrSeedBase64" to recipientSecretKeyOrSeedBase64,
-  )).firstOrNull()
+    selfWrappingKeyBase64: String? = null,
+  ): String? {
+    val material = mutableMapOf("recipientSecretKeyOrSeedBase64" to recipientSecretKeyOrSeedBase64)
+    if (selfWrappingKeyBase64 != null) material["selfWrappingKeyBase64"] = selfWrappingKeyBase64
+    return HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(listOf(envelopeBase64), material).firstOrNull()
+  }
 
   @JvmStatic
   public fun decryptSessionPayload(
