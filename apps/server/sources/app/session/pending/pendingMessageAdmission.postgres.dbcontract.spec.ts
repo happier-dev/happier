@@ -3,7 +3,8 @@ import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db, initDbPostgres } from '@/storage/db';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { createDbMaintenanceClient, getDbProviderFromEnv } from '@/storage/prisma';
+import { recordDriverStatements, type DriverStatementEvent } from '@/testkit/driverStatements';
 import { inTx, type Tx } from '@/storage/inTx';
 import { enqueuePendingMessageByAuthenticatedMachine } from './pendingMessageService';
 import { reserveNextPendingQueuePosition } from './reserveNextPendingQueuePosition';
@@ -20,6 +21,47 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it('reserves the next queued position in one PostgreSQL statement, including recovery from a stale counter', async () => {
+        if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
+            || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
+            throw new Error('Use the disposable PostgreSQL DB-contract harness');
+        }
+        const account = await db.account.create({ data: { publicKey: `pending-position-${randomUUID()}` } });
+        const statements: DriverStatementEvent[] = [];
+        const client = await createDbMaintenanceClient('postgres', undefined, {
+            onDriverStatement: recordDriverStatements(statement => statements.push(statement)),
+        });
+        try {
+            const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}',
+                pendingQueueSeq: 3, updatedAt: new Date(0) } });
+            await db.sessionPendingMessage.createMany({ data: [
+                { sessionId: session.id, localId: randomUUID(), position: 11, status: 'queued',
+                    content: { t: 'encrypted', c: 'fixture' }, requestedAction: { type: 'send' } },
+                { sessionId: session.id, localId: randomUUID(), position: 25, status: 'discarded',
+                    content: { t: 'encrypted', c: 'fixture' }, requestedAction: { type: 'send' } },
+            ] });
+            const reserved = await client.$transaction(async tx => {
+                const offsets: number[] = [];
+                const positions: number[] = [];
+                for (const _ of [0, 1]) {
+                    const offset = statements.length;
+                    positions.push(await reserveNextPendingQueuePosition(tx, session.id));
+                    offsets.push(statements.length - offset);
+                }
+                return { positions, statements: offsets };
+            });
+            expect(reserved.positions).toEqual([12, 13]);
+            const updated = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            expect(updated.pendingQueueSeq).toBe(13);
+            expect(updated.updatedAt.getTime()).toBeGreaterThan(0);
+            expect(reserved.statements).toEqual([1, 1]);
+        } finally {
+            await client.$disconnect();
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
 
     // R8-B2 handoff to the plugin-platform Account-write owner (2026-10-12).
     // Retained regression/evidence; this lane is stopped from further B2 implementation.
@@ -275,7 +317,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
         }
     });
 
-    it('projects the rolled-back P2034 when startup commits after an unlocked Serializable Session read', async () => {
+    it('projects a rolled-back write conflict when startup commits after an unlocked Serializable Session read', async () => {
         const account = await db.account.create({ data: { publicKey: `pending-conflict-${randomUUID()}` } });
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
         try {
@@ -285,7 +327,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
                 await db.session.update({ where: { id: session.id }, data: { metadataVersion: { increment: 1 } } });
                 return reserveNextPendingQueuePosition(tx, session.id);
             }, { isolationLevel: 'Serializable' })).rejects.toMatchObject({
-                code: 'database_transaction_conflict_exhausted', cause: { code: 'P2034' },
+                code: 'database_transaction_conflict_exhausted',
             });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingQueueSeq: true } }))
                 .toEqual({ pendingQueueSeq: 0 });

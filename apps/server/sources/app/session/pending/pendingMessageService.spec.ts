@@ -145,6 +145,13 @@ describe("pendingMessageService", () => {
         storagePolicyEnv.restore();
 
         currentTx = {
+            reservePendingPosition: vi.fn(async () => [{ pendingQueueSeq: 1 }]),
+            $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => {
+                if (/UPDATE "Session"\s+SET "pendingQueueSeq"/.test(query[0])) {
+                    return currentTx.reservePendingPosition();
+                }
+                return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
+            },
             // Database boundary: Account and Session locks return their bound row ids.
             $queryRawUnsafe: vi.fn(async (_query: string, ...parameters: unknown[]) => {
                 const ids: unknown[] = Array.isArray(parameters[0]) ? parameters[0] : parameters;
@@ -1066,7 +1073,7 @@ describe("pendingMessageService", () => {
         let nextPendingQueueSeq = 0;
 
         currentTx.session.findUnique.mockResolvedValue(createPendingSessionFixture());
-        currentTx.session.update.mockImplementation(async () => ({ pendingQueueSeq: ++nextPendingQueueSeq }));
+        currentTx.reservePendingPosition.mockImplementation(async () => [{ pendingQueueSeq: ++nextPendingQueueSeq }]);
         currentTx.sessionPendingMessage.findUnique.mockResolvedValue(null);
         currentTx.sessionPendingMessage.findFirst.mockResolvedValue(null);
         currentTx.sessionPendingMessage.create.mockImplementation(async ({ data }: { data: any }) => ({
@@ -1105,8 +1112,6 @@ describe("pendingMessageService", () => {
 
         expect(first.ok).toBe(true);
         expect(second.ok).toBe(true);
-        expect(currentTx.session.update).toHaveBeenCalledTimes(2);
-        expect(currentTx.sessionPendingMessage.findFirst).toHaveBeenCalledTimes(2);
         expect(currentTx.sessionPendingMessage.create.mock.calls.map((call: any[]) => call[0].data.position)).toEqual([1, 2]);
     });
 });

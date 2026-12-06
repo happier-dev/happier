@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, TransactionReplayRequiredError, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -51,6 +52,22 @@ export async function inPendingQueuePositionTx<T>(
 }
 
 export async function reserveNextPendingQueuePosition(tx: Tx, sessionId: string): Promise<number> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres") {
+        const [updated] = await tx.$queryRaw<{ pendingQueueSeq: number }[]>`
+            UPDATE "Session"
+            SET "pendingQueueSeq" = GREATEST("pendingQueueSeq", COALESCE((
+                SELECT MAX("position") FROM "SessionPendingMessage"
+                WHERE "sessionId" = ${sessionId} AND "status" = 'queued'
+            ), 0)) + 1,
+                "updatedAt" = CAST(${new Date().toISOString()} AS timestamp)
+            WHERE "id" = ${sessionId}
+            RETURNING "pendingQueueSeq"
+        `;
+        if (updated) return updated.pendingQueueSeq;
+        // Report a missing Session through the same Prisma update error as other providers.
+    }
+
     const session = await tx.session.findUnique({
         where: { id: sessionId },
         select: { pendingQueueSeq: true },
