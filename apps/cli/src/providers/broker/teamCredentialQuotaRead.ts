@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
-import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderBrokerQuotaAdmissionResponseV4, ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
@@ -23,7 +23,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     return async ({ authority, signal }: Readonly<{
         authority: SignedProviderBrokerQuotaRouteGrantV4;
         signal: AbortSignal;
-    }>): Promise<ProviderBrokerQuotaProjectionV4> => {
+    }>): Promise<WithBrokerQuotaFreshness<ProviderBrokerQuotaProjectionV4>> => {
         signal.throwIfAborted();
         const { quotaLimitSelection } = authority.payload;
         try {
@@ -41,7 +41,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
             const accountMode = await input.readAccountEncryptionMode(signal);
             if (accountMode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
             const nowMs = input.now?.() ?? Date.now();
-            const metersBySource = await Promise.all(decoded.data.map(async source => {
+            const readingsBySource = await Promise.all(decoded.data.map(async source => {
                 const group = source.kind === 'connected_pool'
                     ? await readQualifiedConnectedAccountGroupV4({
                         token: input.credentials.token, group: { service: source.target.service, groupId: source.target.groupId }, signal,
@@ -57,12 +57,15 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                         credentials: input.credentials, accountMode, signal, nowMs, includePendingWork: false,
                         ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
                     });
-                    return selectConnectedServiceQuotaMetersForLimitSelection(result.current?.meters ?? [], quotaLimitSelection);
+                    return result.current ? [{
+                        snapshot: result.current,
+                        meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
+                    }] : [];
                 }));
             }));
             signal.throwIfAborted();
-            const windows = projectComparableQuotaContribution(metersBySource.flat(), nowMs);
-            return windows.length > 0 ? { ok: true, windows } : { ok: false, reasonCode: 'quota_unavailable' };
+            const contribution = projectComparableQuotaContribution(readingsBySource.flat(2), nowMs);
+            return contribution.windows.length > 0 ? { ok: true, ...contribution } : { ok: false, reasonCode: 'quota_unavailable' };
         } catch {
             signal.throwIfAborted();
             return { ok: false, reasonCode: 'quota_unavailable' };

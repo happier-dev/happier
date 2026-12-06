@@ -5,14 +5,14 @@ import {
     deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
     openBoxBundleWithSecretKey, sealBoxBundle,
 } from '@happier-dev/protocol/crypto/boxBundle';
-import { mergeComparableQuotaWindows, projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import {
     PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
     type ProviderBrokerQuotaOpenRequestV4, type ProviderBrokerQuotaOpenResponseV4, type ProviderBrokerQuotaRouteV4,
-    type ProviderBrokerQuotaAdmissionResponseV4, type SignedProviderBrokerQuotaRouteGrantV4,
+    type ProviderBrokerQuotaAdmissionResponseV4, type SignedProviderBrokerQuotaRouteGrantV4, type WithBrokerQuotaFreshness,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
@@ -157,9 +157,10 @@ async function readPlainContribution(
     const snapshots = await Promise.all(refs.map(async ref => {
         const stored = await readQualifiedConnectedAccountUsageRecordWithSource({ accountId: resource.custodianAccountId, ref }, tx);
         if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
-        return selectConnectedServiceQuotaMetersForLimitSelection(stored.record.snapshot.meters, quotaLimitSelection);
+        const snapshot = stored.record.snapshot;
+        return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
     }));
-    return projectComparableQuotaContribution(snapshots, nowMs);
+    return projectComparableQuotaContribution(snapshots.flat(), nowMs);
 }
 
 export async function openTeamCredentialQuotaBroker(input: Readonly<{
@@ -170,7 +171,7 @@ export async function openTeamCredentialQuotaBroker(input: Readonly<{
     grantId: string;
     signingKey?: Readonly<{ keyId: string; secretKey: Uint8Array }>;
     signal: AbortSignal;
-}>): Promise<ProviderBrokerQuotaOpenResponseV4> {
+}>): Promise<WithBrokerQuotaFreshness<ProviderBrokerQuotaOpenResponseV4>> {
     const { request } = input;
     input.signal.throwIfAborted();
     const admitted = await inReadSnapshot(async tx => {
@@ -208,17 +209,18 @@ export async function openTeamCredentialQuotaBroker(input: Readonly<{
         // Home never touches quota records owned by an E2EE custodian here.
         const plainContributions = await Promise.all(plain.map(source =>
             readPlainContribution(tx, source, input.nowMs, quotaLimitSelection)));
-        const plainWindows = mergeComparableQuotaWindows(plainContributions.flat())
+        const plainWindows = mergeComparableQuotaWindows(plainContributions.flatMap(contribution => contribution.windows))
             .map(({ key: _key, estimated: _estimated, observations, ...window }) => ({
                 ...window, observations: initiator ? observations : 1,
             }));
-        return { ok: true, root, e2ee, plainWindows, initiator, quotaLimitSelection } as const;
+        const freshness = intersectComparableQuotaFreshness(plainContributions);
+        return { ok: true, root, e2ee, plainWindows, freshness, initiator, quotaLimitSelection } as const;
     });
     if (!admitted.ok) return admitted;
-    const { plainWindows, quotaLimitSelection } = admitted;
+    const { plainWindows, freshness, quotaLimitSelection } = admitted;
     if (!admitted.initiator) return plainWindows.length === 0
         ? { ok: false, reasonCode: 'quota_unavailable' }
-        : { ok: true, routes: [], plainWindows };
+        : { ok: true, routes: [], plainWindows, freshness };
 
     const signingKey = input.signingKey;
     if (!signingKey) return { ok: false, reasonCode: 'update_required' };
@@ -316,5 +318,5 @@ export async function openTeamCredentialQuotaBroker(input: Readonly<{
     input.signal.throwIfAborted();
     const failure = routed.find(result => 'ok' in result);
     if (failure && 'ok' in failure) return failure;
-    return { ok: true, routes: routed.filter(result => !('ok' in result)), plainWindows };
+    return { ok: true, routes: routed.filter(result => !('ok' in result)), plainWindows, freshness };
 }

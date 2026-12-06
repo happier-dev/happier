@@ -1,4 +1,5 @@
-import { PROVIDER_BROKER_QUOTA_READ_PATH_V4, ProviderBrokerQuotaProjectionV4Schema, type ProviderBrokerQuotaProjectionV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { formatBrokerQuotaFreshnessHeader, PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, PROVIDER_BROKER_QUOTA_READ_PATH_V4,
+    ProviderBrokerQuotaProjectionV4Schema, type ProviderBrokerQuotaProjectionV4, type WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { parseQualifiedPluginActionId, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,7 +46,7 @@ export type ProviderBrokerActionStreamContext = Readonly<{
 }>;
 type ProviderBrokerQuotaStreamContext = Readonly<{
     kind: 'quota_read';
-    read(signal: AbortSignal): Promise<ProviderBrokerQuotaProjectionV4>;
+    read(signal: AbortSignal): Promise<WithBrokerQuotaFreshness<ProviderBrokerQuotaProjectionV4>>;
 }>;
 type ApplicationStreamContext = ProviderBrokerAuthenticatedStreamContext | ProviderBrokerActionStreamContext | ProviderBrokerQuotaStreamContext;
 
@@ -410,8 +411,11 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
         request.raw.once('aborted', abort);
         reply.raw.once('close', abort);
         try {
-            const result = await context.read(controller.signal);
+            const { freshness, ...result } = await context.read(controller.signal);
             controller.signal.throwIfAborted();
+            if (result.ok && freshness && request.headers[PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER] === '1') {
+                reply.header(PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, formatBrokerQuotaFreshnessHeader(freshness));
+            }
             return reply.send(ProviderBrokerQuotaProjectionV4Schema.parse(result));
         } finally {
             request.raw.off('aborted', abort);

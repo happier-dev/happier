@@ -1,4 +1,4 @@
-import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SignedProviderBrokerActionRouteGrantV3, ProviderBrokerActionAdmissionResponseV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -394,7 +394,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   quotaRead?(input: Readonly<{
     authority: SignedProviderBrokerQuotaRouteGrantV4;
     signal: AbortSignal;
-  }>): Promise<ProviderBrokerQuotaProjectionV4>;
+  }>): Promise<WithBrokerQuotaFreshness<ProviderBrokerQuotaProjectionV4>>;
   actionOperations?: Readonly<{
     admit(request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>, signal: AbortSignal): Promise<ProviderBrokerActionAdmissionResponseV3>;
     execute(request: Parameters<ProviderBrokerActionStreamContext['execute']>[0]

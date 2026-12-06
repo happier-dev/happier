@@ -1,4 +1,5 @@
 import {
+    formatBrokerQuotaFreshnessHeader, PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER,
     ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema,
     ProviderBrokerQuotaAdmissionV4Schema, ProviderBrokerQuotaAdmissionResponseV4Schema,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -293,7 +294,11 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 ...(signing.ok ? { signingKey: { keyId: signing.keyId, secretKey: signing.secretKey } } : {}),
                 signal: eligibilityAbort.signal,
             });
-            return reply.send(admitResponse(ProviderBrokerQuotaOpenResponseV4Schema, result));
+            const { freshness, ...response } = result;
+            if (response.ok && freshness && request.headers[PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER] === '1') {
+                reply.header(PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, formatBrokerQuotaFreshnessHeader(freshness));
+            }
+            return reply.send(admitResponse(ProviderBrokerQuotaOpenResponseV4Schema, response));
         }
         if (!signing.ok) return reply.send(reportBrokerAdmissionFailure('open',
             { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));

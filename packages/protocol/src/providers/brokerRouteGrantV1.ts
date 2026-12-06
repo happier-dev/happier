@@ -7,6 +7,7 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authTok
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '../automations/automationEventAdmissionSelectorV1.js';
 import { AutomationEventActionHttpCallerV1Schema } from '../automations/automationEventV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposes.js';
+import type { ComparableQuotaFreshness } from '../connect/connectedServiceComparableQuota.js';
 import { ConnectedServiceQuotaLimitSelectionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
@@ -613,6 +614,20 @@ export function createProviderBrokerActionRouteGrantSigningInputV3(payload: Sign
  * application can consume the resulting authority. Home only returns routes. */
 export const PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4 = 'happier-provider-broker-quota-v4' as const;
 export const PROVIDER_BROKER_QUOTA_READ_PATH_V4 = '/v1/_happier/provider-broker/quota' as const;
+// Opt-in metadata keeps the strict V4 bodies readable by existing quota clients.
+export const PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER = 'x-happier-quota-freshness';
+export type WithBrokerQuotaFreshness<T> = T & Readonly<{ freshness?: ComparableQuotaFreshness }>;
+
+export function formatBrokerQuotaFreshnessHeader(freshness: ComparableQuotaFreshness): string {
+  return `${freshness.capturedAtMs},${freshness.staleAfterMs}`;
+}
+
+export function parseBrokerQuotaFreshnessHeader(value: unknown): ComparableQuotaFreshness | undefined {
+  if (typeof value !== 'string' || !/^\d+,\d+$/.test(value)) return undefined;
+  const [capturedAtMs, staleAfterMs] = value.split(',').map(Number);
+  if (!capturedAtMs || !staleAfterMs || !Number.isSafeInteger(capturedAtMs + staleAfterMs)) return undefined;
+  return { capturedAtMs, staleAfterMs };
+}
 const ProviderBrokerQuotaConsumerV4Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('quota_read'),
   sessionId: z.optional(IdentitySchema),

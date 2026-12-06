@@ -1772,15 +1772,16 @@ export async function startDaemon(
         localMachineId: machineId, runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
       })(request);
     };
-    const readRecipientTeamCredentialQuota: import('@/api/machine/rpcHandlers.connectedAccounts').TeamCredentialQuotaRead = async request => {
+    const readRecipientTeamCredentialQuota: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaReader = async request => {
       const { createTeamCredentialQuotaReader, openTeamCredentialQuotaAtHome } = await import('@/providers/broker/teamCredentialQuotaClient');
       if (!externalActionAccountId || isDaemonQuiescing() || homeTransportCancellation.signal.aborted) {
         return { ok: false, reasonCode: 'quota_unavailable' };
       }
       return await createTeamCredentialQuotaReader({
         initiatorMachineId: machineId, initiatorAccountId: externalActionAccountId,
-        openBroker: (body, signal) => openTeamCredentialQuotaAtHome({
+        openBroker: (body, signal, includeFreshness) => openTeamCredentialQuotaAtHome({
           serverHttpBaseUrl: readDaemonHomeServerHttpBaseUrl(), request: body, signal,
+          includeFreshness,
           requestHeaders: { authorization: `Bearer ${credentials.token}` },
         }),
         openTunnel: openTeamCredentialQuotaTunnel,
@@ -2826,6 +2827,7 @@ export async function startDaemon(
         attention: machineResourceSummary?.getSummary()?.attention ?? null, self: daemonSelfVitals.snapshot() }),
       checkRegistryUpdates,
       openTeamCredentialQuotaTunnel,
+      readRecipientTeamCredentialQuota,
       skillStore,
       skillUsageRecorder,
       endedProcessRoots: () => [...endedProcessRoots.values()],

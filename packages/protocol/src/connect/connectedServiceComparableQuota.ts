@@ -1,8 +1,10 @@
 import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
+import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
 import { isConnectedServiceQuotaCreditMeter } from './connectedServiceQuotaLimitSelection.js';
 import { readConnectedServiceLimitCategoryV1 } from './connectedServiceLimitCategory.js';
 import { resolveConnectedServiceQuotaMeterLabel } from './connectedServiceQuotaMeterLabel.js';
+import { hasConnectedServiceQuotaObservationTime, resolveConnectedServiceQuotaFreshUntilMs } from './quotaObservationTime.js';
 
 export type QuotaUtilizationMeterLike = Readonly<{
   status?: 'ok' | 'unavailable' | 'estimated';
@@ -210,6 +212,24 @@ export function readComparableQuota(meters: readonly ConnectedServiceQuotaMeterV
 
 type QuotaWindow = Pick<ComparableQuotaReading, 'meterId' | 'label' | 'windowDurationMs' | 'remainingPct' | 'resetsAt'>;
 export type ComparableQuotaContribution = QuotaWindow & Readonly<{ observations: number }>;
+export type ComparableQuotaFreshness = Readonly<{ capturedAtMs: number; staleAfterMs: number }>;
+
+/** An aggregate is fresh only while every subtotal that contributed windows is fresh. */
+export function intersectComparableQuotaFreshness(
+    contributions: Iterable<Readonly<{ windows: readonly unknown[]; freshness?: ComparableQuotaFreshness }>>,
+): ComparableQuotaFreshness | undefined {
+    let capturedAtMs = 0;
+    let freshUntilMs = Infinity;
+    for (const { windows, freshness } of contributions) {
+        if (windows.length === 0) continue;
+        if (!freshness) return undefined;
+        capturedAtMs = Math.max(capturedAtMs, freshness.capturedAtMs);
+        freshUntilMs = Math.min(freshUntilMs, freshness.capturedAtMs + freshness.staleAfterMs);
+    }
+    return capturedAtMs > 0 && Number.isSafeInteger(freshUntilMs) && capturedAtMs < freshUntilMs
+        ? { capturedAtMs, staleAfterMs: freshUntilMs - capturedAtMs }
+        : undefined;
+}
 
 export function mergeComparableQuotaWindows(
     readings: Iterable<QuotaWindow & Readonly<{ observations?: number; estimated?: boolean }>>,
@@ -241,11 +261,22 @@ export function mergeComparableQuotaWindows(
 }
 
 export function projectComparableQuotaContribution(
-    metersByAccount: readonly (readonly ConnectedServiceQuotaMeterV1[])[],
+    sources: readonly Readonly<{
+        snapshot: Pick<ProviderAccountUsageSnapshotV1, 'state' | 'fetchedAtMs' | 'staleAfterMs'>;
+        meters: readonly ConnectedServiceQuotaMeterV1[];
+    }>[],
     nowMs: number,
-): ComparableQuotaContribution[] {
-    return mergeComparableQuotaWindows(metersByAccount.flatMap(meters => readComparableQuota(meters, nowMs)))
+): Readonly<{ windows: ComparableQuotaContribution[]; freshness?: ComparableQuotaFreshness }> {
+    const readings = sources.map(({ snapshot, meters }) => {
+        const { state, fetchedAtMs, staleAfterMs } = snapshot;
+        const freshness = state === 'loaded_data' && hasConnectedServiceQuotaObservationTime(fetchedAtMs)
+            && resolveConnectedServiceQuotaFreshUntilMs(fetchedAtMs, staleAfterMs) !== null
+            ? { capturedAtMs: fetchedAtMs, staleAfterMs } : undefined;
+        return { windows: readComparableQuota(meters, nowMs), freshness };
+    });
+    const windows = mergeComparableQuotaWindows(readings.flatMap(reading => reading.windows))
         .map(({ key: _key, estimated: _estimated, ...window }) => window);
+    return { windows, freshness: intersectComparableQuotaFreshness(readings) };
 }
 
 export function projectTeamCredentialQuotaReadResult(

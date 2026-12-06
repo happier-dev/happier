@@ -770,6 +770,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
 
     /** Observes the canonical selection without probing, preparing, leasing or switching. */
     async readSelection(input: Readonly<{
+        signal?: AbortSignal;
         modelId?: string | null;
         serviceId: TServiceIdentity;
         groupId: string;

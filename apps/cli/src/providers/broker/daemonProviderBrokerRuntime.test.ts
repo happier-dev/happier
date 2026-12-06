@@ -47,7 +47,7 @@ import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-
 import { createTeamCredentialQuotaContributionReader } from './teamCredentialQuotaRead';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { createProviderBrokerQuotaRouteGrantSigningInputV4, PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
-  PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema,
+  PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, ProviderBrokerQuotaOpenRequestV4Schema,
   type SignedProviderBrokerQuotaRouteGrantV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -307,8 +307,14 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
       if (!application) throw new Error('Expected authenticated quota application');
       expect(new Headers(init?.headers).get(MACHINE_HTTP_LOCAL_CAPABILITY_HEADER)).toBe('e'.repeat(64));
       expect(init?.body).toBeUndefined();
-      const wire = await requestThroughBrokerApplication({ ...application, path: new URL(String(input)).pathname, body: '{}' });
-      return new Response(wire.split('\r\n\r\n')[1], { status: Number(wire.split(' ')[1]) });
+      const freshnessRequested = new Headers(init?.headers).get(PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER);
+      const wire = await requestThroughBrokerApplication({ ...application, path: new URL(String(input)).pathname, body: '{}',
+        ...(freshnessRequested ? { headers: { [PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER]: freshnessRequested } } : {}) });
+      const [head, body] = wire.split('\r\n\r\n');
+      const freshness = head?.split('\r\n').find(line => line.toLowerCase().startsWith(`${PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER}:`))
+        ?.split(':', 2)[1]?.trim();
+      return new Response(body, { status: Number(wire.split(' ')[1]),
+        ...(freshness ? { headers: { [PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER]: freshness } } : {}) });
     }) as typeof fetch,
   };
   const homeId = 'quota-action-home';
@@ -393,6 +399,16 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
 
   const other = createTeamCredentialQuotaReader({ ...host, initiatorAccountId: 'other-requester' });
   await expect(other({ resourceId: payload.resourceId, sessionId })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+  quotaVisible = true;
+  const recipient = createTeamCredentialQuotaReader({
+    ...host,
+    initiatorAccountId: payload.initiator.accountId,
+    openBroker: async () => ({ ...await host.openBroker(), freshness: { capturedAtMs: 130, staleAfterMs: 500 } }),
+  });
+  await expect(recipient({ resourceId: payload.resourceId, sessionId, includeFreshness: true })).resolves.toMatchObject({
+    ok: true, windows: [{ remainingPct: 59 }], freshness: { capturedAtMs: 130, staleAfterMs: 500 },
+  });
 });
 
 describe('resolveRunnerCredentialSelectionCurrentness', () => {

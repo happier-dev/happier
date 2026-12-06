@@ -450,13 +450,14 @@ describe('Team credential Provider broker admission', () => {
         registerTeamCredentialProviderBrokerRoutes(app);
         const open = async (resourceId: string) => await app.inject({
             method: 'POST', url: '/v1/teams/credential-resources/broker/open',
-            headers: { authorization: `Bearer ${token}` },
+            headers: { authorization: `Bearer ${token}`, 'x-happier-quota-freshness': '1' },
             payload: { v: 4, resourceId, initiatorMachineId: fixture.worker.id, consumer: { kind: 'quota_read' } },
         });
         try {
             const existing = await open(resource.id);
             const missing = await open(crypto.randomUUID());
             expect([existing.statusCode, missing.statusCode]).toEqual([200, 200]);
+            expect(existing.headers['x-happier-quota-freshness']).toBeUndefined();
             expect([existing.json(), missing.json()]).toEqual([
                 { ok: false, reasonCode: 'access_removed' }, { ok: false, reasonCode: 'access_removed' },
             ]);
@@ -500,7 +501,7 @@ describe('Team credential Provider broker admission', () => {
                     sealedPayload: sealProviderAccountUsageSnapshot({ material, snapshot, randomBytes: length => new Uint8Array(length).fill(3) }),
                 } : { payloadMode: 'plain_json_v1' as const, snapshot }),
             })).toMatchObject({ sourceOutcome: { status: 'linked' } });
-            return { resource, recordId: snapshot.recordId };
+            return { resource, recordId: snapshot.recordId, fetchedAtMs: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs };
         };
         const sentinel = 17.314159;
         const secondSentinel = 82.75;
@@ -546,8 +547,11 @@ describe('Team credential Provider broker admission', () => {
         })) }) });
         registerTeamCredentialProviderBrokerRoutes(app);
         const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const open = async (initiatorMachineId?: string) => await app.inject({
-            method: 'POST', url: '/v1/teams/credential-resources/broker/open', headers: { authorization: `Bearer ${token}` },
+        const open = async (initiatorMachineId?: string, includeFreshness = false) => await app.inject({
+            method: 'POST', url: '/v1/teams/credential-resources/broker/open', headers: {
+                authorization: `Bearer ${token}`,
+                ...(includeFreshness ? { 'x-happier-quota-freshness': '1' } : {}),
+            },
             payload: { v: 4, resourceId: resource.id, initiatorMachineId, consumer: { kind: 'quota_read' } },
         });
         const homeUsageReads: string[] = [];
@@ -555,7 +559,7 @@ describe('Team credential Provider broker admission', () => {
             if (query.model === 'ProviderAccountUsageRecord') homeUsageReads.push(query.action);
         } });
         try {
-            const response = await open(encrypted ? fixture.worker.id : undefined);
+            const response = await open(encrypted ? fixture.worker.id : undefined, true);
             expect(response.statusCode, response.body).toBe(200);
             const result = ProviderBrokerQuotaOpenResponseV4Schema.parse(response.json());
             expect(result.ok).toBe(true);
@@ -564,6 +568,9 @@ describe('Team credential Provider broker admission', () => {
                 expect(result.routes).toEqual([]);
                 const remainingPct = mode === 'plain' ? sentinel : (sentinel + secondSentinel) / 2;
                 expect(result.plainWindows).toEqual([expect.objectContaining({ meterId: 'weekly', remainingPct, observations: 1 })]);
+                if (mode === 'plain') {
+                    expect(response.headers['x-happier-quota-freshness']).toBe(`${first.fetchedAtMs},${first.staleAfterMs}`);
+                }
                 if (mode === 'plain_pool') {
                     for (const privateValue of [String(sentinel), String(secondSentinel), first.resource.id, secondResourceId!,
                         'private-first-account', 'private-second-account', first.recordId]) {
@@ -577,6 +584,7 @@ describe('Team credential Provider broker admission', () => {
                     expect((await open()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
                 }
             } else {
+                expect(response.headers['x-happier-quota-freshness']).toBeUndefined();
                 expect(result.plainWindows).toEqual([]);
                 expect(result.routes).toEqual([expect.objectContaining({ authority: expect.objectContaining({ payload: expect.objectContaining({
                     consumer: { kind: 'quota_read' }, initiator: expect.objectContaining({ accountId: fixture.requester.id }),

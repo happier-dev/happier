@@ -2012,10 +2012,14 @@ The read-only pool selection and launch coordinator merge accepted Home quota ro
 through the usage store's recency owner before using the same candidate selector.
 This passive read performs no credential refresh or provider quota probe; missing
 observations remain unknown, and confirmed quota exclusions carry their reset time.
-On a reachable recipient Machine, the read can rank a borrowed Team share from its
-pool membership alone. When no member has fresh quota evidence,
-least-limited uses the declared member order and the trace reports `stale_or_missing`
-quota evidence. The Team share appears under its pool selector identity.
+On a reachable recipient Machine, the read uses the Team quota broker to rank
+borrowed shares by their disclosed percentages alongside owned pool members.
+The broker carries the measurement freshness for the same authorized windows
+when the selector requests it. For combined windows, freshness lasts only
+while every contributing measurement is fresh. A broker response without
+measurement freshness leaves that member unscored. When no member has fresh
+quota evidence, least-limited uses declared member order and the trace reports
+`stale_or_missing`. Each Team share appears under its pool selector identity.
 Fresh Session and execution-run launches (including Voice agents) allow the
 healthy current active member through this same selector. Several Sessions may
 share that member without changing the Pool generation. A launch's earlier quota

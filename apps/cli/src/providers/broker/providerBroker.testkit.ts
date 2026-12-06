@@ -103,6 +103,7 @@ export async function requestThroughApplicationTarget(input: Readonly<{
   /** Overrides the default small JSON body; used to probe the ingress limit. */
   body?: string;
   path?: string;
+  headers?: Readonly<Record<string, string>>;
   onData?: (chunk: Buffer) => void;
 }>): Promise<string> {
   const body = input.body ?? JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'hello' }] });
@@ -112,6 +113,7 @@ export async function requestThroughApplicationTarget(input: Readonly<{
     ...(input.authority ? [`Authorization: Bearer ${encodeProviderBrokerAuthorityV1(input.authority)}`] : []),
     'X-Provider-Request: retained',
     'X-Remove: connection-scoped',
+    ...Object.entries(input.headers ?? {}).map(([name, value]) => `${name}: ${value}`),
     'Connection: close, X-Remove',
     'Content-Type: application/json',
     `Content-Length: ${Buffer.byteLength(body)}`,

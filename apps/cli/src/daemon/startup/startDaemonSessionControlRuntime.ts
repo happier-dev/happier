@@ -1190,6 +1190,7 @@ export async function startDaemonSessionControlRuntime(
     managedProviderOperationAuthority?: import('../connectedServices/purposeBindings/managedProviderOperationAuthority').ManagedProviderOperationAuthority;
     executeTeamCredentialBrokerAction?: import('../connectedServices/purposeBindings/teamDirectMaterialAdmission').ExecuteTeamCredentialBrokerAction;
     openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
+    readRecipientTeamCredentialQuota?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaReader;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     readManagedMachinePolicyCurrent?: Parameters<
       typeof createDaemonManagedMachineActionAdapter
@@ -2575,6 +2576,7 @@ export async function startDaemonSessionControlRuntime(
     params.resolveQualifiedConnectedAccountV4Support
       ? createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
           ...qualifiedAuthGroupQuotaDependencies,
+          readTeamCredentialQuota: params.readRecipientTeamCredentialQuota,
           accountScope: params.externalActionAccountId
             ? {
                 serverId: params.serverId,
@@ -2589,11 +2591,12 @@ export async function startDaemonSessionControlRuntime(
             prepareQualifiedAuthGroupCandidateForSwitch,
         })
       : null;
-  params.onConnectedServicePoolSelectionReadReady?.(async (request) => {
+  params.onConnectedServicePoolSelectionReadReady?.(async (request, context) => {
     if (params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised' || !qualifiedRequestAuthGroupSwitchCoordinator) {
       return { status: 'unavailable', code: 'unsupported' };
     }
     const result = await qualifiedRequestAuthGroupSwitchCoordinator.readSelection({
+      signal: context?.signal,
       serviceId: request.group.service,
       groupId: request.group.groupId,
       providerLimitId: request.providerLimitId,

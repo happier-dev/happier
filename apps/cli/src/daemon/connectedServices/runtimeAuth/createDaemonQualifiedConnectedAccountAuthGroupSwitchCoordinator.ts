@@ -11,6 +11,9 @@ import {
     updateQualifiedConnectedAccountGroupMemberV4,
     updateQualifiedConnectedAccountGroupRuntimeStateV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
+import type { TeamCredentialQuotaReader } from '@/providers/broker/teamCredentialQuotaClient';
+import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../accountGroups/quotas/projection';
+import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import {
     ConnectedServiceAuthGroupSwitchCoordinator,
     InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
@@ -128,6 +131,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         nowMs: () => number;
         resolveRequiredModelIds?: (input: Readonly<{ serviceId: QualifiedConnectedAccountServiceRef; groupId: string }>) => ReadonlyArray<string>;
         accountUsageStore?: AccountUsageStoreForAuthGroupSwitchState;
+        readTeamCredentialQuota?: TeamCredentialQuotaReader;
         hydrateQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             group: QualifiedConnectedAccountGroupV4;
@@ -189,6 +193,28 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         ])) };
     };
 
+    const readBorrowedQuota = async (group: QualifiedConnectedAccountGroupV4, signal?: AbortSignal) => {
+        const quota = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>();
+        const read = params.readTeamCredentialQuota;
+        if (!read) return quota;
+        const resourceIds = new Set(group.members.flatMap(member =>
+            member.enabled && !isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.teamCredential.resourceId] : []));
+        await Promise.all([...resourceIds].map(async resourceId => {
+            const result = await read({ resourceId, signal, includeFreshness: true });
+            if (!result.ok || !result.freshness) return;
+            quota.set(resourceId, buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+                ...result.freshness,
+                meters: result.windows.map(window => ({
+                    meterId: window.meterId, label: window.label, remainingPct: window.remainingPct,
+                    used: null, limit: null, utilizationPct: null, unit: 'unknown', status: 'ok', details: {},
+                    resetsAt: window.resetsAt,
+                    ...(window.windowDurationMs === null ? {} : { windowDurationMs: window.windowDurationMs }),
+                })),
+            }));
+        }));
+        return quota;
+    };
+
     const loadState = async (input: Readonly<{
         signal?: AbortSignal;
         serviceId: QualifiedConnectedAccountServiceRef;
@@ -217,38 +243,25 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         if (!includeBorrowedForSelectionRead && group.activeTeamCredentialMemberKey) {
             throw new Error('qualified_connected_account_group_member_missing');
         }
-        if (includeBorrowedForSelectionRead && ownedMembers.length === 0) {
-            return buildState({ group, profiles: [], includeBorrowedForSelectionRead });
+        let profiles: readonly QualifiedConnectedAccountProfileV4[] = [];
+        if (!includeBorrowedForSelectionRead || ownedMembers.length > 0) {
+            const listed = await api.listAccounts({
+                signal: input.signal, token: params.token, service, requestPurpose: 'connected-accounts:auth-group',
+            });
+            assertExactAccountList(service, listed);
+            await assertCurrent(input.signal);
+            const accountIds = new Set(listed.accounts.map(profile => profile.ref.accountId));
+            if (ownedMembers.some(member => !accountIds.has(member.connectedAccountId))) {
+                throw new Error('qualified_connected_account_group_member_missing');
+            }
+            profiles = listed.accounts;
         }
-        const listed = await api.listAccounts({
-            signal: input.signal,
-            token: params.token,
-            service,
-            requestPurpose: 'connected-accounts:auth-group',
-        });
-        assertExactAccountList(service, listed);
-        await assertCurrent(input.signal);
-        const accountIds = new Set(
-            listed.accounts.map((profile) => profile.ref.accountId),
-        );
-        if (
-            ownedMembers.some(
-                (member) => !accountIds.has(
-                    member.connectedAccountId,
-                ),
-            )
-        ) {
-            throw new Error(
-                'qualified_connected_account_group_member_missing',
-            );
-        }
-        await params.hydrateQuotaSnapshotsForGroup?.({
-            signal: input.signal, group, profiles: listed.accounts,
-        });
+        const [borrowedQuotaByResourceId] = await Promise.all([
+            includeBorrowedForSelectionRead ? readBorrowedQuota(group, input.signal) : undefined,
+            profiles.length > 0 ? params.hydrateQuotaSnapshotsForGroup?.({ signal: input.signal, group, profiles }) : undefined,
+        ]);
         return buildState({
-            group,
-            profiles: listed.accounts,
-            includeBorrowedForSelectionRead,
+            group, profiles, includeBorrowedForSelectionRead, borrowedQuotaByResourceId,
         });
     };
 

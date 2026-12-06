@@ -133,6 +133,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
     group: QualifiedConnectedAccountGroupV4;
     profiles: readonly QualifiedConnectedAccountProfileV4[];
     includeBorrowedForSelectionRead?: boolean;
+    borrowedQuotaByResourceId?: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>;
 }>): ConnectedServiceAuthGroupSwitchState<QualifiedConnectedAccountServiceRef> {
     const profilesByAccountId = new Map(
         input.profiles.flatMap((profile) => (
@@ -153,6 +154,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
     for (const member of input.group.members) {
         let profileId: string;
         let profile: QualifiedConnectedAccountProfileV4 | undefined;
+        let borrowedQuota: ConnectedServiceAuthGroupMemberRuntimeState | undefined;
         if (isOwnedQualifiedConnectedAccountGroupMemberV4(member)) {
             profileId = member.connectedAccountId;
             profile = profilesByAccountId.get(profileId);
@@ -163,6 +165,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
             while (usedIds.has(profileId)) profileId = `${profileId}:`;
             usedIds.add(profileId);
             if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
+            borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId);
         }
         members.push({ profileId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt });
         memberStatesByProfileId.set(
@@ -170,7 +173,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
             mergePersistedMemberRuntimeState(
                 profile
                     ? { credentialHealthStatus: profile.status }
-                    : null,
+                    : borrowedQuota ?? null,
                 member.state,
             ),
         );
