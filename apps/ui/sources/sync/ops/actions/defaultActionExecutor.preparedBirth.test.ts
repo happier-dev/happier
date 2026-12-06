@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCreationKeyV1Schema, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -16,7 +16,6 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1,
@@ -28,6 +27,8 @@ import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalR
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 const homes = createHomeGovernanceHarness();
 const birthInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
@@ -136,7 +137,7 @@ it.each([
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
     const currentOwner = outcome === 'own_root_current';
     const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
-    const protectedBirth = ownRoot && !teamAudience && pqcWriterActivationEnabled;
+    const protectedBirth = ownRoot && !teamAudience;
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode });

@@ -6,7 +6,6 @@ import nacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
@@ -25,6 +24,8 @@ import {
 const { mockPost, mockGet, testHome } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn(),
   testHome: { directory: '', serverId: 'native-home' },
 }));
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 vi.mock('axios', () => ({
   default: {
@@ -166,7 +167,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       mockGet.mockResolvedValue({ status: 200, data: {
         mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
-        ...(pqcWriterActivationEnabled ? { accountScopedWriteV2At: 1 } : {}),
+        accountScopedWriteV2At: 1,
       } });
       const metadata = {
         path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
@@ -177,19 +178,14 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         ownerMetadata: unknown;
         displayProjectionV1?: { owner: unknown };
       }, config: { headers: Record<string, string> }) => {
-        if (pqcWriterActivationEnabled) {
-          const material = { type: 'contentRoot' as const, contentRoot };
-          expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: body.ownerMetadata, material })).toMatchObject({ ok: true });
-          expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: body.displayProjectionV1?.owner, material })).toMatchObject({ ok: true });
-        }
-        expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(pqcWriterActivationEnabled
-          ? JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }) : undefined);
+        const material = { type: 'contentRoot' as const, contentRoot };
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: body.ownerMetadata, material })).toMatchObject({ ok: true });
+        expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: body.displayProjectionV1?.owner, material })).toMatchObject({ ok: true });
+        expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }));
         const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
         if (!envelope) throw new Error('Expected canonical Session key envelope');
-        expect(envelope[0]).toBe(pqcWriterActivationEnabled ? 1 : 0);
-        const dataKey = pqcWriterActivationEnabled
-          ? openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' })
-          : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: kind === 'recovery' ? deriveAccountMachineKeyFromRecoverySecret(secret) : secret });
+        expect(envelope[0]).toBe(1);
+        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' });
         if (!dataKey) throw new Error('Expected a Session DEK for the selected writer');
         return { data: { created: true, machineAccessBindingCommittedFor: 'installed-machine', session: {
           id: 'allocated-by-home', seq: 1, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),

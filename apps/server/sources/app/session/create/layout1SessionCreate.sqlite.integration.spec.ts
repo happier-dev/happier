@@ -35,7 +35,6 @@ import {
     computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1,
 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
 import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
-import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import {
     computeMachineContentRootRequestIdV1,
     createMachineContentRootDirectAcknowledgementInputV1,
@@ -100,6 +99,8 @@ async function createFreshBoundLayout1SessionInTx(
         authentication: TEST_AUTHENTICATION,
     });
 }
+
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
 
 describe("Layout-1 Session constructor (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -192,11 +193,6 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const birth = (key: Uint8Array) => createOrRejoinLayout1SessionByTag(prepared({
             ...request, dataEncryptionKey: encodeBase64(seal(key)),
         }), TEST_AUTHENTICATION);
-        if (!pqcWriterActivationEnabled) {
-            await expect(birth(dataKey)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "invalid-params" } });
-            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
-            return;
-        }
         await expect(birth(dataKey)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
         expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
 
