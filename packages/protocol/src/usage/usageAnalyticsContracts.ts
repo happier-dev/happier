@@ -750,7 +750,9 @@ const UsageContributionPageRowsSchema = lazyZodSchema(() => z.union([
           const parsed = z.safeParse(fieldSchemas[field], operand);
           if (!parsed.success) {
             for (const issue of parsed.error.issues) {
-              context.issues.push({ ...issue, input: operand, path: [rowIndex, field, ...issue.path] });
+              // The message is already finalized. Preserve the dictionary operand Zod reports
+              // as input, which can be a container around the rejected value at issue.path.
+              context.issues.push({ ...issue, input: operand, path: [rowIndex, field, ...issue.path] } as zMini.core.$ZodRawIssue);
             }
             return z.NEVER;
           }

@@ -218,12 +218,13 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                 advice: ['Inspect parent and subagent token shares. Ordinary subagents have independent caches; forks may reuse their parent prefix.'] };
         }
     };
+    type FindingEvaluation = Extract<UsageCoachConceptEvaluation, { status: 'finding' }>;
     const finding = (detectorId: UsageCoachDetectorId, capability: UsageCoachCapability,
         summaryCode: UsageCoachFinding['summaryCode'], evidence: UsageCoachFinding['evidence'], measurements: UsageCoachFinding['measurements'],
         coverage: UsageCoachFinding['coverage'] = detail?.coverage ?? 'partial',
         modelComparison?: UsageCoachFinding['modelComparison'],
         classification: UsageCoachFinding['classification'] = 'informational',
-        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): UsageCoachConceptEvaluation | Promise<UsageCoachConceptEvaluation> => {
+        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): FindingEvaluation | Promise<FindingEvaluation> => {
         evidence.sort((a, b) => a.observedAtMs - b.observedAtMs || a.id.localeCompare(b.id));
         const evidenceBasis = basis(detectorId);
         if (measurements.some(row => row.unit === 'currency' && row.costKind === 'api_equivalent')) {
@@ -234,7 +235,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             evidenceBasis.limitations.push(`API-equivalent pricing uses U10 catalog ${catalog.provenance.revision}; not an invoice or plan-quota conversion.`);
         }
         const identityTail = findingIdentityTail({ measurements, basis: evidenceBasis, classification, cacheCauses: details.cacheCauses, modelComparison });
-        const present = (evidenceKey: string, presentedEvidence = evidence): UsageCoachConceptEvaluation => {
+        const present = (evidenceKey: string, presentedEvidence = evidence): FindingEvaluation => {
             const state = input.findingStates?.find(row => row.detectorId === detectorId && row.evidenceKey === evidenceKey)?.state
                 ?? { dismissed: false, snoozedUntilMs: null, applied: null };
             return { detectorId, requiredEvidence: [capability], status: 'finding', finding: {
@@ -707,8 +708,11 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                     series('output_tokens', 'tokens', rows.map(row => ({ evidenceId: row.evidenceId, observedAtMs: row.observedAtMs, value: row.outputTokens }))),
                     series('thinking_tokens', 'tokens', rows.map(row => ({ evidenceId: row.evidenceId, observedAtMs: row.observedAtMs, value: row.thinkingTokens }))),
                 ] });
-                if (result.status === 'finding') result.finding.basis.limitations.push(`Recorded efforts: ${[...new Set(rows.map(row => row.effort))].join(', ')}.`);
-                return result;
+                const recordEfforts = (evaluation: FindingEvaluation) => {
+                    evaluation.finding.basis.limitations.push(`Recorded efforts: ${[...new Set(rows.map(row => row.effort))].join(', ')}.`);
+                    return evaluation;
+                };
+                return result instanceof Promise ? result.then(recordEfforts) : recordEfforts(result);
             }
             case 'subagent_fanout': {
                 const rows = unique(detail?.subagentUsage ?? []).filter(row => Number.isFinite(row.parentTokens) && row.parentTokens >= 0
