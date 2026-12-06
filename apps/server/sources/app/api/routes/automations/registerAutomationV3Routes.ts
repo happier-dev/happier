@@ -876,6 +876,7 @@ export function registerAutomationV3Routes(
             accountId: request.userId,
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
+            recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             claimRequest: {

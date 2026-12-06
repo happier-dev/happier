@@ -12,7 +12,7 @@ import {
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import { AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 
 import { db } from "@/storage/db";
@@ -21,6 +21,7 @@ import {
     deriveAutomationAccountCurrentnessWitness,
 } from "@/app/automations/automationAccountCurrentness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import {
     createSignedPluginInstallationPublisherHeader,
     createTrustedMachineInstallation,
@@ -405,7 +406,10 @@ describe("automation daemon routes (integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-automation-daemon-routes-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-automation-daemon-routes-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
+        });
     }, 120_000);
 
     afterAll(async () => {
@@ -428,12 +432,12 @@ describe("automation daemon routes (integration)", () => {
     });
 
 
-    it("projects a pinned 0.2 template in its retained frozen input through the real V3 worker claim route", async () => {
+    async function claimPinnedV2Template(candidateCount: number) {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },
             select: { id: true },
         });
-        const machineId = "machine-v2-frozen-via-v3";
+        const machineId = `machine-v2-frozen-via-v3-${account.id}`;
         const installationId = "installation-v2-frozen-via-v3";
         const keyPair = tweetnacl.sign.keyPair();
         await createTrustedMachineInstallation({
@@ -443,11 +447,11 @@ describe("automation daemon routes (integration)", () => {
             keyPair,
         });
         const scheduledFor = new Date(Date.now() - 10_000);
-        const triggerId = "trigger-v2-frozen-via-v3";
+        const triggerId = `trigger-v2-frozen-via-v3-${account.id}`;
         const frozenTemplateCiphertext = AUTOMATION_TEMPLATE_V02_PLAIN;
-        const frozenInput = buildFrozenV2RunInput({
+        const frozenInputFor = (dueAt: Date) => buildFrozenV2RunInput({
             templateCiphertext: frozenTemplateCiphertext,
-            origin: { kind: "scheduled", scheduledFor: scheduledFor.getTime() },
+            origin: { kind: "scheduled", scheduledFor: dueAt.getTime() },
         });
         const automation = await db.automation.create({
             data: {
@@ -462,19 +466,22 @@ describe("automation daemon routes (integration)", () => {
             },
             select: { id: true },
         });
-        const run = await db.automationRun.create({
+        const enqueue = (dueAt: Date) => db.automationRun.create({
             data: {
                 automationId: automation.id,
                 accountId: account.id,
                 state: "queued",
-                ...scheduleRunCause({ triggerId, scheduledFor }),
-                scheduledAt: scheduledFor,
-                dueAt: scheduledFor,
-                executionInputEnvelope: frozenInput,
+                ...scheduleRunCause({ triggerId, scheduledFor: dueAt }),
+                scheduledAt: dueAt,
+                dueAt,
+                executionInputEnvelope: frozenInputFor(dueAt),
                 assignments: { create: { machineId, priority: 0 } },
             },
             select: { id: true },
         });
+        const run = await enqueue(scheduledFor);
+        await Promise.all(Array.from({ length: candidateCount - 1 }, (_, index) =>
+            enqueue(new Date(scheduledFor.getTime() + index + 1))));
         await db.automation.update({
             where: { id: automation.id },
             data: {
@@ -484,10 +491,11 @@ describe("automation daemon routes (integration)", () => {
         });
         const body = { machineId, leaseDurationMs: 30_000 };
 
+        let sqlCount: number | undefined;
         await withAuthenticatedTestApp(
             (app) => automationRoutes(app as any),
             async (app) => {
-                const response = await app.inject({
+                const { result: response, summary } = await captureSqlTelemetry(() => app.inject({
                     method: "POST",
                     url: "/v3/automations/runs/claim",
                     headers: {
@@ -503,10 +511,10 @@ describe("automation daemon routes (integration)", () => {
                             }),
                     },
                     payload: body,
-                });
+                }));
 
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toEqual(expect.objectContaining({
+                expect(AutomationV3WorkerClaimResponseSchema.parse(response.json())).toEqual(expect.objectContaining({
                     run: expect.objectContaining({
                         id: run.id,
                         automationId: automation.id,
@@ -516,7 +524,7 @@ describe("automation daemon routes (integration)", () => {
                             triggerKind: "schedule",
                             evidence: { scheduledFor: scheduledFor.getTime() },
                         }),
-                        executionInputEnvelope: frozenInput,
+                        executionInputEnvelope: frozenInputFor(scheduledFor),
                     }),
                     automation: {
                         id: automation.id,
@@ -527,8 +535,17 @@ describe("automation daemon routes (integration)", () => {
                     },
                     accountCurrentness: expect.objectContaining({ mode: "plain" }),
                 }));
+                sqlCount = summary?.sqlCount;
             },
         );
+        return sqlCount;
+    }
+
+    it("claims the first pinned 0.2 Run through V3 with a single Home policy snapshot at 1 and 50 candidates", async () => {
+        const cold = await claimPinnedV2Template(1);
+        const warmOne = await claimPinnedV2Template(1);
+        const warmFifty = await claimPinnedV2Template(50);
+        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 28, warmOne: 27, warmFifty: 27 });
     });
 
 
