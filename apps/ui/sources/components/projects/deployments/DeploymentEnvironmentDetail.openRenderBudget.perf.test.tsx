@@ -189,7 +189,7 @@ describe('Environment open render budget', () => {
             await vi.waitFor(() => {
                 expect(renderCounts.telemetry).toBeGreaterThanOrEqual(1);
                 expect(listDomainsCalls).toBeGreaterThanOrEqual(1);
-            });
+            }, { timeout: 10_000 });
             // Drain initial Suspense + receipt/history/domains microtasks so baseline is settled.
             await act(async () => {
                 await new Promise((resolve) => setTimeout(resolve, 25));

@@ -17,9 +17,18 @@ export function useDeploymentTargetLinkChoices(params: Readonly<{
   const { lifetime, environmentId, targets, presented } = params;
   const transport = React.useMemo(() => lifetime ? createDeploymentReadTransport(lifetime) : null, [lifetime]);
   const scope = React.useMemo(() => ({}), [lifetime, environmentId]);
-  const provided = React.useMemo(() => targets.flatMap((row): DeploymentTargetLinkChoiceV1[] => row.content
-    ? [{ targetLink: row.targetLink, title: row.title ?? '', content: row.content }] : []), [targets]);
-  const missing = React.useMemo(() => targets.filter(row => !row.content).map(row => row.targetLink), [targets]);
+  const targetsKey = targets.map(row =>
+    `${row.targetLink.id}\0${row.targetLink.contentArtifactId}\0${row.targetLink.contentHeaderVersion}\0${row.targetLink.contentBodyVersion}\0${row.content ? '1' : '0'}\0${row.title ?? ''}`,
+  ).join('\n');
+  const targetsRef = React.useRef(targets);
+  targetsRef.current = targets;
+  const provided = React.useMemo(() => targetsRef.current.flatMap((row): DeploymentTargetLinkChoiceV1[] => row.content
+    ? [{ targetLink: row.targetLink, title: row.title ?? '', content: row.content }] : []),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [targetsKey]);
+  const missing = React.useMemo(() => targetsRef.current.filter(row => !row.content).map(row => row.targetLink),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [targetsKey]);
   const [state, setState] = React.useState<Choices | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const retry = React.useCallback(() => setAttempt(value => value + 1), []);

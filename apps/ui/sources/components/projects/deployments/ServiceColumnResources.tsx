@@ -45,17 +45,34 @@ export function ServiceColumnResources(props: Readonly<{ projection: PluginUiPro
   lifetime: ActiveServerAccountScopeLifetime | null; children: React.ReactNode }>) {
   const owner = React.useMemo(() => createPluginMountedResourceDemand<ServiceColumnDemand, ServiceColumnValue>(), [props.lifetime]);
   const revision = React.useSyncExternalStore(owner.subscribeDemand, owner.getRevision, owner.getRevision);
+  const previousGroupsRef = React.useRef<Map<string, Readonly<{ machineId: string | null; demands: readonly ServiceColumnDemand[] }>>>(new Map());
   const groups = React.useMemo(() => {
-    const groups = new Map<string, { machineId: string | null; demands: ServiceColumnDemand[] }>();
+    const next = new Map<string, { machineId: string | null; demands: ServiceColumnDemand[] }>();
     for (const demand of owner.demands()) {
       const declaration = readPluginUiResourceProjection(props.projection?.resourcesById, demand.resource);
       const machineId = declaration?.execution?.target === 'account' ? null : demand.collectorMachineId;
       const key = JSON.stringify([demand.resource, machineId]);
-      const group = groups.get(key) ?? { machineId, demands: [] };
+      const group = next.get(key) ?? { machineId, demands: [] };
       group.demands.push(demand);
-      groups.set(key, group);
+      next.set(key, group);
     }
-    return groups;
+    const previous = previousGroupsRef.current;
+    const retained = new Map<string, Readonly<{ machineId: string | null; demands: readonly ServiceColumnDemand[] }>>();
+    for (const [key, group] of next) {
+      const prior = previous.get(key);
+      if (
+        prior
+        && prior.machineId === group.machineId
+        && prior.demands.length === group.demands.length
+        && prior.demands.every((item, index) => item === group.demands[index])
+      ) {
+        retained.set(key, prior);
+      } else {
+        retained.set(key, group);
+      }
+    }
+    previousGroupsRef.current = retained;
+    return retained;
   }, [owner, props.projection, revision]);
   return <PluginContextualResourceStoreProvider>
     <DemandContext.Provider value={owner}>
@@ -66,7 +83,7 @@ export function ServiceColumnResources(props: Readonly<{ projection: PluginUiPro
   </PluginContextualResourceStoreProvider>;
 }
 
-function ServiceColumnGroup(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
+const ServiceColumnGroup = React.memo(function ServiceColumnGroup(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
   machineId: string | null; projection: PluginUiProjectionModel | null; lifetime: ActiveServerAccountScopeLifetime }>) {
   const first = props.demands[0]!;
   const presented = useLayoutPresentationActive();
@@ -95,7 +112,7 @@ function ServiceColumnGroup(props: Readonly<{ owner: Owner; demands: readonly Se
   if (!props.machineId || reading && !retained) return null;
   return <SurfaceFreshnessLine busy={reading} reason={reading ? t('common.loading') : t('common.unavailable')}
     {...(reading ? {} : { action: { label: t('common.retry'), onPress: reload } })} />;
-}
+});
 
 /** One already-admitted collector group; transport and push lifetime stay in the incumbent contextual store. */
 export function ServiceColumnResourceBatch(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
@@ -107,21 +124,23 @@ export function ServiceColumnResourceBatch(props: Readonly<{ owner: Owner; deman
 
 function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
   resource: Resource; snapshot: PluginUiResourceSnapshot | null; refresh: () => Promise<unknown> }>) {
-  React.useEffect(() => {
+  const rows = React.useMemo(() => {
     let input: unknown;
     if (props.snapshot?.value?.contentType === 'application/json') {
       try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(props.snapshot.value.bytes)); } catch { input = undefined; }
     }
     const parsed = PluginServiceListFieldResourceResultV1Schema.safeParse(input);
-    if (!parsed.success) return;
-    const rows = parsed.data.items;
+    return parsed.success ? parsed.data.items : null;
+  }, [props.snapshot]);
+  React.useEffect(() => {
+    if (!rows) return;
     const fields = new Map<string, ReadonlyMap<string, ServiceColumnValue>>();
     for (const demand of props.demands) {
       let values = fields.get(demand.field.id);
       if (!values) { values = projectServiceColumnResourceValues(demand.field, rows); fields.set(demand.field.id, values); }
       props.owner.publish(demand.key, values.get(demand.environmentId) ?? { value: null });
     }
-  }, [props.owner, props.demands, props.snapshot]);
+  }, [props.owner, props.demands, rows]);
   return props.snapshot?.error || props.snapshot?.freshness === 'stale' ? <View><SurfaceFreshnessLine
     testID={`services.columns.${props.resource.pluginId}.${props.resource.localId}.${props.demands[0]?.collectorMachineId ?? 'account'}.freshness`}
     reason={props.snapshot?.error?.message ?? t('common.unavailable')}

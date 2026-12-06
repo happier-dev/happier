@@ -117,7 +117,9 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
         const subscriptions: (() => void)[] = [];
         const unavailable = (reason: string) => {
             if (closed) return;
-            items = items.map(item => ({ ...item, healthUnavailableReason: reason }));
+            const next = retainDeep(items, items.map(item => ({ ...item, healthUnavailableReason: reason })));
+            if (next === items) return;
+            items = next;
             publish(items);
         };
         const close = () => {
@@ -139,9 +141,12 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                 const selected = items.filter(item => item.domain.targetLinkId === targetLinkId);
                 const domainIds = selected.map(item => item.domain.id);
                 if (!link || link.targetKind !== 'ownServer' || environment.runtimeTargetLinkId !== targetLinkId || link.id !== targetLinkId) {
-                    items = items.map(item => domainIds.includes(item.domain.id)
-                        ? { ...item, health: undefined, healthUnavailableReason: 'coverage_unavailable' } : item);
-                    publish(items);
+                    const next = retainDeep(items, items.map(item => domainIds.includes(item.domain.id)
+                        ? { ...item, health: undefined, healthUnavailableReason: 'coverage_unavailable' } : item));
+                    if (next !== items) {
+                        items = next;
+                        publish(items);
+                    }
                     continue;
                 }
                 const owner = acquireSharedEdgeHealth(lifetime, {
@@ -156,7 +161,7 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     if (!reason && !value) return;
                     const valid = value?.ok && value.environmentId === environmentId && value.targetLinkId === targetLinkId;
                     const refusals = valid ? new Map(value.domainHealthRefusals?.map(refusal => [refusal.domainId, refusal.reason])) : null;
-                    items = items.map(item => {
+                    const next = retainDeep(items, items.map(item => {
                         if (!domainIds.includes(item.domain.id)) return item;
                         if (reason) return { ...item, healthUnavailableReason: reason };
                         const row = valid ? value.domainHealth?.find(row => row.domainId === item.domain.id
@@ -164,7 +169,9 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                         return { ...item, health: row?.facts,
                             healthUnavailableReason: row ? row.facts.unavailableReason ?? undefined
                                 : refusals?.get(item.domain.id) ?? 'coverage_unavailable' };
-                    });
+                    }));
+                    if (next === items) return;
+                    items = next;
                     publish(items);
                 };
                 subscriptions.push(owner.subscribe({ domainIds, listener: update }));
@@ -203,14 +210,60 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
         hostRead: 'machines.services.list', input: { serverId: lifetime.scope.serverId, machineId,
             ...(environmentId === undefined ? {} : { environmentId }) },
     }, projection: machineServicesListProjection });
-    const listeners = new Set<() => void>();
+    const listeners = new Map<() => void, string>();
     let stop: (() => void) | undefined;
     let stopPresence: (() => void) | null = null;
     let live = environmentId !== undefined;
     let indexedRows: NativeServiceRows | undefined;
     let byEnvironment = new Map<string, NativeServiceRows[number][]>();
+    let lastMachineMeta: Readonly<{
+        live: boolean;
+        kind: MachineServicesList['kind'] | undefined;
+        reason: string | undefined;
+        freshness: string | undefined;
+        errorCode: string | undefined;
+        errorRetryable: boolean | undefined;
+    }> | undefined;
 
-    function notify() { for (const listener of listeners) listener(); }
+    function syncRows(rows: NativeServiceRows) {
+        if (rows === indexedRows) return byEnvironment;
+        const previous = byEnvironment;
+        indexedRows = rows;
+        const grouped = new Map<string, NativeServiceRows[number][]>();
+        for (const row of rows) {
+            if (!row.environmentId) continue;
+            const group = grouped.get(row.environmentId);
+            if (group) group.push(row);
+            else grouped.set(row.environmentId, [row]);
+        }
+        const next = new Map<string, NativeServiceRows[number][]>();
+        for (const [envId, group] of grouped) {
+            next.set(envId, retainDeep(previous.get(envId), group));
+        }
+        byEnvironment = next;
+        return previous;
+    }
+
+    function notify() {
+        const snapshot = selection.getSnapshot();
+        const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
+        const previousByEnv = syncRows(rows);
+        const nextMeta = retainDeep(lastMachineMeta, {
+            live,
+            kind: snapshot.value?.kind,
+            reason: snapshot.value?.kind === 'unavailable' ? snapshot.value.reason : undefined,
+            freshness: snapshot.freshness,
+            errorCode: snapshot.error?.code,
+            errorRetryable: snapshot.error?.retryable,
+        });
+        const metaChanged = nextMeta !== lastMachineMeta;
+        lastMachineMeta = nextMeta;
+        for (const [listener, targetEnvId] of listeners) {
+            if (metaChanged || (byEnvironment.get(targetEnvId) ?? NO_NATIVE_ROWS) !== (previousByEnv.get(targetEnvId) ?? NO_NATIVE_ROWS)) {
+                listener();
+            }
+        }
+    }
     function reconcilePresence() {
         const state = readRegisteredStorageState();
         const machine = state && resolveServerScopedMachine(state, lifetime.scope.serverId, machineId);
@@ -226,20 +279,11 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
         read(id: string) {
             const snapshot = selection.getSnapshot();
             const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
-            if (rows !== indexedRows) {
-                indexedRows = rows;
-                byEnvironment = new Map();
-                for (const row of rows) {
-                    if (!row.environmentId) continue;
-                    const group = byEnvironment.get(row.environmentId);
-                    if (group) group.push(row);
-                    else byEnvironment.set(row.environmentId, [row]);
-                }
-            }
+            syncRows(rows);
             return { snapshot, rows: byEnvironment.get(id) ?? NO_NATIVE_ROWS, live };
         },
-        subscribe(listener: () => void) {
-            listeners.add(listener);
+        subscribe(targetEnvironmentId: string, listener: () => void) {
+            listeners.set(listener, targetEnvironmentId);
             if (listeners.size > 1) return;
             if (environmentId !== undefined) stop = selection.subscribe(notify, true);
             else {
@@ -359,9 +403,12 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             }));
             publishedSavedChecks = savedChecks;
         }
-        feed = facts ? { ...nextFeed, leadingCause: facts.leadingCause } : nextFeed;
+        const previousFeed = feed;
+        feed = retainDeep(feed, facts ? { ...nextFeed, leadingCause: facts.leadingCause } : nextFeed);
         for (const borrower of borrowers) {
-            if (!borrower.collection || previous !== facts) borrower.publish(feed, facts?.aggregate);
+            if ((!borrower.collection && (previousFeed !== feed || previous !== facts)) || (borrower.collection && previous !== facts)) {
+                borrower.publish(feed, facts?.aggregate);
+            }
         }
     }
 
@@ -373,7 +420,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
         for (const { owner } of bindings) owner.unsubscribe(update);
         nativeEnvironmentId = environmentId;
         bindings = activeMembers.map(member => ({ member, owner: nativeHealthWatch(lifetime, member.machineId, environmentId) }));
-        for (const { owner } of bindings) owner.subscribe(update);
+        for (const { owner } of bindings) owner.subscribe(environment.id, update);
         return true;
     }
 

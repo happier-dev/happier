@@ -146,10 +146,13 @@ export function ProductAnalyticsTab(
   }, [reads, selection, funnelAttempt, funnelId]);
   // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
   // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
+  // 30-day daily cohorts do not change on every incoming event millisecond; bucket by UTC day instead.
   const receiving = collectorReadiness !== 'redeploy_required'
     && (typeof refreshKey === 'number' || read?.data.readiness === 'receiving');
+  const retentionReady = refreshKey !== undefined;
+  const retentionDay = typeof refreshKey === 'number' ? Math.floor(refreshKey / 86_400_000) : null;
   React.useEffect(() => {
-    if (!active || refreshKey === undefined || !receiving) return;
+    if (!active || !retentionReady || !receiving) return;
     const controller = new AbortController();
     readProductRetention(reads, { now: Date.now(), filters }, controller.signal).then(
       (next) => {
@@ -162,7 +165,7 @@ export function ProductAnalyticsTab(
       },
     );
     return () => controller.abort();
-  }, [reads, active, refreshKey, filters, receiving, attempt, retentionAttempt]);
+  }, [reads, active, retentionReady, retentionDay, filters, receiving, attempt, retentionAttempt]);
   // A failed read shows as failed unless the cohorts on screen were read for those same filters (the last good read
   // of this selection); cohorts of another filter never mask it.
   const retentionState = React.useMemo<ProductRetentionState>(() =>
