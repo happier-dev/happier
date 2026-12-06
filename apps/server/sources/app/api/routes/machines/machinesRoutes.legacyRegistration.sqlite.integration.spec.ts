@@ -7,6 +7,7 @@ import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/acc
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import { createMachineContentRootAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
@@ -26,17 +27,17 @@ import {
     readMachinePredecessorInstallationsInTx,
 } from "@/app/machines/machinePredecessorInstallations";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { machinesRoutes } from "./machinesRoutes";
 
 describe("Machine installation registration at the 0.3 cutover", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
-    const seed = "machine-cutover-sqlite-only";
+    const seed = "machine-cutover-test-auth";
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-machine-cutover-",
             initAuth: true,
             env: { HANDY_MASTER_SECRET: seed, AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
@@ -158,7 +159,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             .toEqual([403, 403, 403]);
     });
 
-    it.each(["acknowledgement", "revocation"] as const)(
+    it.each(["acknowledgement", "revocation", "replacement"] as const)(
         "disposes the exact admitted capsule on %s and refuses a replay after withdrawal",
         async outcome => {
             const recoverySecret = randomBytes(32);
@@ -171,6 +172,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
             });
             await f.storePredecessor(f.installation.publicKey);
+            const offlineMachineId = randomUUID();
+            if (outcome === "replacement") {
+                await db.machine.create({ data: {
+                    id: offlineMachineId, accountId: f.account.id, metadata: "offline-predecessor",
+                    active: false, installationKeyIsPredecessor: true,
+                } });
+            }
             await getOrCreateServerIdentityId();
             const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, f.account.id, { operation: "prepare_pq_enrollment" }));
             if (prepare.status !== "ready") throw new Error("Expected enrollment preparation");
@@ -235,11 +243,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const ack = { op: "acknowledge", delivery: sealed.delivery,
                 installationSignature: encode(tweetnacl.sign.detached(
                     createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
+            const readSwitch = async () => (await db.account.findUniqueOrThrow({
+                where: { id: accountId }, select: { accountScopedWriteV2At: true },
+            })).accountScopedWriteV2At;
             if (outcome === "revocation") {
                 const response = await app.inject({ method: "POST", url: `/v1/machines/${f.id}/revoke`,
                     headers: { authorization: `Bearer ${holder}` } });
                 expect(response.statusCode, response.body).toBe(200);
-                expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At).toBeNull();
+                expect(await readSwitch()).toEqual(pqcWriterActivationEnabled ? expect.any(Date) : null);
                 expect((await post(ack)).statusCode).toBe(403);
                 expect((await get(f.legacyBearer, proofHeader)).statusCode).toBe(403);
                 expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).contentRootUpgradeV1).toBeNull();
@@ -248,7 +259,21 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const accepted = await post(ack);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ phase: "ready" });
-            expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At).toBeNull();
+            expect(await readSwitch()).toEqual(pqcWriterActivationEnabled && outcome === "acknowledgement" ? expect.any(Date) : null);
+            if (outcome === "replacement") {
+                await inTx(tx => applyMachineReplacement({
+                    tx, accountId, oldMachineId: offlineMachineId, replacementMachineId: f.id,
+                    reason: "manual_repair", source: "manual", actorUserId: accountId,
+                }));
+                const switched = await readSwitch();
+                expect(switched).toEqual(pqcWriterActivationEnabled ? expect.any(Date) : null);
+                const undo = await app.inject({
+                    method: "DELETE", url: `/v1/machines/${offlineMachineId}/replacement`,
+                    headers: { authorization: `Bearer ${holder}` },
+                });
+                expect(undo.statusCode, undo.body).toBe(200);
+                expect(await readSwitch()).toEqual(switched);
+            }
             expect((await post(ack)).json()).toEqual({ phase: "ready" });
             const { contentRootUpgradeV1 } = await db.machine.findUniqueOrThrow({ where: { id: f.id } });
             expect(contentRootUpgradeV1).toMatchObject({ phase: "ready", acknowledgement: sealed.delivery });

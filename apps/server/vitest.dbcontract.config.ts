@@ -53,6 +53,7 @@ export default defineConfig({
                 'sources/app/automations/automationClaimService.integration.spec.ts',
                 'sources/app/automations/automationScheduleTriggerFiring.feat.automations.integration.spec.ts',
                 'sources/app/automations/automationReplyHandoffWorker.integration.spec.ts',
+                'sources/app/api/routes/machines/machinesRoutes.legacyRegistration.sqlite.integration.spec.ts',
             ] : []),
         ],
         exclude: [

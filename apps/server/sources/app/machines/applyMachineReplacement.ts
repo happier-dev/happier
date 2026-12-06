@@ -1,3 +1,5 @@
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -39,7 +41,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // serializes their one write-boundary validation before either row changes.
     const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
     await acquireAccountChangePublicationLocksInTx(params.tx, [params.accountId, ...guestAccountIds], {
-        includeSingleAccount: true, intent: 'serializing',
+        includeSingleAccount: true, intent: pqcWriterActivationEnabled ? 'exclusive' : 'serializing',
     });
     const machines = await params.tx.machine.findMany({ where: { id: { in: [params.oldMachineId, params.replacementMachineId] } } }).then(decodeMachineStoredContent);
     const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
@@ -114,6 +116,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         if (updated.count !== 1) throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
 
+    await completeAccountContentRootUpgradeInTx(params.tx, params.accountId);
     await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const cursor = await markAccountChanged(params.tx, {
         accountId: params.accountId,
