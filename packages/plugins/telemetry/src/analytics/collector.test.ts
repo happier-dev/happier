@@ -10,6 +10,7 @@ import { startTelemetryCollector } from '../telemetry/collector.js';
 import { captureMigrations } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import type { AnalyticsStore } from './types.js';
+import { createAnalyticsIngressBudget } from './ingressBudget.js';
 
 async function withCollector(run: (fixture: {
     endpoint: string;
@@ -332,6 +333,15 @@ it.each(['dnt', 'sec-gpc'])('skips ingestion for %s without writing events', asy
         expect(await response.json()).toEqual({ ok: true, accepted: 0, skipped: 'dnt' });
         expect(await analytics.db.query("SELECT id FROM analyticsEvents WHERE partition = 'environment:shop'")).toEqual([]);
     });
+});
+
+it('allows product traffic across more than a GiB of decoded ingress without an explicit monthly byte allowance', () => {
+    const now = Date.UTC(2026, 11, 6);
+    const budget = createAnalyticsIngressBudget({});
+    const bodyBytes = 256 * 1024;
+    for (let batch = 0; batch <= 1024 ** 3 / bodyBytes; batch++) {
+        expect(budget.consume('environment:shop', 1, bodyBytes, now + batch * 1_000)).toBeUndefined();
+    }
 });
 
 it.each([
