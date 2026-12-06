@@ -6,7 +6,7 @@ import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLite
 import { createPluginEventAutomationSetupResultV1JsonSchema, type HostEventEnvelope, type PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
-import { HEALTH_RESULT_CHECKPOINT_PREFIX, healthResultProjectionSchema, healthResultSourceSchema } from './healthResultProjection.js';
+import { HEALTH_RESULT_CHECKPOINT_PREFIX, healthResultCheckpointKey, healthResultProjectionSchema, healthResultSourceSchema } from './healthResultProjection.js';
 import { HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT, MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 
 const ordinal = defineProtocolNumber({ integer: true, minimum: 0 });
@@ -46,7 +46,7 @@ export const savedHealthTransitionActions = Object.fromEntries([HEALTH_CHECK_FAI
 
 export type SavedHealthTransitionCheckpoint = Readonly<{ savedSource: string; seen: ReadonlyMap<string, string>;
     processed: ReadonlyMap<string, HealthTransitionCursor | undefined> }>;
-type Listener = { seen: ReadonlyMap<string, string>; pendingKeys: Set<string> };
+type Listener = { seen: ReadonlyMap<string, string>; pendingKeys: Set<string>; nativeSourceInstanceId?: string; scopedKey?: string };
 
 /** One demanded Account health reader shared by selector groups. The saved
  * probe checkpoint remains the transition authority; this reader never probes. */
@@ -66,14 +66,37 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
     return {
         async observe(context: BackgroundServiceContext, definition: PluginCheckpointedEventSourceDefinitionV1, source: SavedHealthTransitionSource) {
             const kv = requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv;
-            const state = listeners.get(definition.sourceInstanceId) ?? { seen: new Map<string, string>(), pendingKeys: new Set(rows.keys()) };
+            const scopedKey = source.nativeSourceInstanceId ? healthResultCheckpointKey(source.nativeSourceInstanceId) : undefined;
+            const state = listeners.get(definition.sourceInstanceId) ?? {
+                seen: new Map<string, string>(),
+                pendingKeys: new Set(
+                    source.nativeSourceInstanceId
+                        ? [...rows.entries()]
+                            .filter(([key, row]) => key === scopedKey || row.source?.sourceInstanceId === source.nativeSourceInstanceId)
+                            .map(([key]) => key)
+                        : rows.keys(),
+                ),
+                nativeSourceInstanceId: source.nativeSourceInstanceId,
+                scopedKey,
+            };
+            state.nativeSourceInstanceId = source.nativeSourceInstanceId;
+            state.scopedKey = scopedKey;
             listeners.set(definition.sourceInstanceId, state);
             syncSubscriptions?.();
             const apply = (key: string, value: unknown) => {
+                const previousSourceId = rows.get(key)?.source?.sourceInstanceId;
                 const parsed = healthTransitionCursorStoredSchema.safeParse(value);
                 if (parsed.success && parsed.data.source) rows.set(key, parsed.data);
                 else rows.delete(key);
-                for (const listener of listeners.values()) listener.pendingKeys.add(key);
+                const nextSourceId = parsed.success ? parsed.data.source?.sourceInstanceId : undefined;
+                for (const listener of listeners.values()) {
+                    if (!listener.nativeSourceInstanceId
+                        || listener.scopedKey === key
+                        || nextSourceId === listener.nativeSourceInstanceId
+                        || previousSourceId === listener.nativeSourceInstanceId) {
+                        listener.pendingKeys.add(key);
+                    }
+                }
             };
             if (fullRead) {
                 fullRead = false;
@@ -92,13 +115,18 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
             } else {
                 const keys = [...changedKeys];
                 for (const key of keys) changedKeys.delete(key);
-                try {
-                    for (const key of keys) {
-                        const row = await kv.get(key, { signal: context.signal });
+                if (keys.length > 0) {
+                    try {
+                        const fetched = await Promise.all(keys.map(async (key) => ({
+                            key,
+                            row: await kv.get(key, { signal: context.signal }),
+                        })));
                         context.signal.throwIfAborted();
-                        apply(key, row && !('deleted' in row) ? row.value : undefined);
-                    }
-                } catch (error) { for (const key of keys) changedKeys.add(key); throw error; }
+                        for (const { key, row } of fetched) {
+                            apply(key, row && !('deleted' in row) ? row.value : undefined);
+                        }
+                    } catch (error) { for (const key of keys) changedKeys.add(key); throw error; }
+                }
             }
             const seen = new Map(state.seen);
             const observations: PluginEventObservationV1[] = [];
@@ -143,15 +171,34 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
         subscribeWake(wake: (sourceInstanceId?: string) => Promise<void>) {
             let account: { dispose(): void } | undefined;
             let reconnect: { dispose(): void } | undefined;
+            const listenerMatchesKeys = (listener: Listener, keys: ReadonlySet<string>) => {
+                if (!listener.nativeSourceInstanceId) return true;
+                if (listener.scopedKey && keys.has(listener.scopedKey)) return true;
+                for (const key of keys) {
+                    if (rows.get(key)?.source?.sourceInstanceId === listener.nativeSourceInstanceId) return true;
+                }
+                return false;
+            };
             const onAccount = async (event: HostEventEnvelope<'@happier/account/entities-invalidated'>) => {
                 if (!listeners.size) return;
-                let relevant = false;
+                let wakeAll = false;
+                const invalidatedKeys = new Set<string>();
                 for (const hint of event.payload.dataKvChanges ?? []) {
                     if (hint.pluginId !== MACHINE_SERVICES_PLUGIN_ID) continue;
-                    if ('full' in hint) { fullRead = true; relevant = true; }
-                    else for (const key of hint.keys) if (key.startsWith(HEALTH_RESULT_CHECKPOINT_PREFIX)) { changedKeys.add(key); relevant = true; }
+                    if ('full' in hint) { fullRead = true; wakeAll = true; }
+                    else for (const key of hint.keys) {
+                        if (key.startsWith(HEALTH_RESULT_CHECKPOINT_PREFIX)) {
+                            changedKeys.add(key);
+                            invalidatedKeys.add(key);
+                        }
+                    }
                 }
-                if (relevant) for (const id of listeners.keys()) await wake(id);
+                if (!wakeAll && invalidatedKeys.size === 0) return;
+                for (const [id, listener] of listeners) {
+                    if (wakeAll || listenerMatchesKeys(listener, invalidatedKeys)) {
+                        await wake(id);
+                    }
+                }
             };
             const onSourceInvalidation = async (event: HostEventEnvelope<'@happier/automation/event-sources-invalidated'>) => {
                 if (!listeners.size || event.payload.pluginIds && !event.payload.pluginIds.includes(MACHINE_SERVICES_PLUGIN_ID)) return;

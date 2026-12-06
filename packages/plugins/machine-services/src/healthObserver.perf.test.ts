@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_ACCOUNT_STORAGE_LIMITS_V1, type AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import { createHealthCheckSourceAdapter, HEALTH_CHECK_FAILED_EVENT } from './healthObserver.js';
+import { fitHealthResultCheckpoint } from './healthResultCheckpoint.js';
+import { healthResultCheckpointKey } from './healthResultProjection.js';
+import { createSavedHealthTransitionReader } from './healthSavedTransitions.js';
 
 function makeFixture() {
     let time = Date.UTC(2026, 10, 28, 10);
@@ -210,5 +213,142 @@ describe('healthObserver performance (W3-8)', () => {
         expect(tick3.observations).toHaveLength(1);
         expect(fx.getCalls).toHaveLength(1);
         expect(fx.setCalls).toHaveLength(1);
+    });
+
+    it('fits steady-state 1-sample overflow in <= 2 JSON.stringify passes (M2)', () => {
+        const limit = PLUGIN_ACCOUNT_STORAGE_LIMITS_V1.maximumValueEncodedBytes;
+        const baseTime = Date.UTC(2026, 10, 28, 10);
+        const recentResults: Array<{ status: 'up'; observedAt: number; latencyMs: number }> = [];
+        const makeCheckpoint = () => ({
+            basis: 'b1',
+            checks: [{ checkId: 'check-1', status: 'up' as const, ordinal: 1 }],
+            current: {
+                v: 1 as const,
+                updatedAt: baseTime,
+                checks: [{
+                    checkId: 'check-1',
+                    name: 'Web',
+                    recentResults,
+                    recentResultsCoverage: 'partial' as const,
+                    recentResultsOmittedThrough: baseTime - 30_000,
+                }],
+            },
+        });
+        // Fill just past the limit by 1 sample.
+        let i = 0;
+        while (Buffer.byteLength(JSON.stringify(makeCheckpoint()), 'utf8') <= limit) {
+            recentResults.push({ status: 'up', observedAt: baseTime + i * 30_000, latencyMs: 12 });
+            i += 1;
+        }
+        const checkpoint = makeCheckpoint();
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            const fitted = fitHealthResultCheckpoint(checkpoint as any);
+            expect(Buffer.byteLength(JSON.stringify(fitted), 'utf8')).toBeLessThanOrEqual(limit);
+            // Exclude the assertion's own JSON.stringify call above by reading count before it:
+            const callsInsideFit = stringifySpy.mock.calls.length - 1;
+            expect(callsInsideFit).toBeLessThanOrEqual(2);
+            expect(fitted.current!.checks[0]!.recentResults!.length).toBe(recentResults.length - 1);
+            // Bit-for-bit identical to dropping the single oldest sample:
+            expect(fitted.current!.checks[0]!.recentResults).toEqual(recentResults.slice(1));
+            expect(fitted.current!.checks[0]!.recentResultsOmittedThrough).toBe(recentResults[0]!.observedAt);
+            expect(fitted.current!.checks[0]!.recentResultsCoverage).toBe('partial');
+        } finally {
+            stringifySpy.mockRestore();
+        }
+    });
+
+    it('wakes only matching scoped listeners on canonical hashed keys and reads invalidated KV keys concurrently (M2)', async () => {
+        const handlers = new Map<string, (event: any) => Promise<void>>();
+        const host = {
+            subscribe(spec: { eventId: string }, handler: (event: any) => Promise<void>) {
+                handlers.set(spec.eventId, handler);
+                return { dispose() { handlers.delete(spec.eventId); } };
+            },
+        } as any;
+        const reader = createSavedHealthTransitionReader(host);
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const nativeIds = ['saved-1', 'saved-2', 'saved-3', 'saved-4', 'saved-5'];
+        const keyToNativeId = new Map(nativeIds.map(id => [healthResultCheckpointKey(id), id]));
+        const makeRow = (nativeId: string) => ({
+            basis: 'b1',
+            checks: [{ checkId: 'c1', status: 'up', ordinal: 1 }],
+            source: { sourceInstanceId: nativeId, subject: { kind: 'environment', environmentId: 'env-1' } },
+            transitions: [],
+        });
+        const kv: AccountKvService = {
+            async get<TValue = unknown>(key: string) {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise(resolve => setTimeout(resolve, 15));
+                inFlight -= 1;
+                const nativeId = keyToNativeId.get(key)!;
+                return { key, version: 1, value: makeRow(nativeId) as TValue };
+            },
+            async set() { return { version: 1 }; },
+            async delete() { return { version: 1, deleted: true as const }; },
+            async list() {
+                return {
+                    items: nativeIds.map(id => ({
+                        key: healthResultCheckpointKey(id),
+                        version: 1,
+                        value: makeRow(id),
+                    })),
+                };
+            },
+            async transaction() { throw new Error('Unexpected'); },
+        };
+        const context = {
+            signal: new AbortController().signal,
+            services: { storage: { account: { kv } } },
+        } as any;
+        const makeDef = (id: string) => ({
+            sourceInstanceId: id,
+            sourceContractVersion: 1,
+            eventRef: { pluginId: 'happier.machine.services', localId: HEALTH_CHECK_FAILED_EVENT },
+        } as any);
+        const woken: string[] = [];
+        const sub = reader.subscribeWake(async (id) => { if (id) woken.push(id); });
+        try {
+            // Register 5 scoped listeners + 1 wildcard listener
+            for (const idx of [1, 2, 3, 4, 5]) {
+                await reader.observe(context, makeDef(`listener-${idx}`), {
+                    v: 1, serverId: 's1', nativeSourceInstanceId: `saved-${idx}`, observingSince: 0,
+                });
+            }
+            await reader.observe(context, makeDef('listener-wildcard'), {
+                v: 1, serverId: 's1', observingSince: 0,
+            });
+
+            // 1) Single-key invalidation for canonical hashed key of saved-2 should wake ONLY listener-2 and listener-wildcard (2 wakes, not 6)
+            const onAccount = handlers.get('@happier/account/entities-invalidated')!;
+            await onAccount({
+                payload: {
+                    dataKvChanges: [{
+                        pluginId: 'happier.machine.services',
+                        keys: [healthResultCheckpointKey('saved-2')],
+                    }],
+                },
+            });
+            expect(woken.sort()).toEqual(['listener-2', 'listener-wildcard']);
+
+            // 2) Multi-key invalidation (4 keys) should read KV concurrently (maxInFlight >= 4)
+            woken.length = 0;
+            await onAccount({
+                payload: {
+                    dataKvChanges: [{
+                        pluginId: 'happier.machine.services',
+                        keys: ['saved-1', 'saved-2', 'saved-3', 'saved-4'].map(id => healthResultCheckpointKey(id)),
+                    }],
+                },
+            });
+            await reader.observe(context, makeDef('listener-wildcard'), {
+                v: 1, serverId: 's1', observingSince: 0,
+            });
+            expect(maxInFlight).toBeGreaterThanOrEqual(4);
+        } finally {
+            sub.dispose();
+        }
     });
 });
