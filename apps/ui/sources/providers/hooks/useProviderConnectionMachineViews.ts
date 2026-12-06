@@ -162,7 +162,10 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         return () => registration?.dispose();
     }, [accountLifetime]);
 
-    const read = React.useCallback(async (requestedTargetKeys?: ReadonlySet<string>, opening = false) => {
+    const read = React.useCallback(async (
+        requestedTargetKeys?: ReadonlySet<string>,
+        { opening = false, interactive = false }: Readonly<{ opening?: boolean; interactive?: boolean }> = {},
+    ) => {
         if (!activeRef.current) return;
         const requestGeneration = generation.current;
         const requestStillCurrent = (): boolean => (
@@ -241,7 +244,10 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, queryKey) : null;
                 const result = await describeProviderConnections({
                     machineId, serverId: row.serverId, connectionId: input.connectionId,
-                }, { signal: requestControllers.get(key)!.signal });
+                }, {
+                    signal: requestControllers.get(key)!.signal,
+                    interactivePresentation: interactive ? undefined : 'unavailable',
+                });
                 if (!binding.isCurrent()) return settle(key, { status: 'error',
                     error: createProviderErrorV1('provider_authorization_changed', { connectionId: input.connectionId, machineId }),
                 });
@@ -269,7 +275,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         if (requestedTargetKeys.size > 0) void read(requestedTargetKeys);
     }, [credentialStates, active, input.connectionId, read, scopeEnabled, snapshots]);
 
-    const readOnOpen = React.useCallback(async () => (await read(undefined, true)) === true, [read]);
+    const readOnOpen = React.useCallback(async () => (await read(undefined, { opening: true })) === true, [read]);
     const cancelRead = React.useCallback(() => {
         generation.current += 1;
         const interrupted = latestReadByTarget.current.size > 0;
@@ -280,7 +286,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
 
     const refresh = React.useCallback(async (target?: ProviderSettingsMachineRowV1['target']) => {
-        await read(target ? new Set([providerSettingsMachineRowKey(target)]) : undefined);
+        await read(target ? new Set([providerSettingsMachineRowKey(target)]) : undefined, { interactive: true });
     }, [read]);
 
     return {

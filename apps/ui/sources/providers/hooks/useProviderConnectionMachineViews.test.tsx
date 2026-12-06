@@ -519,7 +519,10 @@ describe('useProviderConnectionMachineViews', () => {
         const switchRenderStart = switchRendersAreEmpty.length;
         await act(async () => {
             if (home === 'active') await account.restore({ accountId: 'account-b', currentAccount: true });
-            else await account.home.switchAccount(otherServerId, 'account-b', { currentAccount: true });
+            else {
+                await account.home.switchAccount(otherServerId, 'account-b', { currentAccount: true });
+                await account.publishMachines(otherServerId, machines);
+            }
             await rendered.rerender();
         });
 
@@ -558,8 +561,11 @@ describe('useProviderConnectionMachineViews', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => {
             calls += 1;
             if (calls === 1) {
-                await account.home.switchAccount(otherServerId, 'peer-account-b', { currentAccount: true });
-                retired = true;
+                await act(async () => {
+                    await account.home.switchAccount(otherServerId, 'peer-account-b', { currentAccount: true });
+                    retired = true;
+                    await account.publishMachines(otherServerId, machines);
+                });
                 return createProviderConnectionsDescribeFixture({ connections: [createProviderConnectionViewFixture({
                     connectionId: 'pc_a', displayName: 'Retired peer Account A',
                 })] });
