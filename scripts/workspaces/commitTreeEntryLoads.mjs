@@ -520,10 +520,13 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
-  // The generator runs as apps/cli code, so its declared workspace closure is captured; unselected
-  // plugins stay out (apps/cli bundles every plugin, and the scoped check judges only the selected ones).
-  const packages = new Map([...treeWorkspacePackages(git, tree)].filter(([name, { root }]) =>
-    !root.startsWith('packages/plugins/') || selected.has(name.replace(/^@happier-dev\//u, ''))));
+  const workspaces = treeWorkspacePackages(git, tree);
+  const selectedRoots = [...workspaces.keys()].filter(name => selected.has(name.replace(/^@happier-dev\//u, '')));
+  const selectedClosure = workspaceSourcePackageClosure(workspaces, selectedRoots);
+  // Capture the generator's CLI dependencies and the selected plugins' dependencies.
+  // Leave out unrelated plugins pulled in by the CLI's full bundle.
+  const packages = new Map([...workspaces].filter(([name, { root }]) =>
+    !root.startsWith('packages/plugins/') || selectedClosure.has(name)));
   const roots = [...packages].filter(([, { root }]) => graph.commitInputs.workspaceRoots.test(root)
     || root === graph.preparationComponent).map(([name]) => name);
   const capturePaths = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);

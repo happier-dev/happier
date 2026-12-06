@@ -17,7 +17,7 @@ export function describeRuntimeImportFailure(stderr, entrypoint = null) {
   // Node's first location names the throwing module, including TDZ failures;
   // bundlers/Vite also publish file:line locations before their stack frames.
   const frames = stderr.split('\n').filter(line => !/\bnode:/u.test(line)).join('\n');
-  const error = stderr.match(/(?:^|\n)([A-Za-z]*Error)(?: \[([^\]]+)\])?: ([^\n]*)/u);
+  const error = stderr.match(/(?:^|\n)([A-Za-z]*Error)(?: \[([^\]]+)\])?: ([^\r\n]*)(?<details>(?:\r?\n- [^\r\n]*)*)/u);
   const moduleLocation = /(?:file:\/\/\/|[A-Za-z]:[\\/]|\/|(?:\.{1,2}\/)*(?:apps|packages|scripts)\/)[^\s()'"<>]+?:\d+(?::\d+)?/u;
   // A loader can print its own code frame before naming the authored parse
   // error. Its explicit error location is stronger than that wrapper frame.
@@ -28,7 +28,10 @@ export function describeRuntimeImportFailure(stderr, entrypoint = null) {
   const file = importer ?? location?.replace(/:\d+(?::\d+)?$/u, '');
   const firstFailingModule = file?.startsWith('file:') ? fileURLToPath(file) : file ?? entrypoint;
   const visible = stderr.split('\n').filter(line => !privateLine.test(line)).join('\n').trim();
-  const message = error?.[3] && !privateLine.test(error[3]) ? error[3] : visible || 'Entry process failed without public loader diagnostics';
+  const publicDetails = error?.groups.details.split(/\r?\n/u).filter(line => line && isPublicRuntimeImportDiagnostic(line)) ?? [];
+  const message = error?.[3] && isPublicRuntimeImportDiagnostic(error[3])
+    ? [error[3], ...publicDetails].join('\n')
+    : visible || 'Entry process failed without public loader diagnostics';
   return {
     firstFailingModule: privateLine.test(firstFailingModule) ? entrypoint : firstFailingModule,
     loadError: { name: error?.[1] ?? 'Error', code: error?.[2] ?? null, message },

@@ -89,3 +89,11 @@ test('entry diagnostics ignore timing and resource telemetry', async t => {
     assert.equal(result.loadError.message, expected);
   }
 });
+
+test('entry diagnostics retain public failure list items and redact private ones', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'runtime-entry-failure-list-' });
+  const entrypoint = fixture.path('entry.mjs');
+  await writeFile(entrypoint, 'throw new Error("Validation failed:\\n- first failure\\n- token=hidden\\n- second failure");');
+  const result = await probeRuntimeImport({ entrypoint });
+  assert.equal(result.loadError.message, 'Validation failed:\n- first failure\n- second failure');
+});

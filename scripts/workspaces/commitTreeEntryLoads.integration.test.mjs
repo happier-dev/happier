@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommitGate } from './commitGate.mjs';
-import { commitTreeEntryLoads, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
+import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
 // A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
 // tree of HEAD with the installation mounted the way captured trees mount it, and uncommitted edits
@@ -69,6 +69,32 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
   const projected = await runCommitGate({ repo: c.dir, base: c.head, tree: daemonProjection });
   assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
+});
+
+test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {
+  const c = await sharedCheckout(t);
+  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
+  const dependencyAsset = 'apps/cli/assets/bundled-plugin-manifests/seo.json';
+  const tree = c.packet({ [input]: `${c.read(input)}\n// A source-only comment.\n`,
+    [dependencyAsset]: 'fixture stale dependency asset\n' });
+  let inputs;
+  try {
+    assert.deepEqual(await checkCommitBundledPluginManifestFreshness({
+      repo: c.dir, tree, paths: [input], env: process.env, recordInputs: captured => { inputs = captured; },
+    }), []);
+  } finally {
+    assert.ok(inputs?.includes('packages/plugins/seo'), 'capture must include the selected plugin dependency');
+    assert.ok(!inputs.includes('packages/plugins/deploy-cloudflare'), 'capture must exclude unrelated plugins');
+  }
+});
+
+test('scoped bundled manifest freshness reports the writer package failure', async t => {
+  const c = await sharedCheckout(t);
+  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
+  const tree = c.packet({ [input]: `${c.read(input)}\nthrow new Error('fixture manifest evaluation failed');\n` });
+  await assert.rejects(checkCommitBundledPluginManifestFreshness({
+    repo: c.dir, tree, paths: [input], env: process.env,
+  }), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
 });
 
 test('pre-publish requires current website Actions and bundled plugin projections', async t => {
