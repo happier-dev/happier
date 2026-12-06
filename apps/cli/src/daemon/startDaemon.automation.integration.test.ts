@@ -23,7 +23,6 @@ const harness = vi.hoisted(() => {
 
   let resolveShutdown: ((value: { source: ShutdownSource; errorMessage?: string }) => void) | null = null;
   let requestShutdownRef: ((source: ShutdownSource, errorMessage?: string) => void) | null = null;
-  const machineConnectionStateListeners = new Set<MachineConnectionListener>();
   let autoShutdownAfterAutomationStart = true;
 
   const automationWorkerStop = vi.fn();
@@ -58,58 +57,70 @@ const harness = vi.hoisted(() => {
     readiness: options.readiness,
   }));
 
-  const apiMachine = {
-    getActiveRpcHandlerExecutions: vi.fn(() => []),
-    setRPCHandlers: vi.fn((_handlers: unknown, _deps: unknown) => ({ externalSessionPluginAdmissionOwner: undefined })),
-    setSessionPendingResetStartInstalled: vi.fn(async (_installed: boolean) => {}),
-    getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
-      invokeLocal: vi.fn(async () => ({ ok: true })),
-    })),
-    registerLiveStreamRelayRoutes: vi.fn(),
-    onUpdate: vi.fn(() => () => {}),
-    onAccountSettingsVersionHint: vi.fn(() => () => {}),
-    onConnectedServicesProjection: vi.fn(() => () => {}),
-    onPendingSessionActivationHint: vi.fn(() => () => {}),
-    onConnectionStateChange: vi.fn((listener: MachineConnectionListener) => {
-      machineConnectionStateListeners.add(listener);
-      return () => { machineConnectionStateListeners.delete(listener); };
-    }),
-    connect: vi.fn((params?: { onConnect?: () => void | Promise<void> }) => {
-      // Simulate a reconnect so we can assert automation assignment refresh isn't
-      // blocked after the one-time metadata refresh.
-      void params?.onConnect?.();
-      void params?.onConnect?.();
-    }),
-    updateMachineMetadata: vi.fn(async () => {}),
-    updateDaemonState: vi.fn(async (
-      _handler: (state: DaemonState | null) => DaemonState,
-    ) => {}),
-    awaitPendingRpcRequests: vi.fn(async () => {}),
-    registerConnectedAccountDaemonRuntime: vi.fn(),
-    registerConnectedAccountPurposeBindingRuntime: vi.fn(),
-    onMachineTransferEnvelope: vi.fn(() => () => {}),
-    sendMachineTransferEnvelope: vi.fn(),
-    onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
-    sendPeerTcpTunnelRelayEnvelope: vi.fn(),
-    onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),
-    sendMachineLiveStreamRelayEnvelope: vi.fn(),
-    emitExternalSessionTranscriptUpdate: vi.fn(),
-    executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
-    recoverDaemonTerminalSessionMutationJournals: vi.fn(async (params: {
-      bindUsageLimitRecoveryJournals: (sessionIds: readonly string[]) => Promise<unknown>;
-    }) => {
-      await params.bindUsageLimitRecoveryJournals([]);
-      return { recoveredSessionIds: [], retainedSessionIds: [] };
-    }),
-    resolvePluginResourceSessionAccess: vi.fn(),
-    captureMachineSessionTerminal: vi.fn(async (sessionId: string) => ({
-      v: 1 as const,
-      status: 'already_inactive' as const,
-      sessionId,
-    })),
-    enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => undefined),
-    shutdown: vi.fn(),
-  };
+  // An API created before a mocked process.exit can finish machine acquisition
+  // after the next test starts. Its transport and listeners stay with that API.
+  function createMachineFixture() {
+    const machineConnectionStateListeners = new Set<MachineConnectionListener>();
+    const apiMachine = {
+      getActiveRpcHandlerExecutions: vi.fn(() => []),
+      setRPCHandlers: vi.fn((_handlers: unknown, _deps: unknown) => ({ externalSessionPluginAdmissionOwner: undefined })),
+      setSessionPendingResetStartInstalled: vi.fn(async (_installed: boolean) => {}),
+      getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
+        invokeLocal: vi.fn(async () => ({ ok: true })),
+      })),
+      registerLiveStreamRelayRoutes: vi.fn(),
+      onUpdate: vi.fn(() => () => {}),
+      onAccountSettingsVersionHint: vi.fn(() => () => {}),
+      onConnectedServicesProjection: vi.fn(() => () => {}),
+      onPendingSessionActivationHint: vi.fn(() => () => {}),
+      onConnectionStateChange: vi.fn((listener: MachineConnectionListener) => {
+        machineConnectionStateListeners.add(listener);
+        return () => { machineConnectionStateListeners.delete(listener); };
+      }),
+      connect: vi.fn((params?: { onConnect?: () => void | Promise<void> }) => {
+        // Simulate a reconnect so we can assert automation assignment refresh isn't
+        // blocked after the one-time metadata refresh.
+        void params?.onConnect?.();
+        void params?.onConnect?.();
+      }),
+      updateMachineMetadata: vi.fn(async () => {}),
+      updateDaemonState: vi.fn(async (
+        _handler: (state: DaemonState | null) => DaemonState,
+      ) => {}),
+      awaitPendingRpcRequests: vi.fn(async () => {}),
+      registerConnectedAccountDaemonRuntime: vi.fn(),
+      registerConnectedAccountPurposeBindingRuntime: vi.fn(),
+      onMachineTransferEnvelope: vi.fn(() => () => {}),
+      sendMachineTransferEnvelope: vi.fn(),
+      onPeerTcpTunnelRelayEnvelope: vi.fn(() => () => {}),
+      sendPeerTcpTunnelRelayEnvelope: vi.fn(),
+      onMachineLiveStreamRelayEnvelope: vi.fn(() => () => {}),
+      sendMachineLiveStreamRelayEnvelope: vi.fn(),
+      emitExternalSessionTranscriptUpdate: vi.fn(),
+      executeExternalSessionHistoricalImportCommand: vi.fn(async () => ({ ok: true })),
+      recoverDaemonTerminalSessionMutationJournals: vi.fn(async (params: {
+        bindUsageLimitRecoveryJournals: (sessionIds: readonly string[]) => Promise<unknown>;
+      }) => {
+        await params.bindUsageLimitRecoveryJournals([]);
+        return { recoveredSessionIds: [], retainedSessionIds: [] };
+      }),
+      resolvePluginResourceSessionAccess: vi.fn(),
+      captureMachineSessionTerminal: vi.fn(async (sessionId: string) => ({
+        v: 1 as const,
+        status: 'already_inactive' as const,
+        sessionId,
+      })),
+      enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => undefined),
+      shutdown: vi.fn(),
+    };
+    return {
+      apiMachine,
+      emitMachineConnectionState: (state: Parameters<MachineConnectionListener>[0]) => {
+        for (const listener of machineConnectionStateListeners) listener(state);
+      },
+    };
+  }
+  let machineFixture = createMachineFixture();
 
   const lockHandle = { release: vi.fn(async () => {}) };
 
@@ -153,7 +164,7 @@ const harness = vi.hoisted(() => {
     automationWorkerRefreshAssignments,
     automationWorkerPause,
     automationWorkerResume,
-    apiMachine,
+    get apiMachine() { return machineFixture.apiMachine; },
     lockHandle,
     daemonCredentialAccountId,
     daemonCredentialToken,
@@ -167,9 +178,9 @@ const harness = vi.hoisted(() => {
     authAndSetupMachineIfNeeded,
     authAndPrepareDaemonMachineIfNeeded,
     emitMachineConnectionState: (state: Parameters<MachineConnectionListener>[0]) => {
-      for (const listener of machineConnectionStateListeners) listener(state);
+      machineFixture.emitMachineConnectionState(state);
     },
-    clearMachineConnectionListeners: () => machineConnectionStateListeners.clear(),
+    resetMachineFixture: () => { machineFixture = createMachineFixture(); },
     setAutoShutdownAfterAutomationStart: (value: boolean) => {
       autoShutdownAfterAutomationStart = value;
     },
@@ -183,6 +194,7 @@ vi.mock('@/api/api', async (importOriginal) => {
     ...actual,
     ApiClient: {
       create: vi.fn(async (credentials: Parameters<typeof actual.ApiClient.create>[0]) => {
+        const apiMachine = harness.apiMachine;
         const api = await actual.ApiClient.create(credentials);
         const createMachineClient = api.machineSyncClient.bind(api);
         const publishContext = api.setPeerMediationObservabilityRuntimeActionContextProvider.bind(api);
@@ -193,7 +205,7 @@ vi.mock('@/api/api', async (importOriginal) => {
         // Keep real route registrars around the pre-existing remote transport fake.
         return Object.assign(api, {
           machineSyncClient: async (...args: Parameters<typeof createMachineClient>) =>
-            Object.assign(await createMachineClient(...args), harness.apiMachine),
+            Object.assign(await createMachineClient(...args), apiMachine),
         });
       }),
     },
@@ -577,7 +589,7 @@ describe('startDaemon automation wiring (integration)', () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
-    harness.clearMachineConnectionListeners();
+    harness.resetMachineFixture();
     // Home identity/authentication use real clients; only HTTP and native-carrier
     // selection are supplied here, so startup cannot silently wait on a live Home.
     vi.stubEnv('HAPPIER_HOME_CARRIER_POLICY', 'standard_only');
@@ -610,6 +622,27 @@ describe('startDaemon automation wiring (integration)', () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     harness.setAutoShutdownAfterAutomationStart(true);
+  });
+
+  it('keeps a retired API machine acquisition out of the next fixture connection listeners', async () => {
+    const { ApiClient } = await import('@/api/api');
+    const { credentials, machineId } = harness.createDaemonAuthResult();
+    const retiredApi = await ApiClient.create(credentials);
+    harness.resetMachineFixture();
+    const currentListener = vi.fn<MachineConnectionListener>();
+    harness.apiMachine.onConnectionStateChange(currentListener);
+    const retiredClient = await retiredApi.machineSyncClient(registeredMachine(machineId).machine);
+    const retiredListener = vi.fn<MachineConnectionListener>();
+    retiredClient.onConnectionStateChange(retiredListener);
+
+    const state: Parameters<MachineConnectionListener>[0] = {
+      phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+      lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null,
+    };
+    harness.emitMachineConnectionState(state);
+
+    expect(currentListener).toHaveBeenCalledWith(state);
+    expect(retiredListener).not.toHaveBeenCalled();
   });
 
   it('prepares the local identity after startup ownership without rechecking daemon compatibility', async () => {
