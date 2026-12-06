@@ -572,7 +572,7 @@ export function RelationData(
     <StagedCell row={row} column={column} index={index} translate={translate} />
   ), [translate]);
   const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
-    { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE });
+    { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }, 'database-data-row');
   const tools = React.useMemo<ValueTools>(() => ({
     inspectJson: async (rowKey, column) => {
       if (!page.inspectJson) throw new Error('Rows are not loaded');
@@ -736,6 +736,7 @@ export function RelationData(
     <RowsExport page={page} selection={selection} filtered={location.conditions !== undefined}>
     {({ trigger, selectionBar }) => (
     <Collection
+      testID="database-data"
       accessibilityLabel={props.relation.name}
       model={model}
       anatomy={anatomy}

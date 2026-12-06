@@ -253,6 +253,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
   const remediation = props.observation.remediation;
   return (
     <SurfaceState
+      testID="database-insights-unavailable"
       kind={setup ? 'empty' : 'unavailable'}
       // Under the Insights tabs (or the rail's picker) the state stands where the list would start (lab dbInsights).
       placement="start"

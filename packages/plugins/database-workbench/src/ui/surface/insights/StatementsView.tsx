@@ -274,6 +274,7 @@ export function StatementsView(
     return {
       glyph: () => null,
       loadingGlyph: false,
+      testID: (view) => `database-insights-statement:${statementKey(view)}`,
       title: (view) => statementTitle(view, translate),
       titleIdentifier: true,
       byline: (view) => <StatementByline view={view} />,
@@ -298,6 +299,7 @@ export function StatementsView(
   return (
     <Stack gap="large" grow>
       <Collection
+        testID="database-insights-statements"
         header={<StatementsLead views={props.views} complete={props.complete} />}
         accessibilityLabel={translate(
           'plugins.database.insights.statements',

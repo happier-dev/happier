@@ -3015,6 +3015,8 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('1001')).toBeTruthy();
       expect(await fixture.getByText('2002 · 3003 · 4,004')).toBeTruthy();
       expect(renderResult).toHaveBeenCalled();
+      // The perf journey dbw-console-run waits on a result row.
+      expect(document.querySelector('[data-testid^="database-result-row:"]')).not.toBeNull();
       renderResult.mockClear();
       renderHeader.mockClear();
       deviceState.mockClear();
@@ -3517,6 +3519,8 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
       expect(await fixture.getByText('open')).toBeTruthy();
+      // The perf journey dbw-open-data waits on a Data row.
+      expect(document.querySelector('[data-testid^="database-data-row:"]')).not.toBeNull();
       // The key no longer titles the row; it stays in the row's spoken name beside the invoice number.
       expect(await fixture.queryByText('48212')).toBeUndefined();
       expect(await fixture.queryByText('INV-2026-04812 · open')).toBeUndefined();

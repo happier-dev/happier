@@ -60,7 +60,9 @@ const NO_UNIQUE: readonly string[] = [];
  */
 export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = GridColumn>(columns: readonly Column[], translate: PluginTranslate,
     renderCell: (row: Row, column: Column, index: number) => React.ReactNode, sortable: boolean,
-    content: Readonly<{ rows: readonly Row[]; uniqueColumns?: readonly string[] }>): CollectionAnatomy<Row> {
+    content: Readonly<{ rows: readonly Row[]; uniqueColumns?: readonly string[] }>,
+    /** Names each row for tests and perf journeys: `<prefix>:<rowKey>`. */
+    testIDPrefix?: string): CollectionAnatomy<Row> {
     const { rows, uniqueColumns = NO_UNIQUE } = content;
     // The longest value each column shows on screen, in characters, as the table draws it.
     const longest = React.useMemo(() => columns.map((column, index) => {
@@ -83,6 +85,7 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             // A result row has no mark: the grid reserves no glyph column for it.
             glyph: () => null,
             loadingGlyph: false,
+            ...(testIDPrefix === undefined ? {} : { testID: (row: Row) => `${testIDPrefix}:${row.rowKey}` }),
             columnsOverflow: 'scroll',
             ...(lead ? { titleMinWidth: gridColumnWidth(lead, longest[0] ?? 0), titleSubtitle: lead.typeLabel } : {}),
             title: leadTitle,
@@ -105,5 +108,5 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             accessibilityLabel: row => [namedTitle(row), leadTitle(row)].filter(Boolean).join(', '),
             columnTitles: { title: lead ? lead.name : '' },
         } satisfies CollectionAnatomy<Row>;
-    }, [columns, translate, renderCell, sortable, uniqueColumns, longest]);
+    }, [columns, translate, renderCell, sortable, uniqueColumns, longest, testIDPrefix]);
 }

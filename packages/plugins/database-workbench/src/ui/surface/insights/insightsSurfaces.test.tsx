@@ -1069,6 +1069,9 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.queryByText(SLOW)).toBeTruthy();
       expect(await page.queryByText(LINES)).toBeTruthy();
+      // The perf journey dbw-insights-worker waits on these identities.
+      expect(document.querySelector('[data-testid="database-insights-statements:stage"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid^="database-insights-statement:"]')).not.toBeNull();
       expect(
         executeAction.mock.calls.filter(
           ([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
@@ -1203,6 +1206,7 @@ describe('Database Insights surfaces', () => {
       expect(
         await page.queryByText('See which statements cost the most'),
       ).toBeTruthy();
+      expect(document.querySelector('[data-testid="database-insights-unavailable"]')).not.toBeNull();
       // Add telemetry is the lab's handoff row (glyph, purpose line, disclosure), not a bare title;
       // Ask an agent… carries the agent glyph (lab dbInsights/notEnabled).
       expect(actionControl.presentation('Add telemetry to this app')).toMatchObject({

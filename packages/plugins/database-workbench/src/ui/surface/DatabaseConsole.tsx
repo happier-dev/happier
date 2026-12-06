@@ -65,7 +65,7 @@ const ResultRows = React.memo(function ResultRows(
     ),
     [props.translate],
   );
-  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows });
+  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows }, 'database-result-row');
   const model = useHappierCollection({
     items: rows,
     keyOf: (row) => row.rowKey,
@@ -74,6 +74,7 @@ const ResultRows = React.memo(function ResultRows(
   });
   return (
     <Collection
+      testID="database-result"
       accessibilityLabel={props.translate(
         'plugins.database.console.result',
         'Result',
