@@ -382,13 +382,27 @@ export function readActionApprovalDeciderRequirement(spec: ActionSpec, input: un
   return hostRequirement ?? spec.approvalPolicy?.deciderRequirementForInput?.(input);
 }
 
+/**
+ * A permission-changing request from an Agent or unresolved surface needs a person, and no
+ * waiver answers it. External MCP shares that default, but the person's own Account waiver
+ * for this Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
+ * 2026-12-04). Other recognized surfaces keep their ordinary approval policy.
+ */
+function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs): boolean {
+  if (!resolveActionPermissionChangingV1(args.spec, args.input)) return false;
+  const surface = resolveApprovalSurface(args.context);
+  if (!sharesAgentApprovalDefault(surface)) return false;
+  return surface.kind !== 'non_agent' || !args.settings || readExplicitActionApprovalPreferenceV1(
+    args.profileActionId ?? args.actionId, args.settings, args.context, args.approvalScope) !== false;
+}
+
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
   const policy = args.spec.approvalPolicy;
   const approvalControl = isApprovalAction(args.actionId);
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
     : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
-    : isAgentOrUnresolvedSurface(args.context) && resolveActionPermissionChangingV1(args.spec, args.input) ? 'person'
+    : requiresPermissionChangePersonDecision(args) ? 'person'
     : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
   const policyActionId = args.profileActionId ?? args.actionId;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything

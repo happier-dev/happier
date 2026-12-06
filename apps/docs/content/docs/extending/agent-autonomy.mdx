@@ -33,6 +33,10 @@ The pattern is that anything which spends your money, answers on your behalf, or
 
 This is not a setting. There is no toggle that grants a spawned session more freedom than its parent, which means the blast radius of an autonomous agent is bounded by the permissions you gave the session you are actually looking at.
 
+In unreleased 0.3, the same holds for changing permissions. When an agent asks to change something that decides what agents may do — Machine reach, the spawn policy, or approval rules — you always decide it, even if you allowed that Action for agents.
+
+External MCP clients ask you for the same changes by default. Unlike agents, you can let an MCP client make them without asking: open the Action in **Settings → Actions** and set its **MCP** row to **Allowed**. That choice applies to MCP only; agents in your sessions still ask.
+
 ## Narrowing it
 
 Open **Settings → Actions → Create session** to find **When an agent starts a session**. It controls only what an assistant inside a session may do when it creates another one — your own session creation is unaffected.

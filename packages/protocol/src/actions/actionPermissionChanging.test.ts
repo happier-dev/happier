@@ -26,7 +26,31 @@ describe('declaration-owned permission-changing disclosure', () => {
       input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
       settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
   });
-  it.each(['ui', 'cli', 'voice', 'mcp', 'plugin', 'api', 'rpc'] as const)(
+  it('asks a person for external MCP permission changes until the person waives MCP for that Action', () => {
+    // Owner 2026-12-04: MCP shares the Agent default; the Account's MCP row on the Action can waive it.
+    for (const [actionId, input] of [
+      ['settings.set', { anchor: 'actions.createSession.machineReach', value: 'all' }],
+      ['actions.policy.set', { actionId: 'session.spawn_new', audience: 'agent', mode: 'allowed' }],
+    ] as const) {
+      const spec = specs.getActionSpec(actionId);
+      const context = { surface: 'mcp', authority: 'account_automation' } as const;
+      expect(specs.resolveActionPermissionChangingV1(spec, input), actionId).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context }), actionId)
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings: { v: 1, actions: {} } }), actionId)
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
+      const waived = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: ['mcp' as const] } };
+      const routing = resolveActionApprovalRouting({ actionId, spec, input, context, settings: waived });
+      expect(routing.required, actionId).toBe(false);
+      expect(routing.deciderRequirement, actionId).toBeUndefined();
+      // The same waiver for MCP or Agent never answers an Agent request.
+      const both = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: ['mcp' as const, 'agent' as const] } };
+      expect(resolveActionApprovalRouting({ actionId, spec, input, settings: both,
+        context: { surface: 'agent', authority: 'account_automation' } }), actionId)
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
+    }
+  });
+  it.each(['ui', 'cli', 'voice', 'plugin', 'api', 'rpc'] as const)(
     'keeps permission changes on %s under its existing configurable approval policy', surface => {
       const actionId = 'settings.set';
       const spec = specs.getActionSpec(actionId);

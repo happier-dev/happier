@@ -8955,8 +8955,12 @@ for each resolved Session; Goal resumes, Workflow Session participants, attached
 Runs, Run ensure-start and Bot Template creation carry resolved Machine placement
 to the same Agent-start policy owner. Role-only writes retain subtree admission
 without requiring Machine execution. Permission-changing Actions require a person
-decision for Agent and unresolved surfaces; recognized non-Agent callers retain
-their ordinary approval policy.
+decision for Agent and unresolved surfaces, and no waiver answers it. External MCP
+requests share that default: they also require a person decision unless the
+person's Account settings explicitly waive the MCP row of that Action (owner
+2026-12-04); approval profiles and an Agent waiver do not. Other recognized
+callers (UI, CLI, Voice and the rest) retain their ordinary approval policy.
+`resolveActionApprovalRouting` decides this once.
 Literal leaf launch does not hydrate Launch Profiles;
 only an explicitly selected launch `profileId` requires that catalog. Connected
 Account profile ids do not select a Launch Profile.
