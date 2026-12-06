@@ -1,6 +1,8 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred, renderHook, renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -185,6 +187,8 @@ it.each([
   let holdAllowance = false;
   let failAllowance = false;
   const resolution = { source, recordId: snapshot.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000 };
+  const record = { content: { t: 'plain' as const, v: snapshot },
+    metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' as const }, sources: [source] };
   // Each fake Home starts its presentation revision at 1.
   const serverUrl = `https://${surface.replaceAll(' ', '-')}.persisted-plan-price.test`;
   home = await serveAccountHomes({ homes: [{ key: 'price', serverUrl, accountId: profile.id, profile }],
@@ -200,9 +204,14 @@ it.each([
       if (request.path === '/v4/connect/qualified/quotas') return Response.json({ ref, sourceResolution: resolution,
         content: { t: 'plain', v: { v: 1, ref, activeAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000,
           planLabel: null, accountLabel: null, meters: [] } }, metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' } });
+      const coverage = serveProviderUsageCoverage(request, {
+        resolve: () => resolution,
+        readRecord: () => record,
+        readProjection: () => ({ projection, complete: projection !== null }),
+      });
+      if (coverage) return coverage;
       if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json(resolution);
-      if (request.path === '/v4/connect/qualified/provider-account-usage/record') return Response.json({ content: { t: 'plain', v: snapshot },
-        metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [source] });
+      if (request.path === '/v4/connect/qualified/provider-account-usage/record') return Response.json(record);
       if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
         if (request.method === 'PUT') {
           projection = ProviderAccountUsagePageProjectionWriteV1Schema.parse(request.body);
@@ -212,7 +221,7 @@ it.each([
         return Response.json(query && typeof query === 'object' && 'projection' in query
           ? { projection, complete: projection !== null } : { entries: [], nextCursor: null });
       }
-      if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
+      if (request.path === '/v2/pending/reset-starts/read' || request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) return Response.json({ entries: [] });
       if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision,
         content: { t: 'plain', v: { v: 1, entries: [{ v: 1, subject: { kind: 'account', account: ref }, label,
           subscriptionMonthlyPrice: enteredPrice }] } } });

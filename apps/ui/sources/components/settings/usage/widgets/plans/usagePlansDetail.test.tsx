@@ -4,12 +4,13 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { collectNodeText, renderScreen as renderScreenAtHost, standardCleanup } from '@/dev/testkit';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { OverlayPortalProvider, OverlayPortalHost } from '@/components/ui/popover/OverlayPortal';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingRequestedActionV1Schema, PendingResetStartsReadBatchInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
@@ -17,18 +18,23 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { captureUiUsageQueryAccountContext, getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
   ConnectedServiceQuotaGetResultV1Schema,
+  QualifiedProviderAccountUsageHistoryRequestV4Schema,
   projectProviderAccountUsageQuotaReadV1,
   type ConnectedServiceQuotaGetResultV1,
 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { deriveProviderAccountUsageDayQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import {
+  deriveProviderAccountUsageDayQuotaHistoryV1,
+  ProviderAccountUsageDaySummaryBatchReadV1Schema,
+} from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { BurnUpChart, ChartDatum, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import { BurnUpChart, ChartDatum, HappierDataMetric, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -119,6 +125,10 @@ async function serveResetStartHome(serverUrl: string, options?: Readonly<{
   missingSummaryFor?: Readonly<{ id: string; observedAtMs: number }>;
 }>) {
   let reading: ConnectedServiceQuotaGetResultV1 | null = null;
+  const frontier = options?.missingSummaryFor;
+  const missingDays = frontier ? [{
+    dayStartAtMs: Math.floor(frontier.observedAtMs / DAY) * DAY, coverage: { observationCount: 1, frontier },
+  }] : [];
   const writes: Array<Readonly<{ path: string; accountId: string | null; body: unknown }>> = [];
   const baseline = createRootLayoutFeaturesResponse();
   const features = createRootLayoutFeaturesResponse({ capabilities: { session: { ...baseline.capabilities.session,
@@ -133,23 +143,29 @@ async function serveResetStartHome(serverUrl: string, options?: Readonly<{
       if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       if (path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
+      if (path === PENDING_RESET_STARTS_READ_BATCH_PATH) {
+        PendingResetStartsReadBatchInputV1Schema.parse(request.body);
+        return Response.json({ entries: [] });
+      }
       if (path.endsWith('/provider-account-usage/day-summaries')) {
-        const frontier = options?.missingSummaryFor;
-        return Response.json({ summaries: [], missingDays: frontier ? [{
-          dayStartAtMs: Math.floor(frontier.observedAtMs / DAY) * DAY, coverage: { observationCount: 1, frontier },
-        }] : [] });
+        return Response.json({ summaries: [], missingDays });
       }
       if (reading?.current) {
-        const record = { content: { t: 'plain', v: reading.current },
-          metadata: { fetchedAt: reading.current.fetchedAtMs, staleAfterMs: reading.current.staleAfterMs, status: 'ok' }, sources: [reading.source] };
-        if (path.endsWith('/provider-account-usage/sources/resolve')) return Response.json({ source: reading.source,
-          recordId: reading.current.recordId, providerAccountId: reading.current.recordKey.accountSubjectId,
-          fetchedAt: reading.current.fetchedAtMs, staleAfterMs: reading.current.staleAfterMs });
+        const { current, source } = reading;
+        const record = { content: { t: 'plain' as const, v: current },
+          metadata: { fetchedAt: current.fetchedAtMs, staleAfterMs: current.staleAfterMs, status: 'ok' as const }, sources: [source] };
+        const resolution = { source, recordId: current.recordId, providerAccountId: current.recordKey.accountSubjectId,
+          fetchedAt: current.fetchedAtMs, staleAfterMs: current.staleAfterMs };
+        const coverage = serveProviderUsageCoverage(request, {
+          resolve: () => resolution,
+          readRecord: () => record,
+          readSummary: () => ({ summaries: [], missingDays }),
+        });
+        if (coverage) return coverage;
+        if (path.endsWith('/provider-account-usage/sources/resolve')) return Response.json(resolution);
         if (path.endsWith('/provider-account-usage/record')) return Response.json(record);
         if (path.endsWith('/provider-account-usage/history')) {
           if (request.method === 'PUT') return Response.json({ success: true });
-          const { parseQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
-          const { QualifiedProviderAccountUsageHistoryRequestV4Schema } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');
           const demand = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
             request.url.searchParams.get('query'));
           if ('projection' in demand) return Response.json({ projection: null, complete: false });
@@ -575,7 +591,7 @@ it('reads the compact Plan fit price once before its account caption when precis
   expect(reading.indexOf('Account work')).toBeGreaterThan(reading.indexOf(value));
 });
 
-it('gives projection series one named exact-values path and keeps repeated figures out of keyboard navigation', async () => {
+it('offers exact projection values and keeps keyboard traversal within the plot rather than the repeated headline', async () => {
   const now = Date.now();
   const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30.125,
     resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]);
@@ -584,8 +600,12 @@ it('gives projection series one named exact-values path and keeps repeated figur
   await act(async () => screen.findByTestId('proj.burnUp')!.props.onLayout({ nativeEvent: { layout: { width: 640, height: 150 } } }));
   const toggle = screen.findByTestId('proj.burnUp-values-toggle')!;
   expect(toggle.props.accessibilityLabel).toContain(t('usage.board.charts.showValues'));
-  expect(screen.findAllByType(ChartDatum).every(node => node.props.datum.keyboard === false)).toBe(true);
-  expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'proj.headline.detail')[0]?.props.focusable).toBe(false);
+  const repeatedHeadline = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'proj.headline.detail');
+  expect(repeatedHeadline?.props.datum.keyboard).toBe(false);
+  const plotStops = screen.findAllByType(HappierPressable).filter(node => node.props.testID?.startsWith('proj.burnUp-bucket-')
+    && node.props.tabIndex === 0);
+  expect(plotStops).toHaveLength(1);
+  expect(plotStops[0]?.props.onKeyDown).toEqual(expect.any(Function));
   await screen.pressByTestIdAsync('proj.burnUp-values-toggle');
   expect(screen.getTextContent()).toContain('60.25');
 });
@@ -2467,12 +2487,22 @@ it.each([
     ));
     try {
       const props = () => screen.findAllByType(UsageResetPlannerWidget)[0]?.props;
-      await expect.poll(() => props()?.slice.quota?.[0]?.current?.fetchedAtMs).toBe(now);
+      await expect.poll(() => ({
+        fetchedAtMs: props()?.slice.quota?.[0]?.current?.fetchedAtMs,
+        sources: props()?.slice.sources,
+      })).toMatchObject({ fetchedAtMs: now });
       await expect.poll(() => props()?.slice.pending).toBe(false);
-      const historyRequests = comparisonHome!.requests.filter(request => request.method === 'GET'
-        && request.path.endsWith('/provider-account-usage/history'));
+      const requests = comparisonHome!.httpRequests;
+      const historyRequests = requests.filter(request => request.method === 'GET'
+        && request.path.endsWith('/provider-account-usage/history')
+        && !('projection' in parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
+          request.url.searchParams.get('query'))));
+      const coverageRequests = requests.filter(request => request.method === 'POST'
+        && request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH
+        && ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body).queries
+          .some(query => 'includeCoverage' in query && query.includeCoverage));
+      expect(coverageRequests.length).toBeGreaterThan(0);
       if (!exact) {
-        expect(comparisonHome!.requests.some(request => request.path.endsWith('/provider-account-usage/day-summaries'))).toBe(true);
         expect(historyRequests).toHaveLength(0);
         expect(props()?.slice.quota?.[0]?.pageFacts?.resetWitness).toBeNull();
         return;

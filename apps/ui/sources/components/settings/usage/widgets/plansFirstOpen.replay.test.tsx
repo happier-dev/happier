@@ -11,8 +11,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { buildProviderAccountUsagePageProjectionV1, ProviderAccountUsagePageProjectionDemandV1Schema,
   packProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceV4Schema,
-  type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -24,6 +23,7 @@ import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -76,13 +76,13 @@ it.each([
           unit: 'requests', resetsAt: wake === 'midnight binding' && index >= 16 ? nowMs - 100 : nowMs + 360000, windowDurationMs: 3600000, status: 'ok', details: {} }] });
       const row = { ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
         credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] };
-      const record = snapshot && { content: { t: 'plain', v: snapshot }, metadata: {
-        fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [source] };
+      const record = snapshot && { content: { t: 'plain' as const, v: snapshot }, metadata: {
+        fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' as const }, sources: [source] };
       return { source, snapshot, record, row, observations: snapshot ? [snapshot] : [] };
     });
     const acceptObservation = (row: typeof records[number], at: number) => {
       row.snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ ...row.snapshot, observedAtMs: at, fetchedAtMs: at });
-      row.record = { ...row.record!, content: { t: 'plain', v: row.snapshot },
+      row.record = { ...row.record!, content: { t: 'plain' as const, v: row.snapshot },
         metadata: { ...row.record!.metadata, fetchedAt: at } };
       row.observations.push(row.snapshot);
     };
@@ -132,7 +132,7 @@ it.each([
       const frontier = last ? { id: last.id, observedAtMs: last.observedAtMs } : null;
       const projection = buildProviderAccountUsagePageProjectionV1({ recordId, range, history: { entries, nextCursor: null } });
       return { projection: { recordId, demand, observationCount: entries.length, frontier,
-        content: { t: 'plain', v: packProviderAccountUsagePageProjectionV1(projection) } }, complete: true };
+        content: { t: 'plain' as const, v: packProviderAccountUsagePageProjectionV1(projection) } }, complete: true };
     };
     const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
       tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
@@ -161,32 +161,26 @@ it.each([
         }
         return Response.json(accounting);
       }
-      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH && request.headers.get('accept') !== 'application/x-ndjson') {
         const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
-        if (request.headers.get('accept') !== 'application/x-ndjson') {
-          return Response.json({ results: queries.map(query => {
-            if (!('recordId' in query)) throw new Error('Expected an addressed summary batch');
-            return { recordId: query.recordId, status: 'resolved', ...readDaySummaries(query.recordId, query.range) };
-          }) });
-        }
-        const frames = queries.flatMap((query, index) => {
-          const frames: unknown[] = [];
-          const resolution = 'source' in query ? resolveSource(QualifiedConnectedServiceUsageSourceV4Schema.parse(query.source)) : undefined;
-          if (resolution !== undefined) frames.push({ index, kind: 'source', value: resolution });
-          const recordId = 'recordId' in query ? query.recordId : resolution?.recordId;
-          if (recordId) {
-            frames.push({ index, kind: 'summary', value: { status: 'resolved', ...readDaySummaries(recordId, query.range) } });
-            if ('projection' in query && query.projection) {
-              const projection = ProviderAccountUsagePageProjectionDemandV1Schema.parse(query.projection);
-              traffic.push({ route: 'history', recordId, range: projection.range });
-              frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null, body: readProjection(recordId, projection) } });
-            }
-          }
-          return frames;
-        });
-        return new Response(frames.map(frame => JSON.stringify(frame) + '\n').join(''),
-          { headers: { 'content-type': 'application/x-ndjson' } });
+        return Response.json({ results: queries.map(query => {
+          if (!('recordId' in query)) throw new Error('Expected an addressed summary batch');
+          return { recordId: query.recordId, status: 'resolved', ...readDaySummaries(query.recordId, query.range) };
+        }) });
       }
+      const coverage = serveProviderUsageCoverage(request, {
+        resolve: resolveSource,
+        readRecord: recordId => {
+          traffic.push({ route: 'record', recordId });
+          return records.find(record => record.snapshot?.recordId === recordId)?.record ?? null;
+        },
+        readSummary: readDaySummaries,
+        readProjection: (recordId, projection) => {
+          traffic.push({ route: 'history', recordId, range: projection.range });
+          return readProjection(recordId, projection);
+        },
+      });
+      if (coverage) return coverage;
       if (request.path.includes('/provider-account-usage/')) {
         const route = request.path.split('/').at(-1)!;
         const query = JSON.parse(request.url.searchParams.get('query') ?? 'null');

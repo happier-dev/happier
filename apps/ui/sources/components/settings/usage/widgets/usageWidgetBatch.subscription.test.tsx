@@ -7,7 +7,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { serveEmptyProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -74,6 +74,15 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
     return { source, recordId: quota.snapshot.recordId, providerAccountId: quota.ref.accountId,
       fetchedAt: nowMs, staleAfterMs: quota.snapshot.staleAfterMs };
   };
+  const readAllowance = async (recordId: string) => {
+    const quota = quotas.find(row => row.snapshot.recordId === recordId);
+    if (!quota) return null;
+    quota.issued = true;
+    await quota.held.promise;
+    return { content: { t: 'plain' as const, v: quota.snapshot },
+      metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' as const },
+      sources: [{ bindingKind: 'account' as const, ref: quota.ref }] };
+  };
   home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-real-body-quota.test', accountId: 'account-a', profile }],
     route: async request => {
       if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
@@ -87,14 +96,10 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
         const source = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, request.url.searchParams.get('source'));
         return Response.json(resolveAllowance(source));
       }
-      const coverage = serveEmptyProviderUsageCoverage(request, resolveAllowance);
+      const coverage = serveProviderUsageCoverage(request, { resolve: resolveAllowance, readRecord: readAllowance });
       if (coverage) return coverage;
       if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
-        const quota = quotas.find(row => row.snapshot.recordId === request.url.searchParams.get('recordId'))!;
-        quota.issued = true;
-        await quota.held.promise;
-        return Response.json({ content: { t: 'plain', v: quota.snapshot }, metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' },
-          sources: [{ bindingKind: 'account', ref: quota.ref }] });
+        return Response.json(await readAllowance(request.url.searchParams.get('recordId')!));
       }
       if (request.path === '/v1/account/entity-rows/connected-metadata/presentation'
         || request.path === '/v1/account/entity-rows/connected-metadata/acknowledgements')

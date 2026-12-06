@@ -24,7 +24,7 @@ import { renderScreen, standardCleanup, flushHookEffects, findAllHostTestInstanc
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { serveEmptyProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -1935,6 +1935,12 @@ describe('mounted Usage page scope commands', () => {
                 providerAccountId: account.ref.accountId, fetchedAt: nowMs, staleAfterMs: record.staleAfterMs }
                 : { source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: record.staleAfterMs };
         };
+        const readAllowance = (recordId: string) => {
+            const account = otherAccounts.find(candidate => candidate.record.recordId === recordId);
+            if (failed && !account) return 'read_failed' as const;
+            return { content: { t: 'plain' as const, v: account?.record ?? record },
+                metadata: { fetchedAt: nowMs, staleAfterMs: record.staleAfterMs, status: 'ok' as const }, sources: [account?.source ?? source] };
+        };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-read-retry.test', accountId: 'account-a',
             profile: { connectedAccountsV4: [ref, ...otherAccounts.map(account => account.ref)].map(accountRef => ({
@@ -1956,14 +1962,18 @@ describe('mounted Usage page scope commands', () => {
                     return ownershipRefused ? Response.json({ error: 'ownership_unproven' }, { status: 409 })
                         : Response.json(resolveAllowance(requested));
                 }
-                const coverage = serveEmptyProviderUsageCoverage(request, resolveAllowance);
+                const coverage = serveProviderUsageCoverage(request, {
+                    resolve: requested => {
+                        ownershipReads += 1;
+                        return ownershipRefused ? { error: 'ownership_unproven' } : resolveAllowance(requested);
+                    },
+                    readRecord: readAllowance,
+                });
                 if (coverage) return coverage;
                 if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
-                    const account = otherAccounts.find(candidate => candidate.record.recordId === request.url.searchParams.get('recordId'));
-                    return failed && !account
-                        ? Response.json({ error: 'provider_account_usage_read_failed' }, { status: 503 })
-                        : Response.json({ content: { t: 'plain', v: account?.record ?? record },
-                            metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [account?.source ?? source] });
+                    const record = readAllowance(request.url.searchParams.get('recordId')!);
+                    return record === 'read_failed'
+                        ? Response.json({ error: 'provider_account_usage_read_failed' }, { status: 503 }) : Response.json(record);
                 }
                 if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
                     if (request.method === 'PUT') {
