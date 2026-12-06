@@ -37,7 +37,7 @@ import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAcc
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
-  ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1,
+  ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
   type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -1696,8 +1696,13 @@ export function createAccountArtifactStore(params: Readonly<{
       const response = await axios.get(url, {
         ...config, ...(accept ? { headers: { ...config.headers, Accept: accept } } : {}),
       });
+      resolvedSignal?.throwIfAborted();
+      if (response.status < 200 || response.status >= 300) {
+        const code = readStorageInventoryHttpRefusalV1(response.status, response.data) ?? 'artifact_storage_usage_unavailable';
+        throw Object.assign(new Error(code), { code });
+      }
       const parsed = parseStorageInventoryResultV1(response.data, accept);
-      if (response.status < 200 || response.status >= 300 || !parsed.success) {
+      if (!parsed.success) {
         throw Object.assign(new Error('artifact_storage_usage_unavailable'), { code: 'artifact_storage_usage_unavailable' });
       }
       return parsed.data;

@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { STORAGE_INVENTORY_PAGE_ACCEPT_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type {
   StorageInventoryItemV1,
   StorageInventoryV1,
@@ -204,6 +205,7 @@ const WIRE_MESSAGES = MESSAGES.map((message, index) => toWire(message, index + 2
 const OFF_WINDOW_MESSAGE = toWire(fileMessage('message-9', 'mika', ORPHAN, 'load-test-results.csv', 3.6 * MB), 1);
 
 let scopedReads: URL[] = [];
+let scopedAccepts: Array<string | null> = [];
 let accountReads: URL[] = [];
 let removals: string[] = [];
 /** Every exact message read (`POST /v1/discussions/messages/read`), with the pairs it asked for. */
@@ -214,6 +216,7 @@ async function serve(options: Readonly<{
   refuseFirstOnce?: boolean;
   /** The Home refuses the first ask for the next page with its typed cursor refusal. */
   refuseNextOnce?: boolean;
+  rowsOnlyContinuation?: boolean;
   /** The first exact message read fails with the Discussion owner's typed refusal. */
   failFirstExactRead?: boolean;
 }> = {}) {
@@ -221,6 +224,7 @@ async function serve(options: Readonly<{
   let failExact = options.failFirstExactRead === true;
   const readable = options.offWindowReadable ? [...WIRE_MESSAGES, OFF_WINDOW_MESSAGE] : WIRE_MESSAGES;
   scopedReads = [];
+  scopedAccepts = [];
   accountReads = [];
   removals = [];
   exactReads = [];
@@ -253,6 +257,7 @@ async function serve(options: Readonly<{
           return Response.json({ ...summary(1_840 * MB), page: { items: [] } });
         }
         scopedReads.push(request.url);
+        scopedAccepts.push(request.headers.get('accept'));
         if (options.refuseFirstOnce && scopedReads.length === 1) {
           return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
         }
@@ -260,6 +265,9 @@ async function serve(options: Readonly<{
         if (second && refuseNext) {
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
+        }
+        if (second && options.rowsOnlyContinuation && request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
+          return Response.json({ page: { items: PAGE_2 } });
         }
         return Response.json({
           ...summary(77.6 * MB),
@@ -765,8 +773,11 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     }
   });
 
-  it.each(['press', 'agent'] as const)('keeps the files when the Home refuses the next page, says so with its typed cause, and Retry asks for that page again (%s)', async (via) => {
-    const disconnect = await serve({ refuseNextOnce: true, offWindowReadable: true });
+  it.each([
+    { via: 'press', rowsOnlyContinuation: true },
+    { via: 'agent', rowsOnlyContinuation: false },
+  ] as const)('keeps the files when the Home refuses the next page, says so with its typed cause, and Retry asks for that page again ($via)', async ({ via, rowsOnlyContinuation }) => {
+    const disconnect = await serve({ refuseNextOnce: true, offWindowReadable: true, rowsOnlyContinuation });
     try {
       const screen = await renderDiscussionStorageWithCommands(
         <SurfaceStateSizeProvider size="pane">
@@ -792,6 +803,8 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         else await invokeDiscussionStorageCommand('common.retry: artifacts.browser.storageView.items.moreFailed');
         await vi.waitFor(() => expect(screen.findHostByTestId(`storage:discussion:file:${ORPHAN}`)).not.toBeNull());
         expect(scopedReads.map((url) => url.searchParams.get('cursor'))).toEqual([null, 'page-2', 'page-2']);
+        expect(scopedAccepts[0]).not.toBe(STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+        expect(scopedAccepts.slice(1)).toEqual([STORAGE_INVENTORY_PAGE_ACCEPT_V1, STORAGE_INVENTORY_PAGE_ACCEPT_V1]);
         expect(screen.findHostByTestId('storage:discussion:more-failed')).toBeNull();
       } finally {
         await screen.unmount();

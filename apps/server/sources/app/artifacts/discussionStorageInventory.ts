@@ -12,7 +12,7 @@ export async function readDiscussionStorageInventoryInTx(tx: Tx, input: Readonly
     discussion: DiscussionContext;
     kinds?: readonly StorageInventoryKindV1[];
     cursor?: string;
-}>) {
+}>, rowsOnly: boolean) {
     const { accountId, authentication, discussion, kinds, cursor } = input;
     const discussionId = discussion.discussionId;
     let withheldMessageIds: string[] = [];
@@ -27,5 +27,5 @@ export async function readDiscussionStorageInventoryInTx(tx: Tx, input: Readonly
         if (!quotes.ok) return null;
         withheldMessageIds = [...quotes.value.failures.keys()];
     }
-    return readStorageInventoryInTx(tx, accountId, { discussion: { id: discussionId, withheldMessageIds }, kinds, cursor });
+    return readStorageInventoryInTx(tx, accountId, { discussion: { id: discussionId, withheldMessageIds }, kinds, cursor }, rowsOnly);
 }

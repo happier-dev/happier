@@ -169,7 +169,7 @@ export const StorageInventoryInputV1Schema = z.strictObject({
 export type StorageInventoryInputV1 = z.infer<typeof StorageInventoryInputV1Schema>;
 
 export function storageInventoryAcceptV1(input: StorageInventoryInputV1): string | undefined {
-  return input.rowsOnly === true && input.cursor !== undefined && input.scope?.kind !== 'discussion'
+  return input.rowsOnly === true && input.cursor !== undefined
     ? STORAGE_INVENTORY_PAGE_ACCEPT_V1 : undefined;
 }
 
@@ -237,6 +237,20 @@ const StorageInventoryResultV1Schema = z.union([StorageInventoryV1Schema, Storag
 export function parseStorageInventoryResultV1(payload: unknown, accept: string | undefined) {
   return (accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1 ? StorageInventoryResultV1Schema : StorageInventoryV1Schema).safeParse(payload);
 }
+
+export const StorageInventoryHttpRefusalSchemasV1 = Object.freeze({
+  400: lazyZodSchema(() => z.strictObject({ error: z.enum(['invalid_storage_inventory_cursor', 'invalid_storage_inventory_kinds']) })),
+  404: lazyZodSchema(() => z.strictObject({ error: z.literal('discussion_not_found') })),
+  503: lazyZodSchema(() => z.object({ error: z.literal('storage_size_out_of_range') })),
+});
+
+/** Preserve the inventory route's own refusals, leaving other errors to the caller's transport. */
+export function readStorageInventoryHttpRefusalV1(status: number, payload: unknown) {
+  if (status !== 400 && status !== 404 && status !== 503) return null;
+  const parsed = StorageInventoryHttpRefusalSchemasV1[status].safeParse(payload);
+  return parsed.success ? parsed.data.error : null;
+}
+
 export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersion: z.number().check(z.int(), z.positive()), body: z.string(), createdAt: z.number().check(z.int(), z.nonnegative()),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),

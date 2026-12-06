@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactStorageUsageV1Schema, StorageInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactStorageUsageV1Schema, STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema,
+    StorageInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveArtifactStoredKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -256,6 +257,24 @@ describe('Account storage and admitted Artifact page', () => {
             expect(scoped.json()).toMatchObject({ totalBytes: 41, artifactLimitBytes: null,
                 page: { items: [{ kind: 'discussionAttachments', storedSizeBytes: 41,
                     location: { kind: 'discussion', discussionId: discussionIds[0] } }] } });
+            const scopedContinuationUrl = `${scopePath}${discussionIds[0]}&cursor=${cursor}`;
+            const legacyScoped = await app.inject({ url: scopedContinuationUrl, headers });
+            expect(legacyScoped.statusCode, legacyScoped.body).toBe(200);
+            const legacyScopedInventory = StorageInventoryV1Schema.parse(legacyScoped.json());
+            expect(legacyScopedInventory).toMatchObject({ totalBytes: 41, page: scoped.json().page });
+            let scopedSummaryRows = 0;
+            const stopScopedContinuation = observePrismaRequests(db, { after: ({ action }, result) => {
+                if (action === 'queryRaw' && Array.isArray(result)) {
+                    scopedSummaryRows += result.filter(row => row?.rowType === 'summary').length;
+                }
+            } });
+            const scopedContinuation = await app.inject({ url: scopedContinuationUrl, headers: {
+                ...headers, accept: STORAGE_INVENTORY_PAGE_ACCEPT_V1,
+            } }).finally(stopScopedContinuation);
+            expect(scopedContinuation.statusCode, scopedContinuation.body).toBe(200);
+            expect(StorageInventoryContinuationV1Schema.parse(scopedContinuation.json()))
+                .toEqual({ page: legacyScopedInventory.page });
+            expect(scopedSummaryRows).toBe(0);
             const sizeResults: unknown[] = [];
             const stopListing = observePrismaRequests(db, { after: ({ action }, result) => {
                 if (action === 'queryRaw' && Array.isArray(result) && result.some(row => row && Object.hasOwn(row, 'storedSizeBytes'))) {

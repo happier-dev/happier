@@ -22,7 +22,8 @@ import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Sche
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
-    createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1, type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+    createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
+    type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema, type ArtifactReadBatchResponseV1,
@@ -423,18 +424,6 @@ export async function trimArtifactRevisions(credentials: AuthCredentials, artifa
     return result;
 }
 
-/**
- * The storage route's own refusals answer `{ error: <code> }` with 400 (cursor, kinds), 404 (Discussion) or 503 (size):
- * the code is the typed cause and passes through unchanged. It carries no HTTP status, so no generic not-found mapping
- * replaces it; a transient Home answer keeps the shared availability path.
- */
-async function readStorageInventoryRefusal(response: Response): Promise<string | null> {
-    if (response.status !== 400 && response.status !== 404 && response.status !== 503) return null;
-    const payload: unknown = await response.json().catch(() => null);
-    const code = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
-    return typeof code === 'string' && code !== '' && !readTransientAvailabilityFailure(code) ? code : null;
-}
-
 export async function fetchStorageInventory(credentials: AuthCredentials,
     opts: Pick<ArtifactApiOptions, 'request' | 'signal'> & { input?: StorageInventoryInputV1 } = {}) {
     throwIfAborted(opts.signal);
@@ -446,7 +435,8 @@ export async function fetchStorageInventory(credentials: AuthCredentials,
     }, { includeAuth: false, retry: 'none' });
     throwIfAborted(opts.signal);
     if (!response.ok) {
-        const refusal = await readStorageInventoryRefusal(response.clone());
+        const payload: unknown = await response.clone().json().catch(() => null);
+        const refusal = readStorageInventoryHttpRefusalV1(response.status, payload);
         if (refusal) throw new HappyError(refusal, false, { code: refusal });
         throw await artifactHttpReadError(response, 'Storage inventory is unavailable', 'content_unavailable');
     }

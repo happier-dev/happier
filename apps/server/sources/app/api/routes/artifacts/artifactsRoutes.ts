@@ -45,7 +45,8 @@ import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresen
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
-    STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+    STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryHttpRefusalSchemasV1,
+    StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
@@ -194,9 +195,7 @@ export function artifactsRoutes(app: Fastify) {
                 discussionId: z.optional(z.string().check(z.minLength(1))), kinds: z.optional(z.string()),
                 sort: z.optional(z.literal('size_desc')), cursor: z.optional(z.string().check(z.minLength(1))) }),
             response: { 200: z.union([ArtifactStorageUsageV1Schema, StorageInventoryV1Schema, StorageInventoryContinuationV1Schema]),
-            400: z.strictObject({ error: z.enum(['invalid_storage_inventory_cursor', 'invalid_storage_inventory_kinds']) }),
-            404: z.strictObject({ error: z.literal('discussion_not_found') }),
-            503: z.object({ error: z.literal('storage_size_out_of_range') }) } },
+                ...StorageInventoryHttpRefusalSchemasV1 } },
     }, async (request, reply) => {
         const query = request.query;
         const kinds = z.array(StorageInventoryKindV1Schema).safeParse(query.kinds ? query.kinds.split(',') : []);
@@ -205,17 +204,18 @@ export function artifactsRoutes(app: Fastify) {
             if (query.inventory !== 'true') return reply.send(await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, request.userId)));
             const scoped = query.discussionId;
             const paged = query.paged === 'true' || scoped !== undefined;
+            const rowsOnly = request.headers.accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1;
             const result = await inReadSnapshot(async tx => {
                 const selection = { kinds: query.kinds === undefined ? undefined : kinds.data, cursor: query.cursor };
                 if (!scoped) {
                     if (!paged) return readStorageInventoryInTx(tx, request.userId);
-                    return readStorageInventoryInTx(tx, request.userId, selection, request.headers.accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+                    return readStorageInventoryInTx(tx, request.userId, selection, rowsOnly);
                 }
                 if (!await isServerFeatureEnabledForHome('sessions.conversations', { tx })) return null;
                 const authentication = readSessionAccessAuthenticationFromRequest(request);
                 const discussion = await resolveDiscussionContextInTx(tx, { discussionId: scoped, accountId: request.userId, authentication });
                 if (!discussion?.keyReadiness) return null;
-                return readDiscussionStorageInventoryInTx(tx, { accountId: request.userId, authentication, discussion, ...selection });
+                return readDiscussionStorageInventoryInTx(tx, { accountId: request.userId, authentication, discussion, ...selection }, rowsOnly);
             });
             return result ? reply.send(result) : reply.code(404).send({ error: 'discussion_not_found' });
         }

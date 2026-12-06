@@ -265,8 +265,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
         setLoadingMore(true);
         // A refused next page keeps the pages already read and the same cursor: More (the Retry) asks for it again.
         const refused = (failure: ArtifactActionFailure) => setMoreFailed({ client, key, cursor: nextCursor, failure });
-        void client.storageUsage({ ...input, cursor: nextCursor,
-            ...(input.scope?.kind === 'discussion' ? {} : { rowsOnly: true }) }).then((outcome) => {
+        void client.storageUsage({ ...input, cursor: nextCursor, rowsOnly: true }).then((outcome) => {
             if (!outcome.ok) { refused(outcome.failure); return; }
             setMoreFailed(null);
             setSnapshot((previous) => previous && previous.client === client && previous.key === key

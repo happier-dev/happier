@@ -132,6 +132,23 @@ describe('createAccountArtifactStore', () => {
     expect(result).toMatchObject({ ok: true, result: { page } });
   });
 
+  it.each([
+    [400, 'invalid_storage_inventory_cursor'],
+    [404, 'discussion_not_found'],
+    [503, 'storage_size_out_of_range'],
+  ] as const)('preserves the Home storage refusal %s %s through the CLI Action', async (status, error) => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    mockGet.mockResolvedValue({ status, data: { error } });
+    const store = createAccountArtifactStore({ credentials: { token, encryption: null }, getAccountEncryptionMode: async () => 'plain' });
+    const executor = createActionExecutor({ artifactAction: createCliArtifactActions({
+      store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null,
+    }) });
+    await expect(executor.execute(STORAGE_INVENTORY_READ_ACTION_ID_V1,
+      { scope: { kind: 'discussion', discussionId: 'discussion' }, cursor: 'previous-page' },
+      { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } }))
+      .resolves.toMatchObject({ ok: false, errorCode: error, error });
+  });
+
   it.each(['plain', 'e2ee'] as const)('reads selected %s Review headers through the CLI Action in one batch without opening bodies', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(13);
