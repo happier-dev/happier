@@ -1,7 +1,7 @@
 import childProcess from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 export const LOCAL_LAB_PASSES = 3;
@@ -42,7 +42,7 @@ async function runPass(url: URL, strategy: LabStrategy, directory: string, pass:
 }
 
 export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, signal: AbortSignal) {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-seo-lighthouse-'));
+    const directory = await createHappierTempDir({ purpose: 'happier-seo-lighthouse' });
     try {
         const reports: unknown[] = [];
         for (let pass = 0; pass < LOCAL_LAB_PASSES; pass++) {
@@ -54,6 +54,6 @@ export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, si
         return reports;
     } finally {
         // A temporary-file cleanup failure must not replace the measurement or its typed error.
-        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        await removeHappierTempDirAsync(directory).catch(() => undefined);
     }
 }

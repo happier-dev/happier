@@ -2343,6 +2343,7 @@
 | `./fs` | `FsAtomicWriteInput` | type | daemon |
 | `./fs` | `FsAtomicWriteJsonInput` | type | daemon |
 | `./fs` | `FsAtomicWriteTextInput` | type | daemon |
+| `./fs` | `HappierTempDirInput` | type | daemon |
 | `./fs` | `SecureTempDirectory` | type | daemon |
 | `./fs` | `SecureTempDirectoryInput` | type | daemon |
 | `./fs` | `SecureTempTextFileInput` | type | daemon |
@@ -2352,6 +2353,7 @@
 | `./fs` | `canonicalizePath` | value | daemon |
 | `./fs` | `canonicalizePathSync` | value | daemon |
 | `./fs` | `createAbsolutePathSymlink` | value | daemon |
+| `./fs` | `createHappierTempDir` | value | daemon |
 | `./fs` | `createSecureTempDirectorySync` | value | daemon |
 | `./fs` | `expandHomePath` | value | daemon |
 | `./fs` | `isCanonicalAbsolutePathInsideRoot` | value | daemon |
@@ -2363,6 +2365,7 @@
 | `./fs` | `openSqliteDatabaseSync` | value | daemon |
 | `./fs` | `parseConnectedAccountNativeHomeState` | value | daemon |
 | `./fs` | `readConnectedAccountNativeHomeState` | value | daemon |
+| `./fs` | `removeHappierTempDirAsync` | value | daemon |
 | `./fs` | `resolveConfiguredNativeHomePath` | value | daemon |
 | `./fs` | `resolveConfiguredPath` | value | daemon |
 | `./fs` | `resolveHomeDirFromEnvironment` | value | daemon |
@@ -2605,11 +2608,9 @@
 | `./machine-provisioners/ssh` | `SSH_PASSWORD_ENV` | value | daemon |
 | `./machine-provisioners/ssh` | `buildOpenScpCommand` | value | daemon |
 | `./machine-provisioners/ssh` | `buildOpenSshCommand` | value | daemon |
-| `./machine-provisioners/ssh` | `createHappierTempDir` | value | daemon |
 | `./machine-provisioners/ssh` | `materializeSshIdentityPrivateKeyToTempFile` | value | daemon |
 | `./machine-provisioners/ssh` | `observeMachineProvisionerSshHost` | value | any |
 | `./machine-provisioners/ssh` | `parseRemoteHostWorkspaceBindingV1` | value | daemon |
-| `./machine-provisioners/ssh` | `removeHappierTempDirAsync` | value | daemon |
 | `./machine-provisioners/ssh` | `resolveMachineProvisionerSshBootstrap` | value | any |
 | `./managed-services` | `ManagedDependenciesService` | type | daemon |
 | `./managed-services` | `ManagedDependencyContribution` | type | any |

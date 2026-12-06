@@ -1,13 +1,12 @@
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { Buffer } from 'node:buffer';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { buildMachineProvisionerPreparationInstallScript, createManagedMachinePresetPreparationBuildInputV1Schema, type ManagedMachinePresetPreparationBuildInputV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { DevcontainerReviewQuerySchema, DevcontainerRuntimeSchema } from './schemas.js';
 import { DEVCONTAINER_PREPARATION_HOME } from './effectReview.js';
 import { devcontainerImageNeedsHostDns, DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from './provider.js';
@@ -97,7 +96,7 @@ export function createDevcontainerPreparation(input: Readonly<{
         // A user-created tag collision must never be overwritten by preparation.
         const named = await inspectNative(operation, true);
         if (named.kind !== 'absent') return named;
-        directory = await mkdtemp(join(tmpdir(), 'happier-prepared-image-'));
+        directory = await createHappierTempDir({ purpose: 'happier-prepared-image' });
         directory = await canonicalizePath(directory);
         const dockerfile = [`FROM ${source.image}`];
         for (const file of query.cli.files) {
@@ -129,7 +128,7 @@ export function createDevcontainerPreparation(input: Readonly<{
         if (inspected.kind === 'ready' || inspected.kind === 'unknown') return inspected;
         return unknown(operation, inspected.kind === 'refused' ? inspected.code : 'native_build_unconfirmed');
       } catch { return unknown(operation); }
-      finally { if (directory) await rm(directory, { recursive: true, force: true }); }
+      finally { if (directory) await removeHappierTempDirAsync(directory); }
     },
     async inspect(operation: PreparationOperation) {
       try { return await inspectNative(operation); } catch { return unknown(operation); }

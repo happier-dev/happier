@@ -1,7 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { META_API_KEY_ENV_KEY, MUSE_NATIVE_AUTH_FILE_ID, MUSE_NATIVE_HOME } from './declarations.js';
 import { openMuseMsp, type MuseMsp } from '../agent/msp.js';
@@ -18,7 +17,7 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
     if ((await museAccountConnectedResult(context.credentials, { signal })).accessMode !== 'subscription') return readMuseQuotaObservation();
     const material = await portableRuntime.materialize({ kind: 'files', fileIds: [MUSE_NATIVE_AUTH_FILE_ID] }, context, { signal });
     if (material.kind !== 'files') return readMuseQuotaObservation();
-    const root = await mkdtemp(join(tmpdir(), 'happier-muse-quota-'));
+    const root = await createHappierTempDir({ purpose: 'happier-muse-quota' });
     const configRoot = join(root, 'config');
     let msp: MuseMsp | undefined;
     try {
@@ -53,7 +52,7 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
       throw error;
     } finally {
       try { await msp?.dispose(); }
-      finally { await rm(root, { recursive: true, force: true }); }
+      finally { await removeHappierTempDirAsync(root); }
     }
   },
   authentication: { modes: {

@@ -8670,7 +8670,12 @@ Account library directly. Supporting files retain their byte sizes and `unixMode
 
 In 0.3 development, SDK `fs#createSecureTempDirectorySync({ prefix, tmpDir? })`
 keeps its existing `{ path, cleanup }` contract and delegates to
-`@happier-dev/cli-common/tempDirs`. Runtime temporary directories live beneath
+`@happier-dev/cli-common/tempDirs`. Plugins can also await
+`createHappierTempDir({ purpose, root? })` from `@happier-dev/plugin-sdk/fs`.
+Call `removeHappierTempDirAsync(path)` when the operation owns cleanup of the
+directory and its sibling marker. Update code using the Developer Preview SSH
+entrypoint to import both helpers from `@happier-dev/plugin-sdk/fs` and await
+allocation. Runtime temporary directories live beneath
 the caller's root (or OS temporary directory) in a private `happier-<uid>`
 parent; Windows uses a user-home identity hash where no numeric UID exists.
 The existing trusted temp parent is resolved to its physical filesystem path

@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { MachineProvisionerBootstrapCarrierV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -50,7 +50,7 @@ export async function withLumeSshGuest<T>(input: Readonly<{
   input.signal?.throwIfAborted();
   await input.establishSshHostTrust(input.carrier);
   input.signal?.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), 'happier-lume-ssh-'));
+  const directory = await createHappierTempDir({ purpose: 'happier-lume-ssh' });
   try {
     const askpass = join(directory, 'askpass.sh');
     const knownHosts = join(directory, 'known_hosts');
@@ -71,5 +71,5 @@ export async function withLumeSshGuest<T>(input: Readonly<{
             HAPPIER_LUME_GUEST_PASSWORD: LUME_DEFAULT_LOGIN.password }, ...(stdin ? { stdin } : {}) }, { signal: input.signal });
       },
     });
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally { await removeHappierTempDirAsync(directory); }
 }

@@ -1,10 +1,10 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rm, type FileHandle } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createZstdDecompress } from 'node:zlib';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
 
 import {
   throwIfCodexExternalSessionInvocationStopped,
@@ -51,7 +51,7 @@ export async function withCodexCompressedRolloutReadView<TStream extends Readonl
   read: (streams: readonly TStream[]) => Promise<TResult>,
 ): Promise<TResult> {
   if (!streams.some(stream => isCodexCompressedRolloutPath(stream.filePath))) return await read(streams);
-  const directory = await mkdtemp(join(tmpdir(), 'happier-codex-rollout-read-'));
+  const directory = await createHappierTempDir({ purpose: 'happier-codex-rollout-read' });
   try {
     const readable: TStream[] = [];
     for (const [index, stream] of streams.entries()) {
@@ -81,7 +81,7 @@ export async function withCodexCompressedRolloutReadView<TStream extends Readonl
     }
     return await read(readable);
   } finally {
-    await rm(directory, { recursive: true, force: true }).catch(error => {
+    await removeHappierTempDirAsync(directory).catch(error => {
       bounds.logger?.debug('[codex] Compressed rollout read view cleanup failed', {
         code: error && typeof error === 'object' && 'code' in error ? error.code : undefined,
       });

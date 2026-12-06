@@ -2,12 +2,11 @@ import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { readManagedDependencyExecutable } from '@happier-dev/plugin-sdk/managed-services';
 import { buildMachineProvisionerPreparationInstallScript } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { Buffer } from 'node:buffer';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
-import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas,
   projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -97,7 +96,7 @@ export function createCrabboxPreparation(context: PluginInvocationContext) {
       try {
         const retained = await inspectNative(operation);
         if (retained.kind !== 'absent') return retained;
-        directory = await mkdtemp(join(tmpdir(), 'happier-crabbox-prepare-'));
+        directory = await createHappierTempDir({ purpose: 'happier-crabbox-prepare' });
         directory = await canonicalizePath(directory);
         const copies: string[] = [];
         for (const file of input.cli.files) {
@@ -122,7 +121,7 @@ export function createCrabboxPreparation(context: PluginInvocationContext) {
         const observed = await inspectNative(operation);
         return observed.kind === 'ready' || observed.kind === 'unknown' ? observed : unknown(operation, 'native_build_unconfirmed');
       } catch (error) { return failure(error, operation); }
-      finally { if (directory) await rm(directory, { recursive: true, force: true }); }
+      finally { if (directory) await removeHappierTempDirAsync(directory); }
     },
     async inspect(operation: Operation) {
       if (!supported(operation.launch)) return unknown(operation, 'crabbox_preparation_not_supported');

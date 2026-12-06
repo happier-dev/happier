@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, join, posix, resolve, isAbsolute, sep } from 'node:path';
+import { cp, mkdir, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, join, posix, resolve, isAbsolute, sep } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { createHappierTempDir } from '@happier-dev/plugin-sdk/fs';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
 export { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './cloudflareToolchain.js';
@@ -44,7 +45,7 @@ async function buildInContainer<T>(input: CloudflareBuildInput, context: Cloudfl
   context.signal.throwIfAborted();
   const tool = await context.exec.systemTools.resolve({ toolId: 'docker', purpose: `Prepare the reviewed Cloudflare ${product} build`,
     cwd: input.rootPath, signal: context.signal });
-  const scratch = await mkdtemp(join(input.rootPath, `.happier-${product}-`));
+  const scratch = await createHappierTempDir({ purpose: `happier-${product}`, root: input.rootPath });
   const project = join(scratch, 'project');
   await mkdir(project);
   const allowed = async (path: string) => {
@@ -53,7 +54,9 @@ async function buildInContainer<T>(input: CloudflareBuildInput, context: Cloudfl
       && !name.startsWith('.env.') && name !== '.dev.vars' && !name.startsWith('.dev.vars.')
       && !name.startsWith('.happier-pages-') && !name.startsWith('.happier-workers-');
   };
+  const tempNamespace = basename(dirname(scratch));
   for (const name of await readdir(input.rootPath)) {
+    if (name === tempNamespace) continue;
     const source = join(input.rootPath, name);
     if (await allowed(source)) await cp(source, join(project, name), { recursive: true, filter: allowed, verbatimSymlinks: true });
   }

@@ -8,6 +8,4 @@ export {
     type OpenSshAuth,
     MANAGED_NATIVE_GUEST_PLATFORM_COMMAND,
     materializeSshIdentityPrivateKeyToTempFile,
-    createHappierTempDir,
-    removeHappierTempDirAsync,
 } from '../remoteHostSsh.js';

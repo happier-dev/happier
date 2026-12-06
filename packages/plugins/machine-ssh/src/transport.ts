@@ -1,3 +1,4 @@
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
 import { Buffer } from 'node:buffer';
 import { chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,8 +10,8 @@ import {
     type MachineProvisionerObservationV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
-    buildOpenScpCommand, buildOpenSshCommand, createHappierTempDir, MANAGED_NATIVE_GUEST_PLATFORM_COMMAND,
-    materializeSshIdentityPrivateKeyToTempFile, parseRemoteHostWorkspaceBindingV1, removeHappierTempDirAsync,
+    buildOpenScpCommand, buildOpenSshCommand, MANAGED_NATIVE_GUEST_PLATFORM_COMMAND,
+    materializeSshIdentityPrivateKeyToTempFile, parseRemoteHostWorkspaceBindingV1,
     SSH_PASSWORD_ENV, type OpenSshAuth,
 } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { binding, SSH_CLIENT_TOOL_ID, type ROLE_SCHEMAS } from './manifest.js';
@@ -140,7 +141,7 @@ export async function inspectSsh(_value: ReturnType<typeof ROLE_SCHEMAS.resource
 export function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>, context: PluginInvocationContext) {
     if (!value.guestPath.startsWith('/') || value.guestPath.includes('\0')) return { kind: 'refused' as const, code: 'invalid_request' };
     return withInvocationSsh(context, async connection => {
-        const directory = createHappierTempDir({ purpose: 'ssh-workspace-transfer' });
+        const directory = await createHappierTempDir({ purpose: 'ssh-workspace-transfer' });
         try {
             const localPath = join(directory, 'upload');
             const mode = value.mode ?? 0o600;
