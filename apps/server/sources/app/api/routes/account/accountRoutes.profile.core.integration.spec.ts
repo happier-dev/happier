@@ -182,6 +182,42 @@ describe("Account profile (integration)", () => {
         });
     });
 
+    it("rules out keyed Artifact and Task repair when their owner stores Plain content", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const reader = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const artifact = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, header: Buffer.from('{}'), body: Buffer.from('{}'),
+            dataEncryptionKey: Buffer.alloc(0),
+        } });
+        const task = await db.userKVStore.create({ data: { accountId: owner.id, key: 'todo.test', value: Buffer.from('{}') } });
+        await db.artifactGrant.create({ data: {
+            principalKind: 'account', artifactId: artifact.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        await db.taskGrant.create({ data: {
+            principalKind: 'account', taskId: task.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const response = await app.inject({ url: '/v1/account/profile?includeRepairCandidates=1',
+                headers: { 'x-test-user-id': owner.id } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json().repairCandidates).toMatchObject({ artifacts: false, tasks: false });
+        });
+    });
+
+    it("rules out Team label repair when effective memberships have only legacy plain labels", async () => {
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const team = await db.team.create({ data: { name: "Plain legacy labels" } });
+        await db.teamMembership.create({ data: { accountId: owner.id, teamId: team.id, role: "owner" } });
+        await db.teamGroup.create({ data: { teamId: team.id, name: "Legacy Group" } });
+        await db.machinePool.create({ data: { id: crypto.randomUUID(), accountId: owner.id, teamId: team.id, name: "Legacy Pool" } });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const response = await app.inject({ url: '/v1/account/profile?includeRepairCandidates=1',
+                headers: { 'x-test-user-id': owner.id } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json().repairCandidates.teamLabels).toBe(false);
+        });
+    });
+
     it("publishes repair candidates only when requested, including encrypted custody with zero Teams", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {

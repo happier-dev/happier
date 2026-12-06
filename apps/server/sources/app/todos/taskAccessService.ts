@@ -336,7 +336,10 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
 const owedTaskCandidateFilter = { ...taskRowsWhere, grants: { some: {} } } as const;
 
 export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return (await tx.userKVStore.findFirst({ where: { accountId, ...owedTaskCandidateFilter }, select: { id: true } })) !== null;
+    return (await tx.userKVStore.findFirst({
+        where: { accountId, account: { encryptionMode: { not: 'plain' } }, ...owedTaskCandidateFilter },
+        select: { id: true },
+    })) !== null;
 }
 
 export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {

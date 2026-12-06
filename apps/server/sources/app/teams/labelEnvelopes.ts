@@ -175,6 +175,31 @@ async function readStoredTeamLabelsInTx(
   ];
 }
 
+const POSSIBLE_LABEL_ENVELOPE = { startsWith: '{' } as const;
+
+/** A membership can only owe a repair if one of its label sources holds an envelope. */
+export async function hasTeamLabelEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+  const namedLabel = { OR: [{ name: POSSIBLE_LABEL_ENVELOPE }, { description: POSSIBLE_LABEL_ENVELOPE }] };
+  return (await tx.teamMembership.findFirst({
+    where: {
+      accountId,
+      ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+      team: {
+        ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE.team,
+        OR: [
+          { groups: { some: namedLabel } },
+          { machinePools: { some: namedLabel } },
+          { credentialResources: { some: { OR: [
+            { displayName: POSSIBLE_LABEL_ENVELOPE },
+            { externalApiKeys: { some: { label: POSSIBLE_LABEL_ENVELOPE } } },
+          ] } } },
+        ],
+      },
+    },
+    select: { id: true },
+  })) !== null;
+}
+
 /** Writers admit and serialize the full roster. Read only the member's envelope and current fingerprints. */
 function projectOwedTeamLabel(
   serialized: string | null,
@@ -184,7 +209,7 @@ function projectOwedTeamLabel(
   extraFingerprint: string | undefined,
 ) {
   const expected = ready.size + Number(extraFingerprint !== undefined);
-  if (!expected || !serialized?.startsWith('{')) return null;
+  if (!expected || !serialized?.startsWith(POSSIBLE_LABEL_ENVELOPE.startsWith)) return null;
   let stored: PrivateLabelStoredV1 | null;
   try {
     stored = JSON.parse(serialized) as PrivateLabelStoredV1 | null;

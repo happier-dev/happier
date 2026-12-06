@@ -1142,7 +1142,8 @@ const owedArtifactSourceFilter = { kind: { in: [...projectSourceDeploymentConten
 
 export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
     return (await tx.artifact.findFirst({ select: { id: true }, where: {
-        accountId, ...artifactVisibleWhere, OR: [owedArtifactGrantFilter, owedArtifactSourceFilter],
+        accountId, account: { encryptionMode: { not: 'plain' } }, ...artifactVisibleWhere,
+        OR: [owedArtifactGrantFilter, owedArtifactSourceFilter],
     } })) !== null;
 }
 
