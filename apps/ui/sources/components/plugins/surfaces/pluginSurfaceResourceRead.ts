@@ -10,7 +10,7 @@ import type { PluginUiResourceClient, PluginUiResourceEntry, PluginUiResourceSto
 import { pluginUiResourceReferenceKey } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginDeclaredResourceStore } from './PluginContextualResourceStoreProvider';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import {
     machinePluginUiResourceRead,
@@ -66,7 +66,9 @@ export type PluginSurfaceResourceBinding = Readonly<{
      */
     context?: PluginResourceContextV1;
     /** Resolve the bound mount context for an ordinary plugin Resource. */
-    resolveContext?: (localId: string) => PluginResourceContextV1 | undefined;
+    resolveContext?: (localId: string, input: PluginUiJsonValueV1 | undefined) => PluginResourceContextV1 | undefined;
+    /** A host-stamped binding carries its Resource through signed Home admission. */
+    usesHomeAdmission?: boolean;
     timeoutMs?: number;
     read?: PluginSurfaceResourceReadTransport;
     /** Host-private shared owner; never accepted from a plugin request. */
@@ -251,9 +253,10 @@ export function createPluginContextualResourceReadClient(input: Readonly<{
             const signal = options?.signal;
             assertCurrentContextualResourceClient(input.isCurrent, signal);
             if (input.resource.machineId === null) return resourceClientFailure('plugin_resource_transport_unavailable', 'Resource requires a Machine');
-            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId) ?? input.resource.context, options?.input);
+            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, options?.input) ?? input.resource.context, options?.input);
             const outcome = await read(input.resource.machineId, {
                 serverId: input.resource.serverId ?? null,
+                ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
                 callerPluginId: input.pluginId,
                 resource: reference,
@@ -350,7 +353,8 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         if (reference.pluginId !== input.pluginId) {
             return errorPayload('unavailable', 'plugin_resource_not_found');
         }
-        if (!input.resource || (input.isDaemonAvailable?.() === false && input.resource.store?.requiresMachine?.(reference) !== false)) {
+        if (!input.resource || (input.isDaemonAvailable?.() === false && !input.resource.usesHomeAdmission
+            && input.resource.store?.requiresMachine?.(reference) !== false)) {
             return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
         }
         if (input.isCurrent?.() === false) {
@@ -383,9 +387,10 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         if (input.resource.machineId === null) return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
         let outcome: Awaited<ReturnType<PluginSurfaceResourceReadTransport>>;
         try {
-            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId) ?? input.resource.context, payload?.input);
+            const context = bindPluginSurfaceResourceInput(input.resource.resolveContext?.(reference.localId, payload?.input) ?? input.resource.context, payload?.input);
             outcome = await read(input.resource.machineId, {
                 serverId: input.resource.serverId ?? null,
+                ...(input.resource.accountId ? { accountId: input.resource.accountId } : {}),
                 expectedCallerOccurrenceId: input.resource.expectedCallerOccurrenceId,
                 callerPluginId: input.pluginId,
                 resource: reference,
@@ -395,6 +400,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
             });
         } catch (error) {
             if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
+            if (isPluginError(error)) return errorPayload('unavailable', error.code);
             throw error;
         }
         if (signal?.aborted || input.resource.store && payload?.input === undefined) return resourceAbortPayload(input.isCurrent);

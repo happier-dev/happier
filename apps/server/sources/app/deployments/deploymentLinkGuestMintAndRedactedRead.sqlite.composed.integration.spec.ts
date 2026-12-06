@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Socket } from 'socket.io';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import {
@@ -18,7 +19,10 @@ import {
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -29,6 +33,8 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { forwardHostResourceWatch } from '@/app/api/socket/forwardHostResourceWatch';
+import type { ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { listDeploymentEnvironmentsInTx, readDeploymentEnvironmentInTx } from './deploymentReadService';
@@ -317,6 +323,47 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
                 access: 'read',
             });
 
+            const describeInput = { operation: 'describe', target: statementInput.input.target };
+            const describeAction = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
+            const resource = projectDatabaseConnectionResourceReadV1({
+                callerPluginId: describeAction.pluginId,
+                expectedCallerOccurrenceId: 'account-workbench',
+                resource: { pluginId: describeAction.pluginId, localId: DATABASE_CONNECTION_RESOURCE_ID_V1 },
+                context: { kind: 'surface', mountInstanceKey: 'environment-page', launchInput: describeInput },
+            })!;
+            const describeEnvelope = sealExternalActionRequestV2({
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: { serverIdentityId: serverId, accountId: guest.id,
+                    authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                    actionId: 'action.invoke', requestId: crypto.randomUUID(), target: { kind: 'machine', machineId } },
+                material: { type: 'dataKey', machineKey: guest.secretKey },
+                input: resource.input,
+                resourceContinuation: { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+                    params: { machineId, subscriptionId: 'environment-database', resource } },
+                randomBytes: tweetnacl.randomBytes,
+            });
+            const describeRequest = { v: 1, machineId, envelope: describeEnvelope };
+            const describeMint = await app.inject({ method: 'POST',
+                url: '/v1/actions/action.invoke/execution-authorization',
+                headers: { authorization: `Bearer ${guestToken}` }, payload: describeRequest });
+            expect(describeMint.statusCode, describeMint.body).toBe(200);
+            const credential = (await auth.verifyToken(guestToken))!;
+            // Socket transport fixture carries the real credential installed at connect time.
+            const socket = { connected: true, data: { clientType: 'user-scoped', userId: guest.id,
+                authTokenKind: credential.authTokenKind, authAuthority: credential.authority,
+                tokenEpoch: credential.tokenEpoch, signIn: credential.signIn,
+                authTokenAuthenticationEvidence: credential.authenticationEvidence } } as Socket;
+            const forward = vi.fn<ExternalActionDaemonDispatcher>().mockResolvedValue({ kind: 'placement_error', code: 'target_unavailable' });
+            const followDescribe = () => forwardHostResourceWatch({ actorAccountId: guest.id, socket, machineId, forward,
+                request: { ...describeRequest, executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse(describeMint.json()) },
+                continuation: { returnTo: { socketId: 'guest-socket', requestId: 'environment-database' },
+                    cancellation: { signal: new AbortController().signal, onTargetSelected: () => {} } },
+            });
+            await followDescribe();
+            expect(forward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                admittedMachine: expect.objectContaining({ actorAccountId: guest.id, custodianAccountId: owner.id, installationId, role: 'use' }),
+            }), expect.anything());
+
             const funnelEnvelope = sealExternalActionRequestV2({
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: {
@@ -462,6 +509,14 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             });
             expect(afterOwnerTeamChange).not.toBeNull();
             expect(afterOwnerTeamChange!.cursor).toBeGreaterThan(beforeOwnerTeamChange?.cursor ?? 0);
+            // The grant follows the Link lineage. Revoke the successor grant to test
+            // replay of the original signed watch after effective access is withdrawn.
+            const revoked = await db.artifactGrant.deleteMany({
+                where: { artifactId: successorLinkContent.id, teamGroupId: guestGroup.id },
+            });
+            expect(revoked.count).toBe(1);
+            await expect(followDescribe()).resolves.toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(forward).toHaveBeenCalledTimes(1);
         }, { authentication: 'real' });
     });
 });

@@ -345,7 +345,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 const admittedOwner = owner;
                 if (!admittedOwner
                     || (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
-                        || resource?.store?.requiresMachine?.(reference) !== false))) {
+                        || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false)))) {
                     return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable', ['plugin_resource_transport_unavailable']);
                 }
                 const subscriptionId = parsed.data.subscriptionId;

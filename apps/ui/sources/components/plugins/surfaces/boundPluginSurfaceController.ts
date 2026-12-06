@@ -8,6 +8,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import type { PopoverAnchor } from '@/components/ui/popover';
 
 import { useUiSurfaceOwnerLifetime } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
+import { bindEnvironmentDatabaseSurfaceResource } from './environmentDatabaseSurfaceCarrier';
 import { createPluginSurfaceActionControls, type PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { randomUUID } from '@/platform/randomUUID';
 import { PluginUiWatchPresenceRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -1096,6 +1097,22 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         : null;
     const canAdmitHostReads = Boolean(homeFamilyScope && callerBinding && !isOpenableContentViewer
         && (binding?.executeHostAction ? binding.executeHostAction.prepare : true));
+    const environmentDatabaseTarget = homeFamilyScope && input.facts.pluginId === DATABASE_PLUGIN_ID_V1
+        && input.facts.accountExecutionOrigin?.sourceCustody.kind === 'bundled_first_party'
+        && input.facts.surfaceTarget?.kind === 'deploymentEnvironment'
+        ? input.facts.surfaceTarget : undefined;
+    const environmentDatabaseResource = environmentDatabaseTarget && homeFamilyScope && callerBinding && canAdmitHostReads
+        ? {
+            machineId: environmentDatabaseTarget.controllerMachineId,
+            serverId: homeFamilyScope.serverId,
+            accountId: homeFamilyScope.accountId,
+            expectedCallerOccurrenceId: callerBinding.occurrenceId,
+            usesHomeAdmission: true,
+            resolveContext: (localId: string, input: PluginUiJsonValueV1 | undefined) => bindEnvironmentDatabaseSurfaceResource(
+                environmentDatabaseTarget, surfaceContext.surfaceId, localId, input),
+            ...(binding?.readResource ? { read: binding.readResource } : {}),
+        }
+        : undefined;
     // Retained projection data still describes the installed structural host
     // contract. Narrow live effects through the existing Host API availability
     // seam instead of constructing a reduced facade that de-admits the page.
@@ -1426,10 +1443,6 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : createFrontDoorActionExecute(undefined, binding?.scopeActionOwner ? { scopeActionOwner: binding.scopeActionOwner } : undefined)),
         get context() { return readHostActionContext(); },
     };
-    const environmentDatabaseTarget = homeFamilyScope && input.facts.pluginId === DATABASE_PLUGIN_ID_V1
-        && input.facts.accountExecutionOrigin?.sourceCustody.kind === 'bundled_first_party'
-        && input.facts.surfaceTarget?.kind === 'deploymentEnvironment'
-        ? input.facts.surfaceTarget : undefined;
     const actionControls = callerBinding && homeFamilyScope && !isOpenableContentViewer
         ? createPluginSurfaceActionControls({
             pluginId: surfaceContext.pluginId, surfaceId: surfaceContext.surfaceId, hostAction,
@@ -1625,11 +1638,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ...(executionTarget ? { executionTarget } : {}),
             admissionMethods: isOpenableContentViewer ? [] : PLUGIN_UI_HOST_METHODS_V1.filter(method => {
                 if (!isDaemonOwnedPluginSurfaceMethod(method)) return false;
-                if (method === 'readResource') return canReadResource;
-                if (method === 'watchResource') return canWatchResource || target !== null;
+                if (method === 'readResource') return canReadResource || Boolean(environmentDatabaseResource);
+                if (method === 'watchResource') return canWatchResource || target !== null || Boolean(environmentDatabaseResource);
                 return true;
             }),
-            allowPluginResources: canWatchResource,
+            allowPluginResources: canWatchResource || Boolean(environmentDatabaseResource),
             ...(executionTarget ? { contributedAction: {
                 ...executionTarget,
                 ...(accountLifetime ? { accountLifetime } : {}),
@@ -1637,7 +1650,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(surfaceContext.sessionId ? { sessionId: surfaceContext.sessionId } : {}),
                 ...(binding?.executeContributedAction ? { execute: binding.executeContributedAction } : {}),
             } } : {}),
-            ...((target || declaredStore) && (canReadResource || target !== null) ? { resource: {
+            ...(environmentDatabaseResource ? { resource: environmentDatabaseResource }
+                : (target || declaredStore) && (canReadResource || target !== null) ? { resource: {
                 machineId: target?.machineId ?? null, serverId: target?.serverId ?? accountLifetime?.scope.serverId,
                 expectedCallerOccurrenceId: target?.expectedOccurrenceId ?? input.facts.occurrenceId ?? '',
                 ...(resourceContext === undefined ? {} : { context: resourceContext }),

@@ -11,8 +11,9 @@ import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { encodeRequesterCredentials } from '@/persistence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { PluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -33,19 +34,31 @@ const credentials = vi.hoisted(() => ({ token: `e30.${Buffer.from(JSON.stringify
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(), readStoredCredentials: async () => credentials }));
 afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
-it.each(['plain', 'e2ee'] as const)('captures and closes one database producer through signed %s Resource ingress', async mode => {
+it.each([
+    { mode: 'plain', requesterId: 'resource-owner' },
+    { mode: 'e2ee', requesterId: 'resource-owner' },
+    { mode: 'e2ee', requesterId: 'link-only-guest' },
+] as const)('shares and closes signed $mode database demand for $requesterId', async ({ mode, requesterId }) => {
+    const ownerId = 'resource-owner';
+    const foreign = requesterId !== ownerId;
     const secret = new Uint8Array(32).fill(18);
-    credentials.encryption = mode === 'plain' ? null : { type: 'legacy', secret };
+    const requesterEncryption = mode === 'plain' ? null : { type: 'legacy' as const, secret };
+    credentials.encryption = foreign ? null : requesterEncryption;
+    const requesterCredentials = foreign
+        ? { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterId })).toString('base64url')}.signature`,
+            encryption: requesterEncryption }
+        : credentials;
     const channel = await createRequesterCurrentnessSocketHarness();
     // Home HTTP and its push socket are genuine transport boundaries. The
     // requester admission, settings crypto and private custody owner stay real.
-    const http = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'resource-owner' } };
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
+        const requester = config?.headers?.Authorization === `Bearer ${requesterCredentials.token}`;
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: requester ? requesterId : ownerId } };
         if (url.includes('/v2/changes?')) return { status: 200, data: { changes: [], nextCursor: 0 } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-            mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            mode: requester || !foreign ? mode : 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1,
-            content: mode === 'plain' ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            content: mode === 'plain' || (foreign && !requester) ? { t: 'plain', v: {} } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
                 kind: 'account_settings', material: { type: 'legacy', secret }, payload: {}, randomBytes: tweetnacl.randomBytes }) } } };
         throw new Error(`Unexpected requester HTTP read: ${url}`);
     });
@@ -60,7 +73,7 @@ it.each(['plain', 'e2ee'] as const)('captures and closes one database producer t
         connection: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
             runtime: { read() { throw new Error('A captured producer is required'); }, observe() { throw new Error('A captured producer is required'); },
                 createProducer(context) {
-                    if (context.requesterAccount?.accountId !== 'resource-owner' || !context.secrets) throw new Error('Requester custody is required');
+                    if (context.requesterAccount?.accountId !== requesterId || !context.secrets) throw new Error('Requester custody is required');
                     acquisitions++; producerSignal = context.signal;
                     return {
                         read: () => JSON.stringify({ revision,
@@ -81,7 +94,7 @@ it.each(['plain', 'e2ee'] as const)('captures and closes one database producer t
     const handlers = new Map<string, RpcHandler>();
     registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
         resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
-        readHostResourceAccountId: () => 'resource-owner',
+        readHostResourceAccountId: () => ownerId,
         resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_resource', machineId: 'resource-machine' }),
     });
     const action = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
@@ -102,22 +115,28 @@ it.each(['plain', 'e2ee'] as const)('captures and closes one database producer t
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
     const run = async (method: typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE,
-        selected = resource, stream?: { signal: AbortSignal; receive(value: unknown): void }) => {
-        const binding = { serverIdentityId: 'srv_resource', accountId: 'resource-owner', authentication: { kind: 'account' as const, tokenEpoch: 0 },
-            actionId: 'action.invoke' as const, requestId: `${mode}-${method}`, target };
+        selected = resource, stream?: { id?: string; signal: AbortSignal; receive(value: unknown): void }) => {
+        const binding = { serverIdentityId: 'srv_resource', accountId: requesterId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+            actionId: 'action.invoke' as const, requestId: `${mode}-${method}-${stream?.id ?? 'first'}`, target };
         const resourceContinuation = method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
             ? { method, params: { machineId: target.machineId, resource: selected } }
-            : { method, params: { machineId: target.machineId, resource: selected, subscriptionId: 'held-database' } };
+            : { method, params: { machineId: target.machineId, resource: selected, subscriptionId: stream?.id ?? 'held-database' } };
         const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input, material, randomBytes: tweetnacl.randomBytes, resourceContinuation })
             : { v: 1 as const, requestId: binding.requestId, target, input, resourceContinuation };
         const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-home-proof', binding: {
-            ...binding, custodianAccountId: 'resource-owner', machineId: target.machineId, installationId: 'installation',
-            admittedMachineRole: 'manage', accountEncryptionMode: mode, deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
+            ...binding, custodianAccountId: ownerId, machineId: target.machineId, installationId: 'installation',
+            admittedMachineRole: foreign ? 'use' : 'manage', accountEncryptionMode: mode, deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+        const authorization = foreign ? sealExternalActionRequesterAccountContextV1({
+            authorization: admitted, credentials: encodeRequesterCredentials(requesterCredentials),
+            purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+        }) : admitted;
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,
             principal: { accountId: binding.accountId, authentication: binding.authentication, authority: 'present_user' },
-            executionAuthorization: admitted, currentMachineId: target.machineId, currentAccountId: binding.accountId,
+            executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: ownerId,
+            ...(foreign ? { machineAdmission: { kind: 'admitted' as const, actorAccountId: requesterId, custodianAccountId: ownerId,
+                machineId: target.machineId, installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const } } : {}),
             currentInstallationId: 'installation', currentServerId: 'srv_resource', surface: 'ui', signal: stream?.signal ?? new AbortController().signal,
             externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
@@ -171,15 +190,29 @@ it.each(['plain', 'e2ee'] as const)('captures and closes one database producer t
                 if (frames.length === 2) invalidatedFrame.resolve();
             },
         });
+        const peerSignal = new AbortController();
+        const peerFrames: unknown[] = [];
+        const peerOpened = Promise.withResolvers<void>();
+        const peerInvalidated = Promise.withResolvers<void>();
+        const peer = run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, {
+            ...resource, binding: { ...resource.binding, context: { ...resource.binding.context, mountInstanceKey: 'peer-surface' } },
+        }, { id: 'peer-database', signal: peerSignal.signal, receive(value) {
+            peerFrames.push(value);
+            if (peerFrames.length === 1) peerOpened.resolve();
+            if (peerFrames.length === 2) peerInvalidated.resolve();
+        } });
         try {
             await Promise.race([openedFrame.promise, following.then(result => {
                 throw new Error(`Resource stream settled before it opened: ${JSON.stringify(result)}`);
+            })]);
+            await Promise.race([peerOpened.promise, peer.then(result => {
+                throw new Error(`Peer Resource stream settled before it opened: ${JSON.stringify(result)}`);
             })]);
             expect(acquisitions).toBe(2);
             expect(frames).toEqual([expect.objectContaining({ ok: true, subscriptionId: 'held-database' })]);
             const watches = fixture.registry.uiResourceWatches!;
             const invoke = () => watches.invokeDemand({ callerPluginId: DATABASE_PLUGIN_ID_V1,
-                resourceId: 'connection', requesterAccountId: 'resource-owner', subscriptionId: 'held-database',
+                resourceId: 'connection', requesterAccountId: requesterId, subscriptionId: 'held-database',
                 occurrenceId, input: 'selected-operation' });
             expect(await invoke()).toBe('selected-operation');
             revision++;
@@ -190,13 +223,22 @@ it.each(['plain', 'e2ee'] as const)('captures and closes one database producer t
             })]);
             expect(frames[1]).toMatchObject({ ok: true, status: 'event',
                 event: { kind: 'invalidated', digest: expect.any(String) } });
-            await watches.retireHostAccount('resource-owner');
-            expect(await following).toMatchObject({ ok: true });
-            expect(frames[2]).toMatchObject({ ok: true, status: 'event',
-                event: { kind: 'error', code: 'expired_resource' } satisfies Partial<PluginUiResourceSubscriptionEventV1> });
+            await Promise.race([peerInvalidated.promise, peer.then(result => {
+                throw new Error(`Peer Resource stream settled before invalidation: ${JSON.stringify(result)}`);
+            })]);
+            expect(peerFrames[1]).toMatchObject({ ok: true, status: 'event',
+                event: { subscriptionId: 'peer-database', kind: 'invalidated', digest: expect.any(String) } });
+            signal.abort();
+            await following;
+            expect(disposals).toBe(1);
+            expect(producerSignal?.aborted).toBe(false);
+            expect(frames).toHaveLength(2);
+            expect(peerFrames).toHaveLength(2);
+            peerSignal.abort();
+            await peer;
             expect(producerSignal?.aborted).toBe(true);
             expect(disposals).toBe(2);
             await expect(invoke()).rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
-        } finally { signal.abort(); await following; }
+        } finally { signal.abort(); peerSignal.abort(); await Promise.all([following, peer]); }
     } finally { await fixture.dispose(); http.mockRestore(); await channel.close(); }
 });

@@ -180,7 +180,7 @@ function connectionResourceHandlers(connected = descriptor) {
   };
 }
 
-it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %s without a Machine watch', async viewer => {
+it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %s with admitted connection demand', async viewer => {
   const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
     deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
   const connected: DatabaseDescriptorV1 = { ...descriptor, target, access: viewer === 'owner'
@@ -202,9 +202,8 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
   };
   const run = vi.fn(async () => ({ ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }));
   const control = createPluginUiActionControlTestHost(run);
-  const watchResource = vi.fn(async () => {
-    throw new PluginError({ code: 'unavailable' });
-  });
+  const resource = connectionResourceHandlers(connected);
+  const watchResource = vi.fn(resource.watchResource);
   const sql = 'select 42';
   const page = await createPluginUiTestkit({
     identity: { instanceId: `environment-console-${viewer}`, mountNonce: `environment-console-${viewer}` },
@@ -214,7 +213,7 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
       localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
       target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-    handlers: { ...connectionResourceHandlers(), executeAction, watchResource, actionControl: control.handler,
+    handlers: { ...resource, executeAction, watchResource, actionControl: control.handler,
       openSurface: ({ view, subPath }) => { navigation = { view, subPath }; },
       deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
         ? { sql, history: [] } : null }),
@@ -236,10 +235,11 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
       subPath: expect.stringMatching(/^target\//u) });
     await settle(20);
     expect(await page.queryByRole('radio', { name: 'Read' })).toBeTruthy();
-    expect(watchResource).not.toHaveBeenCalled();
+    expect(watchResource).toHaveBeenCalledOnce();
     await act(async () => control.press('Run'));
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ input: {
       operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
+      subscriptionId: expect.any(String),
     } }));
     const write = await page.getByRole('radio', { name: viewer === 'owner' ? 'Write'
       : 'Write, Only this Environment’s database editors can make changes.' });

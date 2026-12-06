@@ -5,6 +5,15 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import type { PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
+
+const databaseManifest = PluginPortableReleaseManifestV1Schema.parse({
+    schemaVersion: 2, id: 'happier.database', version: '0.0.0',
+    displayName: 'Database', runtime: { apiVersion: 1 }, contributes: {},
+});
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -132,6 +141,61 @@ async function mountedSurface() {
 }
 
 describe('mounted plugin surface, Home family Actions', () => {
+    it('follows the signed Environment database Resource without a Machine grant', async () => {
+        installBundledPluginUiDeclarationsForTest([{
+            pluginId: databaseManifest.id, pluginVersion: databaseManifest.version, displayName: databaseManifest.displayName,
+            packageName: '@happier-dev/plugins-database-workbench', normalizedManifest: databaseManifest, entriesById: {},
+        }]);
+        const { facts } = await mountedSurface();
+        const { scope } = facts.accountLifetime;
+        const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
+        const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const pluginId = databaseManifest.id;
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(pluginId);
+        if (custody.kind !== 'available') throw new Error(`Database Account fixture unavailable: ${custody.code}`);
+        const environment = { serverId: scope.serverId, projectSourceId: 'source', environmentId: 'environment' };
+        const target = { kind: 'deployment_service', environment, deploymentId: 'deployment',
+            targetLinkId: 'link', serviceId: 'database', database: 'app' };
+        const digest = `sha256:${'a'.repeat(64)}`;
+        const followed: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1][] = [];
+        const rejectOrdinaryTransport = async (): Promise<never> => { throw new Error('Expected the Home Resource follow'); };
+        const controller = createBoundPluginSurfaceController({
+            facts: { ...facts, pluginId, contributionId: 'workbench', surfaceId: 'database-workbench:environment',
+                occurrenceId: custody.custodyId, executionOrigin: undefined, machineId: undefined,
+                daemonInteractionEnabled: false, daemonReachable: false, resourceCapability: undefined, resourceContext: undefined,
+                accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+                surfaceTarget: { kind: 'deploymentEnvironment', ...environment, controllerMachineId: 'private-controller' } },
+            binding: { watchResource: {
+                open: rejectOrdinaryTransport, next: rejectOrdinaryTransport, close: rejectOrdinaryTransport,
+                async follow(machineId, options) {
+                    expect(machineId).toBe('private-controller');
+                    followed.push(options);
+                    options.onOpen(digest);
+                    return new Promise(resolve => options.signal.addEventListener('abort',
+                        () => resolve({ supported: false, reason: 'aborted' }), { once: true }));
+                },
+            } },
+        });
+        try {
+            const watch = (environmentId: string) => controller.hostApi.handleRequest({
+                version: 1, requestId: `watch:${environmentId}`, surface: controller.surfaceContext, method: 'watchResource',
+                payload: { subscriptionId: environmentId, resource: DATABASE_CONNECTION_RESOURCE_ID_V1,
+                    input: { operation: 'describe', target: { ...target, environment: { ...environment, environmentId } } } },
+            });
+            await expect(Promise.resolve(watch('other-environment')))
+                .resolves.toMatchObject({ diagnostics: ['plugin_resource_not_found'] });
+            expect(followed).toHaveLength(0);
+            await expect(Promise.resolve(watch(environment.environmentId))).resolves.toMatchObject({ digest });
+            expect(followed).toMatchObject([{ accountId: scope.accountId, serverId: scope.serverId,
+                resource: { hostRead: 'database.connection', input: { input: { operation: 'describe', target } } } }]);
+        } finally { controller.dispose(); }
+        expect(followed[0]?.signal.aborted).toBe(true);
+    });
+
     it('shares an observed Operation Resource within one Account while each surface admits separately', async () => {
         const { facts } = await mountedSurface();
         const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');

@@ -114,7 +114,6 @@ export function useLinkedWorkbench(
 ): LinkedWorkbench {
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
-  const standalone = context.surface.target.kind === 'deploymentEnvironment';
   const { pending, revision } = usePluginHostReadiness(target.kind === 'worktree');
   const [attempt, setAttempt] = React.useState(0);
   const retry = React.useCallback(() => setAttempt(current => current + 1), []);
@@ -128,7 +127,7 @@ export function useLinkedWorkbench(
   React.useEffect(() => {
     if (pending) return;
     const client = createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target,
-      pageDisplay: display, standalone });
+      pageDisplay: display });
     let active = true;
     const request = new AbortController();
     void client.describe(target, request.signal).then(
@@ -146,7 +145,7 @@ export function useLinkedWorkbench(
     };
     // The target key keeps the same demand when only the relation changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, targetKey, attempt, pageLocation, pending, revision, standalone]);
+  }, [hostApi, targetKey, attempt, pageLocation, pending, revision]);
   if (pending || settled?.hostApi !== hostApi || settled.targetKey !== targetKey
     || settled.attempt !== attempt || settled.revision !== revision)
     return { status: 'loading' };

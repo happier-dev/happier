@@ -1,10 +1,12 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiHostApiSurfaceTargetV1, PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 export type EnvironmentDatabaseSurfaceTarget = Extract<PluginUiHostApiSurfaceTargetV1, { kind: 'deploymentEnvironment' }>;
@@ -31,4 +33,19 @@ export function resolveEnvironmentDatabaseSurfaceActionTarget(
         || environment.projectSourceId !== target.projectSourceId
         || !areServerProfileIdentifiersEquivalent(environment.serverId, target.serverId)) return undefined;
     return { kind: 'machine' as const, machineId: target.controllerMachineId };
+}
+
+/** Only the bound Environment's describe can borrow Home admission for this Resource. */
+export function bindEnvironmentDatabaseSurfaceResource(
+    target: EnvironmentDatabaseSurfaceTarget,
+    mountInstanceKey: string,
+    localId: string,
+    input: PluginUiJsonValueV1 | undefined,
+) {
+    if (input === undefined || localId !== DATABASE_CONNECTION_RESOURCE_ID_V1
+        || !resolveEnvironmentDatabaseSurfaceActionTarget(target,
+            parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!, input, 'pageRead')) {
+        throw new PluginError({ code: 'plugin_resource_not_found' });
+    }
+    return { kind: 'surface' as const, mountInstanceKey, launchInput: input };
 }

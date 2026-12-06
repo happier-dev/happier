@@ -31,7 +31,6 @@ type HostOptions = Readonly<{
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
   /** Environment destinations read through the Home carrier. */
-  standalone?: boolean;
 }>;
 
 export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets' | 'machineDisplayName'> {
@@ -168,7 +167,6 @@ export function createHostWorkbenchClient(
   }
   async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    if (options.standalone) return;
     const held = demand(target);
     const snapshot = await (signal ? new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => {
       const onAbort = () => reject(signal.reason);

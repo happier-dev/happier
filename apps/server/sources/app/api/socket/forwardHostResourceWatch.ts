@@ -1,6 +1,9 @@
 import type { Socket } from 'socket.io';
 
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginUiMachineServiceReadReferenceV1Schema } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
@@ -9,7 +12,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { auth } from '@/app/auth/auth';
-import { projectExternalActionBoundPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
+import { projectExternalActionBoundPrincipal, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { readCurrentDeploymentRootEnvironmentAdmissionInTx } from '@/app/deployments/deploymentRootEnvironmentAdmission';
 import { readActiveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -53,7 +57,23 @@ export async function forwardHostResourceWatch(input: Readonly<{
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
     const admittedMachine = await inReadSnapshot(async tx => {
         if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id, legacySignIn: credential.legacySignIn })) return null;
-        return readActiveMachineAdmissionInTx(tx, { actorAccountId: root.accountId, machineId });
+        const deploymentRead = root.deploymentReadAdmission;
+        if (!isSelectedDeploymentDatabaseReadV1(deploymentRead)
+            || formatQualifiedPluginActionId(deploymentRead.action) !== DATABASE_DESCRIBE_ACTION_ID_V1) {
+            return readActiveMachineAdmissionInTx(tx, { actorAccountId: root.accountId, machineId });
+        }
+        // A Link-only Guest can borrow precisely the signed Environment describe, with the
+        // same current Link and installation checks as the Home Action relay.
+        const machine = await resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            actorAccountId: root.accountId, machineId, actionId: root.actionId, executionBinding: root, envelope,
+            authentication: { authenticationAuthority: credential.authority, authenticationEvidence: credential.authenticationEvidence },
+        });
+        if (machine.kind !== 'admitted') return null;
+        const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(
+            tx, root, undefined, credential.authenticationEvidence, principal.authority);
+        if (!deployment.ok) return null;
+        const { kind: _kind, ...admission } = machine;
+        return admission;
     });
     if (!admittedMachine || admittedMachine.installationId !== root.installationId
         || admittedMachine.custodianAccountId !== root.custodianAccountId) return refused(RPC_ERROR_CODES.FORBIDDEN);

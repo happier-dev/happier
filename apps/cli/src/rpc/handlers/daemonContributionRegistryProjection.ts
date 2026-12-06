@@ -3,12 +3,13 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { projectTelemetryCaptureResourceDemandV1,
-    type PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+    type PluginUiDatabaseConnectionReadReferenceV1, type PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { selectCurrentTargetedContribution, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
 import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot,
     requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput } from '@happier-dev/cli-common/plugins/registration';
-import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceDescriptorV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseDescribeInputV1Schema, DatabaseInsightSourceDescriptorV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readFile } from 'node:fs/promises';
@@ -301,6 +302,31 @@ function isExpectedPluginOccurrenceCurrent(
     } catch {
         return false;
     }
+}
+
+/** Project the signed Environment describe onto the daemon-owned connection demand. */
+function bindDatabaseConnectionResource(
+    registry: ResolvedExecutablePluginRuntimeRegistry,
+    reference: PluginUiDatabaseConnectionReadReferenceV1,
+    accountId: string | undefined,
+    context?: RpcHandlerContext,
+): PluginUiDatabaseConnectionReadReferenceV1['binding'] {
+    const authorization = context?.callerInputAuthorization?.binding;
+    const admission = authorization?.deploymentReadAdmission;
+    if (!isSelectedDeploymentDatabaseReadV1(admission)) return reference.binding;
+    if (!accountId) throw new PluginError({ code: 'requester_credentials_unavailable' });
+    const { callerPluginId, resource, context: surface } = reference.binding;
+    const describe = DatabaseDescribeInputV1Schema.safeParse(surface?.kind === 'surface' ? surface.launchInput : undefined);
+    if (!describe.success) throw new PluginError({ code: 'plugin_resource_request_invalid' });
+    const occurrence = registry.readPluginOccurrenceId?.(callerPluginId)
+        ?? registry.contributes.occurrenceIdsByPluginId?.[callerPluginId];
+    if (!occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
+    const demandKey = createHash('sha256').update(createCanonicalJsonSigningInput([
+        accountId, admission.databaseTarget, authorization?.deploymentDatabaseAccess ?? null,
+    ])).digest('hex');
+    return { callerPluginId, expectedCallerOccurrenceId: occurrence, resource,
+        context: { kind: 'surface', mountInstanceKey: `database-connection:${demandKey}`,
+            launchInput: { operation: 'describe', target: admission.databaseTarget } } };
 }
 
 function bindNativeCaptureResource(registry: ResolvedExecutablePluginRuntimeRegistry,
@@ -2699,10 +2725,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
         const requesterAccountId = declaredReference
             ? await hostResources.accountId(context, declaredReference)
             : context?.machineAdmission?.actorAccountId;
-        if (databaseReference) request = { success: true, data: {
-            machineId: request.data.machineId, ...databaseReference.binding,
-        } };
-        if (!captureReference && !('callerPluginId' in request.data)) {
+        if (!declaredReference && !('callerPluginId' in request.data)) {
             try {
                 const value = await hostResources.read(request.data.resource, request.data.machineId, context);
                 return DaemonPluginUiResourceReadResponseSchema.parse({ ok: true, resource: request.data.resource,
@@ -2731,6 +2754,10 @@ export function registerDaemonContributionRegistryProjectionHandler(
         };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if (databaseReference) {
+                const binding = bindDatabaseConnectionResource(lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, ...binding } };
+            }
             if (captureReference) {
                 const machineId = request.data.machineId;
                 const binding = bindNativeCaptureResource(lease.registry, captureReference, requesterAccountId);
@@ -2928,11 +2955,13 @@ export function registerDaemonContributionRegistryProjectionHandler(
         const requesterAccountId = declaredReference
             ? await hostResources.accountId(context, declaredReference)
             : context?.machineAdmission?.actorAccountId;
-        if (databaseReference) request = { success: true, data: {
-            machineId: request.data.machineId, ...databaseReference.binding, subscriptionId: request.data.subscriptionId,
-        } };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if (databaseReference) {
+                const binding = bindDatabaseConnectionResource(lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, ...binding,
+                    subscriptionId: request.data.subscriptionId } };
+            }
             if (insightReference) {
                 const machineId = request.data.machineId;
                 const binding = await bindSelectedInsightSourceResource(lease.registry, insightReference, requesterAccountId, context);
@@ -3061,13 +3090,15 @@ export function registerDaemonContributionRegistryProjectionHandler(
         const requesterAccountId = databaseReference
             ? await hostResources.accountId(context, databaseReference)
             : context?.machineAdmission?.actorAccountId;
-        if (databaseReference) request = { success: true, data: {
-            machineId: request.data.machineId, callerPluginId: databaseReference.binding.callerPluginId,
-            expectedCallerOccurrenceId: databaseReference.binding.expectedCallerOccurrenceId, subscriptionId: request.data.subscriptionId,
-            ...(request.data.waitMs === undefined ? {} : { waitMs: request.data.waitMs }),
-        } };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if (databaseReference) {
+                const { callerPluginId, expectedCallerOccurrenceId } = bindDatabaseConnectionResource(
+                    lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, callerPluginId,
+                    expectedCallerOccurrenceId, subscriptionId: request.data.subscriptionId,
+                    ...(request.data.waitMs === undefined ? {} : { waitMs: request.data.waitMs }) } };
+            }
             if ('resource' in request.data) {
                 const owner = lease.registry.uiResourceWatches;
                 if (!owner) throw new PluginError({ code: 'service_admission_unavailable' });

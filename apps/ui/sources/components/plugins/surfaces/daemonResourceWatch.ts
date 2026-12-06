@@ -570,7 +570,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             let context: PluginResourceContextV1 | undefined;
             try {
                 const resolveContext = !params.readAuthority && !params.actionRead ? input.resource.resolveContext : undefined;
-                context = bindPluginSurfaceResourceInput(resolveContext?.(params.resourceId) ?? input.resource.context, params.input);
+                context = bindPluginSurfaceResourceInput(resolveContext?.(params.resourceId, params.input) ?? input.resource.context, params.input);
             } catch (error) {
                 if (isPluginError(error)) return { ok: false, terminal: true, reason: error.code };
                 throw error;
