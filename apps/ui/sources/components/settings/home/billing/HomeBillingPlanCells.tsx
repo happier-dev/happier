@@ -6,6 +6,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import type { SupportedLanguage } from '@/text';
 
 import {
@@ -26,6 +27,8 @@ export const HOME_BILLING_STATE_COLUMN_PX = 136;
 export const HomeBillingPlanCells = React.memo(function HomeBillingPlanCells(
   props: Readonly<{
     person: HomeBillingPerson | undefined;
+    /** The plans this Home sells, for the plan's name; null until the Home has said them. */
+    plans: HomePlans | null;
     nearLimit: boolean;
     locale: SupportedLanguage;
     testID: string;
@@ -52,14 +55,14 @@ export const HomeBillingPlanCells = React.memo(function HomeBillingPlanCells(
               style={styles.quiet}
               testID={`${props.testID}:plan`}
             >
-              {homeBillingPlanName(null)}
+              {homeBillingPlanName(null, props.plans)}
             </Text>
           ) : (
             <>
               <StatusPill
                 variant="neutral"
                 hideDot
-                label={homeBillingPlanName(person.planId)}
+                label={homeBillingPlanName(person.planId, props.plans)}
                 labelVariant="phrase"
                 labelStyle={styles.planLabel}
                 foregroundColor={theme.colors.text.primary}
@@ -100,11 +103,12 @@ export const HomeBillingPlanCells = React.memo(function HomeBillingPlanCells(
 export function homeBillingPhoneSubtitle(
   role: string,
   person: HomeBillingPerson | undefined,
+  plans: HomePlans | null,
 ): string {
   if (!person) return role;
   return [
     role,
-    homeBillingPlanName(person.planId),
+    homeBillingPlanName(person.planId, plans),
     homeBillingSourceLabel(person.source),
   ]
     .filter((part): part is string => part !== null)

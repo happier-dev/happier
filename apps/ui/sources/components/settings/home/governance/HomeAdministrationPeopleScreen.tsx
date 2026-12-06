@@ -37,20 +37,21 @@ import { PageHeaderActionButton } from '@/components/ui/layout/PageHeader';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { listHomeBillingPeople } from '@/sync/ops/home/homeBillingOperations';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
 import { showHomeBillingDistributeResets } from '../billing/HomeBillingDistributeResetsSheet';
 import { HomeBillingPlanCells, homeBillingPhoneSubtitle } from '../billing/HomeBillingPlanCells';
-import { HOME_BILLING_PEOPLE_FILTER_REGISTRY, homeBillingPeopleFilterBindings } from '../billing/homeBillingPeopleFilter';
+import { homeBillingPeopleFilterBindings, homeBillingPeopleFilterRegistry } from '../billing/homeBillingPeopleFilter';
 import {
     isHomeBillingPeopleFilterActive,
     NO_HOME_BILLING_PEOPLE_FILTER,
     type HomeBillingPeopleFilter,
     type HomeBillingPerson,
 } from '../billing/homeBillingPresentation';
-import { useHomeBillingPlanFacts } from '../billing/useHomeBillingReads';
+import { useHomeBillingPlanFacts, useHomePlans } from '../billing/useHomeBillingReads';
 
 /**
  * Matches for a typed query, as the Home answered them.
@@ -84,6 +85,8 @@ const PeopleRosterRow = React.memo(function PeopleRosterRow(props: Readonly<{
     billing?: PeopleBillingLayout;
     /** This person's plan, once the page's plan read answered. */
     plan?: HomeBillingPerson;
+    /** The plans this Home sells, for the plan's name; null until the Home has said them. */
+    plans?: HomePlans | null;
     /** The list is the Home's Near a limit answer, so every row in it is near a limit. */
     nearLimit?: boolean;
 }>) {
@@ -106,13 +109,13 @@ const PeopleRosterRow = React.memo(function PeopleRosterRow(props: Readonly<{
             testID={`home-people-row:${row.accountId}`}
             title={person.name}
             leftElement={<Avatar id={row.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
-            subtitle={billing === 'subtitle' ? homeBillingPhoneSubtitle(role, props.plan) : role}
+            subtitle={billing === 'subtitle' ? homeBillingPhoneSubtitle(role, props.plan, props.plans ?? null) : role}
             {...(billing === 'subtitle' && props.nearLimit ? {
                 bottomElement: <PeopleNearLimitLine />, bottomElementInset: 'text' as const,
             } : {})}
             {...(billing === 'columns' ? { titleAccessory: status } : {})}
             rightElement={billing === 'columns' ? (
-                <HomeBillingPlanCells person={props.plan} nearLimit={props.nearLimit === true} locale={props.locale}
+                <HomeBillingPlanCells person={props.plan} plans={props.plans ?? null} nearLimit={props.nearLimit === true} locale={props.locale}
                     testID={`home-people-plan:${row.accountId}`} />
             ) : status}
             keepChevronWithRightElement
@@ -161,6 +164,8 @@ const PeopleRoster = React.memo(function PeopleRoster(
     const filtered = billingOn && isHomeBillingPeopleFilterActive(filter);
     const rosterIds = React.useMemo(() => roster.rows.map((row) => row.accountId), [roster.rows]);
     const planFacts = useHomeBillingPlanFacts(context.scope, rosterIds, billingOn && canList && !filtered);
+    // The plans this Home sells name each person's plan and are the Plan filter's choices.
+    const plans = useHomePlans(context.scope, billingOn && canList);
     const scope = context.scope;
     const filteredPeople = useHomePagedList({
         key: filtered && canList ? JSON.stringify([scope.serverId, scope.accountId, filter]) : null,
@@ -177,10 +182,11 @@ const PeopleRoster = React.memo(function PeopleRoster(
     });
     const [narrow, setNarrow] = React.useState(false);
     const billingLayout: PeopleBillingLayout | undefined = billingOn ? (narrow ? 'subtitle' : 'columns') : undefined;
-    const bindings = React.useMemo(() => homeBillingPeopleFilterBindings(), [locale]);
+    const bindings = React.useMemo(() => homeBillingPeopleFilterBindings(plans), [locale, plans]);
+    const registry = React.useMemo(() => homeBillingPeopleFilterRegistry(plans), [plans]);
     const conditions = useCollectionConditionHeader({
         testIDPrefix: 'home-people',
-        registry: HOME_BILLING_PEOPLE_FILTER_REGISTRY,
+        registry,
         bindings,
         filters: filter,
         setFilters: setFilter,
@@ -360,7 +366,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
                 render: (person) => (
                     <PeopleRosterRow key={person.accountId} row={person} signInEmail={null}
                         viewerAccountId={context.scope.accountId} onOpen={open} locale={locale}
-                        billing={billingLayout} plan={person} nearLimit={filter.nearLimit === true} />
+                        billing={billingLayout} plan={person} plans={plans} nearLimit={filter.nearLimit === true} />
                 ),
                 serverId: context.scope.serverId,
             });
@@ -407,7 +413,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
                             {chunk.map((row) => <PeopleRosterRow key={row.accountId} row={row}
                                 signInEmail={row.authentication.signInEmail}
                                 viewerAccountId={context.scope.accountId} onOpen={open} locale={locale}
-                                {...(billingLayout ? { billing: billingLayout, plan: planFacts.byAccountId.get(row.accountId) } : {})} />)}
+                                {...(billingLayout ? { billing: billingLayout, plan: planFacts.byAccountId.get(row.accountId), plans } : {})} />)}
                         </CollectionRows>
                     </ItemGroup>
                 ),
@@ -453,7 +459,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
         }
         return result;
     }, [canList, context.scope.accountId, context.scope.serverId, isSearching, roster, router, search, theme.colors.text.secondary, open, locale,
-        billingLayout, planFacts.byAccountId, filtered, filteredPeople, filter.nearLimit]);
+        billingLayout, planFacts.byAccountId, plans, filtered, filteredPeople, filter.nearLimit]);
 
     const renderRow = React.useCallback(({ item }: Readonly<{ item: PeopleVirtualizedRow }>) => item.render(), []);
 

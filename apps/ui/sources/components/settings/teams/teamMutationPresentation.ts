@@ -74,7 +74,7 @@ export function teamReadFailureAction(
     };
 }
 
-type TeamMutationContext = 'authentication_policy' | 'policy' | 'details';
+type TeamMutationContext = 'authentication_policy' | 'policy' | 'details' | 'seat';
 
 export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | null {
     if (isActionApprovalDeclinedErrorCode(failure.code)) return null;
@@ -88,6 +88,8 @@ function teamFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
 function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | undefined {
     // Team routes refuse a released 0.2 sign-in; signing in again is the fix, not the person's role.
     if (isTeamLegacyCredentialRefusalV1(failure.code, failure.details)) return t('teams.errors.signInOutdated');
+    // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
+    if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
     switch (failure.code) {
         case 'team_not_found': return t('teams.errors.notFound');
         case 'teams_unavailable': return t('teams.unavailable.disabled');

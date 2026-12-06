@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/collections/filter/fieldRegistryV1';
 import { matchEntityFilterKnownV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { t } from '@/text';
 
 import {
@@ -48,53 +49,57 @@ function scalarField(
 
 /**
  * The People billing filter: exactly what `home.billing.people.list` evaluates (one plan, one billing source, near a
- * limit). The Home applies it before paging, so the page never filters rows it holds; `match` only serves the shared
- * editor's own bookkeeping.
+ * limit). The Plan choices are the plans this Home sells, as it published them. The Home applies the filter before
+ * paging, so the page never filters rows it holds; `match` only serves the shared editor's own bookkeeping.
  */
-export const HOME_BILLING_PEOPLE_FILTER_REGISTRY: EntityFilterRegistryV1<
-  HomeBillingPeopleFilter,
-  Facts
-> = [
-  scalarField('planId', homeBillingPlanIds, (facts) => facts.planId),
-  scalarField(
-    'source',
-    () => HOME_BILLING_SOURCES,
-    (facts) => facts.source,
-  ),
-  defineEntityFilterFieldV1<HomeBillingPeopleFilter, Facts, true>({
-    id: 'nearLimit',
-    kind: 'boolean',
-    evaluators: ['list'],
-    readSelection: (filter) => (filter.nearLimit === true ? true : undefined),
-    replaceSelection: (filter, selection) => {
-      const { nearLimit: _removed, ...rest } = filter;
-      return selection === true ? { ...rest, nearLimit: true } : rest;
-    },
-    // Near a limit is the Home's quota fact; the list never holds it, so it never decides here.
-    match: () => matchEntityFilterKnownV1(undefined),
-    conditions: createEntityFilterConditionCodecV1({
-      encoding: 'value',
-      parseValue: (value) => {
-        if (value !== true)
-          throw new TypeError('Remove the condition to show everyone');
-        return value;
+export function homeBillingPeopleFilterRegistry(
+  plans: HomePlans | null,
+): EntityFilterRegistryV1<HomeBillingPeopleFilter, Facts> {
+  const planIds = homeBillingPlanIds(plans);
+  return [
+    scalarField('planId', () => planIds, (facts) => facts.planId),
+    scalarField(
+      'source',
+      () => HOME_BILLING_SOURCES,
+      (facts) => facts.source,
+    ),
+    defineEntityFilterFieldV1<HomeBillingPeopleFilter, Facts, true>({
+      id: 'nearLimit',
+      kind: 'boolean',
+      evaluators: ['list'],
+      readSelection: (filter) => (filter.nearLimit === true ? true : undefined),
+      replaceSelection: (filter, selection) => {
+        const { nearLimit: _removed, ...rest } = filter;
+        return selection === true ? { ...rest, nearLimit: true } : rest;
       },
-      valueOptions: () => [true],
+      // Near a limit is the Home's quota fact; the list never holds it, so it never decides here.
+      match: () => matchEntityFilterKnownV1(undefined),
+      conditions: createEntityFilterConditionCodecV1({
+        encoding: 'value',
+        parseValue: (value) => {
+          if (value !== true)
+            throw new TypeError('Remove the condition to show everyone');
+          return value;
+        },
+        valueOptions: () => [true],
+      }),
     }),
-  }),
-];
+  ];
+}
 
 /** Each field's words and choices in the shared filter editor. */
-export function homeBillingPeopleFilterBindings(): CollectionConditionBindings {
+export function homeBillingPeopleFilterBindings(
+  plans: HomePlans | null,
+): CollectionConditionBindings {
   const nearLimit = t('homeGovernance.billing.filters.nearLimit');
   return {
     fields: {
       planId: {
         label: t('homeGovernance.billing.filters.plan'),
         icon: 'tag',
-        valueOptions: homeBillingPlanIds().map((value) => ({
+        valueOptions: homeBillingPlanIds(plans).map((value) => ({
           value,
-          label: homeBillingPlanName(value),
+          label: homeBillingPlanName(value, plans),
         })),
       },
       source: {

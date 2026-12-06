@@ -22,7 +22,8 @@ import {
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingCancelTarget,
-  homeBillingCatalogPlans,
+  homeBillingCurrency,
+  homeBillingPlanChoices,
 } from './homeBillingPresentation';
 import {
   HomeBillingNoteField,
@@ -60,16 +61,19 @@ function refundReason(reason: RefusedReason): string {
   }
 }
 
-/** What happened to the refund, as Polar answered it: sent, done, refused with its reason, or unconfirmed. */
-function refundLine(refund: Refund, locale: string): string | null {
+/**
+ * What happened to the refund, as Polar answered it: sent, done, refused with its reason, or unconfirmed. The amount
+ * is what the owner just paid back, not a price on offer, so it reads on every platform.
+ */
+function refundLine(
+  refund: Refund,
+  currency: string,
+  locale: string,
+): string | null {
   switch (refund.status) {
     case 'not_requested':
       return null;
     case 'submitted': {
-      // Plans are sold in the catalog's currency; Polar refunds the order in it.
-      const currency =
-        homeBillingCatalogPlans(locale).find((plan) => plan.monthly)?.monthly
-          ?.currency ?? 'usd';
       const amount = formatMinorAmount(refund.amountCents, currency, locale, {
         exact: true,
       });
@@ -100,7 +104,7 @@ export function HomeBillingCancelSheet(
   const gutter = useFlowSheetGutterPx();
   const locale = getPreferredLanguage();
   const target = homeBillingCancelTarget(person);
-  const plan = homeBillingPlanName(person.effective.planId);
+  const plan = homeBillingPlanName(person.effective.planId, subject.plans);
   const polar =
     person.providerPlans.find((entry) => entry.source === 'polar') ?? null;
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
@@ -115,7 +119,10 @@ export function HomeBillingCancelSheet(
   const write = useHomeBillingWrite(subject, onClose);
   const refunds = target === 'polar' && timing === 'now' && refund;
   // What they lose against Cloud Free, from the day it starts: today, or the day the paid period ends.
-  const plans = React.useMemo(() => homeBillingCatalogPlans(locale), [locale]);
+  const plans = React.useMemo(
+    () => homeBillingPlanChoices(subject.plans, locale),
+    [locale, subject.plans],
+  );
   const currentPlan = plans.find(
     (entry) => entry.id !== null && entry.id === person.effective.planId,
   );
@@ -140,11 +147,26 @@ export function HomeBillingCancelSheet(
     if (value) {
       setDone({
         refund:
-          value.kind === 'polar' ? refundLine(value.refund, locale) : null,
+          value.kind === 'polar'
+            ? refundLine(
+                value.refund,
+                homeBillingCurrency(subject.plans),
+                locale,
+              )
+            : null,
         recovery: value.providerRecoveryNeeded,
       });
     }
-  }, [locale, note, refunds, subject.accountId, subject.scope, timing, write]);
+  }, [
+    locale,
+    note,
+    refunds,
+    subject.accountId,
+    subject.plans,
+    subject.scope,
+    timing,
+    write,
+  ]);
 
   const primary =
     target === 'grant'

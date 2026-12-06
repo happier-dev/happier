@@ -99,5 +99,23 @@ describe('PlanUpgradeSheet', () => {
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getTextContent()).toContain('The reset didn’t apply, so it wasn’t spent. Try again.');
         });
+
+        it('stops loading and offers the retry when the reset cannot be asked, and the next press asks again', async () => {
+            const onRedeem = vi.fn<(grantId: string) => Promise<PlanResetRedeemOutcome>>()
+                .mockRejectedValueOnce(new Error('Home unreachable'))
+                .mockResolvedValueOnce({ kind: 'applied', meter: 'hosted_ingress_events', amount: 25_000, expiresAt: '2027-01-01T00:00:00.000Z' });
+            const { screen, onClose } = await openReset(onRedeem);
+
+            await act(async () => { await screen.pressByTestIdAsync('plan-reset-confirm'); });
+
+            expect(screen.findAllByTestId('plan-reset-confirm').some((node) => node.props.loading === true)).toBe(false);
+            expect(screen.getTextContent()).toContain('The reset didn’t apply, so it wasn’t spent. Try again.');
+            expect(onClose).not.toHaveBeenCalled();
+
+            await act(async () => { await screen.pressByTestIdAsync('plan-reset-confirm'); });
+
+            expect(onRedeem.mock.calls).toEqual([['grant-1'], ['grant-1']]);
+            expect(onClose).toHaveBeenCalledTimes(1);
+        });
     });
 });

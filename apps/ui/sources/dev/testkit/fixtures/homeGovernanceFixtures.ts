@@ -24,6 +24,8 @@ import {
     type HomeSettingEntryV1,
     type HomeSettingsProjectionV1,
 } from '@happier-dev/protocol/home/governance';
+import type { AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 /**
  * The Home answers the Home Administration suites share.
@@ -360,4 +362,31 @@ export function managedIdentityProviderFixture(
         secret: { configured: true, health: 'configured' },
         ...overrides,
     });
+}
+
+/**
+ * What a Home that sells plans answers on its public `GET /v1/plans`: its base limits and each plan it has configured,
+ * with that plan's limits and prices. Without overrides it is Happier Cloud's catalog as the server projects it;
+ * `planIds` keeps only those plans and `limits` changes a plan's numbers, for a Home configured with its own.
+ */
+export function homePlansFixture(overrides?: Readonly<{
+    planIds?: readonly string[];
+    limits?: Readonly<Record<string, Partial<AccountLimitsV1>>>;
+}>) {
+    const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1;
+    return {
+        v: 1 as const,
+        baseLimits: catalog.free.limits,
+        graceDays: catalog.config.graceDays,
+        plans: catalog.config.plans
+            .filter((plan) => !overrides?.planIds || overrides.planIds.includes(plan.id))
+            .map((plan) => ({
+                id: plan.id,
+                name: plan.name,
+                limits: { ...plan.limits, ...overrides?.limits?.[plan.id] },
+                prices: plan.prices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })),
+            })),
+        teams: null,
+        addOns: null,
+    };
 }

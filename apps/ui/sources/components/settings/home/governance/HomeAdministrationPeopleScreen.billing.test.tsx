@@ -8,6 +8,7 @@ import {
   accountDisplayProfileFixture,
   homeAccountRowFixture,
   homeGovernanceProjectionFixture,
+  homePlansFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
   createHomeGovernanceHarness,
@@ -67,6 +68,8 @@ const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/g
 const GOVERNANCE_PATH = '/v1/home/governance/get';
 const LIST_PATH = '/v1/home/accounts/list';
 const BILLING_PEOPLE_PATH = '/v1/home/billing/people/list';
+/** The Home's public plans: how its plans are named and which ones the Plan filter offers. */
+const PLANS_PATH = '/v1/plans';
 
 const billingPerson = (
   accountId: string,
@@ -84,7 +87,13 @@ const billingPerson = (
 });
 
 async function addHome(
-  options: Readonly<{ plans: boolean; paid?: boolean; owner?: boolean }>,
+  options: Readonly<{
+    plans: boolean;
+    paid?: boolean;
+    owner?: boolean;
+    /** What the Home answers for its plans; Happier Cloud's catalog when not said. */
+    homePlans?: ReturnType<typeof homePlansFixture>;
+  }>,
 ): Promise<string> {
   const home = await harness.addHome({
     name: 'Happier Cloud',
@@ -113,6 +122,9 @@ async function addHome(
       items: [homeAccountRowFixture('ana'), homeAccountRowFixture('ben')],
       nextCursor: null,
     },
+  });
+  harness.answer(home, PLANS_PATH, {
+    body: options.homePlans ?? homePlansFixture(),
   });
   return home;
 }
@@ -203,6 +215,10 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
           node.props?.trigger === 'funnel' &&
           typeof node.props?.filter?.onChange === 'function',
       )[0]!;
+    // The Plan filter's choices arrive with the Home's plans.
+    await waitForHomeGovernance(() =>
+      expect(harness.requestsFor(PLANS_PATH)).toHaveLength(1),
+    );
     await act(async () => {
       menu().props.filter.onChange({
         type: 'add',
@@ -228,6 +244,50 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
     expect(screen.getTextContent()).toContain('homeGovernance.billing.people.count(count=1)');
   });
 
+  it('names each plan as this Home configured it and offers only its plans in the Plan filter', async () => {
+    const configured = homePlansFixture({ planIds: ['plus', 'pro'] });
+    const home = await addHome({
+      plans: true,
+      homePlans: {
+        ...configured,
+        plans: configured.plans.map((plan) =>
+          plan.id === 'plus' ? { ...plan, name: 'Studio · Small teams' } : plan,
+        ),
+      },
+    });
+    harness.answer(home, BILLING_PEOPLE_PATH, {
+      body: {
+        items: [
+          billingPerson('ana', 'Ana Silva', 'plus', 'polar'),
+          billingPerson('ben', 'Ben Okafor', 'pro', 'polar'),
+        ],
+        nextCursor: null,
+      },
+    });
+
+    const screen = await renderPeople(home);
+
+    const planCell = (accountId: string) =>
+      screen.tree.root.findByProps({ testID: `home-people-plan:${accountId}:plan` })
+        .props.label;
+    await waitForHomeGovernance(() => expect(planCell('ana')).toBe('Studio'));
+    expect(planCell('ben')).toBe('Pro');
+    const planChoices = screen.tree
+      .findAll(
+        (node) =>
+          node.props?.trigger === 'funnel' &&
+          typeof node.props?.filter?.onChange === 'function',
+      )[0]!
+      .props.filter.model.availableFields.find(
+        (field: { id: string }) => field.id === 'planId',
+      ).valueOptions;
+    // Lite is in the Cloud catalog; this Home does not sell it, so it is not a choice.
+    expect(planChoices).toEqual([
+      { value: 'plus', label: 'Studio' },
+      { value: 'pro', label: 'Pro' },
+    ]);
+  });
+
   it.each([
     ['an admin who does not own the Home', { plans: true, owner: false }],
     ['a Home that sells no plans', { plans: false }],
@@ -242,6 +302,7 @@ describe('HomeAdministrationPeopleScreen on a Home that sells plans', () => {
     });
 
     expect(harness.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(0);
+    expect(harness.requestsFor(PLANS_PATH)).toHaveLength(0);
     const ids = collectRenderedTestIds(screen.tree.toJSON());
     expect(ids.some((id) => id.startsWith('home-people-plan:'))).toBe(false);
     expect(ids).not.toContain('home-people-distribute-resets');

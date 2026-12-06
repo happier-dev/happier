@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/home/governance';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { resolveHomeAccountStatusPresentation } from '@/sync/domains/home/governance/homeAccountAdministration';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -385,7 +386,8 @@ function describeBilling(event: BillingEvent, target: string): Described {
     const limit = 'meter' in event.summary ? homeBillingMeterLabel(event.summary.meter) : '';
     switch (event.action) {
         case 'billing.plan.set':
-            return { verb: t('homeGovernance.billing.timeline.planSetActivity', { target, plan: homeBillingPlanName(event.summary.planId) }), area, changes };
+            // Activity is not a billing surface and reads no plans of the Home: the plan keeps its catalog name.
+            return { verb: t('homeGovernance.billing.timeline.planSetActivity', { target, plan: homeBillingPlanName(event.summary.planId, null) }), area, changes };
         case 'billing.plan.cancel':
             return {
                 verb: event.summary.subscriptionId
@@ -428,6 +430,8 @@ export function isHomeBillingEvent(event: HomeAdministrationEventV1): event is B
 export function presentHomeBillingLedgerEvent(
     event: BillingEvent,
     viewerAccountId: string | null = null,
+    /** The plans this Home sells, for a plan's name as the Home gives it; the catalog's name without them. */
+    plans: HomePlans | null = null,
 ): HomeBillingLedgerEntry {
     const note = billingNote(event);
     const tail = [
@@ -439,7 +443,7 @@ export function presentHomeBillingLedgerEvent(
         case 'billing.plan.set': {
             const how = event.summary.grantId ? t('homeGovernance.billing.timeline.granted')
                 : event.summary.effectiveAt === 'renewal' ? t('homeGovernance.billing.timeline.polarAtRenewal') : t('homeGovernance.billing.timeline.polarNow');
-            return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId) }), detail: [how, ...tail].join(' · ') };
+            return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId, plans) }), detail: [how, ...tail].join(' · ') };
         }
         case 'billing.plan.cancel': {
             const refund = event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')

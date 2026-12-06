@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeGovernanceValueMutationOutcome } from '@/sync/ops/home/homeGovernanceOperations';
 import { t } from '@/text';
@@ -34,7 +35,7 @@ import {
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingFacts,
-  type HomeBillingCatalogPlan,
+  type HomeBillingPlanChoice,
 } from './homeBillingPresentation';
 
 /** Who an owner's billing sheet acts on, and what the page re-reads once it has. */
@@ -45,6 +46,8 @@ export type HomeBillingSheetSubject = Readonly<{
   avatarUrl: string | null;
   /** Their billing as the page last read it. */
   person: HomeBillingPersonGetResultV1;
+  /** The plans this Home sells, as the page last read them; null until it has (Set plan and Cancel wait for them). */
+  plans: HomePlans | null;
   /** Re-reads the person after a change landed. */
   onChanged: () => void;
   /** Hands an approval the Home asked for to the console's approval flow. */
@@ -111,8 +114,8 @@ export function HomeBillingSheetWho(
   const line =
     props.line ??
     [
-      homeBillingPlanName(subject.person.effective.planId),
-      ...homeBillingFacts(subject.person, { namePayer: true }),
+      homeBillingPlanName(subject.person.effective.planId, subject.plans),
+      ...homeBillingFacts(subject.person, subject.plans, { namePayer: true }),
     ].join(' · ');
   return (
     <View style={styles.who} testID="home-billing-sheet-who">
@@ -135,26 +138,27 @@ export function HomeBillingSheetWho(
 }
 
 function compareColumn(
-  plan: HomeBillingCatalogPlan,
+  plan: HomeBillingPlanChoice,
   current: boolean,
 ): PlanLadderColumn {
   return {
     id: plan.id ?? 'free',
     name: plan.name,
-    price: plan.monthly,
+    // The compare reads limits only.
+    price: null,
     limits: plan.limits,
     current,
   };
 }
 
 /**
- * "What changes": the catalog's limits for the plan they're on beside the plan they'd have, through the one compare
+ * "What changes": this Home's limits for the plan they're on beside the plan they'd have, through the one compare
  * the user's own upgrade sheet uses. Set plan names the new plan's column; Cancel names when Cloud Free starts.
  */
 export function HomeBillingPlanChanges(
   props: Readonly<{
-    from: HomeBillingCatalogPlan;
-    to: HomeBillingCatalogPlan;
+    from: HomeBillingPlanChoice;
+    to: HomeBillingPlanChoice;
     /** The second column's head: "With Plus", "From today". */
     toColumn: string;
     testID: string;

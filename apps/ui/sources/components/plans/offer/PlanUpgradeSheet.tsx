@@ -285,10 +285,16 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
     if (!next || busy) return;
     setBusy(true);
     setMessage(null);
-    const outcome = await onRedeem(next.grantId);
-    setBusy(false);
-    if (outcome.kind === 'applied') onClose();
-    else setMessage(outcome.kind === 'approvalPending' ? t('planSurface.reset.pending') : t('planSurface.reset.failed'));
+    try {
+      const outcome = await onRedeem(next.grantId);
+      if (outcome.kind === 'applied') onClose();
+      else setMessage(outcome.kind === 'approvalPending' ? t('planSurface.reset.pending') : t('planSurface.reset.failed'));
+    } catch {
+      // No answer came back. Asking again is safe: the Home spends a reset once however often it is asked.
+      setMessage(t('planSurface.reset.failed'));
+    } finally {
+      setBusy(false);
+    }
   }, [busy, next, onClose, onRedeem]);
 
   const note = React.useMemo(() => (

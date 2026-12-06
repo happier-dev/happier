@@ -5,6 +5,7 @@ import type {
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import { planShortName } from '@/components/plans/planSurfaceCopy';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -34,9 +35,11 @@ export function isHomeBillingPeopleFilterActive(
   );
 }
 
-/** The plans this Home sells, in catalog order: the Plan filter's choices. */
-export function homeBillingPlanIds(): readonly string[] {
-  return HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.map((plan) => plan.id);
+const NO_PLAN_IDS: readonly string[] = Object.freeze([]);
+
+/** The plans this Home sells, in its own order: the Plan filter's choices. None until the Home has said them. */
+export function homeBillingPlanIds(plans: HomePlans | null): readonly string[] {
+  return plans?.plans.map((plan) => plan.id) ?? NO_PLAN_IDS;
 }
 
 /**
@@ -52,14 +55,31 @@ export const HOME_BILLING_SOURCES = [
   'team',
 ] as const;
 
-/** A plan's short name ("Pro"), the Cloud's free plan when there is none, from the plans catalog. */
-export function homeBillingPlanName(planId: string | null): string {
+/**
+ * A plan's full name as this Home configured it ("Pro · Always-On"), for a heading; the Cloud's free plan when there
+ * is none. `plans` is the Home's own answer (`homePlansRead`): a plan it no longer sells (someone still on it, an old
+ * Activity line), or any plan before that answer, keeps its catalog name, and an id nobody names reads as the id.
+ */
+export function homeBillingPlanTitle(
+  planId: string | null,
+  plans: HomePlans | null,
+): string {
   if (planId === null || planId === HAPPIER_CLOUD_PLANS_CATALOG_V1.free.id)
     return HAPPIER_CLOUD_PLANS_CATALOG_V1.free.name;
-  const plan = HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find(
-    (entry) => entry.id === planId,
-  );
-  return plan ? planShortName(plan.name) : planId;
+  const plan =
+    plans?.plans.find((entry) => entry.id === planId) ??
+    HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find(
+      (entry) => entry.id === planId,
+    );
+  return plan?.name ?? planId;
+}
+
+/** The same name, short ("Pro"), for lists and lines. */
+export function homeBillingPlanName(
+  planId: string | null,
+  plans: HomePlans | null,
+): string {
+  return planShortName(homeBillingPlanTitle(planId, plans));
 }
 
 /** Who bills a plan, in the console's words ("Polar", "App Store", "Granted", "Team seat"); none for no plan. */
@@ -307,13 +327,14 @@ export function homeBillingIssueState(
  */
 export function homeBillingQueueSubtitle(
   row: HomeBillingQueueRow,
+  plans: HomePlans | null,
   locale?: string,
   issue?: HomeBillingQueueIssue,
 ): string {
   const stale =
     issue === 'provider_recovery' ? null : homeBillingStaleSince(row);
   return [
-    homeBillingPlanName(row.planId),
+    homeBillingPlanName(row.planId, plans),
     homeBillingSourceLabel(row.source),
     stale === null
       ? null

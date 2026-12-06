@@ -17,11 +17,13 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { decideTeamSeatRequest } from '@/sync/ops/teams/teamSeatOperations';
 import { setTeamMemberRole } from '@/sync/ops/teams/teamMemberOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 
 type SeatedRole = Extract<TeamRoleV1, 'member' | 'admin'>;
@@ -124,6 +126,12 @@ export function TeamSeatReviewSheet(
     [onDecided],
   );
 
+  // The Home's refusal stays beside the choice in the Team's own failure words; declining the approval says nothing.
+  const refused = React.useCallback((failure: HomeDomainFailure<string>) => {
+    setPhase({ kind: 'choose' });
+    setMessage(teamMutationFailureLabel(failure, 'seat'));
+  }, []);
+
   const decide = React.useCallback(
     async (requestId: string, decision: 'approve' | 'reject') => {
       const outcome = await decideTeamSeatRequest({
@@ -134,10 +142,9 @@ export function TeamSeatReviewSheet(
       });
       if (outcome.kind === 'succeeded') return finish(outcome.value);
       if (outcome.kind === 'approvalPending') return onClose();
-      setPhase({ kind: 'choose' });
-      setMessage(t('teams.billing.failed'));
+      refused(outcome.failure);
     },
-    [context.address, context.scope, finish, onClose],
+    [context.address, context.scope, finish, onClose, refused],
   );
 
   const confirm = React.useCallback(async () => {
@@ -156,8 +163,7 @@ export function TeamSeatReviewSheet(
     if (changed.kind === 'seatPending')
       return decide(changed.requestId, 'approve');
     if (changed.kind === 'succeeded') return finish('confirmed');
-    setPhase({ kind: 'choose' });
-    setMessage(t('teams.billing.failed'));
+    refused(changed.failure);
   }, [
     charges,
     context.address,
@@ -166,6 +172,7 @@ export function TeamSeatReviewSheet(
     finish,
     onClose,
     phase.kind,
+    refused,
     role,
     subject,
   ]);

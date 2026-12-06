@@ -214,6 +214,48 @@ describe('Team seat review sheet', () => {
     await footerScreen.unmount();
     await screen.unmount();
   });
+
+  it('keeps the sheet open on the Home’s typed refusal and says its cause, not a generic failure', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    // Billing confirmed this request already: the Home refuses a second decision with its own code.
+    harness.answer(serverId, DECIDE_PATH, { status: 409, body: { error: 'team_seat_request_conflict' } });
+    const onDecided = vi.fn();
+    const onClose = vi.fn();
+    const setChrome = vi.fn();
+    const { TeamSection } = await import('../TeamSection');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
+            paidSeats={6}
+            price={{ amountMinor: 2400, currency: 'usd' }}
+            onDecided={onDecided}
+            onClose={onClose}
+            setChrome={setChrome}
+          />
+        )}
+      </TeamSection>,
+    );
+    const footer = await vi.waitFor(() => {
+      const chrome = setChrome.mock.calls.at(-1)?.[0] as { footer?: React.ReactElement } | undefined;
+      expect(chrome?.footer).toBeTruthy();
+      return chrome!.footer!;
+    });
+    const footerScreen = await renderScreen(footer);
+    await act(async () => { footerScreen.findByTestId('team-seat-review-confirm')?.props.onPress(); });
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-message'));
+    const message = JSON.stringify(screen.findByTestId('team-seat-review-message')?.props.children);
+    expect(message).toContain('teams.errors.conflict');
+    expect(message).not.toContain('teams.billing.failed');
+    expect(onDecided).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await footerScreen.unmount();
+    await screen.unmount();
+  });
 });
 
 describe('Team › Usage', () => {

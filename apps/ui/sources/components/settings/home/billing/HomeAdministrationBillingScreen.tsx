@@ -28,6 +28,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useHomePagedList } from '@/hooks/home/useHomePagedList';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import {
   listHomeBillingQueue,
@@ -47,6 +48,7 @@ import {
   type HomeBillingQueueIssue,
   type HomeBillingQueueRow,
 } from './homeBillingPresentation';
+import { useHomePlans } from './useHomeBillingReads';
 
 /**
  * Billing (owner console, lab cloud-admin-1205 `abQueue`): the accounts whose billing or limits need a look, in
@@ -113,6 +115,7 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
   const { scope } = context;
   const router = useRouter();
   const locale = usePreferredLanguage();
+  const plans = useHomePlans(scope, true);
   const queue = useHomePagedList({
     key: JSON.stringify([scope.serverId, scope.accountId]),
     lifetime: context.credentialLifetime,
@@ -247,6 +250,7 @@ function BillingQueue(props: Readonly<{ context: HomeAdministrationContext }>) {
                 key={row.accountId}
                 row={row}
                 issue={section.issue}
+                plans={plans}
                 locale={locale}
                 viewerAccountId={scope.accountId}
                 narrow={narrow}
@@ -301,6 +305,8 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
   props: Readonly<{
     row: HomeBillingQueueRow;
     issue: HomeBillingQueueIssue;
+    /** The plans this Home sells, for the plan's name; null until the Home has said them. */
+    plans: HomePlans | null;
     locale: SupportedLanguage;
     viewerAccountId: string;
     narrow: boolean;
@@ -336,7 +342,7 @@ const BillingQueueRow = React.memo(function BillingQueueRow(
           monogram={person.named ? person.name : null}
         />
       }
-      subtitle={homeBillingQueueSubtitle(row, props.locale, issue)}
+      subtitle={homeBillingQueueSubtitle(row, props.plans, props.locale, issue)}
       subtitleLines={2}
       {...(props.narrow
         ? { bottomElement: state, bottomElementInset: 'text' as const }

@@ -19,6 +19,7 @@ import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { useHomeAccountSearch } from '@/hooks/home/useHomeAccountSearch';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t, usePreferredLanguage, type SupportedLanguage } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -28,7 +29,7 @@ import { HomeAccountStatusGlyph } from './HomeAccountStatusPill';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import { homeBillingPlanName, type HomeBillingPerson } from '../billing/homeBillingPresentation';
-import { useHomeBillingPlanFacts } from '../billing/useHomeBillingReads';
+import { useHomeBillingPlanFacts, useHomePlans } from '../billing/useHomeBillingReads';
 import { homeAdministrationAccountPath } from './homeAdministrationRoutes';
 import { homePagedReadFailureLabel, homeRoleLabel } from './homeGovernanceLabels';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
@@ -45,6 +46,8 @@ const PeopleRailRosterRow = React.memo(function PeopleRailRosterRow(props: Reado
     locale: SupportedLanguage;
     /** On a Home that sells plans, read by its owner: the person's plan, once the page's plan read answered. */
     plan?: HomeBillingPerson;
+    /** The plans this Home sells, for the plan's name; null until the Home has said them. */
+    plans?: HomePlans | null;
 }>) {
     const { row, viewerAccountId, onOpen } = props;
     const open = React.useCallback(() => onOpen(row.accountId), [onOpen, row.accountId]);
@@ -60,7 +63,7 @@ const PeopleRailRosterRow = React.memo(function PeopleRailRosterRow(props: Reado
             testID={`home-people-rail-row:${row.accountId}`}
             title={person.name}
             subtitle={[homeRoleLabel(row.homeRole), person.viewer && person.named ? t('homeGovernance.person.you') : null, person.hint,
-                props.plan ? homeBillingPlanName(props.plan.planId) : null]
+                props.plan ? homeBillingPlanName(props.plan.planId, props.plans ?? null) : null]
                 .filter((part): part is string => part !== null).join(' · ')}
             icon={<PersonMark rowRole="catalogRow" accountId={row.accountId} avatarUrl={row.profile.avatarUrl ?? null} monogram={person.named ? person.name : null} />}
             rightElement={row.status === 'active' ? undefined : <HomeAccountStatusGlyph row={row} locale={props.locale} />}
@@ -99,6 +102,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
         && isHomeConsoleDestinationAvailable('billing', binding.state.projection, features);
     const rosterIds = React.useMemo(() => roster.rows.map((row) => row.accountId), [roster.rows]);
     const planFacts = useHomeBillingPlanFacts(scope, rosterIds, billingOn);
+    const plans = useHomePlans(scope, billingOn);
     const searching = query.trim().length > 0;
 
     const open = React.useCallback((accountId: string) => {
@@ -158,7 +162,7 @@ export const HomePeopleCollectionRail = React.memo(function HomePeopleCollection
             add(`roster:${row.accountId}`, () => (
                 <PeopleRailRosterRow row={row} viewerAccountId={scope?.accountId}
                     selected={props.selectedAccountId === row.accountId} onOpen={open} locale={locale}
-                    plan={billingOn ? planFacts.byAccountId.get(row.accountId) : undefined} />
+                    plan={billingOn ? planFacts.byAccountId.get(row.accountId) : undefined} plans={plans} />
             ), HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight);
         }
         const rosterFailure = roster.error;

@@ -36,6 +36,7 @@ import {
   homeBillingSourceLabel,
   type HomeBillingPeopleFilter,
 } from './homeBillingPresentation';
+import { useHomePlans } from './useHomeBillingReads';
 
 export type HomeBillingDistributeResetsProps = Readonly<{
   scope: ServerAccountScope;
@@ -84,6 +85,8 @@ export function HomeBillingDistributeResetsSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const phoneSheet = useIsBottomSheet();
+  // The filter's plan reads by the name this Home gives it; the People page behind this sheet already holds the read.
+  const plans = useHomePlans(scope, true);
   const [metric, setMetric] = React.useState<PlanQuotaMetric>(
     PLAN_QUOTA_MONTH_METRICS[0]!,
   );
@@ -283,7 +286,7 @@ export function HomeBillingDistributeResetsSheet(
     filter.planId
       ? {
           label: t('homeGovernance.billing.filters.plan'),
-          value: homeBillingPlanName(filter.planId),
+          value: homeBillingPlanName(filter.planId, plans),
         }
       : null,
     filter.source

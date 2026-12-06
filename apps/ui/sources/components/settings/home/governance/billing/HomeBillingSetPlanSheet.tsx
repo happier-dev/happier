@@ -11,10 +11,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
 
-import {
-  formatMinorAmount,
-  planShortName,
-} from '@/components/plans/planSurfaceCopy';
+import { planShortName } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -29,7 +26,8 @@ import {
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingCancelTarget,
-  homeBillingCatalogPlans,
+  homeBillingNoCharge,
+  homeBillingPlanChoices,
   homeBillingPlanRank,
   isStoreBillingSource,
 } from './homeBillingPresentation';
@@ -93,9 +91,10 @@ type Ends =
   | Readonly<{ kind: 'date'; nowMs: number; time: HappierLocalDateTimeDraft }>;
 
 /**
- * Set plan (lab `abSheets-SP/SG/SA`): the catalog's plans, what changes against what they're on, and what it costs
- * them. A Polar payer changes now or at renewal; a non-payer is granted the plan, with an optional end; an App Store
- * or Google Play payer can only be granted a higher plan on top, and the store keeps billing.
+ * Set plan (lab `abSheets-SP/SG/SA`): the plans this Home sells, what changes against what they're on, and, where
+ * this app shows prices, what it costs them. A Polar payer changes now or at renewal; a non-payer is granted the
+ * plan, with an optional end; an App Store or Google Play payer can only be granted a higher plan on top, and the
+ * store keeps billing.
  */
 export function HomeBillingSetPlanSheet(
   props: HomeBillingSheetProps & CustomModalInjectedProps,
@@ -107,9 +106,15 @@ export function HomeBillingSetPlanSheet(
   const gutter = useFlowSheetGutterPx();
   const locale = getPreferredLanguage();
   const mode = React.useMemo(() => setPlanMode(person), [person]);
-  const plans = React.useMemo(() => homeBillingCatalogPlans(locale), [locale]);
+  const plans = React.useMemo(
+    () => homeBillingPlanChoices(subject.plans, locale),
+    [locale, subject.plans],
+  );
+  // The plan they're on, or Cloud Free when the Home no longer sells it.
   const currentPlan =
-    plans.find((plan) => plan.id === person.effective.planId) ?? plans[0]!;
+    plans.find((plan) => plan.id === person.effective.planId) ??
+    plans[0] ??
+    null;
   const [planId, setPlanId] = React.useState<string | null>(null);
   const [when, setWhen] = React.useState<'now' | 'renewal'>('now');
   const [ends, setEnds] = React.useState<Ends>({ kind: 'none' });
@@ -126,9 +131,8 @@ export function HomeBillingSetPlanSheet(
       ? resolveHappierFutureLocalDateTime(ends.time, ends.nowMs)
       : null;
   const endInPast = ends.kind === 'date' && endsAt === null;
-  const zero =
-    currentPlan.monthly ?? plans.find((plan) => plan.monthly)?.monthly ?? null;
-  const zeroPrice = zero ? formatMinorAmount(0, zero.currency, locale) : '';
+  // "$0" where this app shows prices; without it the sheet names the change and draws no amounts.
+  const noCharge = homeBillingNoCharge(subject.plans, locale);
 
   const primary = !target
     ? t('homeGovernance.billing.sheets.setPlanTitle')
@@ -219,12 +223,15 @@ export function HomeBillingSetPlanSheet(
   if (done) return <View testID="home-billing-set-plan-done" />;
 
   const storeRank =
-    mode.kind === 'store' ? homeBillingPlanRank(mode.storePlanId) : -1;
+    mode.kind === 'store'
+      ? homeBillingPlanRank(mode.storePlanId, subject.plans)
+      : -1;
   const options = plans.flatMap((plan) => {
     if (plan.id === null) return [];
     const current = plan.id === person.effective.planId;
     const lower =
-      mode.kind === 'store' && homeBillingPlanRank(plan.id) <= storeRank;
+      mode.kind === 'store' &&
+      homeBillingPlanRank(plan.id, subject.plans) <= storeRank;
     const priced = plan.price
       ? mode.kind === 'polar'
         ? t('homeGovernance.billing.sheets.perMonth', { price: plan.price })
@@ -250,6 +257,22 @@ export function HomeBillingSetPlanSheet(
       },
     ];
   });
+  // The receipt under the choice. A Polar change states both prices, so it draws only where this app shows them; a
+  // grant always says when it ends, and what it is worth where prices show.
+  const prices =
+    !target || !currentPlan
+      ? null
+      : mode.kind !== 'polar'
+        ? ({ kind: 'grant', target, noCharge } as const)
+        : target.price !== null && noCharge !== null
+          ? ({
+              kind: 'polar',
+              target,
+              price: target.price,
+              current: currentPlan,
+              currentPrice: currentPlan.price ?? noCharge,
+            } as const)
+          : null;
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-set-plan-body">
       <HomeBillingSheetWho subject={subject} />
@@ -346,7 +369,7 @@ export function HomeBillingSetPlanSheet(
           </View>
         </HappierField>
       )}
-      {target ? (
+      {target && currentPlan ? (
         <HomeBillingPlanChanges
           from={currentPlan}
           to={target}
@@ -356,45 +379,49 @@ export function HomeBillingSetPlanSheet(
           testID="home-billing-set-plan-changes"
         />
       ) : null}
-      {target ? (
+      {prices ? (
         <HappierMetadata
           presentation="prices"
           theme={pluginTheme}
           testID="home-billing-set-plan-prices"
           entries={
-            mode.kind === 'polar'
+            prices.kind === 'polar'
               ? [
                   {
-                    label: target.name,
-                    value: target.price ?? '',
+                    label: prices.target.name,
+                    value: prices.price,
                     unit: t('planSurface.perMonthShort'),
                     description:
                       when === 'renewal'
                         ? t('homeGovernance.billing.sheets.replacesAtRenewal', {
-                            plan: currentPlan.name,
-                            price: currentPlan.price ?? zeroPrice,
+                            plan: prices.current.name,
+                            price: prices.currentPrice,
                           })
                         : t('homeGovernance.billing.sheets.replacesNow', {
-                            plan: currentPlan.name,
-                            price: currentPlan.price ?? zeroPrice,
+                            plan: prices.current.name,
+                            price: prices.currentPrice,
                           }),
                   },
                 ]
               : [
-                  {
-                    label: t('homeGovernance.billing.sheets.granted', {
-                      plan: target.name,
-                    }),
-                    value: zeroPrice,
-                    ...(target.price
-                      ? {
-                          description: t(
-                            'homeGovernance.billing.sheets.grantWorth',
-                            { price: target.price },
-                          ),
-                        }
-                      : {}),
-                  },
+                  ...(prices.noCharge
+                    ? [
+                        {
+                          label: t('homeGovernance.billing.sheets.granted', {
+                            plan: prices.target.name,
+                          }),
+                          value: prices.noCharge,
+                          ...(prices.target.price
+                            ? {
+                                description: t(
+                                  'homeGovernance.billing.sheets.grantWorth',
+                                  { price: prices.target.price },
+                                ),
+                              }
+                            : {}),
+                        },
+                      ]
+                    : []),
                   {
                     label:
                       endsAt !== null

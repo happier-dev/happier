@@ -1,9 +1,5 @@
 import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
-import type {
-  AccountLimitsV1,
-  PlanPriceV1,
-} from '@happier-dev/protocol/plans/accountPlanV1';
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import type { AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import {
@@ -17,74 +13,92 @@ import {
   toDisplayUnits,
   type PrepaidCreditMeter,
 } from '@/components/plans/planQuotaRows';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
+import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
 
 import {
   formatHomeBillingDay,
-  homeBillingPlanName,
+  homeBillingPlanTitle,
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 
 /**
- * How a person's plan reads to a Home owner on Happier Cloud (lab cloud-admin-1205 `abPerson`/`abSheets`). Plan names
- * and prices come from the plans catalog; who bills and until when come from the Home's `people.get` answer. Nothing
+ * How a person's plan reads to a Home owner on Happier Cloud (lab cloud-admin-1205 `abPerson`/`abSheets`). Plan names,
+ * limits and prices are the Home's own (`homePlansRead`: the plans that Home has configured); who bills and until when
+ * come from its `people.get` answer. A price shows only where this app may show one (`showsHostedPrices`). Nothing
  * here decides what an owner may do: the Home answers each write with its own typed refusal.
  */
 
-const CATALOG = HAPPIER_CLOUD_PLANS_CATALOG_V1;
-
-/** One plan as an owner picks it: its catalog name, monthly price and limits. `null` id is Cloud Free. */
-export type HomeBillingCatalogPlan = Readonly<{
+/** One plan as an owner picks it: this Home's name and limits for it. `null` id is Cloud Free. */
+export type HomeBillingPlanChoice = Readonly<{
   id: string | null;
   name: string;
-  /** "$6.99" for a month; `null` for Cloud Free. */
+  /** "$6.99" for a month, where this app shows prices; `null` for Cloud Free and wherever it shows none. */
   price: string | null;
-  /** The catalog's monthly price, for a comparison column. */
-  monthly: PlanPriceV1 | null;
   limits: AccountLimitsV1;
 }>;
 
-/** Cloud Free, then the catalog's plans low to high. */
-export function homeBillingCatalogPlans(
+const NO_CHOICES: readonly HomeBillingPlanChoice[] = Object.freeze([]);
+
+/**
+ * Cloud Free on this Home's base limits, then the plans it has configured, in its order (low to high). Nothing to
+ * pick from until the Home has said them.
+ */
+export function homeBillingPlanChoices(
+  plans: HomePlans | null,
   locale = getPreferredLanguage(),
-): HomeBillingCatalogPlan[] {
+): readonly HomeBillingPlanChoice[] {
+  if (!plans) return NO_CHOICES;
+  const priced = showsHostedPrices();
   return [
     {
       id: null,
-      name: CATALOG.free.name,
+      name: homeBillingPlanTitle(null, plans),
       price: null,
-      monthly: null,
-      limits: CATALOG.free.limits,
+      limits: plans.baseLimits,
     },
-    ...CATALOG.config.plans.map((plan) => {
-      const price = monthlyPrice(plan);
+    ...plans.plans.map((plan) => {
+      const price = priced ? monthlyPrice(plan) : null;
       return {
         id: plan.id,
         name: plan.name,
         price: price
           ? formatMinorAmount(price.amountMinor, price.currency, locale)
           : null,
-        monthly: price,
         limits: plan.limits,
       };
     }),
   ];
 }
 
-/** The catalog's order of a plan, Cloud Free lowest; an id the catalog does not know sorts lowest too. */
-export function homeBillingPlanRank(planId: string | null): number {
-  return planId === null
+/** This Home's order of a plan, Cloud Free lowest; a plan it does not sell sorts lowest too. */
+export function homeBillingPlanRank(
+  planId: string | null,
+  plans: HomePlans | null,
+): number {
+  return planId === null || !plans
     ? 0
-    : CATALOG.config.plans.findIndex((plan) => plan.id === planId) + 1;
+    : plans.plans.findIndex((plan) => plan.id === planId) + 1;
 }
 
-/** A plan's full catalog name ("Pro · Always-On") for a heading; lists and lines use the short `homeBillingPlanName`. */
-export function homeBillingPlanTitle(planId: string | null): string {
-  if (planId === null) return CATALOG.free.name;
-  return (
-    CATALOG.config.plans.find((plan) => plan.id === planId)?.name ??
-    homeBillingPlanName(planId)
-  );
+/** The currency this Home sells its plans in; Polar refunds an order in it. */
+export function homeBillingCurrency(plans: HomePlans | null): string {
+  for (const plan of plans?.plans ?? []) {
+    const price = monthlyPrice(plan);
+    if (price) return price.currency;
+  }
+  return 'usd';
+}
+
+/** What a grant costs the person ("$0" in the Home's currency), where this app shows prices. */
+export function homeBillingNoCharge(
+  plans: HomePlans | null,
+  locale = getPreferredLanguage(),
+): string | null {
+  return showsHostedPrices()
+    ? formatMinorAmount(0, homeBillingCurrency(plans), locale)
+    : null;
 }
 
 /** App Store and Google Play bill through the store: only the person can cancel there. */
@@ -128,12 +142,14 @@ export function homeBillingRenewingPayer(
 }
 
 /**
- * Line two of the plan header: the facts `people.get` has, each kept whole. The payer's catalog price, the effective
- * plan's end, then when the verified payer renews or ends (the source's mark on line one names who). Unverified
- * provider facts read as unverified, never as "no payer".
+ * Line two of the plan header: the facts `people.get` has, each kept whole. The price the Home lists for the payer's
+ * plan (where this app shows prices), the effective plan's end, then when the verified payer renews or ends (the
+ * source's mark on line one names who). Unverified provider facts read as unverified, never as "no payer".
  */
 export function homeBillingFacts(
   person: HomeBillingPersonGetResultV1,
+  /** The plans this Home sells, for the payer's price; no price without them. */
+  plans: HomePlans | null,
   /** Name the payer in the line, where no source mark stands beside it (a sheet's who line). */
   options: Readonly<{ namePayer?: boolean }> = {},
   locale = getPreferredLanguage(),
@@ -143,10 +159,11 @@ export function homeBillingFacts(
   const payer = person.providerFactsVerified
     ? homeBillingRenewingPayer(person)
     : null;
-  // What the payer is charged for their plan, from the catalog (a store's own price may differ by region).
+  // What the Home lists for the payer's plan (a store's own price may differ by region).
   const price = payer
-    ? homeBillingCatalogPlans(locale).find((plan) => plan.id === payer.planId)
-        ?.price
+    ? homeBillingPlanChoices(plans, locale).find(
+        (plan) => plan.id === payer.planId,
+      )?.price
     : null;
   if (price) facts.push(t('homeGovernance.billing.sheets.perMonth', { price }));
   if (effective.endsAt !== null) {

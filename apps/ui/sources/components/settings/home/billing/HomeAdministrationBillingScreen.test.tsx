@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { accountDisplayProfileFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -39,6 +39,8 @@ const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/g
 
 const GOVERNANCE_PATH = '/v1/home/governance/get';
 const QUEUE_PATH = '/v1/home/billing/queue/list';
+/** The Home's public plans: how the queue's plans are named. */
+const PLANS_PATH = '/v1/plans';
 const RESYNC_PATH = '/v1/home/billing/resync';
 const PREVIEW_PATH = '/v1/home/billing/bulk/preview';
 const APPLY_PATH = '/v1/home/billing/bulk/apply';
@@ -72,6 +74,7 @@ async function addHome(options: Readonly<{ plans: boolean; paid?: boolean; owner
                 capabilities: { ...projection.capabilities, manageHomeSettings: false } }
             : projection,
     });
+    harness.answer(home, PLANS_PATH, { body: homePlansFixture() });
     return home;
 }
 
@@ -195,6 +198,7 @@ describe('HomeAdministrationBillingScreen', () => {
         const screen = await renderBilling(home);
         await waitForHomeGovernance(() => expect(ids(screen)).toContain(state));
         expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(PLANS_PATH)).toHaveLength(0);
     });
 });
 

@@ -44,6 +44,14 @@ export function supportsHostedCheckout(): boolean {
     return Platform.OS === 'web';
 }
 
+/**
+ * Whether this app may show what a plan or a seat costs on the web: only where it is bought there (hosted checkout).
+ * Native apps name plans, seats and limits without those prices; every surface that draws one asks here.
+ */
+export function showsHostedPrices(): boolean {
+    return supportsHostedCheckout();
+}
+
 export function supportsStoreCheckout(): boolean {
     return supportsNativeStorePurchases() && hasNativeStoreOffers(getAccountPlanEntry().data);
 }

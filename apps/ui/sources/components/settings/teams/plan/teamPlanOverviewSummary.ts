@@ -2,7 +2,7 @@ import type { AccountPlanQuotaV1, TeamUsageResponseV1 } from '@happier-dev/proto
 import type { TeamSeatsV1 } from '@happier-dev/protocol/teams';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
-import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import {
   buildQuotaMonthRows,
   formatQuotaResetDay,
@@ -16,11 +16,11 @@ import { t, type SupportedLanguage } from '@/text';
 const NEAR_LIMIT = 0.8;
 
 /**
- * The seat price this app may show: only where the Team is bought (hosted checkout, the web). Native apps show seats
- * and decisions without prices, like the rest of the plan surfaces.
+ * The seat price this app may show: only where the Team is bought (hosted checkout, the web), as the one price rule
+ * (`showsHostedPrices`) decides. Native apps show seats and decisions without prices, like the rest of the plan surfaces.
  */
 export function shownTeamSeatPrice(seats: TeamSeatsV1 | null): TeamSeatsV1['monthlyPrice'] {
-  return seats && supportsHostedCheckout() ? seats.monthlyPrice : null;
+  return seats && showsHostedPrices() ? seats.monthlyPrice : null;
 }
 
 /** The Seats row's value: what the Team pays for, or on Team Free how full its free places are. */

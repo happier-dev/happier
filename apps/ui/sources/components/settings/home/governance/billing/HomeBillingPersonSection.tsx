@@ -34,11 +34,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { Modal } from '@/modal';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
   homeBillingPersonEventsRead,
   homeBillingPersonRead,
+  homePlansRead,
 } from '@/sync/engine/home/governance/homeBillingReads';
 import { resyncHomeBilling } from '@/sync/ops/home/homeBillingOperations';
 import { getPreferredLanguage, t } from '@/text';
@@ -52,12 +54,12 @@ import { homeGovernanceFailureNotice } from '../homeGovernanceLabels';
 import { showHomeBillingCancelSheet } from './HomeBillingCancelSheet';
 import { showHomeBillingCreditsSheet } from './HomeBillingCreditsSheet';
 import {
+  homeBillingPlanTitle,
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 import {
   homeBillingCancelTarget,
   homeBillingFacts,
-  homeBillingPlanTitle,
   homeBillingSourceIcon,
   homeBillingStorePayer,
 } from './homeBillingPresentation';
@@ -70,9 +72,10 @@ const TIMELINE_ROWS = 6;
 
 /**
  * A person's Plan & usage on a Home that sells plans (lab cloud-admin-1205 `abPerson`), for its owners. One read of
- * `people.get` draws the plan line, who bills it and until when, this period's limits and the actions; the latest
- * billing events about them come from the Home's audit, through the one presenter Activity uses. When a read fails
- * the last one stays, with its time: Set plan and Cancel wait for a fresh read, credits and resets still work.
+ * `people.get` draws the plan line, who bills it and until when, this period's limits and the actions; the plans that
+ * Home sells (its names, limits and prices) come from the Home's own plans; the latest billing events about them come
+ * from the Home's audit, through the one presenter Activity uses. When a read fails the last one stays, with its
+ * time: Set plan and Cancel wait for a fresh read and for the Home's plans, credits and resets still work.
  */
 export function HomeBillingPersonSection(
   props: Readonly<{
@@ -94,9 +97,17 @@ export function HomeBillingPersonSection(
     scope,
     accountId,
   );
+  const homePlans = useHomeAdministrationRead(homePlansRead, scope);
+  const plans = homePlans.snapshot?.data ?? null;
   const [resyncing, setResyncing] = React.useState(false);
   const refreshBilling = billing.refresh;
   const refreshEvents = events.refresh;
+  const refreshPlans = homePlans.refresh;
+  // Try again asks for everything the plan line and its sheets read.
+  const retry = React.useCallback(() => {
+    refreshBilling();
+    refreshPlans();
+  }, [refreshBilling, refreshPlans]);
   const onChanged = React.useCallback(() => {
     refreshBilling();
     refreshEvents();
@@ -123,7 +134,15 @@ export function HomeBillingPersonSection(
     <HomeBillingPersonView
       {...props}
       person={billing.snapshot?.data ?? null}
-      failure={billing.snapshot?.failure ?? null}
+      plans={plans}
+      // The Home's plans keep their last answer through a failed read. With none, their failure holds a person who
+      // was read (Set plan and Cancel wait); it never stands in for the person's own read.
+      failure={
+        billing.snapshot?.failure ??
+        (billing.snapshot?.data && !plans
+          ? (homePlans.snapshot?.failure ?? null)
+          : null)
+      }
       readAt={billing.snapshot?.readAt ?? null}
       events={events.snapshot?.data?.items ?? null}
       eventsFailed={events.snapshot?.failure != null}
@@ -132,7 +151,7 @@ export function HomeBillingPersonSection(
         void resync();
       }}
       onChanged={onChanged}
-      onRefreshBilling={refreshBilling}
+      onRefreshBilling={retry}
       onRefreshEvents={refreshEvents}
     />
   );
@@ -150,6 +169,8 @@ export function HomeBillingPersonView(
     avatarUrl: string | null;
     requestApproval?: (artifactId: string) => void;
     person: HomeBillingPersonGetResultV1 | null;
+    /** The plans this Home sells, or null until it has said them: Set plan and Cancel wait for them. */
+    plans: HomePlans | null;
     failure: HomeActionFailure | null;
     /** When `person` was read; shown while a later read failed. */
     readAt: number | null;
@@ -171,6 +192,7 @@ export function HomeBillingPersonView(
     scope,
     accountId,
     person,
+    plans,
     failure,
     readAt,
     resyncing,
@@ -187,6 +209,7 @@ export function HomeBillingPersonView(
             name: props.name,
             avatarUrl: props.avatarUrl,
             person,
+            plans,
             onChanged,
             ...(props.requestApproval
               ? { requestApproval: props.requestApproval }
@@ -197,6 +220,7 @@ export function HomeBillingPersonView(
       accountId,
       onChanged,
       person,
+      plans,
       props.avatarUrl,
       props.name,
       props.requestApproval,
@@ -220,8 +244,10 @@ export function HomeBillingPersonView(
       (props.events ?? [])
         .filter(isHomeBillingEvent)
         .slice(0, TIMELINE_ROWS)
-        .map((event) => presentHomeBillingLedgerEvent(event, scope.accountId)),
-    [props.events, scope.accountId],
+        .map((event) =>
+          presentHomeBillingLedgerEvent(event, scope.accountId, plans),
+        ),
+    [plans, props.events, scope.accountId],
   );
 
   const held = person !== null && failure !== null;
@@ -272,7 +298,7 @@ export function HomeBillingPersonView(
         {person ? (
           <Item
             testID="home-billing-person-plan"
-            title={homeBillingPlanTitle(person.effective.planId)}
+            title={homeBillingPlanTitle(person.effective.planId, plans)}
             titleMeta={
               <View style={styles.source} testID="home-billing-person-source">
                 {sourceIcon ? (
@@ -288,7 +314,7 @@ export function HomeBillingPersonView(
                 </Text>
               </View>
             }
-            subtitle={homeBillingFacts(person, {}, locale).join(' · ')}
+            subtitle={homeBillingFacts(person, plans, {}, locale).join(' · ')}
             subtitleLines={0}
             {...(store
               ? {
@@ -349,7 +375,7 @@ export function HomeBillingPersonView(
               testID="home-billing-person-set-plan"
               size="small"
               title={t('homeGovernance.billing.person.setPlan')}
-              disabled={held}
+              disabled={held || plans === null}
               onPress={() => showHomeBillingSetPlanSheet({ subject })}
             />
             <RoundButton
@@ -376,7 +402,7 @@ export function HomeBillingPersonView(
                     ? t('homeGovernance.billing.person.endGrant')
                     : t('homeGovernance.billing.person.cancelSubscription')
                 }
-                disabled={held}
+                disabled={held || plans === null}
                 onPress={() => showHomeBillingCancelSheet({ subject })}
               />
             ) : null}

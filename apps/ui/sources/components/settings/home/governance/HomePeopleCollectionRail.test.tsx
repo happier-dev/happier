@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { homeAccountPickerRowFixture, homeAccountRowFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { homeAccountPickerRowFixture, homeAccountRowFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -123,12 +123,15 @@ describe('People rail status slot', () => {
 
 describe('People rail plan read', () => {
     const BILLING_PEOPLE_PATH = '/v1/home/billing/people/list';
+    /** The Home's public plans: how each person's plan is named. */
+    const PLANS_PATH = '/v1/plans';
     const addHome = async (paidPlansEnabled: boolean) => {
         const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://rail-plans.example', accountId: 'account-ada',
             plansEnabled: true, paidPlansEnabled });
         home.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
         home.answer(serverId, '/v1/home/accounts/list', { body: { items: [homeAccountRowFixture('ada')], nextCursor: null } });
         home.answer(serverId, BILLING_PEOPLE_PATH, { body: { items: [], nextCursor: null } });
+        home.answer(serverId, PLANS_PATH, { body: homePlansFixture() });
         return serverId;
     };
 
@@ -137,6 +140,7 @@ describe('People rail plan read', () => {
         const screen = await renderScreen(<HomePeopleCollectionRail serverId={serverId} selectedAccountId={null} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-people-rail-row:ada')).toBeTruthy());
         expect(home.requestsFor(BILLING_PEOPLE_PATH)).toHaveLength(0);
+        expect(home.requestsFor(PLANS_PATH)).toHaveLength(0);
     });
 
     it("reads each person's plan for an owner of a Home that sells one", async () => {

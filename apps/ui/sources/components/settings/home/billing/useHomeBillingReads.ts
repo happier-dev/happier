@@ -1,11 +1,29 @@
 import * as React from 'react';
 import { HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from '@happier-dev/protocol/home/governance';
 
+import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { homePlansRead } from '@/sync/engine/home/governance/homeBillingReads';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { listHomeBillingPeople } from '@/sync/ops/home/homeBillingOperations';
 
 import type { HomeBillingPerson } from './homeBillingPresentation';
+
+/**
+ * The plans this Home sells, as the Home itself publishes them (its names, limits and prices), for the billing surfaces
+ * of its console. The last answer stays through a failed read. Off (`enabled` false) it reads nothing, by the same
+ * rule as the plan facts below.
+ */
+export function useHomePlans(
+  scope: ServerAccountScope | null,
+  enabled: boolean,
+): HomePlans | null {
+  return (
+    useHomeAdministrationRead(enabled ? homePlansRead : null, scope).snapshot
+      ?.data ?? null
+  );
+}
 
 const NO_FACTS: ReadonlyMap<string, HomeBillingPerson> = new Map();
 

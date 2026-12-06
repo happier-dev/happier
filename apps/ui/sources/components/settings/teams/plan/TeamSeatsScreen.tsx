@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type {
   TeamMembershipV1,
   TeamSeatsV1,
@@ -35,8 +36,6 @@ import {
 import { shownTeamSeatPrice } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
-/** Guests a seat admits (docs/teams.md: free guests, five per seated member). */
-const GUESTS_PER_SEAT = 5;
 const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
 
 /**
@@ -253,10 +252,10 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
           testID="team-seats-guests"
           title={t('teams.billing.guestsTitle', {
             count: guests.length,
-            cap: value.paidSeats * GUESTS_PER_SEAT,
+            cap: value.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
           })}
           description={t('teams.billing.guestsDescription', {
-            perSeat: GUESTS_PER_SEAT,
+            perSeat: HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
           })}
         >
           {guests.length === 0 ? (
@@ -415,7 +414,7 @@ function SeatsSummary(
               >
                 {t('teams.billing.guestsLine', {
                   count: props.guests,
-                  cap: seats.paidSeats * GUESTS_PER_SEAT,
+                  cap: seats.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
                 })}
               </Text>
             </View>
@@ -456,7 +455,7 @@ function TeamFreeAdds(props: Readonly<{ price: string | null }>) {
         icon={<Icon name="users" />}
         title={t('teams.billing.withTeamPeople')}
         subtitle={t('teams.billing.withTeamPeopleSub', {
-          perSeat: GUESTS_PER_SEAT,
+          perSeat: HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
         })}
         subtitleLines={0}
         mode="info"

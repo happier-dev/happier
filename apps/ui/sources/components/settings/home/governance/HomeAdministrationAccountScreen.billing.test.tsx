@@ -11,6 +11,7 @@ import {
   homeAccountDetailFixture,
   homeAdministrationEventFixture,
   homeGovernanceProjectionFixture,
+  homePlansFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
   createHomeGovernanceHarness,
@@ -58,8 +59,9 @@ installHomeGovernanceBoundaries(harness);
 await loadSyncSingletonForTests();
 // The modal and text boundaries resolve to their mocks before the screen's graph loads, so the owner's sheets and
 // copy bind the same instances this file presses and reads.
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { t } = await import('@/text');
+const { Platform } = await import('react-native');
 const [{ HomeAdministrationAccountScreen }, { resetHomeGovernanceEngineForTests }] =
   await Promise.all([
     import('./HomeAdministrationAccountScreen'),
@@ -70,6 +72,8 @@ const GOVERNANCE_PATH = '/v1/home/governance/get';
 const GET_PATH = '/v1/home/accounts/get';
 const AUDIT_PATH = '/v1/home/audit/list';
 const PERSON_PATH = '/v1/home/billing/people/get';
+/** The Home's public plans: what its owner picks from, with that Home's limits and prices. */
+const PLANS_PATH = '/v1/plans';
 const PLAN_SET_PATH = '/v1/home/billing/plan/set';
 const CANCEL_PATH = '/v1/home/billing/plan/cancel';
 const CREDITS_PATH = '/v1/home/billing/credits/adjust';
@@ -129,6 +133,8 @@ async function addHome(
     paidPlansEnabled?: boolean;
     projection?: Parameters<typeof homeGovernanceProjectionFixture>[0];
     person?: unknown;
+    /** What the Home answers for its plans; Happier Cloud's catalog when not said. */
+    plans?: Parameters<typeof harness.answer>[2];
   }>,
 ): Promise<string> {
   const home = await harness.addHome({
@@ -144,6 +150,7 @@ async function addHome(
   });
   harness.answer(home, GET_PATH, { body: homeAccountDetailFixture('ada') });
   harness.answer(home, PERSON_PATH, { body: options?.person ?? polarPerson() });
+  harness.answer(home, PLANS_PATH, options?.plans ?? { body: homePlansFixture() });
   harness.answer(home, AUDIT_PATH, { body: { items: [], nextCursor: null } });
   return home;
 }
@@ -182,6 +189,12 @@ async function press(screen: Screen, testID: string) {
 }
 
 async function openSheet(screen: Screen, action: string, sheet: string) {
+  // Set plan and Cancel wait for the Home's plans.
+  await waitForHomeGovernance(() =>
+    expect(
+      screen.tree.root.findByProps({ testID: action }).props.disabled,
+    ).toBeFalsy(),
+  );
   await press(screen, action);
   await waitForHomeGovernance(() => {
     expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(sheet);
@@ -197,10 +210,14 @@ function hasTestId(screen: Screen, testID: string): boolean {
 }
 
 function billingRequests(): number {
-  return harness.requests.filter((request) =>
-    request.path.startsWith('/v1/home/billing/'),
+  return harness.requests.filter(
+    (request) =>
+      request.path.startsWith('/v1/home/billing/') ||
+      request.path === PLANS_PATH,
   ).length;
 }
+
+const platformOS = Platform.OS;
 
 beforeEach(async () => {
   installHomeGovernanceBoundaries(harness);
@@ -211,9 +228,13 @@ beforeEach(async () => {
     await import('@/sync/api/capabilities/serverFeaturesClient');
   resetServerFeaturesClientForTests();
   await harness.reset();
+  Platform.OS = 'web';
 });
 
 afterEach(() => {
+  Platform.OS = platformOS;
+  // The modal boundary keeps what a test opened: close it, so the next test reads only its own sheet.
+  Modal.hideAll();
   standardCleanup();
 });
 
@@ -556,6 +577,122 @@ describe('the billing sheets', () => {
       harness.requestsFor(RESET_TOKEN_PATH).map((request) => request.input),
     ).toEqual([{ accountId: 'ada', meter: 'voice_seconds', amount: 3_600 }]);
     expect(JSON.stringify(screen.tree.toJSON())).toContain('rst_token_value');
+  });
+});
+
+describe('the plans a Home sells', () => {
+  it('offers only the plans this Home configured, with its own limits, never a catalog plan it does not sell', async () => {
+    const home = await addHome({
+      person: freePerson(),
+      plans: {
+        body: homePlansFixture({
+          planIds: ['plus', 'pro'],
+          limits: { plus: { sessionRetentionDays: 777 } },
+        }),
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+
+    expect(hasTestId(screen, 'home-billing-set-plan-plan:plus')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-set-plan-plan:pro')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-set-plan-plan:lite')).toBe(false);
+    await press(screen, 'home-billing-set-plan-plan:plus');
+    // What changes compares the Home's own number for Plus, not the catalog's.
+    expect(hasTestId(screen, 'home-billing-set-plan-changes')).toBe(true);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('777');
+    expect(harness.requestsFor(PLANS_PATH)).toHaveLength(1);
+  });
+
+  it('holds Set plan and Cancel while the Home’s plans cannot be read, and keeps credits and resets', async () => {
+    const home = await addHome({
+      plans: { status: 503, body: { error: 'unavailable' } },
+    });
+
+    const screen = await renderWithBilling(home);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-person-stale')).toBe(true),
+    );
+    const disabled = (testID: string) =>
+      screen.tree.root.findByProps({ testID }).props.disabled;
+    expect(disabled('home-billing-person-set-plan')).toBe(true);
+    expect(disabled('home-billing-person-cancel')).toBe(true);
+    expect(disabled('home-billing-person-credits')).toBeFalsy();
+    expect(disabled('home-billing-person-reset')).toBeFalsy();
+  });
+});
+
+describe('prices', () => {
+  const hasPrice = (screen: Screen) =>
+    /\$\d/.test(JSON.stringify(screen.tree.toJSON()));
+
+  it('shows the Home’s prices where the app sells plans', async () => {
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+
+    await waitForHomeGovernance(() =>
+      expect(
+        screen.tree.root.findByProps({ testID: 'home-billing-person-plan' })
+          .props.subtitle,
+      ).toContain('$19'),
+    );
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+    await press(screen, 'home-billing-set-plan-plan:plus');
+
+    expect(hasTestId(screen, 'home-billing-set-plan-prices')).toBe(true);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('$6.99');
+  });
+
+  it('names plans, limits and actions on a native app without a price in Plan & usage or a payer’s Set plan', async () => {
+    Platform.OS = 'ios';
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+
+    expect(
+      screen.tree.root.findByProps({ testID: 'home-billing-person-plan' })
+        .props.title,
+    ).toBe('Pro · Always-On');
+    expect(hasTestId(screen, 'home-billing-person-credits')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-person-reset')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-set-plan-plan:plus')).toBe(true);
+    await press(screen, 'home-billing-set-plan-plan:plus');
+    // The change still says what it changes; the receipt of two prices is not drawn.
+    expect(hasTestId(screen, 'home-billing-set-plan-changes')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-set-plan-prices')).toBe(false);
+    expect(hasPrice(screen)).toBe(false);
+  });
+
+  it('says when a grant ends on a native app, without what it is worth', async () => {
+    Platform.OS = 'ios';
+    const home = await addHome({ person: freePerson() });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+    await press(screen, 'home-billing-set-plan-plan:pro');
+
+    const text = JSON.stringify(screen.tree.toJSON());
+    expect(text).toContain(t('homeGovernance.billing.sheets.grantNoEnd'));
+    expect(hasPrice(screen)).toBe(false);
   });
 });
 
