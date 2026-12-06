@@ -7,10 +7,11 @@ import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBui
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
-import { isJsonOwnerFileLockActive, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
+import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 
 /**
  * The one owner of a source revision's dependency installation, for revision
@@ -336,8 +337,38 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   const result = { roots: [], bytes: 0 };
   const root = join(treesRoot, INSTALLS);
   const entries = (await readdir(root, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)))
-    .filter(entry => entry.isDirectory() && !entry.name.includes('.tmp-') && existsSync(join(root, entry.name, INSTALL_MARKER)));
-  const dated = await Promise.all(entries.map(async entry => ({ name: entry.name, at: (await lstat(join(root, entry.name))).mtimeMs })));
+    .filter(entry => entry.isDirectory());
+  const complete = entries.filter(entry => !entry.name.includes('.tmp-') && existsSync(join(root, entry.name, INSTALL_MARKER)));
+  for (const { name } of entries) {
+    // An interrupted install can leave its private staging directory behind.
+    // The identity's install lock protects staging just as it protects publication.
+    const staging = /^([a-f0-9]{64})\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(name);
+    if (!staging || process.platform !== 'linux') continue;
+    const directory = join(root, name);
+    const installDir = join(root, staging[1]);
+    if (liveCommands.includes(directory) || references.some(path => path === directory || path.startsWith(directory + sep))
+      || isJsonOwnerFileLockActive(`${installDir}.lock`, { staleAfterMs: Infinity })) continue;
+    const inspect = async () => {
+      const bytes = await revisionReclaimableBytes(directory).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (bytes === null) return;
+      const observation = reapHistoricalTempRoots(root, '/proc', {
+        candidateNames: [name], minimumAgeMs: null, singleDevice: true, dryRun,
+      });
+      if (dryRun ? observation.reclaimableRoots : observation.reclaimedRoots) {
+        result.roots.push(directory);
+        result.bytes += bytes;
+      }
+    };
+    if (dryRun) await inspect();
+    else {
+      try { await withBaseLock(installDir, signal, inspect, { wait: false }); }
+      catch (error) { if (error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error; }
+    }
+  }
+  const dated = await Promise.all(complete.map(async entry => ({ name: entry.name, at: (await lstat(join(root, entry.name))).mtimeMs })));
   keep = new Set(keep);
   dated.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
   for (const { name } of dated.slice(0, 2)) keep.add(name);
@@ -395,8 +426,8 @@ async function readBundleInstallReferences(treesRoot, retiredBundles) {
 }
 
 /** One base per revision on this host; concurrent requests for it build it once. */
-export function withBaseLock(baseDir, signal, run) {
-  return withJsonOwnerFileLock(run, { lockPath: `${baseDir}.lock`, timeoutMs: Infinity, staleAfterMs: Infinity, signal,
+export function withBaseLock(baseDir, signal, run, { wait = true } = {}) {
+  return withJsonOwnerFileLock(run, { wait, lockPath: `${baseDir}.lock`, timeoutMs: Infinity, staleAfterMs: Infinity, signal,
     errorLabel: 'source revision base lock' });
 }
 

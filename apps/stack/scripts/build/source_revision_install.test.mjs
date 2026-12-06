@@ -278,6 +278,32 @@ test('shared maintenance reclaims revision installs and bases with dry-run parit
   });
 
 
+test('maintenance retires an abandoned install staging directory but keeps a locked builder',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-abandoned-install-' });
+    const treesRoot = fixture.path('source-revision-trees');
+    const staging = async digit => {
+      const identity = digit.repeat(64);
+      const dir = join(treesRoot, 'installs', identity);
+      const temporary = dir + '.tmp-01234567-89ab-cdef-0123-456789abcdef';
+      await mkdir(temporary, { recursive: true });
+      await writeFile(join(temporary, 'payload'), 'partial install');
+      return { dir, temporary };
+    };
+    const abandoned = await staging('a');
+    const busy = await staging('b');
+    const { sweepUnreferencedInstalls, withBaseLock } = await import('./source_revision_install.mjs');
+    await withBaseLock(busy.dir, undefined, async () => {
+      const preview = await sweepUnreferencedInstalls({ treesRoot, dryRun: true });
+      assert.deepEqual(preview.roots, [abandoned.temporary]);
+      assert.equal(existsSync(abandoned.temporary), true);
+      const applied = await sweepUnreferencedInstalls({ treesRoot });
+      assert.deepEqual(applied.roots, preview.roots);
+      assert.equal(existsSync(abandoned.temporary), false);
+      assert.equal(existsSync(busy.temporary), true);
+    });
+  });
+
 test('queued revision consumption pins an existing install until the consumer releases it', async t => {
   const { fixture, repoDir, env, prepare } = await createWorkspace(t);
   const first = await prepare('queued');
