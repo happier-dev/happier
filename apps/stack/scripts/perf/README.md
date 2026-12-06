@@ -532,9 +532,11 @@ noise floor before drawing a timing conclusion.
 
 The per-request table contains the normalized endpoint, call site, browser
 initiator, available project-relative stack frames, observed trigger, phase,
-byte sizes, duration and SQL statement count. The SQL field accepts a count
-from the observation producer or the opted-in, exact Home dev/QA response
-header named by `--sql-header`. Blank cells mean unavailable. A declaration
+byte sizes, duration and physical SQL statement count. On the selected Home,
+`HAPPIER_SQL_TELEMETRY=1` emits `x-happier-sql-stats`. The recorder reads its
+`sql` field by default. `--sql-header` selects an alternate header, including
+legacy numeric values. Fixture-side observations can supply `sqlStatements`.
+Blank cells mean unavailable. A declaration
 of purpose or the time a request ran does not identify a causal trigger.
 
 Combine `--cdp` and `--observations CAPTURE.json` to collect browser flows and

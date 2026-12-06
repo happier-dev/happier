@@ -506,7 +506,10 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     entry.row.status = event.response.status;
     if (sqlHeader && entry.kind === 'request' && new URL(entry.row.url).origin === serverOrigin) {
       const value = Object.entries(event.response.headers ?? {}).find(([name]) => name.toLowerCase() === sqlHeader)?.[1];
-      if (typeof value === 'string' && /^\d+$/u.test(value) && isByteCount(Number(value))) entry.row.sqlStatements = Number(value);
+      // The Home header counts physical SQL separately from ORM calls and transactions.
+      const count = typeof value === 'string' ? /^(?:orm=\d+;sql=(\d+);tx=\d+|(\d+))$/u.exec(value) : null;
+      const statements = Number(count?.[1] ?? count?.[2]);
+      if (isByteCount(statements)) entry.row.sqlStatements = statements;
     }
     entry.row.cached = Boolean(event.response.fromDiskCache || event.response.fromServiceWorker || event.response.fromPrefetchCache);
   });
@@ -850,8 +853,7 @@ function parseArgs(argv) {
   return options;
 }
 
-function parseSqlHeader(name) {
-  if (name === undefined) return undefined;
+function parseSqlHeader(name = 'x-happier-sql-stats') {
   if (typeof name !== 'string' || !/^x-happier-[a-z0-9-]+$/iu.test(name)) throw new Error('Expected the dev/QA SQL counter header name');
   return name.toLowerCase();
 }
