@@ -15,7 +15,6 @@ import {
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -49,8 +48,7 @@ export function readHomeName(serverId: string): string {
 /** This Home's offer when it is the active Home (the plan read is the active Home's); unavailable for any other. */
 export function useActiveHomeAlwaysOnOffer(serverId: string | null, options?: Readonly<{ enabled?: boolean }>): AlwaysOnOffer {
     const isActiveHome = serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId);
-    const plansDecision = useFeatureDecision('plans', { scopeKind: 'server', serverId });
-    const enabled = isActiveHome && options?.enabled !== false && plansDecision?.state !== 'disabled';
+    const enabled = isActiveHome && options?.enabled !== false;
     const activeOffer = useAlwaysOnOffer(serverId ? readHomeName(serverId) : '', { enabled });
     return enabled ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
 }

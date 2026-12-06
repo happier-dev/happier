@@ -89,7 +89,7 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
   const { model, testIDPrefix } = props;
   const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
   const [ownerMenuOpen, setOwnerMenuOpen] = React.useState(false);
-  const teamsFeatureEnabled = useFeatureDecision('teams', { scopeKind: 'server', serverId: model.serverId })?.state === 'enabled';
+  const teamsFeatureEnabled = useFeatureDecision('teams', { scopeKind: 'spawn', serverId: model.serverId })?.state === 'enabled';
   const projectItems = React.useMemo((): DropdownMenuItem[] => [
     { id: DEPLOYMENT_NEW_PROJECT_CHOICE_ID, title: t('capabilities.store.appPage.projectNew'), subtitle: props.newProjectHint,
       checked: model.newProject },
