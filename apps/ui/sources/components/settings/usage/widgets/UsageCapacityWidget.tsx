@@ -596,7 +596,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
             key={runKey(run)}
             testID={run.pool && isFramedRun(run, runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
             style={[
-              isFramedRun(run, runs) ? styles.pool : listed ? styles.list : styles.run,
+              // The outline only parts a pool from what sits beside it; a lone pool is the card's whole content, so a
+              // second box inside the card would say nothing (M33; lab p2pool A4 groups by its head alone).
+              isFramedRun(run, runs) ? runs.length > 1 ? styles.pool : styles.poolAlone : listed ? styles.list : styles.run,
               // A run keeps room for every cell's name and address; when the runs cannot all hold it on one line
               // (nine accounts beside a sidebar) a pool takes the next line instead of cutting each address to a
               // fragment (acceptance 11-21 #4).
@@ -1024,6 +1026,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border.default,
     padding: theme.space.s12,
   },
+  poolAlone: { gap: theme.space.s8, minWidth: 0 },
   poolLabel: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
   cell: { flex: 1, minWidth: 0, gap: theme.space.s6 },
   cellListed: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },

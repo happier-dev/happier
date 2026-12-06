@@ -6,6 +6,8 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { resolveHappierFocusRingVisible } from '@happier-dev/plugin-ui/presentation';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -110,6 +112,9 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
     // so the ref stays false there and press keeps plain toggle semantics.
     const hoveredRef = React.useRef(false);
     const focusedRef = React.useRef(false);
+    // The trigger stretches across its column, so a datum can fill a card that clips its edges (the Period summary
+    // figure): its keyboard ring is drawn inside the box (`inset`), never cut to one side.
+    const [ringFocused, setRingFocused] = React.useState(false);
     const openedByFocusRef = React.useRef(false);
     const resolvedTriggerTestID = triggerTestID ?? (testID ? `${testID}-trigger` : undefined);
     const commands = useCurrentUiContextLocalCommands(disabled ? [] : [
@@ -181,11 +186,12 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
                     accessibilityLabel={props.accessibilityLabel ?? `${title}: ${value}`}
                     aria-describedby={interaction.describedBy}
                     onPress={(event) => { event?.stopPropagation?.(); interaction.onPress(); }}
-                    onFocus={() => interaction.onFocusChange(true)}
-                    onBlur={() => interaction.onFocusChange(false)}
+                    onFocus={() => { setRingFocused(true); interaction.onFocusChange(true); }}
+                    onBlur={() => { setRingFocused(false); interaction.onFocusChange(false); }}
                     onHoverIn={() => interaction.onHoverChange(true)}
                     onHoverOut={() => interaction.onHoverChange(false)}
-                    style={[styles.trigger, triggerStyle]}
+                    style={[styles.trigger, triggerStyle, focusRingStyle({ focused: resolveHappierFocusRingVisible(ringFocused),
+                        color: theme.colors.border.focus, placement: 'inset' }) as StyleProp<ViewStyle>]}
                 >
                     {children}
                 </Pressable>}

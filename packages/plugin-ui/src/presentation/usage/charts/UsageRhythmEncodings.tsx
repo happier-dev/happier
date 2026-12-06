@@ -60,7 +60,8 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
   // drawing's right edge (72B N8, 89b N8). It keeps the lab's place just above the dot when no drawn line passes through
   // the label, else the nearest baseline, down to the dot's middle or up half a line, where none does: neither a ridge
   // (USAGE-ACCEPT 1121 #17; 78 N13, Monday's afternoon under "Wed 11:00") nor an empty weekday's resting line (89b N8,
-  // Monday's line through "Thu 19:00"). A label with no clear place beside its dot reads as one line above the drawing.
+  // Monday's line through "Thu 19:00"). A label with no clear place beside its dot reads as one line above the drawing,
+  // over its hour.
   const px = axis + (peak.hour / 23) * plot;
   const fontPx = svgText.styles.body.fontSize ?? svgText.fontSize;
   const peakTextWidth = (peakText?.length ?? 0) * fontPx * HAPPIER_DATA_METRICS.averageCharacterEm;
@@ -91,12 +92,16 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
     return baseline === undefined ? [] : [{ side, baseline }];
   })[0] ?? null;
   const peakAbove = width !== null && peakText !== null && placement === null;
+  // Said above the drawing, the label still stands over its own hour (72B N8: a top-left line read as a caption, not as
+  // the peak's name), kept inside the drawing's width.
+  const aboveTextWidth = (peakText?.length ?? 0) * (svgText.styles.caption.fontSize ?? fontPx) * HAPPIER_DATA_METRICS.averageCharacterEm;
+  const aboveLeft = width === null ? 0 : Math.round(Math.max(0, Math.min(width - aboveTextWidth, px - aboveTextWidth / 2)));
   const columns = Array.from({ length: 24 }, (_, hour) => props.labels.clock(hour));
   const rows = grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
     : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)))] as const);
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     {peakAbove && peakText ? <HappierText testID={props.testID ? `${props.testID}-peak` : undefined}
-      style={{ ...svgText.styles.caption, color: props.theme.colors.text }}>{peakText}</HappierText> : null}
+      style={{ ...svgText.styles.caption, color: props.theme.colors.text, marginLeft: aboveLeft }}>{peakText}</HappierText> : null}
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {width !== null ? <Svg width={width} height={height}>
         {(() => {

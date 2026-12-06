@@ -7,7 +7,7 @@ import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThem
 import { lightTheme } from '@/theme';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { fillUsageMixCalendar, fillUsageTrendCalendar, usageAxisTicks, usageSourceTimelineSeries, usageVolumeSeries, useUsageSeriesLens } from './usageSeriesPresentation';
+import { fillUsageMixCalendar, fillUsageTrendCalendar, usageAxisTicks, usageSeriesValueFormatter, usageSourceTimelineSeries, usageVolumeSeries, useUsageSeriesLens } from './usageSeriesPresentation';
 import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
@@ -383,4 +383,18 @@ describe('usage axis ticks', () => {
         expect(month.map((tick) => tick.bucket)).toEqual([0, 7, 15, 22, 29]);
         expect(month.every((tick) => tick.label === `d${tick.bucket}`)).toBe(true);
     });
+});
+
+// The cost scale read "$12.00 · $6.00 · $0.00" on Costs (M33): a round scale step is a whole amount, and the lab's money
+// says whole amounts without cents ("$200", "$130") while a fractional amount keeps its cents ("$4.80").
+describe('usageSeriesValueFormatter', () => {
+  it('says a whole amount without cents and keeps the cents of a fractional one', () => {
+    const format = usageSeriesValueFormatter('cost', 'USD');
+    expect(format(12)).toBe('$12');
+    expect(format(0)).toBe('$0');
+    expect(format(1200)).toBe('$1,200');
+    expect(format(4.8)).toBe('$4.80');
+    expect(format(27.16)).toBe('$27.16');
+    expect(format(0.0042)).toBe('$0.0042');
+  });
 });

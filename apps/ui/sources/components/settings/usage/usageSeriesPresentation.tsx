@@ -350,8 +350,14 @@ export function usageDailyBarGeometry(bucketCount: number) {
     } as const;
 }
 
+/**
+ * How a Usage chart says its values: tokens compactly, money in the lab's style, whole amounts without cents ("$12",
+ * the round steps of a cost scale) and a fractional amount with them ("$4.80").
+ */
 export function usageSeriesValueFormatter(metric: 'tokens' | 'cost' | 'requests', currency: string) {
-    return metric === 'cost' ? (value: number | null) => formatUsageCost(value, currency) : formatTokenCount;
+    if (metric !== 'cost') return formatTokenCount;
+    return (value: number | null) => value !== null && Number.isInteger(value)
+        ? formatUsageCost(value, currency).replace(/[.,]00(?=\D*$)/, '') : formatUsageCost(value, currency);
 }
 
 /** What choosing one series in the lens or the legend does (a drill), worded by its caller. */

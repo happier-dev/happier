@@ -164,7 +164,13 @@ describe('Rhythm and planet chart datum targets', () => {
     const jagged = datums(<UsageWeekTide {...base} width={480} labels={labels} model={{ encoding: 'amount', grid: grid(hour => hour % 2 === 0) }} />);
     try {
       expect(peakLabel(jagged.container)).toBeUndefined();
-      expect(jagged.container.querySelector('[data-testid="chart-peak"]')?.textContent).toBe('Wed 11:00 · 1 h 37 min');
+      const above = jagged.container.querySelector<HTMLElement>('[data-testid="chart-peak"]');
+      expect(above?.textContent).toBe('Wed 11:00 · 1 h 37 min');
+      // M33: the line above stands over its hour, not at the card's left edge where it reads as a caption.
+      const dot = Number(jagged.container.querySelector('svg circle')?.getAttribute('cx'));
+      const left = parseFloat(above!.style.marginLeft);
+      expect(left).toBeGreaterThan(0);
+      expect(left).toBeLessThan(dot);
     } finally { jagged.unmount(); }
   });
   it('keeps the Week tide peak beside its dot over weekdays with nothing drawn, at the half-column and phone widths (89b N8)', () => {

@@ -51,6 +51,20 @@ describe('ChartTooltip', () => {
         act(() => trigger.props.onHoverOut());
         expect(screen.findByType('Popover' as never).props.open).toBe(false);
     });
+    it('draws its keyboard ring inside its box, so a datum filling a clipped card keeps all four sides (M33: the Period summary figure showed only a bottom line)', async () => {
+        const previous = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const screen = await renderScreen(<ChartTooltip testID="hero" title="Tokens" value="17.1M" accentColor="red"><View /></ChartTooltip>);
+            const ring = () => [screen.findByTestId('hero-trigger')!.props.style].flat(Infinity)
+                .reduce<Record<string, unknown>>((all, part) => ({ ...all, ...(part && typeof part === 'object' ? part : {}) }), {});
+            expect(ring().outlineStyle).toBeUndefined();
+            act(() => screen.findByTestId('hero-trigger')!.props.onFocus());
+            expect(ring()).toMatchObject({ outlineStyle: 'solid', outlineOffset: -2 });
+            act(() => screen.findByTestId('hero-trigger')!.props.onBlur());
+            expect(ring().outlineStyle).toBeUndefined();
+        } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previous }); }
+    });
     it('opens a mark\'s value above it and a control\'s detail below it (82 #15: the basis chip\'s Details covered the hero)', async () => {
         const mark = await renderScreen(<ChartTooltip testID="mark" title="Monday" value="2" accentColor="red"><View /></ChartTooltip>);
         expect(mark.findByType('Popover' as never).props.placement).toBe('top');
