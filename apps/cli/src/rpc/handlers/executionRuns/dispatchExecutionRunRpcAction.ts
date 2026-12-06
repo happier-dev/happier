@@ -565,7 +565,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...runStartRequest
       } = parsed.data;
       const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
-        ?? (parsed.data.intent === 'side_question' || usesBackgroundTaskRunner ? actionOptions?.externalActionExecutionAuthorization : undefined);
+        ?? actionOptions?.externalActionExecutionAuthorization;
       const requesterWorkAttributionV1 = attachedRequesterAuthorization
         ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: attachedRequesterAuthorization }, params.context.serverId)
         : parsed.data.intent === 'side_question'

@@ -1,6 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
@@ -90,6 +94,63 @@ async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-se
   if (!requester) throw new Error('Guest requester custody was refused');
   return requester;
 }
+
+it('retains the admitted attached Run requester and refuses a different person stopping their Side Question', async () => {
+  await withAdmittedSessionRun({
+    fork: true, resume: true, directOwner: true, parentMetadata: parentResume,
+    replayTranscript: { guestToken, rows: [] },
+    run: async fixture => {
+      const { sessionId } = fixture.session;
+      const bridge = fixture.bridge!;
+      const guest = await admitGuest(fixture, 'agent-session');
+      try {
+        const executor = createExecutionRunRpcActionExecutor({ manager: bridge,
+          context: { sessionId, cwd: fixture.directory, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+            serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+            readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
+            readPromptCredentials: async () => fixture.credentials },
+          policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true,
+        });
+        const context = buildActionExecutorContextForRpc({ defaultSessionId: sessionId,
+          serverId: fixture.requesterWorkAttributionV1.serverId, callerInputAuthorization: guest.authorization,
+          callerAuthority: 'account_automation' });
+        const request = { sessionId, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', instructions: 'Reply with the current task.' } as const;
+        const delegateNative = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(delegateNative.open);
+        const delegate = await executor.execute('execution.run.start', { ...request, intent: 'delegate',
+          backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null }, context);
+        expect(delegate.ok, JSON.stringify(delegate)).toBe(true);
+        const { runId: delegateId } = ExecutionRunStartResponseSchema.parse(delegate.ok && delegate.result);
+        expect(bridge.get(delegateId)).toMatchObject({ requesterWorkAttributionV1: { accountId: guestAccountId },
+          executionAuthorization: guest.authorization });
+        await Promise.race([delegateNative.waitForInputs(1), bridge.waitForTerminal(delegateId)]);
+        expect(delegateNative.opens).toHaveLength(1);
+        await bridge.stop(delegateId);
+
+        const questionNative = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(questionNative.open);
+        const question = await executor.execute('execution.run.start', { ...request, intent: 'side_question', replay,
+          backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+          retentionPolicy: 'resumable', ioMode: 'streaming',
+          launchOrigin: { kind: 'session', sessionId } }, context);
+        expect(question.ok, JSON.stringify(question)).toBe(true);
+        const { runId: questionId } = ExecutionRunStartResponseSchema.parse(question.ok && question.result);
+        await Promise.race([questionNative.waitForInputs(1), bridge.waitForTerminal(questionId)]);
+        expect(bridge.getPublic(questionId)).toMatchObject({ status: 'running', sideQuestionContextMode: 'native_fork' });
+        await expect(executor.execute('execution.run.stop', { sessionId, runId: questionId, sideQuestion: true }, {
+          defaultSessionId: sessionId, authority: 'present_user', surface: 'rpc',
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+        })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+        questionNative.complete('The current task is to answer the question.');
+        await bridge.waitForTerminal(questionId);
+        expect(bridge.getPublic(questionId)).toMatchObject({ status: 'succeeded' });
+      } finally {
+        await guest.dispose();
+      }
+    },
+  });
+});
 
 it.each(['person', 'agent-session'] as const)('opens the admitted parent conversation once for a guest %s without reading Replay pages', async caller => {
   const replayPages: string[] = [];
