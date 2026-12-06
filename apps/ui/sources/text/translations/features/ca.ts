@@ -2845,6 +2845,9 @@ const ca: Copy = {
     keepEncryptionKeyDescription: 'Conserva les claus d\'aquest dispositiu per al teu historial xifrat anterior i continua sense xifratge. Si ningú del teu compte ha fet aquest canvi, no continuïs.',
     keepEncryptionKeyAction: 'Conserva les claus i continua',
     keepEncryptionKeyFailed: 'No s\'ha pogut actualitzar aquest dispositiu. Torna-ho a provar.',
+    rotateRecoveryKey: "Canvia la meva clau de recuperació",
+    rotateRecoveryKeyDescription: "Desa la clau de recuperació nova abans d’acabar. Tots els dispositius hauran de tornar a iniciar sessió. Les persones que ja tenen còpies de les teves dades hi podran continuar accedint.",
+    rotateRecoveryKeyFailed: "No s’ha pogut canviar la clau de recuperació.",
 };
 
 const accountEncryptionRecoveryTranslations = { ca } as const;

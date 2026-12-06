@@ -115,9 +115,11 @@ async function withRecoverySecret<T>(
   credentials: StoredCredentials,
   args: readonly string[],
   signal: AbortSignal | undefined,
-  use: (secret: Uint8Array) => Promise<T>,
+  use: (secret: Uint8Array, locator?: Uint8Array) => Promise<T>,
 ): Promise<T> {
-  if (credentials.encryption?.type === 'legacy') return await use(credentials.encryption.secret);
+  if (credentials.encryption?.type === 'legacy') {
+    return await use(credentials.encryption.secret, credentials.encryption.recoveryLocator);
+  }
   let entered = readSecretFlag(args, '--recovery-key');
   if (!entered) {
     if (wantsJson(args)) {
@@ -131,7 +133,7 @@ async function withRecoverySecret<T>(
   const key = parseRecoveryKey(entered);
   if (!key.ok) throw new AccountSecurityCommandError('invalid_recovery_key');
   try {
-    return await use(key.bytes);
+    return await use(key.bytes, key.locator);
   } finally {
     key.bytes.fill(0);
   }
@@ -533,14 +535,16 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
     const currentRevision = security.password.revision;
     let request: ReturnType<typeof AccountPasswordChangeRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      request = await withRecoverySecret(credentials, args, signal, async (secret) => {
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
         const normalizedNativeEmail = normalizeSecurityEmail(security.nativeEmail);
         const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
         const preparedCredential = await prepareNativeEmailPasswordCredential({
           password: newPassword,
           secret,
           ...(signal ? { signal } : {}),
-        });
+        }, locator ? { accountId, homeId: expectedAudience.serverIdentityId, locator } : undefined);
         const preparation = await preparePasswordMutation(runtime, credentials, {
           v: 1,
           action: args.includes('--recover') ? 'recover' : 'change',
@@ -553,11 +557,12 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
         }, signal);
         return buildE2eeAccountPasswordChangeRequestV1({
           action: args.includes('--recover') ? 'recover' : 'change',
-          accountId: await resolveAccountId(runtime, credentials, signal),
+          accountId,
           normalizedNativeEmail,
           expectedCredentialRevision: expectedCredentialRevision ?? currentRevision,
           recoverySecret: secret,
-          expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
           expectedEnvelope: preparedCredential.envelope,
           preparation,
         });
@@ -623,7 +628,9 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
     const currentRevision = security.password.revision;
     let request: ReturnType<typeof AccountPasswordRemoveRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      request = await withRecoverySecret(credentials, args, signal, async (secret) => {
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
         const expectedCredentialRevision = revisionRaw
           ? Number.parseInt(revisionRaw, 10)
           : currentRevision;
@@ -634,11 +641,12 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
           normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
         }, signal);
         return buildE2eeAccountPasswordRemoveRequestV1({
-          accountId: await resolveAccountId(runtime, credentials, signal),
+          accountId,
           normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
           expectedCredentialRevision,
           recoverySecret: secret,
-          expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
           preparation,
         });
       });
@@ -702,13 +710,15 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
     }
     let request: ReturnType<typeof AccountPasswordEnrollRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      request = await withRecoverySecret(credentials, args, signal, async (secret) => {
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
         const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
         const preparedCredential = await prepareNativeEmailPasswordCredential({
           password,
           secret,
           ...(signal ? { signal } : {}),
-        });
+        }, locator ? { accountId, homeId: expectedAudience.serverIdentityId, locator } : undefined);
         const preparation = await preparePasswordMutation(runtime, credentials, {
           v: 1,
           action: 'connect',
@@ -722,10 +732,11 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
         return buildE2eeAccountPasswordEnrollRequestV1({
           email: normalizedEmail.normalizedEmail,
           ...(verificationToken ? { verificationToken } : {}),
-          accountId: await resolveAccountId(runtime, credentials, signal),
+          accountId,
           normalizedNativeEmail: normalizedEmail.normalizedEmail,
           recoverySecret: secret,
-          expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
           expectedEnvelope: preparedCredential.envelope,
           preparation,
         });

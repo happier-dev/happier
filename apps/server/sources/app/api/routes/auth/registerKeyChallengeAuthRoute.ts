@@ -19,6 +19,7 @@ import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/proto
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
     admitAccountContentKey,
+    readAccountPqRecipientEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
     isAccountContentKeyBindingRecoveryRequired,
     verifyAccountContentKeyBinding,
@@ -382,21 +383,18 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 || expectedCurrentness?.status !== "ready"
                 || expectedCurrentness.currentness
                     .encryptionMode !== "e2ee"
-                || !contentKeyBinding
+                || (contentKeyBinding === null && proofSuite !== "ml-dsa-65")
                 || !expectedCurrentness.currentness
                     .contentPublicKey
                 || !expectedCurrentness.currentness
                     .contentPublicKeySignature
-                || !bytesEqual(
-                    expectedCurrentness.currentness
-                        .contentPublicKey,
+                || (contentKeyBinding !== null && (!bytesEqual(
+                    expectedCurrentness.currentness.contentPublicKey,
                     contentKeyBinding.contentPublicKey,
-                )
-                || !bytesEqual(
-                    expectedCurrentness.currentness
-                        .contentPublicKeySignature,
+                ) || !bytesEqual(
+                    expectedCurrentness.currentness.contentPublicKeySignature,
                     contentKeyBinding.contentPublicKeySignature,
-                )
+                )))
             ) {
                 return reply.code(401).send({
                     error: "Invalid token",
@@ -447,6 +445,11 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         mode: "keyed",
                     })) return null;
                     await claimAccountProofInTx(tx, expectedAccount.id);
+                    if (contentKeyBinding === null) {
+                        // Only the admitted rotated binding can rejoin without the immutable predecessor attestation.
+                        const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
+                        if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();
+                    }
                     return auth.createTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],

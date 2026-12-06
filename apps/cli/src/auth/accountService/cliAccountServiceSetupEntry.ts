@@ -60,6 +60,7 @@ import {
 import {
   authenticateCliAccountService,
   parseCliAccountServiceRecoveryKey,
+  type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -315,7 +316,7 @@ async function chooseMethod(
     catalogOrder: readonly [number, number];
   }>[],
   input: CliAccountServiceSetupEntryInput,
-): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: Uint8Array }> | null> {
+): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
     ...keyMethods.map((method) => ({ kind: 'key' as const, method })),

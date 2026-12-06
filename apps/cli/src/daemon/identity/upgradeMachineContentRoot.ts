@@ -1,3 +1,4 @@
+import { isInitialAccountPqBindingProof, verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import axios from 'axios';
 
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -5,7 +6,6 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import {
     computeAccountPqEnrollmentPredecessorInstallationId,
-    verifyAccountPqEnrollmentV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -109,13 +109,14 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
     const secret = credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null;
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
-    const pinnedLocator = secret
+    const recoveryLocator = credentials.encryption.type === 'legacy' ? credentials.encryption.recoveryLocator : undefined;
+    const pinnedLocator = recoveryLocator ? encodeBase64(recoveryLocator, 'base64url') : secret
         ? deriveLocalRecoveryLocator(secret)
         : enrollment.binding.ed25519Pk;
     const expectedAccount = { homeId: scope.homeId, accountId, ed25519Pk: pinnedLocator };
-    if (!await verifyAccountPqEnrollmentV1(enrollment, expectedAccount)) return;
+    if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return;
     const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
-    if (!signInId && (!legacySecret || !enrollment.binding.predecessorInstallations.includes(
+    if (!signInId && (enrollment.binding.v !== 1 || !legacySecret || !enrollment.binding.predecessorInstallations.includes(
         computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),
     ))) return;
     if (signInId && credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
@@ -154,7 +155,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             }
             return;
         }
-        if (!legacySecret) return;
+        if (!isInitialAccountPqBindingProof(enrollment) || !legacySecret) return;
         if (!state.slot) {
             await transport.write(proposal);
             return;

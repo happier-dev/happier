@@ -31,6 +31,7 @@ import {
     ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT,
     openAccountSecurityForHome,
 } from './openAccountSecurityForHome';
+import { useAccountRecoveryKeyRotation } from './useAccountRecoveryKeyRotation';
 import { Icon } from '@/components/ui/icons/Icon';
 
 export const AccountSecuritySettingsScreen = React.memo(function AccountSecuritySettingsScreen() {
@@ -122,7 +123,12 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     }, [targetKey]);
 
     const recoveryKeyTriggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
-    const { canDisclose, open: openRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
+    const { canDisclose, open: openRecoveryKey, withRecoveryKey } = useRecoveryKeyDisclosure(recoveryEmail, recoveryKeyTriggerRef);
+    const onRotateRecoveryKey = useAccountRecoveryKeyRotation({
+        auth, router, recoveryEmail, withRecoveryKey,
+        isAvailable: routeTargetsActiveHome && routeTargetsActiveAccount && canDisclose
+            && projection?.recoveryKeyRotation === 'available',
+    });
     const [connectRequest, setConnectRequest] = React.useState<Readonly<{ accountId: string; serverId: string; count: number }> | null>(null);
     const openPasswordEnrollment = React.useCallback(() => {
         if (!securityAccountId) return;
@@ -197,6 +203,12 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
             <SettingSection section={ACCOUNT_SECURITY_SETTINGS.sectionRefs.backup}>
             {recoveryApplicable ? (
                 <ItemGroup title={t('settingsAccount.backup')}>
+                    {onRotateRecoveryKey ? (
+                        <Item testID="settings-account-rotate-recovery-key"
+                            title={t('settingsAccount.rotateRecoveryKey')}
+                            onPress={onRotateRecoveryKey}
+                        />
+                    ) : null}
                     <SettingRow
                         setting={ACCOUNT_SECURITY_SETTINGS.settings.recoveryKey}
                         testID="settings-account-recovery-key"

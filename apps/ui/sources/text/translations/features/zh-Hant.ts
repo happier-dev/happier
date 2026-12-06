@@ -2749,6 +2749,9 @@ const zhHant: Copy = {
     keepEncryptionKeyDescription: '保留此裝置上的金鑰以存取先前的加密歷史，並以不加密方式繼續。如果你的帳戶中沒有人做過此變更，請不要繼續。',
     keepEncryptionKeyAction: '保留金鑰並繼續',
     keepEncryptionKeyFailed: '無法更新此裝置。請再試一次。',
+    rotateRecoveryKey: "更換我的復原金鑰",
+    rotateRecoveryKeyDescription: "完成前請儲存新的復原金鑰。所有裝置都需要重新登入。已經持有你的資料副本的人仍可存取這些副本。",
+    rotateRecoveryKeyFailed: "無法更換復原金鑰。",
 };
 
 const accountEncryptionRecoveryTranslations = { 'zh-Hant': zhHant } as const;

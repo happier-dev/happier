@@ -2,11 +2,16 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, AccountRecoveryHistoryReadResponseV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
@@ -93,38 +98,90 @@ function mapError(error: unknown): CliAccountServiceAuthOutcome {
   return { kind: 'account_service_unavailable' };
 }
 
-export function parseCliAccountServiceRecoveryKey(input: string): Uint8Array | null {
+type RotatedCliAccountServiceRecoveryKey = Readonly<{ bytes: Uint8Array; locator: Uint8Array }>;
+export type CliAccountServiceRecoveryKey = Uint8Array | RotatedCliAccountServiceRecoveryKey;
+
+export function parseCliAccountServiceRecoveryKey(input: string): CliAccountServiceRecoveryKey | null {
   const parsed = parseRecoveryKey(input);
-  return parsed.ok ? parsed.bytes : null;
+  if (!parsed.ok) return null;
+  return parsed.locator === undefined ? parsed.bytes : { bytes: parsed.bytes, locator: parsed.locator };
 }
 
-async function signDirectoryChallenge(input: Readonly<{
+async function signCliRecoveryChallenge(input: Readonly<{
   key: Uint8Array;
-  keyPair: ReturnType<typeof tweetnacl.sign.keyPair.fromSeed>;
-  challenge: KeyChallengeV2IssueResponse;
+  locator: Uint8Array;
+  legacySigningKey?: Uint8Array;
+  challenge: KeyChallengeV2IssueResponse & Readonly<{ expectedAccountId?: string; requireExistingAccount?: true }>;
   proofSuite: KeyChallengeProofSuite;
+  credentialKind: 'account_directory' | 'terminal';
   continuation?: KeyChallengeContinuationV1;
 }>) {
-  const { key, keyPair, challenge, proofSuite, continuation } = input;
+  const { key, locator, legacySigningKey, challenge, proofSuite, credentialKind, continuation } = input;
   const transcript = createKeyChallengeProofSigningInputV3({
-    proofSuite, purpose: continuation?.kind ?? 'account_directory', credentialKind: 'account_directory', locator: keyPair.publicKey, challenge, continuation: continuation?.digest,
+    proofSuite, purpose: continuation?.kind ?? (credentialKind === 'terminal' ? 'account' : 'account_directory'),
+    credentialKind, locator, challenge, continuation: continuation?.digest,
   });
   const signature = proofSuite === 'ml-dsa-65'
     ? await (await import('@happier-dev/protocol/crypto/accountMlDsa65')).signInitialAccountMlDsa65Proof(transcript, key)
-    : tweetnacl.sign.detached(transcript, keyPair.secretKey);
+    : legacySigningKey ? tweetnacl.sign.detached(transcript, legacySigningKey) : null;
+  if (!signature) throw new Error('Legacy recovery signing material is missing');
   return {
     challengeId: challenge.challengeId,
     proofSuite,
     signature: encodeBase64(signature),
-    publicKey: encodeBase64(keyPair.publicKey),
+    publicKey: encodeBase64(locator),
+    ...(challenge.expectedAccountId ? { expectedAccountId: challenge.expectedAccountId } : {}),
+    ...(challenge.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
   };
+}
+
+async function recoverDirectoryContentKey(input: Readonly<{
+  service: CliAccountServiceSelection;
+  request: NonNullable<AuthDependencies['request']>;
+  key: RotatedCliAccountServiceRecoveryKey;
+  directoryToken: string;
+  signal?: AbortSignal;
+}>): Promise<Uint8Array | null> {
+  const { service, request, key, directoryToken, signal } = input;
+  const accountId = readAccountIdFromToken(directoryToken);
+  if (!accountId) return null;
+  const post = async (path: string, body: unknown, token?: string) => {
+    signal?.throwIfAborted();
+    return await readJson(await request(path, { method: 'POST', signal, body: JSON.stringify(body), headers: {
+      'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    } }));
+  };
+  const challenge = KeyChallengeV2IssueResponseSchema.parse(await post('/v1/auth/challenge', { expectedAccountId: accountId }));
+  const homeId = service.serverIdentityId;
+  if (challenge.audience.origin !== service.canonicalServerUrl || challenge.audience.serverIdentityId !== homeId) return null;
+  const signed = await signCliRecoveryChallenge({ key: key.bytes, locator: key.locator, proofSuite: 'ml-dsa-65', credentialKind: 'terminal',
+    challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true } });
+  const ordinary = await post('/v1/auth', { ...signed, credentialKind: 'terminal' });
+  if (typeof ordinary !== 'object' || ordinary === null || !('token' in ordinary) || typeof ordinary.token !== 'string'
+    || readAccountIdFromToken(ordinary.token) !== accountId) return null;
+  const locator = encodeBase64(key.locator, 'base64url');
+  const { historyCapsule, ...proof } = AccountRecoveryHistoryReadResponseV1Schema.parse(await post(
+    ACCOUNT_RECOVERY_HISTORY_PATH_V1, { homeId, accountId, locator }, ordinary.token,
+  ));
+  if (!await verifyAccountPqCurrentBinding(proof, { homeId, accountId, ed25519Pk: locator })) return null;
+  const capsule = decodeBase64(historyCapsule, 'base64url');
+  if (computeAccountRecoveryHistoryDigestV1(capsule) !== proof.binding.historyDigest) return null;
+  const currentRoot = deriveAccountContentRootV2(key.bytes);
+  try {
+    const history = openAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator: key.locator }, contentRoot: currentRoot, capsule });
+    if (!history) return null;
+    for (const root of history.predecessorContentRoots) root.fill(0);
+    return history.legacyContentKey;
+  } finally {
+    currentRoot.fill(0);
+  }
 }
 
 export async function authenticateCliAccountService(
   input: Readonly<{
     service: CliAccountServiceSelection;
     method: RequestedMethod;
-    key?: Uint8Array;
+    key?: CliAccountServiceRecoveryKey;
     signal?: AbortSignal;
     timeoutMs?: number;
   }>,
@@ -148,10 +205,14 @@ export async function authenticateCliAccountService(
       const generatedKey = input.method.action === 'provision'
         ? (deps.randomBytes ?? ((size: number) => new Uint8Array(nodeRandomBytes(size))))(32)
         : null;
-      const key = input.key ?? generatedKey;
-      if (!(key instanceof Uint8Array) || key.byteLength !== 32) return { kind: 'key_required' };
       const bootstrap = input.method.action === 'provision';
-      const keyPair = tweetnacl.sign.keyPair.fromSeed(key);
+      const rotatedKey = input.key && !(input.key instanceof Uint8Array) ? input.key : null;
+      if (bootstrap && rotatedKey) return { kind: 'key_required' };
+      const key = rotatedKey?.bytes ?? (input.key instanceof Uint8Array ? input.key : generatedKey);
+      if (!key || key.byteLength !== 32 || (rotatedKey && rotatedKey.locator.byteLength !== 32)) return { kind: 'key_required' };
+      const keyPair = rotatedKey ? null : tweetnacl.sign.keyPair.fromSeed(key);
+      const locator = rotatedKey?.locator ?? keyPair?.publicKey;
+      if (!locator) return { kind: 'key_required' };
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
         const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
@@ -164,7 +225,8 @@ export async function authenticateCliAccountService(
           return { kind: 'identity_mismatch' as const };
         }
         input.signal?.throwIfAborted();
-        const proof = await signDirectoryChallenge({ key, keyPair, challenge: issue.data, proofSuite });
+        const proof = await signCliRecoveryChallenge({ key, locator, legacySigningKey: keyPair?.secretKey, proofSuite,
+          credentialKind: 'account_directory', challenge: { ...issue.data, ...(rotatedKey ? { requireExistingAccount: true } : {}) } });
         input.signal?.throwIfAborted();
         const response = await request('/v1/auth/account-directory', {
           method: 'POST',
@@ -179,7 +241,7 @@ export async function authenticateCliAccountService(
       try {
         let attempt = await redeem(bootstrap ? 'ed25519' : 'ml-dsa-65');
         if (attempt.kind !== 'response') return attempt;
-        if (!bootstrap && attempt.response.status === 401) {
+        if (!bootstrap && !rotatedKey && attempt.response.status === 401) {
           const failure: unknown = await attempt.response.clone().json().catch(() => null);
           if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') {
             attempt = await redeem('ed25519');
@@ -188,21 +250,18 @@ export async function authenticateCliAccountService(
         if (attempt.kind !== 'response') return attempt;
         authPayload = await readJson(attempt.response);
       } finally {
-        keyPair.secretKey.fill(0);
+        keyPair?.secretKey.fill(0);
       }
       const token = typeof authPayload === 'object' && authPayload !== null && typeof (authPayload as { token?: unknown }).token === 'string'
         ? (authPayload as { token: string }).token.trim()
         : '';
-      return token
-        ? {
-            kind: 'authenticated',
-            credential: {
-              token,
-              accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
-            },
-            ...(generatedKey ? { recoveryKey: generatedKey } : {}),
-          }
-        : { kind: 'failed' };
+      if (!token) return { kind: 'failed' };
+      const accountContentPrivateKey = rotatedKey
+        ? await recoverDirectoryContentKey({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
+        : deriveAccountMachineKeyFromRecoverySecret(key);
+      if (!accountContentPrivateKey) return { kind: 'failed' };
+      return { kind: 'authenticated', credential: { token, accountContentPrivateKey },
+        ...(generatedKey ? { recoveryKey: generatedKey } : {}) };
     }
 
     const providerId = input.method.providerId.trim().toLowerCase();
@@ -296,8 +355,9 @@ export async function authenticateCliAccountService(
           throw new Error('Sign-in destination mismatch');
         }
         input.signal?.throwIfAborted();
-        const proof = await signDirectoryChallenge({
-          key: recoveryKey, keyPair, challenge: issue, proofSuite, continuation: operation,
+        const proof = await signCliRecoveryChallenge({
+          key: recoveryKey, locator: keyPair.publicKey, legacySigningKey: keyPair.secretKey,
+          challenge: issue, proofSuite, continuation: operation, credentialKind: 'account_directory',
         });
         input.signal?.throwIfAborted();
         return await finalize({ pending: callback.pending, ...proof });

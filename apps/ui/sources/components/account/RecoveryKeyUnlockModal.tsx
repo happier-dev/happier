@@ -6,7 +6,9 @@ import { PasswordField } from '@/components/account/auth/emailPassword/PasswordF
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
-import { recoverPasswordEnvelopeSecret } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { type PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { recoverPasswordEnvelopeSecret, withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import type { ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal';
@@ -18,8 +20,14 @@ type Props = CustomModalInjectedProps & Readonly<{
     email: string | null;
     request: ServerFetch;
     unlockWithPhone?(signal: AbortSignal, close: () => void): Promise<'cancelled' | 'failed' | 'unlocked'>;
-    onUnlocked(secret: Uint8Array): void | Promise<void>;
-}>;
+}> & (Readonly<{
+    onUnlocked(secret: Uint8Array | string): void | Promise<void>;
+    onPasswordVerified?: never;
+}> | Readonly<{
+    onUnlocked?: never;
+    /** Callback receives the wrapping key only while it prepares an authenticated replacement. */
+    onPasswordVerified(backup: string, wrappingKey: Uint8Array, kdf: PasswordEnvelopeKdfV1, accountId: string): Promise<void>;
+}>);
 
 export function RecoveryKeyUnlockModal(props: Props) {
     const { theme } = useUnistyles();
@@ -54,25 +62,32 @@ export function RecoveryKeyUnlockModal(props: Props) {
         setPending(true);
         setFailed(false);
         setPhoneFailed(false);
-        let secret: Uint8Array | undefined;
+        let secret: Uint8Array | string | undefined;
         try {
-            secret = await recoverPasswordEnvelopeSecret({
-                request: props.request,
-                email,
-                password,
-                signal: controller.signal,
-            });
-            if (controller.signal.aborted) return;
-            setPassword('');
-            props.onClose();
-            await props.onUnlocked(secret);
+            const input = { request: props.request, email, password, signal: controller.signal };
+            if (props.onPasswordVerified) {
+                const prepare = props.onPasswordVerified;
+                await withPasswordRecoveryEnvelope(input, async ({ secret, locator, wrappingKey, kdf, accountId }) => {
+                    if (controller.signal.aborted) return;
+                    setPassword('');
+                    // Keep the modal open while preparing so dismissal still cancels native password work.
+                    await prepare(formatRecoveryKey(secret, locator), wrappingKey, kdf, accountId);
+                    if (!controller.signal.aborted) props.onClose();
+                });
+            } else {
+                secret = await recoverPasswordEnvelopeSecret(input);
+                if (controller.signal.aborted) return;
+                setPassword('');
+                props.onClose();
+                await props.onUnlocked(secret);
+            }
         } catch {
             if (!controller.signal.aborted) {
                 setFailed(true);
                 passwordRef.current?.focus();
             }
         } finally {
-            secret?.fill(0);
+            if (secret instanceof Uint8Array) secret.fill(0);
             if (!controller.signal.aborted) {
                 setPassword('');
                 setPending(false);

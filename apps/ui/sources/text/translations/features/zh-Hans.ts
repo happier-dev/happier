@@ -2748,6 +2748,9 @@ const zhHans: Copy = {
     keepEncryptionKeyDescription: '保留此设备上的密钥以访问之前的加密历史，并以不加密方式继续。如果你的账户中没有人做过此更改，请不要继续。',
     keepEncryptionKeyAction: '保留密钥并继续',
     keepEncryptionKeyFailed: '无法更新此设备。请重试。',
+    rotateRecoveryKey: "更换我的恢复密钥",
+    rotateRecoveryKeyDescription: "完成前请保存新的恢复密钥。所有设备都需要重新登录。已经持有你的数据副本的人仍可访问这些副本。",
+    rotateRecoveryKeyFailed: "无法更换恢复密钥。",
 };
 
 const accountEncryptionRecoveryTranslations = { 'zh-Hans': zhHans } as const;

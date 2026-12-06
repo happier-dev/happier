@@ -14,7 +14,7 @@ export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/pro
  * Home, Account and locator pins. Ordinary row projections stay on their
  * existing key-free readiness contract.
  */
-export { readAdmittedAccountPqEnrollmentInTx as readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+export { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 
 export type AccountRecipientEnvelopeReadiness =
     | Readonly<{

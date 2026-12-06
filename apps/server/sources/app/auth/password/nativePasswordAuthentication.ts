@@ -13,7 +13,7 @@ import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
 import { performDummyPasswordWork, verifyPasswordMaterial } from "./passwordMaterialVerifier";
-import { isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
+import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
 
 /** Native identities alone locate logins; mailbox evidence is deliberately nonunique. */
 export async function findNativePasswordAccount(email: string, reader: Pick<Tx, "accountIdentity"> = db) {
@@ -148,6 +148,11 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
             }
             assertAccountActive(current.account.status);
+            if (!await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                accountId: current.account.id,
+                publicKey: current.account.publicKey,
+                envelope: current.parsed.credential.envelope,
+            })) return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
             if (!await params.admitInTx(tx)) {
                 return { ok: false, statusCode: 403, error: "method_not_available" } as const;
             }

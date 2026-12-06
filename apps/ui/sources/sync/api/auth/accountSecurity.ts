@@ -1,4 +1,4 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, AccountPasswordMutationResponseV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationResponseV1Schema, type AccountPasswordChangeRequestV1, type AccountPasswordEnrollRequestV1, type AccountPasswordRemoveRequestV1, type AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionPasswordCredential } from '@happier-dev/protocol/account/encryptionMigrate';
 import { buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordRemoveRequestV1, createE2eePasswordMutationChallengeProofV1, readE2eePasswordPreparationV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -10,6 +10,7 @@ import type { z } from 'zod/mini';
 import type { ServerFetch } from '@/sync/http/client';
 import { createHomeIdentityMismatchFailure } from '@/auth/flows/authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
+import type { PasswordWrappedRecoverySecret } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { preparePasswordCredentialMaterialV1, type PreparedPasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
 import {
     assertAccountEncryptionMigrationScopeCurrent,
@@ -46,7 +47,7 @@ async function call(
     let response: Response;
     try {
         response = await request(path, body === null
-        ? { method: 'GET', ...(signal ? { signal } : {}) }
+        ? { method: 'GET', headers: { Accept: ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1 }, ...(signal ? { signal } : {}) }
         : {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -182,6 +183,7 @@ type E2eePasswordMutationCommon = Readonly<{
     expectedCredentialRevision: number;
     normalizedNativeEmail: string | null;
     secret: Uint8Array;
+    recoveryLocator?: Uint8Array;
     expectedAudience: Required<KeyChallengeV2Audience>;
 }>;
 
@@ -189,7 +191,7 @@ async function prepareE2eePasswordMutation(request: ServerFetch, input: Readonly
     action: 'connect' | 'change' | 'recover';
     expectedCredentialRevision: number | null;
     normalizedNativeEmail: string | null;
-    preparedCredentialMaterial: PreparedPasswordCredentialMaterialV1;
+    preparedCredentialMaterial: PreparedPasswordCredentialMaterialV1<PasswordWrappedRecoverySecret>;
 }>): Promise<unknown> {
     const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
         request,
@@ -254,18 +256,21 @@ export async function prepareE2eeAccountPasswordEnroll(request: ServerFetch, inp
     email: string;
     normalizedNativeEmail: string;
     secret: Uint8Array;
+    recoveryLocator?: Uint8Array;
     expectedAudience: Required<KeyChallengeV2Audience>;
     newPassword: string;
     signal?: AbortSignal;
     verificationToken?: string;
-    preparedCredentialMaterial?: PreparedPasswordCredentialMaterialV1;
+    preparedCredentialMaterial?: PreparedPasswordCredentialMaterialV1<PasswordWrappedRecoverySecret>;
 }>): Promise<Extract<AccountPasswordEnrollRequestV1, { kind: 'e2ee' }>> {
     const preparedCredentialMaterial = input.preparedCredentialMaterial
         ?? await preparePasswordCredentialMaterialV1({
             password: input.newPassword,
             secret: input.secret,
             ...(input.signal ? { signal: input.signal } : {}),
-        });
+        }, input.recoveryLocator ? {
+            homeId: input.expectedAudience.serverIdentityId, accountId: input.accountId, locator: input.recoveryLocator,
+        } : undefined);
     const prepared = await prepareE2eePasswordMutation(request, {
         action: 'connect',
         expectedCredentialRevision: null,
@@ -277,6 +282,7 @@ export async function prepareE2eeAccountPasswordEnroll(request: ServerFetch, inp
         accountId: input.accountId,
         normalizedNativeEmail: input.normalizedNativeEmail,
         recoverySecret: input.secret,
+        ...(input.recoveryLocator ? { recoveryLocator: input.recoveryLocator } : {}),
         expectedAudience: input.expectedAudience,
         expectedEnvelope: preparedCredentialMaterial.envelope,
         preparation: prepared,
@@ -292,7 +298,7 @@ export async function prepareE2eeAccountPasswordEnroll(request: ServerFetch, inp
 export async function prepareE2eeAccountPasswordChange(request: ServerFetch, input: E2eePasswordMutationCommon & Readonly<{
     newPassword: string;
     action?: 'change' | 'recover';
-    preparedCredentialMaterial?: PreparedPasswordCredentialMaterialV1;
+    preparedCredentialMaterial?: PreparedPasswordCredentialMaterialV1<PasswordWrappedRecoverySecret>;
     signal?: AbortSignal;
 }>): Promise<Extract<AccountPasswordChangeRequestV1, { kind: 'e2ee' }>> {
     const action = input.action ?? 'change';
@@ -301,7 +307,9 @@ export async function prepareE2eeAccountPasswordChange(request: ServerFetch, inp
             password: input.newPassword,
             secret: input.secret,
             ...(input.signal ? { signal: input.signal } : {}),
-        });
+        }, input.recoveryLocator ? {
+            homeId: input.expectedAudience.serverIdentityId, accountId: input.accountId, locator: input.recoveryLocator,
+        } : undefined);
     const prepared = await prepareE2eePasswordMutation(request, {
         ...input,
         action,
@@ -314,6 +322,7 @@ export async function prepareE2eeAccountPasswordChange(request: ServerFetch, inp
         accountId: input.accountId,
         normalizedNativeEmail: input.normalizedNativeEmail,
         recoverySecret: input.secret,
+        ...(input.recoveryLocator ? { recoveryLocator: input.recoveryLocator } : {}),
         expectedAudience: input.expectedAudience,
         expectedEnvelope: preparedCredentialMaterial.envelope,
         preparation: prepared,
@@ -346,6 +355,7 @@ export async function prepareE2eeAccountPasswordRemove(
         normalizedNativeEmail: input.normalizedNativeEmail,
         expectedCredentialRevision: input.expectedCredentialRevision,
         recoverySecret: input.secret,
+        ...(input.recoveryLocator ? { recoveryLocator: input.recoveryLocator } : {}),
         expectedAudience: input.expectedAudience,
         preparation: prepared,
     }));

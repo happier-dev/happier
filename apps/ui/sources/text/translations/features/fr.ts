@@ -2863,6 +2863,9 @@ const fr: Copy = {
     keepEncryptionKeyDescription: 'Conservez les clés de cet appareil pour votre ancien historique chiffré et continuez sans chiffrement. Si personne sur votre compte n\'a fait ce changement, ne continuez pas.',
     keepEncryptionKeyAction: 'Conserver les clés et continuer',
     keepEncryptionKeyFailed: 'Impossible de mettre à jour cet appareil. Réessayez.',
+    rotateRecoveryKey: "Changer ma clé de récupération",
+    rotateRecoveryKeyDescription: "Enregistre la nouvelle clé de récupération avant de terminer. Tu devras te reconnecter sur tous tes appareils. Toute personne qui possède déjà des copies de tes données pourra toujours y accéder.",
+    rotateRecoveryKeyFailed: "Impossible de changer ta clé de récupération.",
 };
 
 const accountEncryptionRecoveryTranslations = { fr } as const;

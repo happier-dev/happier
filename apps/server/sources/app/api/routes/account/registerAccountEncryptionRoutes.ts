@@ -1,3 +1,13 @@
+import {
+    ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+    ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+    AccountRecoveryHistoryReadRequestV1Schema,
+    AccountRecoveryHistoryReadResponseV1Schema,
+    AccountRecoveryRotationRequestV1Schema,
+    AccountRecoveryRotationResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { applyAccountRecoveryRotationInTx, AccountRecoveryRotationRevisionConflict, readAccountRecoveryHistoryForSignedCredentialInTx } from '@/app/encryption/applyAccountRecoveryRotation';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
@@ -113,6 +123,75 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
                 return reply.code(500).send({ error: "internal" });
+            }
+        },
+    );
+
+    app.post(
+        ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountRecoveryHistoryReadRequestV1Schema,
+                response: {
+                    200: AccountRecoveryHistoryReadResponseV1Schema,
+                    403: PresentUserRequiredResponseSchema,
+                    404: z.strictObject({ error: z.literal('not_found') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const { userId: accountId, authTokenEpoch: tokenEpoch, authSignInId: signInId } = request;
+            if (tokenEpoch === undefined || !signInId) return reply.code(404).send({ error: 'not_found' });
+            const history = await inTx(tx => readAccountRecoveryHistoryForSignedCredentialInTx(
+                tx, { accountId, tokenEpoch, signInId }, request.body,
+            ));
+            return history ? reply.send(history) : reply.code(404).send({ error: 'not_found' });
+        },
+    );
+
+    app.post(
+        ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+        {
+            preHandler: [app.authenticate, requirePresentUser],
+            schema: {
+                body: AccountRecoveryRotationRequestV1Schema,
+                response: {
+                    200: AccountRecoveryRotationResponseV1Schema,
+                    403: z.union([PresentUserRequiredResponseSchema, z.strictObject({ error: z.literal('invalid_proof') })]),
+                    404: z.strictObject({ error: z.literal('not_found') }),
+                    409: z.strictObject({ error: z.enum(['stale_binding', 'credential_revision_conflict']) }),
+                    503: z.strictObject({ error: z.literal('challenge_unavailable') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const { userId: accountId, authTokenEpoch: tokenEpoch, authSignInId: signInId } = request;
+            if (request.authAuthority !== 'present_user' || tokenEpoch === undefined || !signInId) {
+                return reply.code(404).send({ error: 'not_found' });
+            }
+            const env = await readRequestHomeEnv(request);
+            const result = await inTx(tx => applyAccountRecoveryRotationInTx(tx, {
+                accountId, tokenEpoch, signInId,
+            }, request.body, env)).catch(error => {
+                if (error instanceof AccountRecoveryRotationRevisionConflict) return { status: 'credential_revision_conflict' as const };
+                throw error;
+            });
+            switch (result.status) {
+                case 'unavailable':
+                    return reply.code(404).send({ error: 'not_found' });
+                case 'invalid_proof':
+                    return reply.code(403).send({ error: result.status });
+                case 'stale_binding':
+                case 'credential_revision_conflict':
+                    return reply.code(409).send({ error: result.status });
+                case 'challenge_unavailable':
+                    return reply.code(503).send({ error: result.status });
+                case 'rotated':
+                    if (typeof app.disconnectAccountSockets === 'function') app.disconnectAccountSockets(request.userId);
+                    return reply.send(result);
+                default:
+                    return reply.send(result);
             }
         },
     );

@@ -2803,6 +2803,9 @@ const ja: Copy = {
     keepEncryptionKeyDescription: '以前の暗号化された履歴のためにこのデバイスの鍵を保持し、暗号化なしで続行します。アカウントの誰もこの変更を行っていない場合は、続行しないでください。',
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
+    rotateRecoveryKey: "復旧キーを変更する",
+    rotateRecoveryKeyDescription: "完了する前に新しい復旧キーを保存してください。すべてのデバイスで再ログインが必要です。すでにデータのコピーを持っている人は、そのコピーに引き続きアクセスできます。",
+    rotateRecoveryKeyFailed: "復旧キーを変更できませんでした。",
 };
 
 const accountEncryptionRecoveryTranslations = { ja } as const;

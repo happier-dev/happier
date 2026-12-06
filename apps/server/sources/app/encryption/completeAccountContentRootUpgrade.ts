@@ -14,17 +14,20 @@ export async function completeAccountContentRootUpgradeInTx(
     accountId: string,
     admittedEnrollment?: AccountPqEnrollmentV1,
     activateWrites = accountScopedV2WriteActivationEnabled,
+    transition: "initial_enrollment" | "recovery_rotation" = "initial_enrollment",
 ): Promise<boolean> {
     if (!activateWrites) return false;
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
     const account = await tx.account.findUnique({
-        where: { id: accountId, status: "active", encryptionMode: "e2ee", accountScopedWriteV2At: null },
-        select: { pqSigningPublicKey: true, xWingContentPublicKey: true, legacySignInsRevoked: true },
+        where: { id: accountId, status: "active", encryptionMode: "e2ee",
+            ...(transition === "initial_enrollment" ? { accountScopedWriteV2At: null } : {}) },
+        select: { pqSigningPublicKey: true, xWingContentPublicKey: true, legacySignInsRevoked: true, tokenEpoch: true, accountScopedWriteV2At: true },
     });
     if (!account?.pqSigningPublicKey || !account.xWingContentPublicKey) return false;
-    const enrollment = admittedEnrollment ?? await (await import("./accountContentKeyAdmission"))
-        .readAdmittedAccountPqEnrollmentInTx(tx, accountId);
-    if (!enrollment || enrollment.binding.accountId !== accountId) return false;
+    const proof = admittedEnrollment ?? (await (await import("./accountContentKeyAdmission"))
+        .readCurrentAccountPqBindingInTx(tx, accountId))?.proof;
+    if (!proof || proof.binding.accountId !== accountId) return false;
+    if (transition === "recovery_rotation" && (proof.binding.v !== 2 || !account.legacySignInsRevoked || account.tokenEpoch < 1)) return false;
 
     const { ownPersistentMachineContentReaderWhere } = await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({
@@ -35,14 +38,14 @@ export async function completeAccountContentRootUpgradeInTx(
     const signIns = readers.some(reader => reader.signInId !== null) ? new Set((await tx.accountSignIn.findMany({
         where: { accountId, kind: { in: ["account", "terminal"] } }, select: { id: true },
     })).map(signIn => signIn.id)) : null;
-    const { binding } = enrollment;
+    const { binding } = proof;
     for (const reader of readers) {
         if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
         if (reader.signInId === null ? account.legacySignInsRevoked : !signIns?.has(reader.signInId)) continue;
         if (!isMachineContentRootUpgradeReady(reader, binding)) return false;
     }
 
-    await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+    await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: account.accountScopedWriteV2At ?? new Date() } });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
     await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return true;

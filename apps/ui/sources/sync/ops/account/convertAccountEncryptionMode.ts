@@ -196,10 +196,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 const entered = await presentAccountRecoveryKeyEntry();
                 try {
                     requireCurrentScope();
-                    if (!entered) throw error;
-                    return await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered });
+                    if (!entered || entered.locator) throw error;
+                    return await prepareAccountEncryptionMigrateToE2eeKey({ ...keyParams, recoverySecret: entered.secret });
                 } finally {
-                    entered?.fill(0);
+                    entered?.secret.fill(0);
                 }
             }
         };

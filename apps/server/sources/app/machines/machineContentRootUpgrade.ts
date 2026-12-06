@@ -1,3 +1,4 @@
+import { isInitialAccountPqBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { z } from "zod/mini";
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { computeAccountPqEnrollmentPredecessorInstallationId } from "@happier-dev/protocol/crypto/accountPqEnrollment";
@@ -22,7 +23,7 @@ import type { FastifyRequest } from "fastify";
 import { auth } from "@/app/auth/auth";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { readAdmittedAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
     PluginInstallationPublisherProofError,
@@ -106,7 +107,7 @@ export async function machineContentRootUpgradeInTx(
 
     if (!legacy && !holder && request.authSignInId !== machine.signInId) return forbidden;
 
-    const enrollment = await readAdmittedAccountPqEnrollmentInTx(tx, accountId);
+    const enrollment = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
     if (!enrollment) return conflict;
     const binding = enrollment.binding;
 
@@ -123,7 +124,7 @@ export async function machineContentRootUpgradeInTx(
         && verifyMachineContentRootRequestV1(proposed, installation.installationPublicKey);
 
     const automatic = !direct && (legacy || slot !== null && slot.request.request.signInId === null);
-    if (automatic && (machine.signInId !== null || !binding.predecessorInstallations.includes(
+    if (automatic && (binding.v !== 1 || machine.signInId !== null || !binding.predecessorInstallations.includes(
         computeAccountPqEnrollmentPredecessorInstallationId(machineId, installation.installationPublicKey),
     ))) return forbidden;
     if (automatic && !legacy && !await readMachinePredecessorInstallationInTx(tx, accountId, machineId)) return forbidden;
@@ -149,7 +150,7 @@ export async function machineContentRootUpgradeInTx(
     const write = async (value: MachineContentRootUpgradeSlotV1): Promise<Result> => {
         await tx.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: value } });
         await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
-        if (value.phase === "ready") await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+        if (value.phase === "ready" && isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
         return { status: 200, phase: value.phase };
     };
 
@@ -181,7 +182,7 @@ export async function machineContentRootUpgradeInTx(
     if (operation.op === "deliver") {
         if (account.accountScopedWriteV2At !== null) return conflict;
         const capsule = decodeMachineContentRootCapsuleV1(operation.sealed.capsule);
-        if (!capsule || !await verifyMachineContentRootDeliveryV1({ ...operation.sealed, capsule }, proposed.request, enrollment)) return forbidden;
+        if (!isInitialAccountPqBindingProof(enrollment) || !capsule || !await verifyMachineContentRootDeliveryV1({ ...operation.sealed, capsule }, proposed.request, enrollment)) return forbidden;
         return slot.phase === "pending" ? write({ phase: "delivered", request: proposed, sealed: operation.sealed })
             : { status: 200, phase: slot.phase };
     }

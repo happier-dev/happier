@@ -1,5 +1,8 @@
 import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+
 import { deriveAccountEncryptionCurrentnessFromRow } from './accountContentKeyAdmission';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from './accountEncryptionTransition';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from './accountRecipientEnvelopeReadiness';
@@ -19,6 +22,8 @@ type AccountEncryptionCurrentnessRow = Readonly<{
     settingsVersion: number;
     accountScopedWriteV2At?: Date | null;
     pqSigningPublicKey?: Uint8Array | null;
+    xWingContentPublicKey?: Uint8Array | null;
+    pqRecoveryRotationProofV1?: unknown;
 }>;
 
 export const accountEncryptionCurrentnessSelect = {
@@ -26,6 +31,7 @@ export const accountEncryptionCurrentnessSelect = {
     contentPublicKey: true, contentPublicKeySig: true,
     encryptionModeUpdatedAt: true, seq: true, settingsVersion: true,
     accountScopedWriteV2At: true, pqSigningPublicKey: true,
+    xWingContentPublicKey: true, pqRecoveryRotationProofV1: true,
 } as const;
 
 /** The same admitted, key-free Account fact is exposed over HTTP and pushed after a write. */
@@ -43,6 +49,11 @@ export function projectAccountEncryptionCurrentnessFromRow(
             ? { pqEnrollmentAvailable: true as const } : {}),
         ...(account.accountScopedWriteV2At && currentness.currentness.encryptionMode === 'e2ee'
             ? { accountScopedWriteV2At: account.accountScopedWriteV2At.getTime() } : {}),
+        ...(account.pqRecoveryRotationProofV1 != null
+            && currentness.currentness.encryptionMode === 'e2ee'
+            && account.xWingContentPublicKey?.byteLength === XWING_DRAFT11_PUBLIC_KEY_BYTES
+            ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(account.xWingContentPublicKey) }
+            : {}),
         recipientEnvelopeReadiness: readiness.status === 'available'
             ? { status: 'available' }
             : readiness,

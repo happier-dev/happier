@@ -871,6 +871,7 @@ const CredentialStringSchema = z.string().check(z.minLength(1), z.refine((value)
 const AuthCredentialsSchema = z.pipe(z.strictObject({
     token: CredentialStringSchema,
     secret: z.optional(CredentialStringSchema),
+    recoveryLocator: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))),
     encryption: z.optional(z.strictObject({
         publicKey: CredentialStringSchema,
         machineKey: CredentialStringSchema,
@@ -883,6 +884,7 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
     if ((Object.hasOwn(record, 'secret') && record.secret === undefined)
         || (Object.hasOwn(record, 'encryption') && record.encryption === undefined)
         || (Object.hasOwn(record, 'secret') && Object.hasOwn(record, 'encryption'))
+        || (Object.hasOwn(record, 'recoveryLocator') && (!record.secret || record.recoveryLocator === undefined))
         || (Object.hasOwn(record, 'custody') && (record.custody === undefined
             || (record.secret === undefined && record.encryption === undefined)))) {
         context.addIssue({ code: 'custom', message: 'Invalid credential material shape' });
@@ -890,7 +892,8 @@ const AuthCredentialsSchema = z.pipe(z.strictObject({
 })), z.transform((record): AuthCredentials => {
     const custody = record.custody ? { custody: record.custody } : {};
     return record.secret !== undefined
-        ? { token: record.token, secret: record.secret, ...custody }
+        ? { token: record.token, secret: record.secret, ...custody,
+            ...(record.recoveryLocator ? { recoveryLocator: record.recoveryLocator } : {}) }
         : record.encryption !== undefined ? { token: record.token, encryption: record.encryption, ...custody }
             : { token: record.token };
 }));
@@ -2002,7 +2005,8 @@ export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCre
     if (isLegacyAuthCredentials(left) || isLegacyAuthCredentials(right)) {
         return isLegacyAuthCredentials(left)
             && isLegacyAuthCredentials(right)
-            && left.secret === right.secret;
+            && left.secret === right.secret
+            && left.recoveryLocator === right.recoveryLocator;
     }
     if (isDataKeyAuthCredentials(left) || isDataKeyAuthCredentials(right)) {
         return isDataKeyAuthCredentials(left)

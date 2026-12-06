@@ -2857,6 +2857,9 @@ const pl: Copy = {
     keepEncryptionKeyDescription: 'Zachowaj klucze tego urządzenia dla starszej zaszyfrowanej historii i kontynuuj bez szyfrowania. Jeśli nikt na Twoim koncie nie wprowadził tej zmiany, nie kontynuuj.',
     keepEncryptionKeyAction: 'Zachowaj klucze i kontynuuj',
     keepEncryptionKeyFailed: 'Nie udało się zaktualizować tego urządzenia. Spróbuj ponownie.',
+    rotateRecoveryKey: "Zmień mój klucz odzyskiwania",
+    rotateRecoveryKeyDescription: "Zapisz nowy klucz odzyskiwania przed zakończeniem. Na każdym urządzeniu zaloguj się ponownie. Osoby, które już mają kopie Twoich danych, nadal będą miały do nich dostęp.",
+    rotateRecoveryKeyFailed: "Nie udało się zmienić klucza odzyskiwania.",
 };
 
 const accountEncryptionRecoveryTranslations = { pl } as const;

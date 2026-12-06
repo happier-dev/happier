@@ -208,6 +208,11 @@ export async function deriveContentPublicKey(masterSecret: Uint8Array): Promise<
     return pair.publicKey;
 }
 
+/** The original Account content key retained by recovery history. */
+export async function deriveLegacyAccountContentKey(masterSecret: Uint8Array): Promise<Uint8Array> {
+    return (await deriveContentKeyPair(masterSecret)).privateKey;
+}
+
 export class Encryption {
 
     static async create(masterSecret: Uint8Array) {

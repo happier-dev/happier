@@ -59,6 +59,7 @@ type RecoveryContext = Readonly<{
     credentialRevision: number;
     expectedAudience: Readonly<{ origin: string; serverIdentityId: string }>;
     secret: Uint8Array;
+    locator?: Uint8Array;
 }>;
 
 function clearRecoveryContext(ref: React.MutableRefObject<RecoveryContext | null>): void {
@@ -153,6 +154,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
 
     const handleKey = React.useCallback(async (input: Readonly<{
         secret: Uint8Array;
+        locator?: Uint8Array;
     }>): Promise<SecretKeyEntrySubmitResult> => {
         if (targetState.kind !== 'ready') return { kind: 'failed' };
         const { target } = targetState;
@@ -163,6 +165,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 proofSuite: 'discover',
                 ...target,
                 secret: input.secret,
+                ...(input.locator ? { locator: input.locator } : {}),
                 requireKeyChallengeV2: true,
                 requireExistingAccount: true,
                 signal,
@@ -194,6 +197,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     serverIdentityId: target.serverIdentityId,
                 },
                 secret: input.secret.slice(),
+                ...(input.locator ? { locator: input.locator.slice() } : {}),
             };
             if (!isCurrent()) {
                 clearRecoveryContext(contextRef);
@@ -236,6 +240,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 normalizedNativeEmail: context.normalizedNativeEmail,
                 newPassword: validated.password,
                 secret: context.secret,
+                ...(context.locator ? { recoveryLocator: context.locator } : {}),
                 expectedAudience: context.expectedAudience,
                 signal,
             });
@@ -247,6 +252,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 run: async () => await auth.loginWithCredentials({
                     token: context.credentials.token,
                     secret: encodeBase64(context.secret, 'base64url'),
+                    ...(context.locator ? { recoveryLocator: encodeBase64(context.locator, 'base64url') } : {}),
                 }, {
                     target: { serverUrl: target.canonicalServerUrl, serverId: target.serverId },
                     signInMethodId: 'email_password',

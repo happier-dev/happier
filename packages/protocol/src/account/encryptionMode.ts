@@ -42,6 +42,9 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   accountScopedWriteV2At: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   signingKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   contentKeyFingerprint: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
+  // The stable predecessor fingerprint above still identifies released content.
+  // This separately witnesses the current hybrid recipient after a rotation.
+  rotatedContentKeyFingerprint: z.optional(z.string().check(z.regex(/^aemk1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u))),
   updatedAt: z.number().check(z.int(), z.minimum(0)),
   // Additive readiness witness: released Homes (and `../0.2`) answer this route
   // without it. Consumers that need readiness fail closed when it is absent

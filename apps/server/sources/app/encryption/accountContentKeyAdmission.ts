@@ -19,6 +19,8 @@ import {
     type AccountPqEnrollmentMutationRequestV1,
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { AccountRecoveryRotationBindingV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -187,7 +189,7 @@ const accountPqEnrollmentSelect = {
     publicKey: true, status: true, encryptionMode: true,
     pqSigningPublicKey: true, xWingContentPublicKey: true,
     pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true,
-    pqEnrollmentPredecessorInstallations: true,
+    pqEnrollmentPredecessorInstallations: true, pqRecoveryRotationProofV1: true,
 } as const;
 
 async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
@@ -198,6 +200,15 @@ async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
     const expected = { homeId, accountId, ed25519Pk: encodeBase64(locator, 'base64url') };
     const { pqSigningPublicKey, xWingContentPublicKey, pqEnrollmentIncumbentSignature,
         pqEnrollmentPossessionSignature, pqEnrollmentPredecessorInstallations } = account;
+    if (account.pqRecoveryRotationProofV1 !== null) {
+        const stored = AccountRecoveryRotationBindingV1Schema.safeParse(account.pqRecoveryRotationProofV1);
+        if (!stored.success || !pqSigningPublicKey || !xWingContentPublicKey) return null;
+        const { binding, possessionSignature } = stored.data;
+        if (binding.mlDsa65Pk !== encodeBase64(pqSigningPublicKey, 'base64url')
+            || binding.xWingDraft11Pk !== encodeBase64(xWingContentPublicKey, 'base64url')) return null;
+        const proof = await verifyAccountPqCurrentBinding({ binding, possessionSignature }, expected);
+        return proof ? { status: "rotated" as const, expected, proof, mode: account.encryptionMode } : null;
+    }
     if (pqSigningPublicKey === null && xWingContentPublicKey === null && pqEnrollmentIncumbentSignature === null
         && pqEnrollmentPossessionSignature === null && pqEnrollmentPredecessorInstallations === null) {
         return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
@@ -219,6 +230,36 @@ export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: str
     return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
 }
 
+/** Return only the exact persisted, signed binding for current recipient and rotation admission. */
+export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string): Promise<Readonly<{
+    binding: AccountPqCurrentBindingProof['binding'];
+    proof: AccountPqCurrentBindingProof;
+}> | null> {
+    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
+    if (!state || state.mode !== "e2ee" || state.status === "unenrolled") return null;
+    if (state.status === "rotated") return { binding: state.proof.binding, proof: state.proof };
+    const proof = await verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+    return proof ? { binding: proof.binding, proof } : null;
+}
+
+/** Rotation and exact historical demand share this authenticated capsule read. */
+export async function readAccountRecoveryHistoryInTx(
+    tx: Tx,
+    proof: AccountPqCurrentBindingProof,
+): Promise<Uint8Array | null> {
+    if (proof.binding.v !== 2) return null;
+    const row = await tx.account.findUnique({
+        where: { id: proof.binding.accountId },
+        select: { pqRecoveryHistoryCapsule: true },
+    });
+    const capsule = row?.pqRecoveryHistoryCapsule;
+    return capsule && proof.binding.historyDigest === computeAccountRecoveryHistoryDigestV1(capsule) ? capsule : null;
+}
+
+export async function readAccountPqRecipientEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqCurrentBindingProof | null> {
+    return (await readCurrentAccountPqBindingInTx(tx, accountId))?.proof ?? null;
+}
+
 export async function admitAccountPqEnrollmentInTx(
     tx: Tx,
     accountId: string,
@@ -231,7 +272,7 @@ export async function admitAccountPqEnrollmentInTx(
         throw error;
     }
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    if (!state || state.mode !== "e2ee") return { status: "conflict" };
+    if (!state || state.mode !== "e2ee" || state.status === "rotated") return { status: "conflict" };
     const { expected } = state;
     if (state.status === "enrolled") {
         if (request.operation === "enroll_pq") {

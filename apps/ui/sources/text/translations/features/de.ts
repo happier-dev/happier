@@ -2858,6 +2858,9 @@ const de: Copy = {
     keepEncryptionKeyDescription: 'Behalte die Schlüssel dieses Geräts für deinen älteren verschlüsselten Verlauf und fahre unverschlüsselt fort. Wenn niemand in deinem Konto diese Änderung vorgenommen hat, fahre nicht fort.',
     keepEncryptionKeyAction: 'Schlüssel behalten und fortfahren',
     keepEncryptionKeyFailed: 'Dieses Gerät konnte nicht aktualisiert werden. Versuche es erneut.',
+    rotateRecoveryKey: "Meinen Wiederherstellungsschlüssel ändern",
+    rotateRecoveryKeyDescription: "Speichere den neuen Wiederherstellungsschlüssel, bevor du den Vorgang abschließt. Melde dich auf allen Geräten erneut an. Wer bereits Kopien deiner Daten besitzt, kann weiterhin darauf zugreifen.",
+    rotateRecoveryKeyFailed: "Dein Wiederherstellungsschlüssel konnte nicht geändert werden.",
 };
 
 const accountEncryptionRecoveryTranslations = { de } as const;

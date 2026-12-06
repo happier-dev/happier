@@ -1,3 +1,4 @@
+import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
 import { sha256 } from '@noble/hashes/sha2';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -116,7 +117,7 @@ export const MachineContentRootUpgradeSlotV1Schema = lazyZodSchema(() => z.discr
 export type MachineContentRootUpgradeSlotV1 = z.infer<typeof MachineContentRootUpgradeSlotV1Schema>;
 
 export const MachineContentRootUpgradeStateV1Schema = lazyZodSchema(() => z.strictObject({
-    enrollment: AccountPqEnrollmentV1Schema,
+    enrollment: AccountPqCurrentBindingProofSchema,
     legacyContentPublicKey: z.optional(canonicalBytes(32)),
     legacyContentPublicKeySignature: z.optional(canonicalBytes(ED25519_SIGNATURE_BYTES)),
     slot: z.nullable(MachineContentRootUpgradeSlotV1Schema),

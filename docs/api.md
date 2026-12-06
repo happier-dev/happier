@@ -593,6 +593,15 @@ Security mutations publish the existing Account change/invalidation and
 authentication-change notice; they do not introduce a separate security-event
 stream.
 
+During coordinated Account PQ activation, the Account Security client requests
+rotation availability with `Accept: application/json; happier-recovery-rotation=1`.
+`POST /v1/account/encryption/recovery/rotation` prepares and commits the exact
+Account replacement after the backup is saved. The existing Account and current
+signing key authorize the mutation, and the password revision must still match.
+`POST /v1/account/encryption/recovery/history` returns the signed current binding
+and sealed history on demand to the same ordinary Home Account. Scoped Directory
+credentials cannot call either route.
+
 ### Signed bearer provenance (0.3 development source)
 
 New signed credentials carry a signed top-level provenance marker with a

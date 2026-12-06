@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountSecurityGetResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordMutationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1, PasswordMutationChallengeV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -62,7 +63,7 @@ function challenge(home: 'a' | 'b') {
 function answerSecurity(serverId: string, mode: 'plain' | 'e2ee' = 'e2ee') {
     homes.answer(serverId, SECURITY, { body: AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode, nativeEmail: 'person@example.test', password: { status: 'enrolled', revision: 7 } }) });
 }
-function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Promise<void>) {
+function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Promise<void>, proofSuite?: 'ml-dsa-65') {
     homes.answer(serverId, PREPARE, { select: input => {
         const request = PasswordMutationPreparationRequestV1Schema.parse(input);
         if (!('newE2eePassword' in request)) throw new Error('Expected E2EE password material');
@@ -72,15 +73,15 @@ function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Pro
         });
         const mutation = { v: 1 as const, action: request.action, accountId: 'account-1', expectedCredentialRevision: request.expectedCredentialRevision,
             normalizedNativeEmail: request.normalizedNativeEmail, newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential) };
-        return { respondAfter, body: PasswordMutationPreparationResponseV1Schema.parse({ targetCredential, challenge: PasswordMutationChallengeV1Schema.parse({
+        return { respondAfter, body: PasswordMutationPreparationResponseV1Schema.parse({ targetCredential, ...(proofSuite ? { proofSuite } : {}), challenge: PasswordMutationChallengeV1Schema.parse({
             ...challenge(home), v: 1, expectedAccountId: 'account-1', operationKind: 'password_credential_mutation_v1', operationDigest: createPasswordCredentialMutationDigestV1(mutation),
         }) }) };
     } });
 }
 function root(home: 'a' | 'b') { return <AuthProvider initialCredentials={null}><E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} /></AuthProvider>; }
 async function mount(home: 'a' | 'b' = 'a') { screen = await renderScreen(root(home)); await waitForHomeGovernance(() => expect(screen?.findByTestId('restore-manual-secret-input')).not.toBeNull()); }
-async function proveKey() {
-    await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(key); });
+async function proveKey(backup = key) {
+    await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(backup); });
     await screen!.pressByTestIdAsync('restore-manual-submit');
 }
 async function primary(label = t('settingsAccount.nativePassword.setNewPassword')) {
@@ -162,7 +163,7 @@ it('names the Home being recovered by its label, not its raw address', async () 
 });
 it('replaces the E2EE password through one existing-Account key proof before persisting exact-Home credentials', async () => {
     await mount(); await proveKey();
-    expect(homes.requestsFor('/v1/auth')).toHaveLength(1);
+    await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/auth'), screen!.getTextContent()).toHaveLength(1));
     expect(KeyChallengeV2AuthRequestSchema.parse(homes.requestsFor('/v1/auth')[0]?.input)).toMatchObject({ challengeId: 'challenge-a', requireExistingAccount: true });
     expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toBeNull();
     await replacePassword();
@@ -170,6 +171,22 @@ it('replaces the E2EE password through one existing-Account key proof before per
     expect(AccountPasswordChangeRequestV1Schema.parse(homes.requestsFor(CHANGE)[0]?.input)).toMatchObject({ kind: 'e2ee', action: 'recover', expectedCredentialRevision: 7 });
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toEqual({ token, secret: key }));
     expect(homes.requestsFor(CHANGE)).toHaveLength(1); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
+});
+it('replaces a password using the current tagged backup and original Account locator', async () => {
+    const locator = new Uint8Array(32).fill(10);
+    const encodedLocator = encodeBase64(locator, 'base64url');
+    answerPreparation(homeAProfileId, 'a', undefined, 'ml-dsa-65');
+    await mount();
+    await proveKey(formatRecoveryKey(secret, locator));
+    await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/auth'), screen!.getTextContent()).toHaveLength(1));
+    const proof = KeyChallengeV2AuthRequestSchema.parse(homes.requestsFor('/v1/auth')[0]?.input);
+    expect(proof).toMatchObject({ publicKey: encodeBase64(locator), requireExistingAccount: true, proofSuite: 'ml-dsa-65' });
+    await replacePassword();
+    expect(AccountPasswordChangeRequestV1Schema.parse(homes.requestsFor(CHANGE)[0]?.input)).toMatchObject({
+        kind: 'e2ee', action: 'recover', expectedCredentialRevision: 7,
+        proof: { publicKey: encodedLocator, proofSuite: 'ml-dsa-65' },
+        targetCredential: { envelope: { v: 2, homeId: 'srv_home_a', accountId: 'account-1', accountSigningPublicKey: encodedLocator } },
+    });
 });
 it('activates the exact recovered Home before showing its content, with another Home focused', async () => {
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));

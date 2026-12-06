@@ -9,6 +9,7 @@
 import { enrollmentPollingBackoffMs } from '@happier-dev/cli-common/homeEnrollment';
 import type { AccountServiceDirectoryAdoptionTarget } from '@happier-dev/cli-common/accountService';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
+import type { CliAccountServiceRecoveryKey } from './cliAccountServiceAuth';
 import type { CliAccountServiceRestrictedCredential as SessionCliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 
 export type CliAccountServiceRequestedMethod =
@@ -120,7 +121,7 @@ export type CliAccountServiceHomeEntryPorts = Readonly<{
   authenticateExactMethod(input: Readonly<{
     service: CliAccountServiceSelection;
     method: CliAccountServiceRequestedMethod;
-    key?: Uint8Array;
+    key?: CliAccountServiceRecoveryKey;
     signal?: AbortSignal;
     timeoutMs?: number;
   }>): Promise<CliAccountServiceAuthenticationOutcome>;
@@ -175,7 +176,7 @@ export type CliAccountServiceHomeEntryInput = CliAccountServiceHomeEntryInputBas
   | Readonly<{
       existingAuthentication?: never;
       method: CliAccountServiceRequestedMethod;
-      key?: Uint8Array;
+      key?: CliAccountServiceRecoveryKey;
     }>
 );
 

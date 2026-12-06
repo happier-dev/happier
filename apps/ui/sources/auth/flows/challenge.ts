@@ -92,12 +92,14 @@ export async function authChallengeProofV3(
     secret: Uint8Array,
     params: AccountChallengeParams & Readonly<{
         proofSuite: KeyChallengeProofSuite;
+        locator?: Uint8Array;
         purpose: string;
         credentialKind: 'account' | 'terminal' | 'account_directory';
     }>,
 ) {
     const challenge = admitChallengeSigningFacts(params);
-    const publicKey = deriveAccountSigningPublicKey(secret);
+    if (params.locator !== undefined && params.proofSuite !== 'ml-dsa-65') throw new Error('Invalid recovery proof suite');
+    const publicKey = params.locator ?? deriveAccountSigningPublicKey(secret);
     const signingInput = createKeyChallengeProofSigningInputV3({
         proofSuite: params.proofSuite, purpose: params.purpose, credentialKind: params.credentialKind,
         locator: publicKey, challenge, continuation: params.continuation?.operation.digest,

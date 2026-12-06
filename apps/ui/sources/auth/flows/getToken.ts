@@ -43,6 +43,7 @@ function resolveKeyAuthPaths(target: AuthCredentialTarget): Readonly<{
 
 type AuthTokenCoreParams = Readonly<{
     secret: Uint8Array;
+    locator?: Uint8Array;
     expectedAccountId?: string;
     expectedServerIdentityId?: string;
     admission?: TeamInvitationAccountAdmissionV1;
@@ -209,7 +210,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCreden
             };
             const credentialKind = params.credentialTarget === 'account_directory' ? 'account_directory' : 'account';
             const assertion = await authChallengeProofV3(params.secret, {
-                ...challengeInput, proofSuite, purpose: credentialKind, credentialKind,
+                ...challengeInput, proofSuite, purpose: credentialKind, credentialKind, locator: params.locator,
             });
             return {
                 proofSuite,
@@ -240,7 +241,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCreden
         ? readServerEnabledBit(readyServerFeaturesSnapshot.features, 'sharing.contentKeys') === true
         : false;
     let contentBinding: Pick<KeyChallengeAuthRequest, 'contentPublicKey' | 'contentPublicKeySig'> = {};
-    if (supportsContentKeys || supportsKeyChallengeV2 || params.expectedAccountId || params.requireExistingAccount) {
+    if (params.locator === undefined && (supportsContentKeys || supportsKeyChallengeV2 || params.expectedAccountId || params.requireExistingAccount)) {
         const contentPublicKey = await deriveContentPublicKey(params.secret);
 
         const signingKeyPair = sodium.crypto_sign_seed_keypair(params.secret);
@@ -308,6 +309,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite?: KeyChallengeProofSuite | 'discover';
     secret: Uint8Array;
+    locator?: Uint8Array;
     requireKeyChallengeV2: boolean;
     /** Selects the dedicated server-controlled restricted mint route. */
     credentialTarget?: 'account_directory';
@@ -348,16 +350,19 @@ export async function authGetTokenAtEndpoint(
         assertCurrent();
         return response;
     };
+    const rotated = params.locator !== undefined;
+    if (rotated && params.admission) throw new Error('Rotated recovery key requires an existing Account');
     const credentials = await authGetTokenCore({
         secret: params.secret,
+        locator: params.locator,
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
         ...(params.admission ? { admission: params.admission } : {}),
-        ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+        ...(rotated || params.requireExistingAccount ? { requireExistingAccount: true } : {}),
         ...(params.replacesBearer ? { replacesBearer: params.replacesBearer } : {}),
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
-        ...(params.proofSuite ? { proofSuite: params.proofSuite } : {}),
-        requireKeyChallengeV2: params.requireKeyChallengeV2,
+        ...(rotated ? { proofSuite: 'ml-dsa-65' } : params.proofSuite ? { proofSuite: params.proofSuite } : {}),
+        requireKeyChallengeV2: rotated || params.requireKeyChallengeV2,
         credentialTarget: params.credentialTarget ?? 'ordinary_home',
         request,
         probe: async () => params.verifiedServerFeaturesSnapshot ?? await probeServerFeaturesAtUrl({

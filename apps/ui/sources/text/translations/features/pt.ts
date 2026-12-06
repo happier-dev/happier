@@ -2839,6 +2839,9 @@ const pt: Copy = {
     keepEncryptionKeyDescription: 'Mantenha as chaves deste dispositivo para o seu histórico criptografado anterior e continue sem criptografia. Se ninguém na sua conta fez esta alteração, não continue.',
     keepEncryptionKeyAction: 'Manter chaves e continuar',
     keepEncryptionKeyFailed: 'Não foi possível atualizar este dispositivo. Tente novamente.',
+    rotateRecoveryKey: "Alterar minha chave de recuperação",
+    rotateRecoveryKeyDescription: "Salve a nova chave de recuperação antes de concluir. Você precisará entrar novamente em todos os dispositivos. Quem já tem cópias dos seus dados poderá continuar acessando essas cópias.",
+    rotateRecoveryKeyFailed: "Não foi possível alterar sua chave de recuperação.",
 };
 
 const accountEncryptionRecoveryTranslations = { pt } as const;

@@ -2849,6 +2849,9 @@ const ru: Copy = {
     keepEncryptionKeyDescription: 'Сохраните ключи этого устройства для старой зашифрованной истории и продолжайте без шифрования. Если никто в вашем аккаунте не вносил это изменение, не продолжайте.',
     keepEncryptionKeyAction: 'Сохранить ключи и продолжить',
     keepEncryptionKeyFailed: 'Не удалось обновить это устройство. Попробуйте ещё раз.',
+    rotateRecoveryKey: "Сменить мой ключ восстановления",
+    rotateRecoveryKeyDescription: "Сохраните новый ключ восстановления перед завершением. На всех устройствах потребуется войти заново. Те, у кого уже есть копии ваших данных, сохранят к ним доступ.",
+    rotateRecoveryKeyFailed: "Не удалось сменить ключ восстановления.",
 };
 
 const accountEncryptionRecoveryTranslations = { ru } as const;

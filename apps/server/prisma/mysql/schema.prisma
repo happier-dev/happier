@@ -74,6 +74,8 @@ model Account {
     contentPublicKeySig Bytes?
     /// Active pure ML-DSA-65 verifier. publicKey remains the stable Ed25519 locator.
     pqSigningPublicKey Bytes?
+    pqRecoveryRotationProofV1 Json?
+    pqRecoveryHistoryCapsule Bytes?
     xWingContentPublicKey Bytes?
     pqEnrollmentIncumbentSignature Bytes?
     pqEnrollmentPossessionSignature Bytes?

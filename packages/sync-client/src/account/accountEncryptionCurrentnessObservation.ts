@@ -16,6 +16,7 @@ export function projectAccountEncryptionIdentity(currentness: AccountEncryptionC
 export function sameAccountEncryptionIdentity(a: AccountEncryptionIdentity, b: AccountEncryptionIdentity): boolean {
     return a.mode === b.mode && a.updatedAt === b.updatedAt
         && a.signingKeyFingerprint === b.signingKeyFingerprint && a.contentKeyFingerprint === b.contentKeyFingerprint
+        && a.rotatedContentKeyFingerprint === b.rotatedContentKeyFingerprint
         && a.pqEnrollmentAvailable === b.pqEnrollmentAvailable
         && (a.accountScopedWriteV2At ?? null) === (b.accountScopedWriteV2At ?? null);
 }

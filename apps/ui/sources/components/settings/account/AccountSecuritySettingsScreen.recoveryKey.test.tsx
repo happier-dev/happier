@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AccountRecoveryRotationRequestV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -36,6 +42,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let restoreExecutor: (() => void) | undefined;
 let homeId: string;
 let credentials: AuthCredentials;
+const serverIdentityId = 'srv_security_recovery_key_test';
 
 beforeEach(async () => {
     installHomeGovernanceBoundaries(homes);
@@ -65,10 +72,10 @@ async function prepare(options: Readonly<{ mode?: 'plain' | 'e2ee'; email?: stri
     const mode = options.mode ?? 'e2ee';
     credentials = mode === 'plain' ? { token: createAccountTokenForTests('account-a') } : accountCredentials('account-a', options.localSecret);
     homeId = await homes.addHome({ name: 'Security Home', serverUrl: 'https://security-recovery-key.example.test', accountId: 'account-a',
-        credentials, accountEncryptionMode: mode });
+        credentials, serverIdentityId, accountEncryptionMode: mode });
     homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     homes.answer(homeId, '/v1/account/security', { body: projection(mode, options.email === undefined ? 'person@example.test' : options.email) });
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://security-recovery-key.example.test', credentials,
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://security-recovery-key.example.test', credentials, serverIdentityId,
         request: homes.request, additionalRequestOrigins: ['https://security-recovery-key-b.example.test'] });
 }
 async function renderSecurity() {
@@ -88,7 +95,7 @@ it('re-links a predecessor content credential through the exact Home and Account
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-security-relink')).not.toBeNull());
     await screen.pressByTestIdAsync('settings-account-security-relink');
     expect(navigation.push).toHaveBeenCalledWith({ pathname: '/restore/show-qr', params: {
-        serverId: homeId, repairAccountId: 'account-a',
+        serverId: serverIdentityId, repairAccountId: 'account-a',
     } });
     expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
 });
@@ -217,4 +224,75 @@ it.each(['account', 'home'] as const)('withdraws the previous recovery action wh
         expect(screen.findByTestId('settings-account-recovery-key-loading')).not.toBeNull();
         pending.resolve(); await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     } finally { pending.resolve(); }
+});
+
+it('offers rotation only after admitted projection and waits for explicit opt-in before preparing a candidate', async () => {
+    await prepare({ localSecret: true });
+    const rotationPath = '/v1/account/encryption/recovery/rotation';
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection(), recoveryKeyRotation: 'available' } });
+    modal.confirm.mockResolvedValueOnce(false);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    expect(homes.requestsFor(rotationPath)).toHaveLength(0);
+    expect(modal.show).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    expect(modal.confirm).toHaveBeenCalledOnce();
+    expect(homes.requestsFor(rotationPath)).toHaveLength(0);
+    expect(modal.show).not.toHaveBeenCalled();
+});
+
+
+it.each([
+    { reply: 'confirmed', lostReply: false },
+    { reply: 'lost', lostReply: true },
+])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ lostReply }) => {
+    await prepare({ email: null, localSecret: true });
+    const path = '/v1/account/encryption/recovery/rotation';
+    const oldSecret = new Uint8Array(32).fill(7);
+    const locator = deriveAccountSigningPublicKey(oldSecret);
+    const oldRoot = deriveAccountContentRootV2(oldSecret);
+    const oldRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
+    const prepared = {
+        status: 'ready', homeId: serverIdentityId, accountId: 'account-a', locator: encodeBase64(locator, 'base64url'),
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(oldSecret)), 'base64url'),
+        xWingDraft11Pk: encodeBase64(oldRecipient.publicKey, 'base64url'), passwordRevision: null, historyCapsule: null,
+        bindingDigest: computeAccountRecoveryHistoryDigestV1(oldRoot),
+    };
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection('e2ee', null), recoveryKeyRotation: 'available' } });
+    homes.answer(homeId, `POST ${path}`, { select: input => {
+        const request = AccountRecoveryRotationRequestV1Schema.parse(input);
+        switch (request.operation) {
+            case 'read': return { body: prepared };
+            case 'challenge': return { body: { status: 'challenge', challenge: {
+                challengeId: 'rotation_saved_key_challenge', nonce: 'bm9uY2U',
+                audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            } } };
+            case 'commit': return lostReply ? { dispatchThenFail: true } : { body: { status: 'rotated' } };
+        }
+    } });
+    modal.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
+        .toEqual(['read', 'challenge']);
+    const backup = modal.show.mock.calls[0]?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
+    const parsed = parseRecoveryKey(backup.props.secret);
+    expect(parsed).toMatchObject({ ok: true, locator });
+    if (!parsed.ok) throw new Error('Expected the new tagged backup');
+    expect(parsed.bytes).not.toEqual(oldSecret);
+    const priorCredentials = getCurrentAuth()?.credentials;
+    await act(async () => await backup.props.onSaved());
+    await act(async () => await backup.props.onSaved());
+    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
+        .toEqual(['read', 'challenge', 'commit']);
+    if (lostReply) {
+        expect(modal.alert).toHaveBeenCalled();
+        expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
+    } else {
+        await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toBeNull());
+    }
 });

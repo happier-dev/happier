@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { normalizeSecretKey } from '@/auth/recovery/secretKeyBackup';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { encodeBase64 } from '@/encryption/base64';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { StepFieldHelp, StepForm, StepQuietAction, type HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
@@ -12,7 +13,6 @@ import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
 import type { TextInput } from '@/components/ui/text/Text';
-import { decodeBase64 } from '@/encryption/base64';
 
 import { RecoveryKeyCells } from './RecoveryKeyCells';
 import { t } from '@/text';
@@ -29,7 +29,7 @@ export type SecretKeyEntryFormProps = Readonly<{
     /** One line under the key saying what it is for, when the host's heading does not already say it. */
     description?: string;
     submitTitle: string;
-    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array }>) => Promise<SecretKeyEntrySubmitResult>;
+    onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array }>) => Promise<SecretKeyEntrySubmitResult>;
     onBack?: () => void;
     /** A quieter way on, under the actions (Lost your key?, scanning instead). */
     secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
@@ -120,22 +120,19 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                 return;
             }
 
-            let normalizedKey: string;
-            let secret: Uint8Array;
-            try {
-                normalizedKey = normalizeSecretKey(trimmedKey);
-                secret = decodeBase64(normalizedKey, 'base64url');
-                if (secret.length !== 32) throw new Error('Invalid secret key length');
-            } catch {
+            const recovery = parseRecoveryKey(trimmedKey);
+            if (!recovery.ok) {
                 setError(t('connect.invalidSecretKey'));
                 inputRef.current?.focus();
                 return;
             }
+            const { bytes: secret, locator } = recovery;
+            const normalizedKey = encodeBase64(secret, 'base64url');
 
             setError(null);
             let result: SecretKeyEntrySubmitResult;
             try {
-                result = await props.onSubmit({ normalizedKey, secret });
+                result = await props.onSubmit({ normalizedKey, secret, ...(locator ? { locator } : {}) });
             } finally {
                 secret.fill(0);
             }

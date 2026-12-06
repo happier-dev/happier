@@ -5,7 +5,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { NativeAuthOneTimeBearerV1Schema } from './nativeAuthOneTimeOperation.js';
 import { normalizeVerifiedEmail, VERIFIED_EMAIL_MAX_SCALARS } from './verifiedEmail.js';
-import { PASSWORD_MAX_UTF8_BYTES_V1, PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretV1Schema, decodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
+import { PASSWORD_MAX_UTF8_BYTES_V1, PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretSchema, PasswordWrappedRecoverySecretV1Schema, decodePasswordCredentialFieldV1 } from './accountPasswordCredential.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 
 /**
@@ -75,7 +75,7 @@ export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPassw
  * no password evidence, and a client cannot ask for one that does.
  */
 export const NativeEmailPasswordUnlockResponseV1Schema = z.strictObject({
-    envelope: PasswordWrappedRecoverySecretV1Schema, expectedAccountId: z.string().check(z.minLength(1)),
+    envelope: PasswordWrappedRecoverySecretSchema, expectedAccountId: z.string().check(z.minLength(1)),
     challenge: KeyChallengeV2IssueResponseSchema,
     proofSuite: z.optional(z.literal('ml-dsa-65')),
 });

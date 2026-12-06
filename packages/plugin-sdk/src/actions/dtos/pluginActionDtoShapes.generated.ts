@@ -1785,14 +1785,6 @@ export type ActionDtoShape_07f1940e033bb4c5 = [
         pathSegments: (null | string)[];
     }
 ][0];
-export type ActionDtoShape_07fa17f22694befc = [
-    {
-        v: 1;
-        kind: 'e2ee_password_envelope';
-        envelope: ActionDtoShape_5b09ac5f621a2b60;
-        authVerifier: ActionDtoShape_7ce93e0e929e70e0;
-    }
-][0];
 export type ActionDtoShape_07fdb90404c34387 = [
     undefined | ActionDtoShape_7ecdc6b371b6d81b
 ][0];
@@ -8069,6 +8061,14 @@ export type ActionDtoShape_261926f8b8fe02dd = [
         provider: ActionDtoShape_050aa98f3c1c807c;
         repository: ActionDtoShape_80ad471f288e8ae1;
         protocol: 'auto' | 'https' | 'ssh';
+    }
+][0];
+export type ActionDtoShape_2626c11f3b672806 = [
+    {
+        v: 1;
+        kind: 'e2ee_password_envelope';
+        envelope: ActionDtoShape_fd5382a93ef7b772;
+        authVerifier: ActionDtoShape_7ce93e0e929e70e0;
     }
 ][0];
 export type ActionDtoShape_263a0785c222c43b = [
@@ -40265,6 +40265,17 @@ export type ActionDtoShape_ce312acc1a320755 = [
         identity: ActionDtoShape_3094d50ef13459e0;
     }
 ][0];
+export type ActionDtoShape_ce42a32104e19e9c = [
+    {
+        v: 2;
+        homeId: string;
+        accountId: string;
+        mlDsa65Pk: string;
+        accountSigningPublicKey: string;
+        kdf: ActionDtoShape_b6eb7fb3c8dedd90;
+        cipher: ActionDtoShape_2fb483303adfa330;
+    }
+][0];
 export type ActionDtoShape_ce559c79d3812ce4 = [
     {
         totals: ActionDtoShape_ee68802e5c6ba8f4;
@@ -48735,6 +48746,9 @@ export type ActionDtoShape_fd47c892174a61c9 = [
         document?: string | undefined;
         primaryService?: string | undefined;
     }
+][0];
+export type ActionDtoShape_fd5382a93ef7b772 = [
+    ActionDtoShape_5b09ac5f621a2b60 | ActionDtoShape_ce42a32104e19e9c
 ][0];
 export type ActionDtoShape_fd53b42ff78cf321 = [
     undefined | ActionDtoShape_968a7793d24a089b

@@ -56,6 +56,7 @@ export async function createE2eePasswordMutationChallengeProofV1(
   expectedAudience: Required<KeyChallengeV2Audience>,
   expectedMutation: PasswordCredentialMutationV1,
   proofSuite?: 'ml-dsa-65',
+  recoveryLocator?: Uint8Array,
 ): Promise<PasswordMutationChallengeProofV1> {
   if (recoverySecret.byteLength !== tweetnacl.sign.seedLength) {
     throw new Error('password_credential_recovery_secret_invalid');
@@ -72,6 +73,21 @@ export async function createE2eePasswordMutationChallengeProofV1(
   if (challenge.expectedAccountId !== expectedMutation.accountId
     || challenge.operationDigest !== createPasswordCredentialMutationDigestV1(expectedMutation)) {
     throw new Error('password_credential_challenge_operation_mismatch');
+  }
+  if (recoveryLocator !== undefined) {
+    if (recoveryLocator.byteLength !== tweetnacl.sign.publicKeyLength || proofSuite !== 'ml-dsa-65') {
+      throw new Error('password_credential_recovery_locator_invalid');
+    }
+    const { signInitialAccountMlDsa65Proof } = await import('../crypto/accountMlDsa65.js');
+    const signature = await signInitialAccountMlDsa65Proof(
+      createPasswordMutationChallengeSigningInputV3(challenge, recoveryLocator), recoverySecret,
+    );
+    return PasswordMutationChallengeProofV1Schema.parse({
+      challengeId: challenge.challengeId,
+      publicKey: encodePasswordCredentialFieldV1(recoveryLocator),
+      signature: encodePasswordCredentialFieldV1(signature),
+      proofSuite,
+    });
   }
   const keyPair = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
   try {
@@ -102,6 +118,7 @@ async function assertE2eePasswordPreparationV1(input: Readonly<{
   expectedCredentialRevision: number | null;
   normalizedNativeEmail: string | null;
   recoverySecret: Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
@@ -126,6 +143,7 @@ async function assertE2eePasswordPreparationV1(input: Readonly<{
     input.expectedAudience,
     expectedMutation,
     prepared.proofSuite,
+    input.recoveryLocator,
   );
   if (proof.publicKey !== prepared.targetCredential.envelope.accountSigningPublicKey) {
     throw new Error('password_credential_preparation_inconsistent');
@@ -143,6 +161,7 @@ export async function buildE2eeAccountPasswordEnrollRequestV1(input: Readonly<{
   accountId: string;
   normalizedNativeEmail: string;
   recoverySecret: Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
@@ -164,6 +183,7 @@ export async function buildE2eeAccountPasswordChangeRequestV1(input: Readonly<{
   normalizedNativeEmail: string | null;
   expectedCredentialRevision: number;
   recoverySecret: Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   expectedEnvelope: z.infer<typeof E2eeAccountPasswordCredentialV1Schema>['envelope'];
   preparation: unknown;
@@ -182,6 +202,7 @@ export async function buildE2eeAccountPasswordRemoveRequestV1(input: Readonly<{
   normalizedNativeEmail: string | null;
   expectedCredentialRevision: number;
   recoverySecret: Uint8Array;
+  recoveryLocator?: Uint8Array;
   expectedAudience: Required<KeyChallengeV2Audience>;
   preparation: unknown;
 }>): Promise<Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }>> {
@@ -203,6 +224,7 @@ export async function buildE2eeAccountPasswordRemoveRequestV1(input: Readonly<{
       input.expectedAudience,
       expectedMutation,
       prepared.data.proofSuite,
+      input.recoveryLocator,
     ),
   }) as Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }>;
 }

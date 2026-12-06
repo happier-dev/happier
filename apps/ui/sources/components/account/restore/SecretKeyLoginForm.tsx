@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@/encryption/base64';
 import * as React from 'react';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { View } from 'react-native';
@@ -101,6 +102,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
     const handleLogin = React.useCallback(async (input: Readonly<{
         normalizedKey: string;
         secret: Uint8Array;
+        locator?: Uint8Array;
     }>): Promise<SecretKeyEntrySubmitResult> => {
         let home = props.target?.canonicalServerUrl;
         const controller = new AbortController();
@@ -135,14 +137,15 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
-            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, proofSuite: 'discover', signal: cancellation.signal, isCurrent });
+            const authenticated = await authGetTokenAtEndpoint({ ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
             const { mode } = await fetchAccountEncryptionMode(authenticated, {
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
             });
             const credentials = withAccountE2eeCustody(
-                { token: authenticated.token, secret: input.normalizedKey },
+                { token: authenticated.token, secret: input.normalizedKey,
+                    ...(input.locator ? { recoveryLocator: encodeBase64(input.locator, 'base64url') } : {}) },
                 mode === 'plain' ? 'historical' : 'active',
             );
             if (mode === 'e2ee') await createEncryptionFromAuthCredentials(credentials);

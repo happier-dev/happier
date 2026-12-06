@@ -1,3 +1,5 @@
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import * as React from 'react';
 import { Platform } from 'react-native';
 
@@ -47,13 +49,14 @@ export function useRecoveryKeyDisclosure(
      * Runs `use` after the Home's password, phone unlock, or desktop confirmation.
      * The caller owns the secret it receives and must not keep it.
      */
-    withRecoveryKey: (use: (secret: string | Uint8Array) => void | Promise<void>) => void;
+    withRecoveryKey: (use: (secret: string | Uint8Array) => void | Promise<void>) => Promise<void>;
 }> {
     const auth = useAuth();
     // An account-service Account's key is never the Home credential's secret.
-    const secret = source.kind === 'home' && auth.credentials && isLegacyAuthCredentials(auth.credentials)
-        ? auth.credentials.secret
+    const credentials = source.kind === 'home' && auth.credentials && isLegacyAuthCredentials(auth.credentials)
+        ? auth.credentials
         : null;
+    const secret = credentials?.secret ?? null;
     const reminderTarget = source.kind === 'account_service' ? source.reminderTarget : undefined;
     const canDisclose = source.kind === 'account_service' || Boolean(secret || recoveryEmail);
 
@@ -69,7 +72,16 @@ export function useRecoveryKeyDisclosure(
         });
     }, [reminderTarget, triggerRef]);
 
-    const withRecoveryKey = React.useCallback((use: (secret: string | Uint8Array) => void | Promise<void>) => {
+    const withRecoveryKey = React.useCallback(async (use: (secret: string | Uint8Array) => void | Promise<void>) => {
+        const useHomeKey = async (value: string) => {
+            if (!credentials?.recoveryLocator) return await use(value);
+            const bytes = decodeBase64(value);
+            try {
+                await use(formatRecoveryKey(bytes, decodeBase64(credentials.recoveryLocator)));
+            } finally {
+                bytes.fill(0);
+            }
+        };
         if (source.kind === 'account_service') {
             const controller = new AbortController();
             const request: ServerFetch = async (path, init, options) => {
@@ -112,7 +124,7 @@ export function useRecoveryKeyDisclosure(
             if (!phoneLifetime.isCurrent() || signal?.aborted) return 'cancelled';
             if (!unlocked) return 'failed';
             close?.();
-            await use(secret);
+            await useHomeKey(secret);
             return 'unlocked';
         } : undefined;
         if (!recoveryEmail) {
@@ -121,25 +133,23 @@ export function useRecoveryKeyDisclosure(
                 return;
             }
             if (unlockWithPhone) {
-                fireAndForget(unlockWithPhone().then(outcome => {
-                    if (outcome === 'failed') Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
-                }));
+                if (await unlockWithPhone() === 'failed') {
+                    Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
+                }
                 return;
             }
             const controller = new AbortController();
             const retirement = lifetime.onRetire(() => controller.abort());
-            void (async () => {
-                try {
-                    const confirmed = await Modal.confirm(t('settingsAccount.showRecoveryKey'), t('settingsAccount.backupDescription'), {
-                        confirmText: t('settingsAccount.showRecoveryKey'),
-                        focusReturnRef: triggerRef,
-                        signal: controller.signal,
-                    });
-                    if (confirmed && lifetime.isCurrent()) await use(secret);
-                } finally {
-                    retirement.dispose();
-                }
-            })();
+            try {
+                const confirmed = await Modal.confirm(t('settingsAccount.showRecoveryKey'), t('settingsAccount.backupDescription'), {
+                    confirmText: t('settingsAccount.showRecoveryKey'),
+                    focusReturnRef: triggerRef,
+                    signal: controller.signal,
+                });
+                if (confirmed && lifetime.isCurrent()) await useHomeKey(secret);
+            } finally {
+                retirement.dispose();
+            }
             return;
         }
         const controller = new AbortController();
@@ -167,8 +177,8 @@ export function useRecoveryKeyDisclosure(
                 retirement.dispose();
             },
         });
-    }, [recoveryEmail, secret, source, triggerRef]);
+    }, [credentials, recoveryEmail, secret, source, triggerRef]);
 
-    const open = React.useCallback(() => withRecoveryKey(showDisclosure), [showDisclosure, withRecoveryKey]);
+    const open = React.useCallback(() => fireAndForget(withRecoveryKey(showDisclosure)), [showDisclosure, withRecoveryKey]);
     return React.useMemo(() => ({ canDisclose, open, withRecoveryKey }), [canDisclose, open, withRecoveryKey]);
 }

@@ -642,6 +642,7 @@ export async function updateSettings(
 const credentialsSchema = lazyZodSchema(() => z.object({
   token: z.optional(z.string()),
   secret: z.nullish(z.string().check(z.base64())), // Legacy
+  recoveryLocator: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
   encryption: z.nullish(z.object({
     publicKey: z.string().check(z.base64()),
     machineKey: z.string().check(z.base64()),
@@ -653,7 +654,7 @@ const credentialsSchema = lazyZodSchema(() => z.object({
 
 export type AccountEncryptionCredentials =
   | {
-    type: 'legacy', secret: Uint8Array
+    type: 'legacy', secret: Uint8Array, recoveryLocator?: Uint8Array
   }
   | {
     type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
@@ -753,7 +754,8 @@ export function decodeStoredCredentials(value: unknown): StoredCredentials | nul
 function decodeValidatedStoredCredentials(credentials: z.infer<typeof credentialsSchema>): StoredCredentials | null {
   if (!credentials.token) return null;
   const encryption: AccountEncryptionCredentials | null = credentials.secret
-    ? { type: 'legacy', secret: decodeBase64(credentials.secret) }
+    ? { type: 'legacy', secret: decodeBase64(credentials.secret),
+        ...(credentials.recoveryLocator ? { recoveryLocator: decodeBase64(credentials.recoveryLocator) } : {}) }
     : credentials.encryption
       ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: decodeBase64(credentials.encryption.contentRoot) } : {}),
@@ -812,7 +814,8 @@ export async function writeAccountE2eeCustodyForServerId(
 export function encodeStoredCredentials(credentials: StoredCredentials): z.infer<typeof credentialsSchema> & Pick<StoredCredentials, 'token'> {
   const custody = credentials.encryption && credentials.accountE2eeCustody === 'historical' ? { custody: 'historical' as const } : {};
   return credentials.encryption?.type === 'legacy'
-    ? { token: credentials.token, secret: encodeBase64(credentials.encryption.secret), ...custody }
+    ? { token: credentials.token, secret: encodeBase64(credentials.encryption.secret),
+        ...(credentials.encryption.recoveryLocator ? { recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator) } : {}), ...custody }
     : credentials.encryption?.type === 'dataKey'
       ? { token: credentials.token, encryption: {
           publicKey: encodeBase64(credentials.encryption.publicKey), machineKey: encodeBase64(credentials.encryption.machineKey),
@@ -866,7 +869,10 @@ export function sameStoredCredentials(
   if (left.encryption === null || right.encryption === null) return left.encryption === right.encryption;
   if (readAccountE2eeCustody(left) !== readAccountE2eeCustody(right)) return false;
   if (left.encryption.type === 'legacy' && right.encryption.type === 'legacy') {
-    return sameCredentialBytes(left.encryption.secret, right.encryption.secret);
+    return sameCredentialBytes(left.encryption.secret, right.encryption.secret)
+      && (left.encryption.recoveryLocator && right.encryption.recoveryLocator
+        ? sameCredentialBytes(left.encryption.recoveryLocator, right.encryption.recoveryLocator)
+        : left.encryption.recoveryLocator === right.encryption.recoveryLocator);
   }
   if (left.encryption.type === 'dataKey' && right.encryption.type === 'dataKey') {
     return sameCredentialBytes(left.encryption.publicKey, right.encryption.publicKey)
@@ -1049,11 +1055,12 @@ async function readStoredProfileCredentials(serverIdRaw: string, purpose: Stored
   return await readStoredProfileCredentialFile(serverId, primaryPath, purpose);
 }
 
-export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string }): Promise<void> {
+export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, token: string, recoveryLocator?: Uint8Array }): Promise<void> {
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token: credentials.token, encryption: { type: 'legacy', secret: credentials.secret } });
+    await writeProfileCredentialFile(path, { token: credentials.token, encryption: { type: 'legacy', secret: credentials.secret,
+      ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator } : {}) } });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }

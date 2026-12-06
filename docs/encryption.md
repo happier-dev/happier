@@ -4106,6 +4106,42 @@ operation-scoped OTHER callers for an admitted E2EE Account. Recipients verify
 the binding against their independently admitted Home, Account and locator.
 Ordinary list projections keep their existing readiness fields.
 
+### Recovery rotation backup and history format (unreleased 0.3)
+
+The rotation candidate uses `HAP-RK1:<new secret>:<original Account locator>`.
+Each field is 32 bytes in the existing grouped Base32 display encoding. The locator
+carries the original public Ed25519 bytes across repeated rotations. Untagged Base32,
+Base64, and Base64url backups keep their existing interpretation. Backup disclosure and
+the backup parser preserve both tagged fields. A sign-in reader that can only derive its
+locator from the recovery secret rejects the tagged profile before sending a proof.
+
+The candidate history capsule is a 24-byte nonce followed by a secretbox sealed with
+`D(current C2, "Happier Recovery History", ["v1", homeId, accountId, locator])`, where
+`locator` is the canonical unpadded Base64url of the original public bytes. Its version-1
+plaintext contains a one-byte version marker, the original 32-byte content key, a nested
+72-byte secretbox, and at least one 32-byte predecessor content root. The nested box
+starts with its own 24-byte nonce and authenticates the 32-byte legacy secretbox content
+key using `D(current recovery secret, "Happier Recovery History", ["v1",
+"legacy-secretbox", homeId, accountId, locator])`. Opening with content-only custody
+returns the original content key and predecessor roots. The separate recovery-only
+opener supplies the raw key to the legacy secretbox content reader.
+
+Rotation in Account Security requires explicit confirmation and asks the user to
+save the candidate backup before submitting the mutation. The ordinary Home Account
+and its current ML-DSA-65 key authorize the exact replacement. The successor signs
+its own binding. A successful mutation keeps the original locator, advances the
+current signing and content binding, preserves the existing password verifier while
+rewrapping the recovery secret if a password is configured, and retires earlier
+sign-ins. A concurrent password change or a stale binding rejects the mutation.
+The same Account transaction records the Account-scoped write-policy transition.
+
+Historical content uses the on-demand Account encryption history reader for its
+exact Home and Account. The CLI uses ordinary Home sign-in during explicit tagged
+backup recovery to open original Directory label material. The Account Directory
+credential keeps its existing authority, and pre-existing labels retain their
+ciphertext. This development writer remains behind the coordinated Account PQ
+activation until the corresponding reader and write-policy gates pass.
+
 ### Optional API credential content material (development)
 
 The development Protocol implements `wrapApiTokenEncryptionAccessV1` and

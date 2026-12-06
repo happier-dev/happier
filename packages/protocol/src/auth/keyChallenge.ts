@@ -46,7 +46,7 @@ export type KeyChallengeV2Audience = z.infer<
 >;
 
 const KeyChallengeContinuationKindV1Schema = lazyZodSchema(() => z.enum([
-  'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration',
+  'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation',
 ]));
 export const KeyChallengeContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: KeyChallengeContinuationKindV1Schema,

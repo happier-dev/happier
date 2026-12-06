@@ -14,6 +14,7 @@ export type AccountE2eeMaterialCustody = Readonly<{ custody?: 'historical' }>;
 export type LegacyAuthCredentials = Readonly<{
     token: string;
     secret: string;
+    recoveryLocator?: string;
 }> & AccountE2eeMaterialCustody;
 
 export type DataKeyAuthCredentials = Readonly<{

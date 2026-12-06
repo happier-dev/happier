@@ -101,6 +101,24 @@ describe('native email and recovery CLI commands', () => {
     await removeTempDir(home);
   });
 
+  it('validates tagged backups without allowing legacy login to bootstrap from the new secret', async () => {
+    const backup = 'HAP-RK1:BUKBW-IRJGA-3T4RK-MKNNG-C2DPO-Z6YJC-4STGQ-KPLVV-XTB4V-UOY37-TA:AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB-4IBCE-QTCQK-RMFYY-DENBW-HA5DY-PQ';
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['recovery-key', 'validate', '--key', backup, '--json']);
+      expect(output.json()).toMatchObject({ kind: 'auth_recovery_key_validate', data: { ok: true } });
+      await handleAuthCommand(['recovery-key', 'login', '--key', backup, '--json']);
+      expect(output.json()).toMatchObject({
+        kind: 'auth_recovery_key_login', data: { ok: false, reason: 'requires_enrolled_account' },
+      });
+      expect(output.logs.join('\n')).not.toContain(backup);
+      expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+      expect(await readStoredCredentials()).toBeNull();
+    } finally {
+      output.restore();
+    }
+  });
+
   it('preserves the exact Plain password supplied through stdin', async () => {
     const app = fastify();
     const password = '  exact password with surrounding spaces  ';
