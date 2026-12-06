@@ -88,3 +88,17 @@ test('unavailable diagnostic scratch space preserves the original opaque refusal
     assert.equal(original.entryGraph, 'daemon');
   } finally { restore(); }
 });
+
+test('an untyped reload failure records its stack so the throwing line is named', async t => {
+  const { recordSourceReloadRefusal } = await import('./source_reload_refusal.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'hstack-refusal-stack-' });
+  const stackBaseDir = fixture.path('stack');
+  await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+  function prepareRemoteTargets(placement) { return placement.targetPlans.map(plan => plan); }
+  let error;
+  try { prepareRemoteTargets({}); } catch (caught) { error = caught; }
+  await recordSourceReloadRefusal({ stackBaseDir, error, env: {} });
+  const record = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  assert.equal(record.message, "Cannot read properties of undefined (reading 'map')");
+  assert.match(record.stack ?? '', /prepareRemoteTargets/);
+});

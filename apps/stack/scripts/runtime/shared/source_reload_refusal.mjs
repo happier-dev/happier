@@ -101,7 +101,10 @@ export async function recordSourceReloadRefusal({ stackBaseDir, error, env = pro
     const previous = await readJsonIfExists(path);
     await writeJsonAtomic(path, { status: 'failed',
       message: redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env),
-      ...readSourceReloadRefusal(error, env), ...(logPath ?? previous?.logPath ? { logPath: logPath ?? previous.logPath } : {}) });
+      ...readSourceReloadRefusal(error, env),
+      // An untyped failure is a tooling defect; its stack is the only pointer to the throwing line.
+      ...(error instanceof Error && error.code == null && error.stack ? { stack: redactFailureDiagnostic(error.stack, env) } : {}),
+      ...(logPath ?? previous?.logPath ? { logPath: logPath ?? previous.logPath } : {}) });
   } catch (diagnostic) {
     // Diagnostic storage cannot replace the compiler/database refusal it reports.
     console.error('[reload] failure diagnostic publication failed:', redactFailureDiagnostic(String(diagnostic?.message ?? diagnostic), env));
