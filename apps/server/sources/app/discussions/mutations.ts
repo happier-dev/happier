@@ -10,7 +10,7 @@ import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { evaluateCurrentResourceContextPairInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
+import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -564,12 +564,12 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     // current destination audience before committing another disclosure.
     // C1/C2 independently recheck before later observation and dispatch.
     const sourceAdapter = input.sourceAdapter ?? discussionContextStorageAdapter;
-    const disclosures = await Promise.all(eligible.map(participant => evaluateCurrentResourceContextPairInTx(tx, {
-        source: { kind: 'resource', resourceId: input.discussionId, adapter: sourceAdapter },
-        destination: { kind: 'session', sessionId: participant.sessionId },
-    })));
-    if (disclosures.some(disclosure => !disclosure.ok)) return discussionFailure('discussion_access_forbidden');
     const addressed = eligible.map(participant => participant.sessionId);
+    const disclosure = await evaluateCurrentResourceContextForSessionsInTx(tx, {
+        source: { kind: 'resource', resourceId: input.discussionId, adapter: sourceAdapter },
+        destinationSessionIds: addressed,
+    });
+    if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
     const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
     return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort() });
 }

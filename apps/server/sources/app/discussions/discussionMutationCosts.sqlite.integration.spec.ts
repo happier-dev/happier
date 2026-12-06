@@ -58,6 +58,8 @@ describe('Discussion mutation SQL cost contracts (Blueprint A / R2-BE-4)', () =>
                     discussionSelects: countTableSelects(captured, 'Discussion'),
                     messageSelects: countTableSelects(captured, 'DiscussionMessage'),
                     userKvSelects: countTableSelects(captured, 'UserKVStore'),
+                    sessionSelects: countTableSelects(captured, 'Session'),
+                    sessionGrantSelects: countTableSelects(captured, 'SessionGrant'),
                 }));
                 return { result, statements: captured };
             });
@@ -207,7 +209,27 @@ describe('Discussion mutation SQL cost contracts (Blueprint A / R2-BE-4)', () =>
             const discussionSelects5 = countTableSelects(fiveAddressed.statements, 'Discussion');
             expect(discussionSelects5 - discussionSelects1).toBe(0);
             expect(discussionSelects5).toBeLessThanOrEqual(5);
+            // Destination recipient admission reads the Session set with constant SQL work.
+            for (const table of ['Session', 'SessionGrant']) {
+                expect(countTableSelects(fiveAddressed.statements, table), table)
+                    .toBe(countTableSelects(oneAddressed.statements, table));
+            }
         });
+
+        // The last destination has gained a reader outside this Discussion since admission.
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: sessions[4]!.id,
+            createdByAccountId: owner.id, accountId: outsider.id, accessLevel: 'view' } });
+        const localId = randomUUID();
+        expect(await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: {
+            localId,
+            content: { t: 'plain', v: { v: 1, parts: sessions.map(session => ({
+                t: 'mention' as const, participant: { kind: 'session' as const, sessionId: session.id },
+            })) } },
+            mentionedAccountIds: [],
+            mentionedSessionIds: sessions.map(session => session.id),
+        } })).toEqual({ ok: false, error: 'discussion_access_forbidden' });
+        expect(await db.discussionMessage.count({ where: { discussionId, localId } })).toBe(0);
     });
 
     it('deduplicates task-anchor reads and post-insert re-reads on first Internal Task comment', async () => {
