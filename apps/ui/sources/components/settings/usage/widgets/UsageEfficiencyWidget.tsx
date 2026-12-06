@@ -227,7 +227,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
             columns: [{ label: t('usage.context.tokenMixTitle') }, { label: t('usage.tokens') }, { label: '%' }],
             rows: composition.segments.map(segment => [t(`usage.tokenMix.${segment.key}`), segment.tokens === null ? unknownValue : formatTokenCountLong(segment.tokens),
               composition.total !== null && composition.total > 0 && segment.tokens !== null
-                ? formatHappierDataExactShare(segment.tokens / composition.total, getPreferredLanguage()) : unknownValue]),
+                ? formatHappierDataExactShare(segment.tokens / composition.total, getPreferredLanguage(), 'compact') : unknownValue]),
           }} />
         </View>
       ) : (

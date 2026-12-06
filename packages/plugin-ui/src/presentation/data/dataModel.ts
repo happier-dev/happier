@@ -72,16 +72,27 @@ export function formatHappierDataValueWithPrecision(exact: string, formatted: st
 export { formatHappierDataBytes, formatHappierDataBytesParts, type HappierDataBytesKind } from './formatBytes.js';
 
 /**
- * A share at the precision its value popover owes ("99.98%", "0.0213%", "50%"): four significant digits,
- * more only where four would round a partial share up to 100%. The counts a share comes from are its
- * exact data; digits past the fourth of a ratio are float noise, not information.
+ * Value popovers use four significant digits, with extra precision to distinguish a partial share from 100%.
+ * A compact table can use up to two decimal places when it shows the exact counts beside the shares.
  */
-export function formatHappierDataExactShare(share: number, locale?: string): string {
+export function formatHappierDataExactShare(
+  share: number,
+  locale?: string,
+  precision?: 'compact',
+): string {
+  const locales = locale === undefined ? undefined : [locale];
   const percent = share * 100;
+  if (precision === 'compact') {
+    try {
+      return `${new Intl.NumberFormat(locales, { maximumFractionDigits: 2 }).format(percent)}%`;
+    } catch {
+      return `${Number(percent.toFixed(2))}%`;
+    }
+  }
   let digits = 4;
   while (digits < 15 && percent < 100 && Number(percent.toPrecision(digits)) >= 100) digits += 1;
   try {
-    return `${new Intl.NumberFormat(locale === undefined ? undefined : [locale], { maximumSignificantDigits: digits }).format(percent)}%`;
+    return `${new Intl.NumberFormat(locales, { maximumSignificantDigits: digits }).format(percent)}%`;
   } catch {
     return `${Number(percent.toPrecision(digits))}%`;
   }
@@ -149,7 +160,10 @@ export function estimateHappierDataColumnWidths(input: HappierDataTableInput): r
     let longestCell = 0;
     if (!column.marks) for (const row of input.rows) {
       const cell = row[index];
-      if (cell !== undefined) longestCell = Math.max(longestCell, formatHappierDataValue(cell, input.locale).length);
+      if (cell === undefined) continue;
+      const reading = formatHappierDataValue(cell, input.locale);
+      // The trailing percent sign advances wider than the tabular digit used by the width estimate.
+      longestCell = Math.max(longestCell, reading.length + Number(reading.endsWith('%')));
     }
     const width = (characters: number) => Math.ceil(Math.min(characters, READABLE_COLUMN_CHARACTERS) * input.characterWidth);
     // What a column draws beside its cells' text (a proportion bar) widens the cells, never the header label.

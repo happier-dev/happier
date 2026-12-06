@@ -638,7 +638,7 @@ describe('one selected money basis across Usage bodies', () => {
   });
   it('draws the mix as the desktop bar on a phone-width view, its legend one entry a row (82C Costs #3)', async () => {
     const props = mountedCosts();
-    const tokenValues = { input: 94, output: 6, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 100 };
+    const tokenValues = { input: 9_917_453, output: 82_547, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10_000_000 };
     const tokenCategories = resolveUsageTokenCategories(tokenValues, { inputIncludesCache: false });
     if (tokenCategories === null) throw new Error('Expected categorized tokens for an explicit accounting convention');
     const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals, tokens: tokenValues }, tokenCategories };
@@ -649,6 +649,9 @@ describe('one selected money basis across Usage bodies', () => {
     const strip = screen.findByType(CompositionStrip);
     expect(strip.props.variant).toBe('strip');
     expect(strip.props.appearance).toMatchObject({ layout: 'key' });
+    await screen.pressByTestIdAsync('phone.mix-values-toggle');
+    expect(screen.findHostByTestId('phone.mix-values-row-0')?.props.accessibilityLabel).toContain('99.17%');
+    expect(screen.findHostByTestId('phone.mix-values-row-1')?.props.accessibilityLabel).toContain('0.83%');
   });
   it('keeps exact cache-hit precision in percentage units rather than the fractional numeric model', async () => {
     const props = mountedCosts();

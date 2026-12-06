@@ -50,6 +50,13 @@ describe('shared data presentation rules', () => {
     expect(formatHappierDataExactShare(0.9999996, 'en-US')).toBe('99.99996%');
   });
 
+  it('keeps exact token-mix shares to two decimal places in a compact values column', () => {
+    const shares = [0.9917453, 0.0082547, 0];
+    expect(shares.map((share) => formatHappierDataExactShare(share, 'en-US', 'compact')))
+      .toEqual(['99.17%', '0.83%', '0%']);
+    expect(formatHappierDataExactShare(shares[1]!, 'fr-FR', 'compact')).toBe('0,83%');
+  });
+
   it.each([
     [1_234_567_890_123_456, 'en-US', '1,234,567,890,123,456'],
     [Number.MAX_SAFE_INTEGER, 'en-US', '9,007,199,254,740,991'],
@@ -84,6 +91,16 @@ describe('shared data presentation rules', () => {
     });
     const bodyEstimate = 'Orders'.length * 7.2;
     expect(orders).toBeGreaterThan(Math.ceil(bodyEstimate * 1.05));
+  });
+
+  it('reserves the tabular percent sign advance in a compact share column', () => {
+    const [, share] = estimateHappierDataColumnWidths({
+      columns: [{ label: 'Token mix' }, { label: '%' }],
+      rows: [['Input', '99.17%'], ['Output', '0.83%'], ['Cache read', '0%']],
+      characterWidth: 7.2,
+    });
+    // The loaded table drew the six-character share at 46px in the body font.
+    expect(share).toBeGreaterThanOrEqual(46);
   });
 
   it('takes the measured header width when the estimate falls short, and never narrows below the estimate', () => {
