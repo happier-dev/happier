@@ -959,6 +959,55 @@ test('source harness projects direct bundled Protocol schemas through the approv
   }
 });
 
+test('source harness follows compact adapters and public dependency namespaces in author signatures', async () => {
+  const root = await createPackageFixture();
+  try {
+    const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    await writeFixtureFile(root, 'package.json', JSON.stringify({
+      ...packageJson, bundledDependencies: ['@happier-dev/protocol'],
+    }));
+    await writeFixtureFile(root, 'node_modules/fixture-validator/package.json', JSON.stringify({
+      name: 'fixture-validator', version: '1.0.0', types: './index.d.ts',
+    }));
+    await writeFixtureFile(root, 'node_modules/fixture-validator/index.d.ts', [
+      'export interface Validator<T> { parse(value: unknown): T; safeParse(value: unknown): unknown; }',
+      "export * as util from './util.js';",
+    ].join('\n'));
+    await writeFixtureFile(root, 'node_modules/fixture-validator/util.d.ts', [
+      'export type Mutable<T> = { -readonly [K in keyof T]: T[K] };',
+    ].join('\n'));
+    await writeFixtureFile(root, 'node_modules/@happier-dev/protocol/package.json', JSON.stringify({
+      name: '@happier-dev/protocol', version: '0.0.0', types: './index.d.ts', main: './index.js',
+    }));
+    await writeFixtureFile(root, 'node_modules/@happier-dev/protocol/index.js', 'export const nested = {};\n');
+    const protocolFile = 'node_modules/@happier-dev/protocol/index.d.ts';
+    const compactDeclaration = [
+      "import type { Validator, util } from 'fixture-validator';",
+      'interface CompactValidator<T> extends Validator<T> {}',
+      'export declare const nested: { validator: CompactValidator<util.Mutable<Readonly<{ id: string }>>> };',
+    ].join('\n');
+    await writeFixtureFile(root, protocolFile, compactDeclaration);
+    await writeFixtureFile(root, 'src/actions/service.ts', [
+      'export interface ActionsService {}',
+      "export { nested } from '@happier-dev/protocol';",
+    ].join('\n'));
+    await publishFixtureSymbols(root, [{
+      specifier: './actions', exportName: 'nested', kind: 'value',
+      sourceModule: 'src/actions/service.ts', sourceExport: 'nested', realm: 'any',
+    }]);
+
+    await runApiSurfaceSourceHarnessForTests({ packageRoot: root });
+
+    await writeFixtureFile(root, protocolFile, compactDeclaration.replace(
+      'extends Validator<T> {}', 'extends Validator<T> { internal(): string; }',
+    ));
+    await assert.rejects(runApiSurfaceSourceHarnessForTests({ packageRoot: root }),
+      /nested public signature references author type CompactValidator/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('source harness permits portable local schema declarations without public aliases', async () => {
   const root = await createPackageFixture();
   try {

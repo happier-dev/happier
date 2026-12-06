@@ -1812,16 +1812,13 @@ function publishedPackageTypeIdentities(program, packageMetadata, containingFile
   });
   const publicChecker = publicProgram.getTypeChecker();
   const identities = new Set();
-  for (const rootName of rootNames) {
-    const sourceFile = publicProgram.getSourceFile(rootName)
-      ?? publicProgram.getSourceFiles().find((candidate) => (
-        resolve(candidate.fileName) === resolve(rootName)
-      ));
-    if (!sourceFile) continue;
-    const moduleSymbol = publicChecker.getSymbolAtLocation(sourceFile);
-    if (!moduleSymbol) continue;
+  const visited = new Set();
+  function visitPublicExports(moduleSymbol) {
+    if (visited.has(moduleSymbol)) return;
+    visited.add(moduleSymbol);
     for (const exported of publicChecker.getExportsOfModule(moduleSymbol)) {
       const symbol = resolvedSymbol(publicChecker, exported);
+      if (symbol.flags & ts.SymbolFlags.Module) visitPublicExports(symbol);
       if (!(symbol.flags & ts.SymbolFlags.Type)) continue;
       const identity = symbolDeclarationIdentity(symbol);
       if (identity) identities.add(identity);
@@ -1829,6 +1826,15 @@ function publishedPackageTypeIdentities(program, packageMetadata, containingFile
       const targetIdentity = directAliasTarget && symbolDeclarationIdentity(directAliasTarget);
       if (targetIdentity) identities.add(targetIdentity);
     }
+  }
+  for (const rootName of rootNames) {
+    const sourceFile = publicProgram.getSourceFile(rootName)
+      ?? publicProgram.getSourceFiles().find((candidate) => (
+        resolve(candidate.fileName) === resolve(rootName)
+      ));
+    if (!sourceFile) continue;
+    const moduleSymbol = publicChecker.getSymbolAtLocation(sourceFile);
+    if (moduleSymbol) visitPublicExports(moduleSymbol);
   }
   PUBLISHED_PACKAGE_TYPE_IDENTITIES_CACHE.set(packageMetadata.root, identities);
   return identities;
@@ -1858,6 +1864,18 @@ function isPublishedThirdPartyType(program, referencedType) {
     packageMetadata,
     declarations[0].getSourceFile().fileName,
   ).has(identity);
+}
+
+// A compact empty interface can name the same third-party validator surface
+// its base already publishes. Signature traversal still checks its type edges.
+function isTransparentPublishedValidatorAdapter(program, checker, declarations) {
+  if (declarations.length !== 1) return false;
+  const [declaration] = declarations;
+  if (!ts.isInterfaceDeclaration(declaration) || declaration.members.length !== 0) return false;
+  const bases = declaration.heritageClauses?.[0]?.types;
+  if (bases?.length !== 1) return false;
+  const base = checker.getSymbolAtLocation(bases[0].expression);
+  return Boolean(base && isPublishedThirdPartyType(program, resolvedSymbol(checker, base)));
 }
 
 function directTypeAliasTargetSymbol(checker, symbol) {
@@ -2030,9 +2048,13 @@ function assertAuthorSignatureTypeClosure({ program, inventory, sources, package
             checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(neutralSchemaSymbol), property.name)
               !== undefined
           ));
-        // Native validator types still require the existing neutral SDK schema
-        // projection; bundling their implementation does not make them author API.
-        if (!reachesHostDeclaration && inDeclarationClosure && (!isBundledSchema || isNeutralSchema)) {
+        // A bundled native validator with its own API still needs a neutral
+        // projection. A transparent adapter contributes only its existing base
+        // and type-argument references to the signature traversal.
+        if (!reachesHostDeclaration && inDeclarationClosure && (
+          !isBundledSchema || isNeutralSchema
+          || isTransparentPublishedValidatorAdapter(program, checker, localDeclarations)
+        )) {
           for (const declaration of localDeclarations) {
             collectDeclarationSignatureTypeNodes(checker, declaration, referencedTypes);
           }
