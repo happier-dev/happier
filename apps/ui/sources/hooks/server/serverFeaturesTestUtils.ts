@@ -1,5 +1,7 @@
 import { vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
 import {
     CURRENT_PENDING_INPUT_PROTOCOL_VERSION,
@@ -14,6 +16,7 @@ type FixtureOverrides = {
     friendsAllowUsername?: boolean;
     friendsRequiredIdentityProviderId?: string | null;
     voiceEnabled?: boolean;
+    terminalEmbeddedPtyEnabled?: boolean;
     happierVoiceEnabled?: boolean;
     voiceConfigured?: boolean;
     automationsEnabled?: boolean;
@@ -153,7 +156,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
                 },
             },
             terminal: {
-                embeddedPty: { enabled: false },
+                embeddedPty: { enabled: overrides.terminalEmbeddedPtyEnabled ?? false },
             },
             voice: {
                 enabled: voiceEnabled,
@@ -273,6 +276,13 @@ export function stubServerFeaturesFetch(overrides: FixtureOverrides = {}): void 
             json: async () => response,
         })) as any,
     );
+}
+
+export async function primeServerFeaturesForTests(serverUrl: string, overrides: FixtureOverrides = {}): Promise<string> {
+    const server = upsertServerProfile({ serverUrl, name: serverUrl, source: 'manual' });
+    stubServerFeaturesFetch(overrides);
+    await getServerFeaturesSnapshot({ serverId: server.id, force: true });
+    return server.id;
 }
 
 export function stubServerFeaturesFetchFailure(): void {
