@@ -2956,8 +2956,9 @@ type HomeCredentialWriteOutcome = Readonly<{
 /** Select custody during refresh without giving credential shape authority over Account mode. */
 function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, incoming: AuthCredentials): AuthCredentials | null {
     if (!previous) return incoming;
-    const retainPrevious = isTokenOnlyAuthCredentials(incoming) || (readAccountE2eeCustody(previous) === 'active'
-        && readAccountE2eeCustody(incoming) === 'historical');
+    const incomingCustody = readAccountE2eeCustody(incoming);
+    const retainPrevious = incomingCustody === 'absent'
+        || (incomingCustody === 'historical' && readAccountE2eeCustody(previous) === 'active');
     const retainedRoot = isDataKeyAuthCredentials(previous) && isDataKeyAuthCredentials(incoming)
         && previous.encryption.publicKey === incoming.encryption.publicKey
         && previous.encryption.machineKey === incoming.encryption.machineKey
