@@ -32,6 +32,8 @@ describe('daemon Account catalog startup readiness', () => {
     let settingsRequested!: () => void;
     const requested = new Promise<void>(resolve => { settingsRequested = resolve; });
     const reads: string[] = [];
+    let releaseAcp!: () => void;
+    const acpResponse = new Promise<void>(resolve => { releaseAcp = resolve; });
     // HTTP alone is substituted; bootstrap, Account publication and ACP admission stay real.
     vi.spyOn(axios, 'get').mockImplementation(async input => {
       const path = new URL(String(input)).pathname;
@@ -45,10 +47,17 @@ describe('daemon Account catalog startup readiness', () => {
         mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-      if (path.startsWith('/v1/account/entity-rows/')) return { status: 200, data: {
-        status: 'present', revision: 1, content: { t: 'plain', v: path.endsWith('/acp')
-          ? { v: 1, definitions: [] } : { v: 1, channels: [] } },
+      if (path === '/v1/account/entity-rows/acp') {
+        await acpResponse;
+        return { status: 200, data: { status: 'absent' } };
+      }
+      if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, channels: [] } },
       } };
+      if (path === '/v1/machines') return { status: 200, data: [{
+        id: 'local-control-machine', active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
+        managedMachineRef: null,
+      }] };
       throw new Error(`Unexpected daemon catalog boundary: ${path}`);
     });
     let ready = false;
@@ -60,12 +69,26 @@ describe('daemon Account catalog startup readiness', () => {
       expect(getActiveAccountSettingsSnapshot()).toBeNull();
       expect(reads.filter(path => path === '/v1/account/entity-rows/acp')).toHaveLength(0);
       releaseSettings();
+      await vi.waitFor(() => {
+        expect(reads).toContain('/v1/account/entity-rows/acp');
+        expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog?.status).toBe('ready');
+      });
+      const currentnessReads = () => reads.filter(path => path === '/v1/account/encryption/currentness').length;
+      const beforeAcpReply = currentnessReads();
+      releaseAcp();
       await warmup;
       expect(ready).toBe(true);
       expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 7,
-        acpCatalog: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } } });
+        acpCatalog: { status: 'ready', revision: 'absent', record: { v: 1, definitions: [] } } });
+
+      const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+      await expect(listCurrentAccountMachines({ credentials, token: credentials.token, projection: 'hostFacts' }))
+        .resolves.toMatchObject([{ id: 'local-control-machine', active: true }]);
+      expect(reads.filter(path => path === '/v1/machines')).toHaveLength(1);
+      expect(currentnessReads() - beforeAcpReply).toBe(1);
     } finally {
       releaseSettings();
+      releaseAcp();
       await warmup;
     }
   });

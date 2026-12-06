@@ -76,10 +76,9 @@ export function createCliAcpCatalogStore(input: Readonly<{
   };
   /** No activation, source read or write: complete censuses consume this exact absent/tombstone distinction. */
   const readRow = async () => AcpCatalogRowReadResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
-  const readSourceSnapshot = async () => {
-    const storage = await readStorageContext();
+  const readSourceSnapshot = async (mode: 'plain' | 'e2ee') => {
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountEncryptionMode: async () => storage.mode,
+      resolveAccountEncryptionMode: async () => mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await admitCurrent();
@@ -94,7 +93,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
       } else commitActiveAccountSettingsSnapshot(next);
     })();
     if (snapshot()?.settingsVersion !== source.version) throw new AcpCatalogUnavailableError('source-stale');
-    capturedSource = { ...source, mode: storage.mode };
+    capturedSource = { ...source, mode };
     return source;
   };
   const prepareCatalog = async (): Promise<AcpCatalogSnapshotV1> => {
@@ -107,7 +106,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
         : { ...opened, revision: row.revision };
     } else if (row.status === 'deleted') catalog = { status: 'ready', revision: row.revision, record: { v: 1, definitions: [] } };
     else if (row.status === 'absent') {
-      const source = await readSourceSnapshot();
+      const source = await readSourceSnapshot(storage.mode);
       const fresh = readFreshAcpCatalogSourceV1(source.raw);
       if (fresh.status === 'ready') catalog = { status: 'ready', record: fresh.record, revision: 'absent', source: 'fresh',
         sourceSettingsVersion: source.version };
@@ -127,8 +126,8 @@ export function createCliAcpCatalogStore(input: Readonly<{
     return admitted.mode === storage.mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
   };
   const readCatalog = async (): Promise<AcpCatalogSnapshotV1> => {
-    // Catalog publication retains the captured Account lifetime. Source preparation
-    // and writes each admit fresh storage authority.
+    // Catalog and retained source reads share the admitted Account mode. The
+    // writer checks fresh authority before sealing against the captured source.
     const catalog = await (prepareCatalog)();
     await admitCurrent();
     return catalog;
@@ -178,7 +177,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
     if (operation) return (await operation.commitAcpCatalog({ catalog })) !== null;
     return commitActiveAcpCatalog({ scopeKey, lifetimeToken, catalog });
   })();
-  return { assertCurrent, admitCurrent, readStorageContext, readRow, readSourceSnapshot, readCatalog, writeRecord, publish,
+  return { assertCurrent, admitCurrent, readStorageContext, readRow, readCatalog, writeRecord, publish,
     updateCatalog: async (mutate: (current: unknown) => unknown, expectation?: Readonly<{
       expectedRevision?: number | 'absent'; sourceSettingsVersion?: number;
     }>) => {
