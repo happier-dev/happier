@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
 import axios from '@/api/client/credentialAxios';
+import { createDeferred } from '@/testkit/async/deferred';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -32,7 +33,7 @@ describe('local isolation saved preset reference', () => {
     expect(isMachineIsolationPresetReference({ entry, target, preset, launch: opened.launch, descriptor: null })).toBe(false);
     expect(isMachineIsolationPresetReference({ entry, target, preset: { ...preset, controller: undefined }, launch: opened.launch, descriptor })).toBe(true);
   });
-  it.each(['plain', 'requester-e2ee', 'owner-e2ee-locked', 'network-unavailable'] as const)(
+  it.each(['plain', 'requester-e2ee', 'owner-e2ee-locked', 'network-unavailable', 'parallel', 'ordered-refusal'] as const)(
     'opens configured references through the Account boundary (%s)', async scenario => {
     const identity = { pluginId: 'test.local', localId: 'vm' };
     const descriptor = MachineProvisionerContributionV1Schema.parse({ id: identity.localId, title: 'Local', icon: 'server', resourceKind: 'vm',
@@ -53,10 +54,38 @@ describe('local isolation saved preset reference', () => {
     // HTTP is the genuine boundary; the admitted registry, content opener and placement decision stay real.
     const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
       data: { kind: 'found', preset } });
-    const validate = () => validateMachineIsolationConfiguredSandboxes({ entries: { local: { provisioner: identity, presetId: 'preset' } }, target,
+    const local = { provisioner: identity, presetId: 'preset' };
+    const validate = (entries: Record<string, typeof local> = { local }) => validateMachineIsolationConfiguredSandboxes({ entries, target,
       runtime: { serverId: 'home', machineId: 'host', accountId: 'requester', serverHttpBaseUrl: 'https://home.test',
         accountAuthorization, isCurrent: async () => true }, provisioners: [{ identity, definition: descriptor }], signal: new AbortController().signal });
     try {
+      if (scenario === 'parallel' || scenario === 'ordered-refusal') {
+        const first = createDeferred();
+        const second = createDeferred();
+        network.mockImplementation(async (_url, body: { id: string }) => {
+          const isFirst = body.id === 'preset';
+          await (isFirst ? first.promise : second.promise);
+          if (!isFirst && scenario === 'ordered-refusal') throw new Error('HTTP transport unavailable');
+          return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+            data: isFirst && scenario === 'ordered-refusal' ? { kind: 'refused', code: 'preset_not_found' }
+              : { kind: 'found', preset: { ...preset, id: body.id } } };
+        });
+        const pending = validate({ local, duplicate: local, other: { ...local, presetId: 'other' } });
+        try {
+          await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(2));
+          expect(network.mock.calls.map(([, body]) => body)).toEqual(expect.arrayContaining([
+            { homeId: 'home', id: 'preset' }, { homeId: 'home', id: 'other' },
+          ]));
+        } finally {
+          second.resolve();
+          await Promise.resolve();
+          first.resolve();
+          await pending;
+        }
+        expect(await pending).toBe(scenario === 'parallel' ? 'valid' : 'invalid');
+        expect(network).toHaveBeenCalledTimes(2);
+        return;
+      }
       if (scenario === 'requester-e2ee' || scenario === 'owner-e2ee-locked') network.mockResolvedValue({ status: 200,
         statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: { kind: 'found', preset: { ...preset,
           contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: Buffer.alloc(40, 7).toString('base64') } } } });

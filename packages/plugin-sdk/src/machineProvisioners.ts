@@ -31,7 +31,7 @@ export type MachineProvisionerContributionV1 = Readonly<{
   browserReachable?: boolean;
   sessionPlacement?: canonical.MachineProvisionerContributionV1['sessionPlacement'];
   effectReview?: canonical.MachineProvisionerContributionV1['effectReview'];
-  prerequisites: readonly Readonly<{ kind: 'managedDependency' | 'systemTool'; id: string | PluginContributionRef }>[];
+  prerequisites: readonly Readonly<canonical.MachineProvisionerContributionV1['prerequisites'][number]>[];
   billing: Readonly<{ location: 'local' | 'cloud' | 'unknown'; stoppedBilling: 'billed' | 'not-billed' | 'unknown'; storageCharges?: readonly MachineProvisionerPriceV1[] }>;
   retention: Readonly<{ supportedIntents: readonly MachineProvisionerNativeIntentV1[]; guestLocalStop?: canonical.MachineProvisionerContributionV1['retention']['guestLocalStop']; finiteOnly?: boolean; deletionNotices?: readonly MachineProvisionerDeletionNoticeV1[]; nativeExpiry?: Readonly<{ kind: 'unused'; afterMs: number }> | Readonly<{ kind: 'deadline'; at: number }> }>;
   actions: canonical.MachineProvisionerContributionV1['actions'];
@@ -54,6 +54,19 @@ export type MachineProvisionerContributionV1 = Readonly<{
 export type MachineProvisionerNativeIntentV1 = 'start' | 'stop' | 'suspend' | 'resume' | 'delete' | 'rebuild';
 export type MachineProvisionerPriceV1 = Readonly<{ label?: PluginLocalizedStringV2; amount: string; currency: string; unit: string; source: string; observedAt: number }>;
 export type MachineProvisionerAuthorDefinitionV1 = Omit<MachineProvisionerContributionV1, 'id'>;
+
+type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
+type Equal<Left, Right> = (<T>() => T extends Left ? 1 : 2) extends
+    (<T>() => T extends Right ? 1 : 2) ? true : false;
+type Assert<Condition extends true> = Condition;
+
+// Authors supply the ID as the contribution key. Preserve every other field
+// and its optionality, allowing the authored manifest's readonly spelling.
+type _AuthorDefinitionMatchesProtocol = Assert<Equal<
+    DeepReadonly<MachineProvisionerAuthorDefinitionV1>,
+    DeepReadonly<Omit<canonical.MachineProvisionerContributionV1, 'id'>>
+>>;
+
 export type MachineProvisionerNativeCauseV1 = canonical.MachineProvisionerNativeCauseV1;
 export type ManagedGuestCliBuildInputV1 = canonical.ManagedGuestCliBuildInputV1;
 export type ManagedMachinePresetPreparationBuildInputV1 = canonical.ManagedMachinePresetPreparationBuildInputV1;

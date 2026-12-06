@@ -180,7 +180,7 @@ exit 91
 describe('Session-target authority for managed provider channel roles', () => {
     it.each(['manager', 'member', 'same-cli', 'default', 'configuration-changed', 'codec-only',
         'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
-        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'failed-image', 'absent-image', 'unknown-image', 'refused-image',
+        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale',
         'lima-first-use', 'lima-ready', 'lima-missing-base', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
         'lima-no-manage', 'lima-revision-drift'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
@@ -214,11 +214,8 @@ describe('Session-target authority for managed provider channel roles', () => {
             const provider = { pluginId: manifest.id, localId: provisioner.id };
             const launch = { provider, schemaVersion: 1, name: 'Admitted name', choices: { name: 'local' } };
             const artifact = (name: string) => ({ contributionRef: provider, schemaVersion: 1, value: { launch: { name } } });
-            let inspectedArtifact = artifact('old-image');
+            let retainedArtifact = artifact('old-image');
             let preparationInspectCalls = 0;
-            const nativeOperationRef = { contributionRef: provider, schemaVersion: 1, value: { claimId: 'native-image' } };
-            const refusal = scenario === 'unknown-image' ? 'native_observation_unavailable'
-                : scenario === 'refused-image' ? 'native_authorization_failed' : undefined;
             const acquired: unknown[] = [];
             const h = harness({ nativeOptions: { fixtureManifest: manifest, nativeRoleResults: {
                 check: { available: true },
@@ -235,11 +232,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     dimensions: { size: [], image: [], location: [], network: [], duration: [] } },
                 preparationInspect: (): JsonValue => {
                     preparationInspectCalls++;
-                    if (scenario === 'failed-image') return { kind: 'failed', code: 'snapshot_inactive', nativeOperationRef };
-                    if (scenario === 'absent-image') return { kind: 'absent' };
-                    if (scenario === 'unknown-image') return { kind: 'unknown', code: 'native_observation_unavailable', nativeOperationRef };
-                    if (scenario === 'refused-image') throw new PluginError({ code: 'native_authorization_failed' });
-                    return { kind: 'ready', artifact: inspectedArtifact };
+                    return { kind: 'ready', artifact: retainedArtifact };
                 },
             } }, onNativeRole: async (role, body) => {
                 if (role === 'acquire') {
@@ -293,7 +286,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 ...(lima ? scenario === 'lima-off' ? { preparation: { enabled: false } } : {}
                     : { preparation: { enabled: true, whenHappierUpdates: scenario === 'default' || scenario === 'cloud-new-cli'
                         ? 'update-at-start' : 'rebuild-automatically' } }),
-                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: inspectedArtifact, cliBinaryPath: '/prepared/happier',
+                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: retainedArtifact, cliBinaryPath: '/prepared/happier',
                     binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
                         machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
@@ -313,9 +306,9 @@ describe('Session-target authority for managed provider channel roles', () => {
             let recordedApproval: ReturnType<typeof StoredApprovalRequestSchema.parse> | undefined;
             const progress: unknown[] = [];
             if (scenario === 'latest-already-rebuilt') {
-                inspectedArtifact = artifact('new-image');
+                retainedArtifact = artifact('new-image');
                 presetContent = { ...content, v: { ...content.v, prepared: { ...content.v.prepared,
-                    artifact: inspectedArtifact, binding: createManagedMachinePresetPreparationBindingV1({ content: { launch },
+                    artifact: retainedArtifact, binding: createManagedMachinePresetPreparationBindingV1({ content: { launch },
                         credentialConfigurations: [], machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } } };
             }
             const operations = createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
@@ -362,9 +355,9 @@ describe('Session-target authority for managed provider channel roles', () => {
                                 if (scenario === 'lima-failed') return { ok: false as const, errorCode: 'lima_preparation_setup_failed', error: 'setup failed' };
                             } finally { prepareFinished.resolve(); }
                         }
-                        inspectedArtifact = artifact('new-image');
+                        retainedArtifact = artifact('new-image');
                         presetContent = { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...content.v, name: 'Later rename',
-                            prepared: { ...content.v.prepared, operationId: accepted.operationId, artifact: inspectedArtifact,
+                            prepared: { ...content.v.prepared, operationId: accepted.operationId, artifact: retainedArtifact,
                                 status: 'ready', cliBinaryPath: '/prepared/happier',
                                 binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, credentialConfigurations: [],
                                     machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } }) };
@@ -496,7 +489,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 // The Account automation index is a network boundary; retain real admission with an empty Home index.
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
                     seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
-                managedMachineAction: async ({ context }) => ManagedMachineControllerError.withActionFailure('machines.managed.acquire', async () => {
+                managedMachineAction: async ({ context }) => {
                     const opened = await hydrator.open(row, { content: lima ? presetContent : content, recipients: [] });
                     const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: lima, context, signal: context.signal };
                     if (context.operationAcceptance) {
@@ -505,7 +498,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
                     return lima ? { managedId: row.id } : {};
-                }) });
+                } });
             const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation']) => {
                 current = row;
                 submittedContent = undefined;
@@ -523,6 +516,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             const acquisitionOperations = detaches ? createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
                 resolveAccountId: async () => 'owner', generateOperationId: () => 'cold-acquisition' }) : undefined;
             const result = await acquire(acquisitionOperations?.runActionOperation);
+            expect(preparationInspectCalls).toBe(0);
             if (detaches) {
                 // A fresh Session's Acquire operation can settle while the CLI supplier is in flight.
                 expect(acquisitionCustody.requester?.savedSecretOperationContext.readSnapshot()).toBeNull();
@@ -537,7 +531,6 @@ describe('Session-target authority for managed provider channel roles', () => {
                 const launchAttempts = scenario === 'lima-missing-base' ? ['old-image', 'local']
                     : [scenario === 'lima-ready' ? 'old-image' : 'local'];
                 expect(acquired).toEqual(launchAttempts.map(name => expect.objectContaining({ launch: { name } })));
-                expect(preparationInspectCalls).toBe(0);
                 if (!schedules) {
                     expect(prepareAdmissions).toHaveLength(0);
                     return;
@@ -583,22 +576,16 @@ describe('Session-target authority for managed provider channel roles', () => {
                 }
                 return;
             }
-            if (refusal) {
-                expect(result).toMatchObject({ ok: false, errorCode: refusal });
-                expect(acquired).toHaveLength(0);
-                expect(prepareCalls).toBe(0);
-                return;
-            }
             expect(acquired, JSON.stringify(result)).toHaveLength(1);
             expect(prepareCalls).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
             expect(prepareAdmissions).toEqual(
                 ['manager', 'member', 'latest-configuration-changed', 'optin-removed', 'deferred-approval',
                     'latest-already-rebuilt'].includes(scenario) ? [1] : []);
             expect(presetReads).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
+            // A refused rebuild leaves the admitted artifact and the deferred CLI update in use.
             expect(acquired).toMatchObject([{ managedId: row.id, launch: { name: scenario === 'manager'
-                || scenario === 'deferred-approval' || scenario === 'latest-already-rebuilt' ? 'new-image'
-                : scenario === 'configuration-changed' || scenario === 'cloud-stale'
-                    || scenario === 'failed-image' || scenario === 'absent-image' ? 'local' : 'old-image' } }]);
+                || scenario === 'deferred-approval' ? 'new-image'
+                : scenario === 'configuration-changed' || scenario === 'cloud-stale' ? 'local' : 'old-image' } }]);
             expect(approvalReads).toBe(scenario === 'deferred-approval' ? 1 : 0);
             if (scenario === 'deferred-approval') expect(progress).toContainEqual({ phase: 'waiting_for_approval',
                 label: 'Waiting for approval', approval: { kind: 'approval_request_created', artifactId: 'prepare-approval',

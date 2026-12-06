@@ -47,23 +47,43 @@ export async function validateMachineIsolationConfiguredSandboxes(input: Readonl
   if (authorization && !http || !authorization && !runtime.credentials) return 'unavailable';
   const hydrator = runtime.credentials
     ? createManagedPresetHydrator({ credentials: runtime.credentials, serverUrl: runtime.serverHttpBaseUrl }) : null;
-  for (const entry of Object.values(input.entries)) {
-    const descriptor = catalog.get(buildQualifiedPluginContributionKey(entry.provisioner));
-    if (!descriptor || !descriptor.platforms.some(platform => platform === process.platform)) return 'invalid';
-    const path = machinePresetActionEndpointPathV1('machines.presets.get');
-    const body = { homeId: target.homeId, id: entry.presetId };
-    const headers = http ? await http.createRequestHeaders({ effectActionId: authorization!.binding.actionId,
+  const path = machinePresetActionEndpointPathV1('machines.presets.get');
+  const url = `${runtime.serverHttpBaseUrl.replace(/\/+$/, '')}${path}`;
+  async function fetchPreset(presetId: string) {
+    const body = { homeId: target.homeId, id: presetId };
+    const headers = authorization && http ? await http.createRequestHeaders({ effectActionId: authorization.binding.actionId,
       method: 'POST', path, body, signal }) : runtime.credentials ? { Authorization: `Bearer ${runtime.credentials.token}` } : null;
-    if (!headers) return 'unavailable';
-    const response = await axios.post<unknown>(`${runtime.serverHttpBaseUrl.replace(/\/+$/, '')}${path}`, body, {
+    if (!headers) return { kind: 'unavailable' } as const;
+    const response = await axios.post<unknown>(url, body, {
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers }, validateStatus: () => true, signal,
     }).catch(() => null);
-    if (!response) return 'unavailable';
+    if (!response) return { kind: 'unavailable' } as const;
     const result = ManagedMachinePresetGetResultV1Schema.safeParse(response.data);
-    if (!result.success) return 'unavailable';
-    if (result.data.kind !== 'found') return 'invalid';
-    if (response.status < 200 || response.status >= 300) return 'unavailable';
-    const preset = result.data.preset;
+    if (!result.success) return { kind: 'unavailable' } as const;
+    if (result.data.kind !== 'found') return { kind: 'invalid' } as const;
+    if (response.status < 200 || response.status >= 300) return { kind: 'unavailable' } as const;
+    return { kind: 'found', preset: result.data.preset } as const;
+  }
+  // Start one Home read per preset, then consume results in entry order so
+  // a faster later request cannot change which refusal is returned.
+  const entries = Object.values(input.entries);
+  const lookups = new Map<string, Promise<Awaited<ReturnType<typeof fetchPreset>> | { kind: 'error'; error: unknown }>>();
+  const reads = await Promise.all(entries.map(async entry => {
+    const descriptor = catalog.get(buildQualifiedPluginContributionKey(entry.provisioner));
+    if (!descriptor || !descriptor.platforms.some(platform => platform === process.platform)) return null;
+    let lookup = lookups.get(entry.presetId);
+    if (!lookup) {
+      lookup = fetchPreset(entry.presetId).catch((error: unknown) => ({ kind: 'error', error } as const));
+      lookups.set(entry.presetId, lookup);
+    }
+    return { entry, descriptor, result: await lookup };
+  }));
+  for (const read of reads) {
+    if (!read) return 'invalid';
+    const { entry, descriptor, result } = read;
+    if (result.kind === 'error') throw result.error;
+    if (result.kind !== 'found') return result.kind;
+    const { preset } = result;
     const accept = (opened: ManagedMachinePresetContentV1) => opened.launch
       && isMachineIsolationPresetReference({ entry, target, preset, launch: opened.launch, descriptor }) ? 'valid' as const : 'invalid' as const;
     if (hydrator) {

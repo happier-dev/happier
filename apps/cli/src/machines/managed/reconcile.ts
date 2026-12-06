@@ -52,7 +52,7 @@ import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPrepa
 import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
-import { MachineProvisionerPreparationInspectResultV1Schema, readMachineProvisionerActionRolesV1,
+import { readMachineProvisionerActionRolesV1,
     readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, readManagedLifecycleProvisionerRolesV1,
     type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -728,33 +728,11 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                             const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
                                 descriptor: retainedProvisioner.definition, artifact: decision.artifact });
                             if (preparedLaunch.success) {
-                                // Lima acquire verifies the retained base immediately before clone.
-                                // Other providers still resolve their native artifact before acquisition.
-                                let choices = limaPreparation ? preparedLaunch.data : undefined;
-                                if (!limaPreparation) {
-                                    const prepared = content.prepared!;
-                                    const observation = MachineProvisionerPreparationInspectResultV1Schema.parse(await native.invoke('preparationInspect',
-                                        prepared.nativeOperationRef ? { nativeOperation: prepared.nativeOperationRef }
-                                            : { operationId: prepared.operationId, launch: prepared.binding.configuration.launch.choices }));
-                                    if (observation.kind === 'unknown') {
-                                        throw new ManagedMachineControllerError(observation.code, undefined,
-                                            observation.nativeCause ? { kind: 'managedNative', nativeCause: observation.nativeCause } : undefined);
-                                    }
-                                    if (observation.kind === 'pending') throw new ManagedMachineControllerError('native_observation_unavailable');
-                                    if (observation.kind === 'ready') {
-                                        const currentLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
-                                            descriptor: retainedProvisioner.definition, artifact: observation.artifact });
-                                        if (!currentLaunch.success) throw new ManagedMachineControllerError('provider_unavailable');
-                                        choices = currentLaunch.data;
-                                    }
-                                }
-                                if (choices !== undefined) {
-                                    // Retained launch wire values use the canonical mutable JSON vocabulary.
-                                    launch = { ...launch, choices: PluginJsonValueV2Schema.parse(choices) };
-                                    preparationExecution = { launch, binaryPath: decision.binaryPath,
-                                        ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
-                                        ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
-                                }
+                                // The retained artifact supplies complete launch choices. The provider owns native availability at acquire.
+                                launch = { ...launch, choices: PluginJsonValueV2Schema.parse(preparedLaunch.data) };
+                                preparationExecution = { launch, binaryPath: decision.binaryPath,
+                                    ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
+                                    ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
                             }
                         }
                         if (decision.kind === 'warm' && !preparationExecution) prepareLater();

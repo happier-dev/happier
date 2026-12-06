@@ -931,7 +931,9 @@ compare-and-swap writes. The private binding records the original Prepare host
 and the supplier CLI identity used by the build. A CLI-only change selects the
 same warm image with private `preparationExecution.updateCli: true`, and the
 existing guest installer replaces the CLI during admitted Session startup.
-Launch or setup changes still select a cold launch. The optional encrypted
+A ready artifact matching the saved preparation binding supplies the complete
+launch choices. The provider checks native availability when it uses those
+choices. Launch or setup changes still select a cold launch. The optional encrypted
 `preparation.whenHappierUpdates` preference defaults to `update-at-start`.
 `rebuild-automatically` requests the existing finite Prepare on first use after
 a supplier CLI identity change. Outside fresh Lima Session placement, a refusal
