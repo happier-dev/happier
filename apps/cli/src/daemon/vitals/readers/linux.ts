@@ -9,6 +9,7 @@ import { readLinuxBatteryFacts } from '@happier-dev/cli-common/process';
 
 import { createCounterRateReader } from './counterRates';
 import { NVIDIA_VITALS_ARGS, parseNvidiaVitalsGpu } from './extras/gpu';
+import { resolvePrimaryDiskTotalBytes } from './primaryDiskTotal';
 import type { MachinePlatformFactsReader, MachineVitalsReader, MachineVitalsReaderInput } from './types';
 
 type VolumeStats = { bsize: number; blocks: number; bfree: number; bavail: number; files: number; ffree: number };
@@ -471,7 +472,9 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             const [disk, net, limitFacts, extraFacts, powerFacts] = await Promise.all([volumes(mounts), network(netRaw, input), limits(group), input.overviewExtras ? extras(containerEnvironment) : Promise.resolve({}),
                 readPower(true)]);
             const bootedAt = Number(/^btime\s+(\d+)/mu.exec(cpuRaw ?? '')?.[1] ?? 0) * 1000;
-            const host: MachineVitalsHostFactsV1 = { logicalCores, effectiveCores, memoryTotalBytes: totalBytes, bootedAt, ...Object.fromEntries(Object.entries(topology).filter(([key]) => key !== 'clusters')) };
+            const diskTotalBytes = resolvePrimaryDiskTotalBytes(disk);
+            const host: MachineVitalsHostFactsV1 = { logicalCores, effectiveCores, memoryTotalBytes: totalBytes,
+                ...(diskTotalBytes !== undefined ? { diskTotalBytes } : {}), bootedAt, ...Object.fromEntries(Object.entries(topology).filter(([key]) => key !== 'clusters')) };
             return { state: 'reporting' as const, sample: { v: 1 as const, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu, memory, disk, network: net.sample, ...(limitFacts ? { limits: limitFacts } : {}),
                 ...(powerFacts.onAC !== undefined ? { power: { onAC: powerFacts.onAC } } : {}), ...extraFacts }, host,
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: cpus.cpu.busy, total: cpus.cpu.total }, ...(quota !== undefined && group?.usageUsec !== undefined ? { containerCpu: { usageUsec: group.usageUsec, effectiveCores } } : {}), network: net.counters, swap: { in: events.swapIn, out: events.swapOut } } };

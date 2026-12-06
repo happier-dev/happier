@@ -525,4 +525,33 @@ describe('Linux machine vitals reader', () => {
         expect(spawns).toBe(2);
         if (refreshed.state === 'reporting') expect(refreshed.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 42 }]);
     });
+
+    it('populates host.diskTotalBytes from the home volume or root mount and omits it when disk facts are unavailable', async () => {
+        const f = await fixture();
+        await mkdir(join(f.root, '/data'), { recursive: true });
+        await f.put('/proc/self/mountinfo', [
+            '1 0 8:1 / / rw - ext4 /dev/sda rw',
+            '2 1 8:2 / /data rw - ext4 /dev/sdb rw',
+        ].join('\n'));
+        const statfs = vi.fn(async (path: string) => ({
+            bsize: 4096,
+            blocks: path.endsWith('/data') ? 2_000 : 1_000,
+            bfree: 500, bavail: 400, files: 100, ffree: 50,
+        }));
+        const withHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/data/alice', statfs });
+        const homeResult = await withHome.read(input(0));
+        expect(homeResult.state).toBe('reporting');
+        if (homeResult.state === 'reporting') expect(homeResult.host.diskTotalBytes).toBe(2_000 * 4096);
+        expect(statfs).toHaveBeenCalledTimes(2);
+
+        const withoutHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/unmounted/alice', statfs });
+        const rootResult = await withoutHome.read(input(0));
+        expect(rootResult.state).toBe('reporting');
+        if (rootResult.state === 'reporting') expect(rootResult.host.diskTotalBytes).toBe(1_000 * 4096);
+
+        const unavailable = createLinuxMachineVitalsReader({ root: f.root, statfs: async () => { throw new Error('EACCES'); } });
+        const unavailableResult = await unavailable.read(input(0));
+        expect(unavailableResult.state).toBe('reporting');
+        if (unavailableResult.state === 'reporting') expect(unavailableResult.host.diskTotalBytes).toBeUndefined();
+    });
 });

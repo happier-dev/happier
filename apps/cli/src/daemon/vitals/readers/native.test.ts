@@ -328,4 +328,33 @@ describe('native vitals reader contract', () => {
         expect(next.state).toBe('reporting');
         if (next.state === 'reporting') expect(next.sample.memory).not.toHaveProperty('composition');
     });
+
+    it('populates host.diskTotalBytes from already-collected native volumes without extra helper calls and fails open when empty', async () => {
+        const darwinRaw = JSON.parse(output(0));
+        darwinRaw.sample.volumes = [
+            { id: 'ext', label: 'External', mount: '/Volumes/External', totalBytes: 2_000_000, availableBytes: 1_000_000 },
+            { id: 'root', label: 'Macintosh HD', mount: '/', totalBytes: 500_000, availableBytes: 250_000 },
+        ];
+        const darwinExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(darwinRaw), stderr: '' });
+        const darwinReader = createNativeMachineVitalsReader('darwin', { executablePath: '/helper', execFile: darwinExec });
+        const darwinResult = await darwinReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(darwinResult.state).toBe('reporting');
+        if (darwinResult.state === 'reporting') expect(darwinResult.host.diskTotalBytes).toBe(500_000);
+        expect(darwinExec).toHaveBeenCalledTimes(1);
+
+        const winExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: output(0), stderr: '' });
+        const winReader = createNativeMachineVitalsReader('win32', { executablePath: '/helper', execFile: winExec });
+        const winResult = await winReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(winResult.state).toBe('reporting');
+        if (winResult.state === 'reporting') expect(winResult.host.diskTotalBytes).toBe(100_000);
+        expect(winExec).toHaveBeenCalledTimes(1);
+
+        const emptyRaw = JSON.parse(output(0));
+        emptyRaw.sample.volumes = [];
+        const emptyExec = vi.fn<ProcessCustodyExecFile>().mockResolvedValue({ stdout: JSON.stringify(emptyRaw), stderr: '' });
+        const emptyReader = createNativeMachineVitalsReader('win32', { executablePath: '/helper', execFile: emptyExec });
+        const emptyResult = await emptyReader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2000, overviewExtras: false });
+        expect(emptyResult.state).toBe('reporting');
+        if (emptyResult.state === 'reporting') expect(emptyResult.host.diskTotalBytes).toBeUndefined();
+    });
 });

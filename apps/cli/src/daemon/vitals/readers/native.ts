@@ -4,6 +4,7 @@ import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-d
 import { createProcessCustodySamplingInvoker, resolveProcessCustodySupportExecutable, type ProcessCustodyExecFile } from '@/subprocess/supervision/processCustody';
 import { createCounterRateReader } from './counterRates';
 import { NativePlatformPowerSchema, NativePlatformVolumesSchema, NativeVitalsSampleSchema, type NativeVitalsSample } from './nativeSample';
+import { resolvePrimaryDiskTotalBytes } from './primaryDiskTotal';
 import type { MachinePlatformFactsReader, MachineVitalsReader } from './types';
 
 export interface NativeMachineVitalsReaderOptions {
@@ -97,7 +98,10 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
                 sample.limits = { ...sample.limits, daemonFiles: { used: descriptors.length, max: raw.daemonFileSoftLimit } };
             } catch { /* Unavailable descriptor enumeration remains absent. */ }
         }
-        host ??= { logicalCores: cpu.length, memoryTotalBytes: raw.memory.totalBytes, bootedAt: Math.max(0, Math.floor((input.sampledAt - (options.readUptime ?? uptime)() * 1000) / 1000) * 1000),
+        const diskTotalBytes = resolvePrimaryDiskTotalBytes(sample.disk);
+        host ??= { logicalCores: cpu.length, memoryTotalBytes: raw.memory.totalBytes,
+            ...(diskTotalBytes !== undefined ? { diskTotalBytes } : {}),
+            bootedAt: Math.max(0, Math.floor((input.sampledAt - (options.readUptime ?? uptime)() * 1000) / 1000) * 1000),
             ...(raw.performanceCores !== undefined ? { performanceCores: raw.performanceCores } : {}), ...(raw.efficiencyCores !== undefined ? { efficiencyCores: raw.efficiencyCores } : {}) };
         return { state: 'reporting', sample, host, minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: cpuBusy, total: cpuTotal },
             network: { interfaceIds: included.map((iface) => iface.id), rxBytes, txBytes }, ...(swap?.in !== undefined && swap.out !== undefined ? { swap: { in: swap.in, out: swap.out } } : {}) } };
