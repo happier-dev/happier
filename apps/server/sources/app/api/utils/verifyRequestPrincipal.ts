@@ -56,6 +56,7 @@ type VerifiedTokenProvenance = Readonly<{
     userId: string;
     tokenEpoch?: number;
     signIn?: VerifiedAuthToken["signIn"];
+    legacySignIn?: VerifiedAuthToken["legacySignIn"];
     terminalCredential?: VerifiedAuthToken["terminalCredential"];
     authTokenKind?: unknown;
     authority?: unknown;
