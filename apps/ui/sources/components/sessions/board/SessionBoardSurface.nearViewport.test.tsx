@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
+import { View } from 'react-native';
 
 import {
     createSessionSurfaceNoteDocumentV1,
@@ -10,6 +11,7 @@ import {
 } from '@happier-dev/protocol/sessions/board';
 
 import { renderScreen } from '@/dev/testkit';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import {
     projectSessionBoard,
     type SessionBoardActionsPort,
@@ -89,6 +91,7 @@ function Harness(props: Readonly<{
     placed?: readonly string[];
     width?: SessionBoardItemWidth;
     layout?: 'single' | 'grid';
+    focusedContent?: React.ReactNode;
 }> = {}): React.ReactElement {
     const present = props.present ?? ITEM_IDS;
     const placed = props.placed ?? present;
@@ -106,6 +109,8 @@ function Harness(props: Readonly<{
             host="details"
             density="full"
             layout={props.layout ?? 'single'}
+            focusedItemId={props.focusedContent === undefined ? undefined : placed[0]}
+            editor={props.focusedContent}
         />
     );
 }
@@ -160,6 +165,21 @@ function scrollNode(screen: Screen) {
 }
 
 describe('SessionBoardSurface near-viewport body window', () => {
+    it('windows nested data-sized content in a focused Board item', async () => {
+        const screen = await renderScreen(<Harness present={itemIds(1)} focusedContent={<>{Array.from({ length: 400 }, (_, index) =>
+            <NearViewportWindow key={index} id={String(index)} testID={`shell:${index}`}
+                pinned={false} estimatedTop={index * 200} estimatedHeight={200}>
+                <View testID={`body:${index}`} />
+            </NearViewportWindow>)}</>} />);
+        try {
+            const scroll = nodeByTestId(screen, 'session-board-focused-scroll');
+            expect(scroll).not.toBeNull();
+            expect(nodeByTestId(screen, 'body:0')).toBeDefined();
+            expect(nodeByTestId(screen, 'shell:399')).toBeDefined();
+            expect(nodeByTestId(screen, 'body:399')).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
     it('builds only the bodies a viewport away and advances the window on scroll', async () => {
         const screen = await renderScreen(<Harness />);
         const scroll = scrollNode(screen);

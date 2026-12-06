@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type { NativeScrollEvent } from 'react-native';
 import { Dimensions, Platform } from 'react-native';
 import type { PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { measureInWindow } from '@/components/ui/popover/measure';
@@ -63,8 +63,8 @@ export function isSpanNearViewport(window: NearViewportWindow | null, span: Near
  * each item re-renders only when its own eligibility flips.
  */
 export type NearViewportTracker = Readonly<{
-    onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
-    onLayout: (event: LayoutChangeEvent) => void;
+    onScroll: PluginUiScrollActivityTracker['onScroll'];
+    onLayout: PluginUiScrollActivityTracker['onLayout'];
     subscribe: (listener: () => void) => () => void;
     getWindow: () => NearViewportWindow | null;
     getVisibleWindow: () => NearViewportWindow | null;
@@ -132,7 +132,7 @@ export function createNearViewportTracker(input: Readonly<{
     return {
         onScroll: (event) => {
             webOrigin = undefined;
-            const offset = event.nativeEvent.contentOffset[input.axis ?? 'y'];
+            const offset = (event.nativeEvent as NativeScrollEvent).contentOffset[input.axis ?? 'y'];
             updateVisible(offset, viewportHeight);
             update(quantizeScrollOffset(offset, input.quantum), viewportHeight);
         },
@@ -181,10 +181,10 @@ const subscribeWithoutScrollHost = () => () => {};
 export function createScrollViewNearViewportTracker(
     scrollRef: React.RefObject<unknown>,
     horizontal: boolean,
-    options?: Readonly<{ overscan?: boolean; initialViewportHeight?: number }>,
+    options?: Readonly<{ overscan?: boolean; initialViewportHeight?: number; quantum?: number }>,
 ): PluginUiScrollActivityTracker {
     const tracker = createNearViewportTracker({
-        quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+        quantum: options?.quantum ?? PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
         initialViewportHeight: options?.initialViewportHeight ?? Dimensions.get('window')[horizontal ? 'width' : 'height'],
         overscan: options?.overscan,
         axis: horizontal ? 'x' : 'y',
@@ -199,7 +199,6 @@ export function createScrollViewNearViewportTracker(
     });
     return {
         ...tracker,
-        onScroll: event => tracker.onScroll(event as NativeSyntheticEvent<NativeScrollEvent>),
         scrollToOffset: offset => {
             const node = scrollRef.current;
             if (node && typeof node === 'object' && 'scrollTo' in node && typeof node.scrollTo === 'function') {
@@ -248,6 +247,7 @@ export function useMeasuredNearViewport(
     instanceId: string,
     /** Build ahead of a visible-window tracker by the prebuild rule (`readNearViewportBuildWindow`). */
     overscan = false,
+    estimatedTop?: number,
 ): Readonly<{ near: boolean; measured: boolean; measure: () => void }> {
     const latestMeasurement = React.useRef<Promise<NearViewportSpan | null> | null>(null);
     // The measured place is not rendered: only the placement it decides is. Re-measures after a layout change
@@ -259,7 +259,12 @@ export function useMeasuredNearViewport(
         const unsubscribe = tracker?.subscribe(listener);
         return () => { spanListeners.delete(listener); unsubscribe?.(); };
     }, [spanListeners, tracker]);
-    const read = React.useCallback(() => readNearViewportPlacement(tracker, span.current, true, overscan), [tracker, overscan]);
+    const read = React.useCallback(() => {
+        const placement = readNearViewportPlacement(tracker, span.current, true, overscan);
+        if (placement !== 'unmeasured' || estimatedTop === undefined) return placement;
+        return isSpanNearViewport(readNearViewportBuildWindow(tracker, overscan), { top: estimatedTop })
+            ? 'estimated-near' : 'estimated-far';
+    }, [tracker, overscan, estimatedTop]);
     const placement = React.useSyncExternalStore(subscribe, read, read);
     // A hidden retained page has no geometry (display: none): its place is what it last presented, and
     // it is measured again on the render that presents it.
@@ -289,5 +294,9 @@ export function useMeasuredNearViewport(
         });
         return () => { unsubscribe(); latestMeasurement.current = null; };
     }, [measure, tracker, focused, instanceId, presented]);
-    return { near: placement === 'near', measured: placement !== 'unmeasured', measure };
+    return {
+        near: placement === 'near' || placement === 'estimated-near',
+        measured: placement === 'near' || placement === 'far',
+        measure,
+    };
 }

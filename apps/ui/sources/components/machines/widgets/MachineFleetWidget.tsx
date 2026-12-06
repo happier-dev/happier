@@ -10,7 +10,8 @@ import { useThisComputerMachineId } from '@/components/machines/add/useMachineAd
 import { MachineAddWays } from '@/components/machines/add/MachineAddWays';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
-import { MachineCardBody } from '@/components/machines/index/MachineCardBody';
+import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from '@/components/machines/index/MachineCardBody';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import {
   machinePageHref,
@@ -41,6 +42,8 @@ import {
 import { MachineCliLogoRow } from '@/components/sessions/new/components/MachineCliLogoRow';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CARD_GRID } from '@/components/ui/cardGrid/cardGridMetrics';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { CardGrid } from '@/components/ui/cardGrid/CardGrid';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -89,6 +92,8 @@ import {
 /** Update states that ask the person to act (the Updates surface owns the action). */
 const EMPTY_FLEET: Machine[] = [];
 const NO_FLEET_ROWS: readonly FleetMachine[] = [];
+const NO_METRICS: readonly MachineSummaryMetric[] = [];
+const NO_ATTENTION_GROUPS: readonly Parameters<typeof useMachineAttention>[0][number][] = [];
 
 const UNKNOWN_FLEET_PRESENCE: MachineFleetPresence = { member: false, online: null, reachability: 'unknown' };
 const readFleetMachine = (row: FleetMachine) => row.machine;
@@ -171,7 +176,7 @@ export function MachineFleetWidget(props: MachineWidgetBodyProps) {
  * them need the person, and whether the machine list has arrived. The widget and any page that
  * summarises the fleet (Settings › Overview) read this one model.
  */
-export function useMachineFleetModel(owningServerId?: string) {
+export function useMachineFleetModel(owningServerId?: string, readAttention = true) {
   const explicitServerId = owningServerId?.trim();
   const activeServer = useActiveServerSnapshot(!explicitServerId);
   const serverId = resolveServerProfileScopeIdForIdentifier(explicitServerId || activeServer.serverId);
@@ -179,7 +184,7 @@ export function useMachineFleetModel(owningServerId?: string) {
   const identity = useServerCredentialAccountScopeBinding(serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
   const language = usePreferredLanguage();
-  const allMachines = useMachineListForServer(serverId) ?? EMPTY_FLEET;
+  const allMachines = useMachineListForServer(serverId, true, true, 'fleet') ?? EMPTY_FLEET;
   // App data can arrive before this Home's machine list: until the list has been read, an empty fleet
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
   const machineListSettled = useIsMachineListSettled(serverId);
@@ -217,9 +222,9 @@ export function useMachineFleetModel(owningServerId?: string) {
   }, [accountScope, membership]);
   const presenceRows = useMachinePresenceRows(rows, readFleetMachine, readFleetServerId, readFleetKey, readPresence);
   const fleet = React.useMemo(() => placeOnlineFleetFirst(presenceRows), [presenceRows]);
-  const attentionGroups = React.useMemo(() => [{ serverId, accountScope, serverName: '', status,
-    machines: enrolled }], [accountScope, enrolled, serverId, status]);
-  const attention = useMachineAttention(attentionGroups);
+  const attentionGroups = React.useMemo(() => readAttention ? [{ serverId, accountScope, serverName: '', status,
+    machines: enrolled }] : NO_ATTENTION_GROUPS, [accountScope, enrolled, readAttention, serverId, status]);
+  const attention = useMachineAttention(attentionGroups, 'reasons');
   const needs = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
   const needsByKey = React.useMemo(() => new Map(needs.map((entry) => [entry.key, entry])), [needs]);
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);
@@ -232,19 +237,23 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const size = useMachineWidgetSize();
   // The widget reads every machine, so its frame says so where a bound one names its machine (lab rw H).
   useWidgetFrameBodyCaption(t('machines.widgets.body.activity.allMachines'));
-  const device = useMachineSummarySettingValue();
-  const { style, metrics } = resolveFleetPresentation(props.input, device);
-  const { serverId, status, settled: machineListSettled, refresh, fleet, needs, needsByKey } = useMachineFleetModel(props.serverId);
-  const order = useFleetRowOrder(fleet, needs);
+  const { style: deviceStyle, metrics: deviceMetrics } = useMachineSummarySettingValue();
+  const { style, metrics } = React.useMemo(() => resolveFleetPresentation(props.input, { style: deviceStyle, metrics: deviceMetrics }),
+    [props.input, deviceStyle, deviceMetrics]);
+  const { serverId, status, settled: machineListSettled, refresh, fleet, needs, needsByKey } = useMachineFleetModel(props.serverId, size !== 'large');
+  const rowFleet = size === 'large' ? NO_FLEET_ROWS : fleet;
+  const order = useFleetRowOrder(rowFleet, needs);
   const ordered = React.useMemo(() => {
-    const byKey = new Map(fleet.map((entry) => [entry.key, entry]));
+    const byKey = new Map(rowFleet.map((entry) => [entry.key, entry]));
     return order.flatMap((key) => (byKey.get(key) ? [byKey.get(key)!] : []));
-  }, [fleet, order]);
+  }, [rowFleet, order]);
   const hasFleetRows = fleet.length > 1;
   const showMetrics = hasFleetRows && metrics.length > 0 && size !== 'small';
   const listed = hasFleetRows && (size === 'small' || size === 'wide');
   const listedRows = React.useMemo(() => listed ? selectListedFleetRows(ordered, needsByKey, needs.length) : NO_FLEET_ROWS,
     [listed, ordered, needsByKey, needs.length]);
+  const { offline } = React.useMemo(() => partitionMachineFleetPresence(ordered, entry => entry.fleetPresence), [ordered]);
+  const online = React.useMemo(() => ordered.filter(entry => entry.online !== false), [ordered]);
   // Wide displays a selected subset. The other meter-bearing sizes show every online Machine.
   const meterRows = showMetrics ? (size === 'wide' ? listedRows : fleet) : NO_FLEET_ROWS;
   useMachineResourceLiveDemand(useFleetMeterKeys(serverId, meterRows), { detail: 'summary' });
@@ -279,17 +288,16 @@ function FleetBody(props: MachineWidgetBodyProps) {
       testID={props.testID} /></>;
   }
   if (size === 'large') return <>{freshness}<FleetCards fleet={fleet} serverId={serverId} style={style} metrics={metrics} openMachine={openMachine} testID={props.testID} /></>;
-  const calm = ordered.filter((entry) => entry.online && !needsByKey.has(entry.key));
-  const { offline, unknown } = partitionMachineFleetPresence(ordered, entry => entry.fleetPresence);
   const row = (entry: FleetMachine, compact: boolean) => (
     <FleetMachineRow key={entry.key} entry={entry} need={needsByKey.get(entry.key) ?? null} compact={compact} style={style}
-      metrics={compact ? [] : metrics} onOpen={openMachine} testID={`${props.testID}.machine.${entry.machine.id}`} />
+      metrics={compact ? NO_METRICS : metrics} onOpen={openMachine} testID={`${props.testID}.machine.${entry.machine.id}`} />
   );
   const rows = (list: readonly FleetMachine[], compact: boolean) => list.length === 0 ? null : (
     <ItemGroup header="none" surface="none" density="compact">{list.map((entry) => row(entry, compact))}</ItemGroup>
   );
   if (size === 'small' || size === 'wide') {
     // Small sizes list only who needs the person (in a word); calm and offline collapse into one line.
+    const calm = online.filter(entry => entry.online && !needsByKey.has(entry.key));
     const rest = describeRest(needs.length > 0 ? calm : calm.slice(2), offline, needs.length);
     // Wide has two columns of room: the blocks stand side by side, as the card's two halves (lab FL Wide).
     const half = Math.ceil(listedRows.length / 2);
@@ -308,7 +316,6 @@ function FleetBody(props: MachineWidgetBodyProps) {
   }
   // Medium and up: every online machine in one held order; a machine that needs the person opens its block in
   // place, and when it recovers the block folds back into its calm row (lab rw FL "Order", MO).
-  const online = ordered.filter((entry) => entry.online !== false);
   // Medium and Full are two rows high: offline machines are one quiet line at the end ("studio is offline",
   // "8 are offline", lab FL Medium), so a long offline list never runs past the card. Tall lists them.
   const offlineLine = size === 'tall' ? null : describeRest([], offline, online.length);
@@ -331,15 +338,16 @@ function FleetBody(props: MachineWidgetBodyProps) {
 
 /** A meter's demand follows qualified, online membership, independent of row order or content. */
 function useFleetMeterKeys(serverId: string, rows: readonly FleetMachine[]): readonly MachineResourceKey[] {
-  const held = React.useRef<{ serverId: string; keys: readonly MachineResourceKey[] } | null>(null);
+  const held = React.useRef<{ serverId: string; keys: readonly MachineResourceKey[]; byId: ReadonlyMap<string, MachineResourceKey> } | null>(null);
   return React.useMemo(() => {
     const onlineIds = new Set<string>();
     for (const row of rows) if (row.online) onlineIds.add(row.machine.id);
     const previous = held.current;
     if (previous?.serverId === serverId && previous.keys.length === onlineIds.size
       && previous.keys.every(key => onlineIds.has(key.machineId))) return previous.keys;
-    const keys = Array.from(onlineIds, machineId => ({ serverId, machineId }));
-    held.current = { serverId, keys };
+    const previousById = previous?.serverId === serverId ? previous.byId : undefined;
+    const keys = Array.from(onlineIds, machineId => previousById?.get(machineId) ?? { serverId, machineId });
+    held.current = { serverId, keys, byId: new Map(keys.map(key => [key.machineId, key])) };
     return keys;
   }, [serverId, rows]);
 }
@@ -359,14 +367,18 @@ function selectListedFleetRows(ordered: readonly FleetMachine[], needsByKey: Rea
  */
 function useFleetRowOrder(fleet: readonly FleetMachine[], needs: readonly MachineAttentionEntry[]): readonly string[] {
   const held = React.useRef<readonly string[]>([]);
+  const needKeys = React.useRef<readonly string[]>([]);
+  if (needs.length !== needKeys.current.length || needs.some((entry, index) => entry.key !== needKeys.current[index])) {
+    needKeys.current = needs.map(entry => entry.key);
+  }
+  const ranked = needKeys.current;
   return React.useMemo(() => {
-    const needKeys = needs.map((entry) => entry.key);
-    const needing = new Set(needKeys);
+    const needing = new Set(ranked);
     const fresh = fleet.filter((entry) => !needing.has(entry.key)).map((entry) => entry.key);
-    const next = [...needKeys, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
+    const next = [...ranked, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
     if (next.length !== held.current.length || next.some((key, index) => key !== held.current[index])) held.current = next;
     return held.current;
-  }, [fleet, needs]);
+  }, [fleet, ranked]);
 }
 
 /** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */
@@ -417,16 +429,15 @@ const FleetMachineRow = React.memo(function FleetMachineRow(props: Readonly<{
   const { entry, need } = props;
   const activity = useMachineActivity(entry.online === false ? entry.machine : null);
   const target = React.useMemo(() => ({ serverId: entry.serverId, machineId: entry.machine.id }), [entry.machine.id, entry.serverId]);
-  const availability = useMachineResourceSummary(target);
-  const working = useMachineWorkingCount(target);
+  const working = useMachineWorkingCount(target, entry.online === true);
   const reason = need ? selectHeadlineReason(need.attention) : null;
   const tone = reason ? resolveMachineAttentionWordColor(theme.colors) : null;
   const word = reason ? describeMachineAttentionWord(reason) : null;
   const subtitle = entry.nativeWord ?? (entry.online === null ? t('common.unknown') : !entry.online
     ? t('settingsOverview.machineLastSeen', { lastSeen: formatLastSeen(activity?.activeAt ?? 0) })
     : working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none'));
-  const strip = entry.online && props.metrics.length > 0 && availability?.kind !== 'not_reported'
-    ? <MachineSummaryStrip availability={availability} style={props.style} metrics={props.metrics} layout="under" testID={`${props.testID}.strip`} />
+  const strip = entry.online && props.metrics.length > 0
+    ? <FleetMeters target={target} style={props.style} metrics={props.metrics} layout="under" testID={`${props.testID}.strip`} />
     : undefined;
   const doing = entry.online && !props.compact
     ? <Text numberOfLines={1} style={styles.doing}>{subtitle}</Text>
@@ -466,91 +477,54 @@ function noop(): void {}
  * the agents an earlier detect found while it is online, and an Update action when one is waiting. Nothing is
  * asked of a machine: the agents are the last cached answer.
  */
-function FleetCards(
+const FleetCards = React.memo(function FleetCards(
   props: Readonly<{
     fleet: readonly FleetMachine[];
     serverId: string;
     style: MachineSummaryStyle;
     metrics: readonly MachineSummaryMetric[];
-    openMachine: (
-      target: Readonly<{ serverId: string; machineId: string }>,
-    ) => void;
+    openMachine: (target: Readonly<{ serverId: string; machineId: string }>) => void;
     testID: string;
   }>,
 ) {
-  const machines = React.useMemo(
-    () => props.fleet.map((entry) => entry.machine),
-    [props.fleet],
-  );
-  const machineIds = React.useMemo(
-    () => machines.map((machine) => machine.id),
-    [machines],
-  );
+  const [columns, setColumns] = React.useState(1);
   const thisComputer = useThisComputerCliUpdate();
   const identity = useServerCredentialAccountScopeBinding(props.serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
   const runs = useMachineUpdateRuns(props.serverId);
-  const snapshots = useMachinesCapabilitySnapshots(props.serverId, machineIds, accountScope?.accountId);
-  const updating = React.useMemo(
-    () =>
-      new Set(
-        buildRemoteMachineUpdateFacts(
-          machines,
-          thisComputer.machineId,
-          runs,
-          snapshots,
-          accountScope,
-        )
-          .filter((facts) => UPDATE_WAITING.has(facts.cliItem.state))
-          .map((facts) => facts.machine.id),
-      ),
-    [machines, runs, snapshots, thisComputer.machineId, accountScope],
-  );
-  const agents = useMachineAgentsByMachine({
-    serverId: props.serverId,
-    machineIds,
-    load: false,
-  });
+  const estimatedHeight = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + (props.metrics.length ? MACHINE_CARD_METRICS_HEIGHT_PX : 0);
   return (
     <View testID={props.testID}>
-      <CardGrid testID={`${props.testID}.cards`}>
-        {props.fleet.map((entry) => (
-          <View key={entry.key} style={styles.card}>
-            <FleetMachineCard
-              entry={entry}
-              style={props.style}
-              metrics={props.metrics}
-              hasUpdate={updating.has(entry.machine.id)}
-              agents={
-                entry.online
-                  ? (agents
-                      .get(entry.machine.id)
-                      ?.agents.filter((agent) => agent.installed) ?? [])
-                  : []
-              }
-              onOpen={() =>
-                props.openMachine({
-                  serverId: entry.serverId,
-                  machineId: entry.machine.id,
-                })
-              }
-              testID={`${props.testID}.card.${entry.machine.id}`}
-            />
-          </View>
-        ))}
+      <CardGrid testID={`${props.testID}.cards`} onColumnCountChange={setColumns}>
+        {props.fleet.map((entry, index) => {
+          const estimatedTop = Math.floor(index / columns) * (estimatedHeight + CARD_GRID.gapPx);
+          return (
+            <View key={entry.key} style={styles.card}>
+              <NearViewportWindow id={`${entry.key}:${estimatedTop}`} testID={`${props.testID}.card-window.${entry.machine.id}`}
+                pinned={false} estimatedTop={estimatedTop} estimatedHeight={estimatedHeight}>
+                <FleetMachineCard
+                  entry={entry} style={props.style} metrics={props.metrics} openMachine={props.openMachine}
+                  updateRuns={runs} accountScope={accountScope} thisComputerId={thisComputer.machineId}
+                  testID={`${props.testID}.card.${entry.machine.id}`}
+                />
+              </NearViewportWindow>
+            </View>
+          );
+        })}
       </CardGrid>
     </View>
   );
-}
+});
 
 const FleetMachineCard = React.memo(function FleetMachineCard(
   props: Readonly<{
     entry: FleetMachine;
     style: MachineSummaryStyle;
     metrics: readonly MachineSummaryMetric[];
-    hasUpdate: boolean;
-    agents: React.ComponentProps<typeof MachineCliLogoRow>['agents'];
-    onOpen: () => void;
+    updateRuns: ReturnType<typeof useMachineUpdateRuns>;
+    accountScope: Parameters<typeof buildRemoteMachineUpdateFacts>[4];
+    thisComputerId: string | null;
+    openMachine: (target: Readonly<{ serverId: string; machineId: string }>) => void;
     testID: string;
   }>,
 ) {
@@ -558,53 +532,33 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
   const router = useRouter();
   const { entry } = props;
   const activity = useMachineActivity(entry.online === false ? entry.machine : null);
-  const availability = useMachineResourceSummary({
-    serverId: entry.serverId,
-    machineId: entry.machine.id,
-  });
-  const working = useMachineWorkingCount({
-    serverId: entry.serverId,
-    machineId: entry.machine.id,
-  });
+  const target = React.useMemo(() => ({ serverId: entry.serverId, machineId: entry.machine.id }), [entry.serverId, entry.machine.id]);
+  const onOpen = React.useCallback(() => props.openMachine(target), [props.openMachine, target]);
+  const machineIds = React.useMemo(() => [target.machineId], [target]);
+  const snapshots = useMachinesCapabilitySnapshots(target.serverId, machineIds, props.accountScope?.accountId);
+  const hasUpdate = React.useMemo(() => buildRemoteMachineUpdateFacts(
+    [entry.machine], props.thisComputerId, props.updateRuns, snapshots, props.accountScope,
+  ).some(facts => UPDATE_WAITING.has(facts.cliItem.state)),
+  [entry.machine, props.thisComputerId, props.updateRuns, snapshots, props.accountScope]);
+  const working = useMachineWorkingCount(target);
   const line = (props.metrics.length === 0 ? entry.nativeWord : null) ?? (entry.online === null ? t('common.unknown') : entry.online
     ? t('systemStatus.machine.online')
     : t('settingsOverview.machineLastSeen', {
         lastSeen: formatLastSeen(activity?.activeAt ?? 0),
       }));
-  const tiles =
-    props.metrics.length === 0 ? undefined : entry.online &&
-      availability?.kind !== 'not_reported' ? (
-      <MachineSummaryStrip
-        availability={availability}
-        style={props.style}
-        metrics={props.metrics}
-        layout="tiles"
-      />
-    ) : (
-      <Text numberOfLines={2} style={styles.cardQuiet}>
-        {entry.online === null ? t('common.unknown') : entry.online
-          ? t('machineSummary.olderHappier')
-          : entry.nativeWord ?? t('machines.widgets.body.common.offline')}
-      </Text>
-    );
-  const facts =
-    props.agents.length > 0 ? (
-      <MachineCliLogoRow
-        testID={`${props.testID}.agents`}
-        agents={props.agents}
-      />
-    ) : working > 0 ? (
-      t('machineDetailPage.work.working', { count: working })
-    ) : (
-      t('machineDetailPage.work.none')
-    );
+  const tiles = props.metrics.length === 0 ? undefined : entry.online
+    ? <FleetMeters target={target} style={props.style} metrics={props.metrics} layout="tiles" />
+    : <Text numberOfLines={2} style={styles.cardQuiet}>{entry.online === null
+      ? t('common.unknown') : entry.nativeWord ?? t('machines.widgets.body.common.offline')}</Text>;
+  const workingLabel = working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none');
+  const facts = entry.online ? <FleetCardAgents target={target} testID={props.testID} fallback={workingLabel} /> : workingLabel;
   return (
     <WidgetFrame
       testID={props.testID}
       frameStyle="card"
       placement="home"
       bodyHeight="content"
-      onOpen={props.onOpen}
+      onOpen={onOpen}
       accessibilityLabel={t('machines.widgets.body.fleet.openMachine', { machine: entry.name })}
       title={entry.name}
       source={[entry.thisComputer ? t('settingsMachines.thisComputerTitle') : null, line].filter(Boolean).join(' · ')}
@@ -616,7 +570,7 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
       />}
       body={{ kind: 'content', children: <MachineCardBody tiles={tiles} /> }}
       facts={facts}
-      menu={props.hasUpdate ? (
+      menu={hasUpdate ? (
           <RoundButton
             testID={`${props.testID}.update`}
             size="small"
@@ -627,6 +581,29 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
       ) : null}
     />
   );
+});
+
+const FleetCardAgents = React.memo(function FleetCardAgents(props: Readonly<{
+  target: Readonly<{ machineId: string; serverId: string }>; testID: string; fallback: string;
+}>) {
+  const { machineId, serverId } = props.target;
+  const machineIds = React.useMemo(() => [machineId], [machineId]);
+  const agents = useMachineAgentsByMachine({ serverId, machineIds, load: false }).get(machineId)?.agents;
+  const installed = React.useMemo(() => agents?.filter(agent => agent.installed), [agents]);
+  return installed?.length ? <MachineCliLogoRow testID={`${props.testID}.agents`} agents={installed} /> : props.fallback;
+});
+
+const FleetMeters = React.memo(function FleetMeters(props: Readonly<{
+  target: MachineResourceKey;
+  style: MachineSummaryStyle;
+  metrics: readonly MachineSummaryMetric[];
+  layout: 'under' | 'tiles';
+  testID?: string;
+}>) {
+  const availability = useMachineResourceSummary(props.target);
+  if (availability?.kind === 'not_reported') return props.layout === 'tiles'
+    ? <Text numberOfLines={2} style={styles.cardQuiet}>{t('machineSummary.olderHappier')}</Text> : null;
+  return <MachineSummaryStrip availability={availability} style={props.style} metrics={props.metrics} layout={props.layout} testID={props.testID} />;
 });
 
 const styles = StyleSheet.create((theme) => ({

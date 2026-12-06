@@ -21,7 +21,8 @@ type AttentionGroupTarget = Readonly<{
 }>;
 
 /** Named attention for an open surface, with the same source facts as the closed summary. */
-export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup[]): MachineAttentionCollection<MachineAttentionEntry> {
+export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup[],
+    projection: 'named' | 'reasons' = 'named'): MachineAttentionCollection<MachineAttentionEntry> {
     const language = usePreferredLanguage();
     const store = getStorage();
     // Membership and scope configure the subscription; new full-row/container
@@ -45,25 +46,34 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
         // Language changes recreate the named projection so translated fallback names are refreshed.
         void language;
         const readers = groupTargets.map(group => {
-            const read = createMachineAttentionGroupReader(group, true);
+            const read = createMachineAttentionGroupReader(group, projection);
             const readRoster = () => readGroup(group);
             return (nowMs: number, changed: ReadonlySet<Machine> | undefined, replacement?: PresenceInventoryReplacement<Machine>) =>
                 read(nowMs, changed, readRoster, replacement);
         });
         return (nowMs: number, changed: ReadonlySet<Machine> | undefined, _previous: unknown, replacement?: PresenceInventoryReplacement<Machine>) =>
             readers.map(read => read(nowMs, changed, replacement));
-    }, [groupTargets, language, readGroup]);
+    }, [groupTargets, language, projection, readGroup]);
     const namedReports = React.useMemo(() => new WeakMap<MachineAttentionReport, MachineAttentionEntry>(), []);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
         groups?: ReturnType<typeof readDemandedInputs>) => {
         const entries: MachineAttentionEntry[] = [];
         const reportingMachineKeys: string[] = [];
         let onlineCount = 0;
-        for (const { rows, names } of groups ?? []) {
+        let reportingCount = 0;
+        for (const group of groups ?? []) {
+            const { rows, names } = group;
+            if (projection === 'reasons') {
+                onlineCount += group.onlineCount;
+                reportingCount += group.reportingCount;
+            }
             for (const [machineId, { inputs: [online], report }] of rows) {
-                if (online) onlineCount++;
+                if (projection === 'named' && online) onlineCount++;
                 if (!report) continue;
-                if (report.reporting) reportingMachineKeys.push(report.entry.key);
+                if (projection === 'named') {
+                    reportingCount++;
+                    if (report.reporting) reportingMachineKeys.push(report.entry.key);
+                }
                 const name = names?.get(machineId) ?? machineId;
                 let entry = namedReports.get(report);
                 if (!entry || entry.name !== name) {
@@ -73,8 +83,8 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
                 entries.push(entry);
             }
         }
-        return { entries, reportingCount: entries.length, onlineCount, reportingMachineKeys };
-    }, [namedReports]);
+        return { entries, reportingCount, onlineCount, reportingMachineKeys };
+    }, [namedReports, projection]);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
     return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

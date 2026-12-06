@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBindingState, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getServerProfilesGeneration, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -56,45 +56,85 @@ export function resolveMachineDaemonReadServerId(serverId: string | null | undef
     return resolveServerProfileScopeIdForIdentifier(serverId?.trim() || activeServerId || getActiveServerSnapshot().serverId);
 }
 
+type IdentityTarget = Readonly<{ machineId: string; serverId: string; expectedAccountId: string | null; enabled: boolean }>;
+
+function readIdentityTarget(input: MachineDaemonReadTargetInput, activeServerId: string): IdentityTarget {
+    return { machineId: input.machineId, serverId: resolveMachineDaemonReadServerId(input.serverId, activeServerId),
+        expectedAccountId: input.expectedAccountId ?? null, enabled: input.enabled !== false };
+}
+
+function projectMachineDaemonReadIdentity(
+    input: IdentityTarget,
+    state: ServerCredentialAccountScopeBindingState | undefined,
+    current: boolean,
+): MachineDaemonReadIdentity {
+    const binding = state?.binding ?? null;
+    const scope = state?.resolution.kind === 'bound' ? state.resolution.scope : null;
+    const expectedAccountId = input.expectedAccountId ?? binding?.accountId ?? scope?.accountId ?? null;
+    return {
+        key: { machineId: input.machineId, serverId: input.serverId || null, expectedAccountId },
+        accountBinding: binding, credentialResolution: state?.resolution.kind ?? 'resolving',
+        accountMatches: !!scope && scope.accountId === expectedAccountId,
+        enabled: current && input.enabled && binding?.accountId === expectedAccountId,
+    };
+}
+
 /** Resolve the same credential-owned identities for a fleet spanning several Homes. */
 export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonReadTargetInput[]): readonly MachineDaemonReadIdentity[] {
     const activeServerId = getActiveServerSnapshot().serverId;
     const profileGeneration = getServerProfilesGeneration();
-    const inputsKey = React.useMemo(() => {
+    const normalized = React.useMemo(() => {
+        void activeServerId;
         void profileGeneration;
-        return JSON.stringify(inputs.map(input => ({ machineId: input.machineId,
-            serverId: resolveMachineDaemonReadServerId(input.serverId, activeServerId),
-            expectedAccountId: input.expectedAccountId ?? null, enabled: input.enabled !== false })));
-    }, [inputs, activeServerId, profileGeneration]);
-    const targets = React.useMemo(() => JSON.parse(inputsKey) as Array<Readonly<{
-        machineId: string; serverId: string; expectedAccountId: string | null; enabled: boolean;
-    }>>, [inputsKey]);
+        return new WeakMap<MachineDaemonReadTargetInput, IdentityTarget>();
+    }, [activeServerId, profileGeneration]);
+    const singleton = React.useRef<IdentityTarget | undefined>(undefined);
+    const targets = React.useMemo(() => {
+        if (inputs.length === 1) {
+            const input = readIdentityTarget(inputs[0]!, activeServerId);
+            const previous = singleton.current;
+            if (previous && input.machineId === previous.machineId && input.serverId === previous.serverId
+                && input.expectedAccountId === previous.expectedAccountId && input.enabled === previous.enabled) return [previous];
+            singleton.current = input;
+            return [input];
+        }
+        return inputs.map(input => {
+            const previous = normalized.get(input);
+            if (previous) return previous;
+            const target = readIdentityTarget(input, activeServerId);
+            normalized.set(input, target);
+            return target;
+        });
+    }, [inputs, normalized, activeServerId]);
     const serverIds = React.useMemo(() => [...new Set(targets.map(input => input.serverId))], [targets]);
     const states = useServerCredentialAccountScopeStates(serverIds);
     const hostViewed = useHostActivelyViewed();
     const presented = useLayoutPresentationActive();
     const viewed = hostViewed && presented;
+    const held = React.useRef(new WeakMap<IdentityTarget, Readonly<{
+        state: ServerCredentialAccountScopeBindingState | undefined; current: boolean; identity: MachineDaemonReadIdentity;
+    }>>());
+    const previousProjection = React.useRef<readonly MachineDaemonReadIdentity[]>([]);
     return React.useMemo(() => {
         const currentByBinding = new Map<ServerCredentialAccountScopeBinding, boolean>();
-        return targets.map(input => {
+        const projected = targets.map(input => {
             const state = states.get(input.serverId);
-            const binding = state?.binding ?? null;
-            const scope = state?.resolution.kind === 'bound' ? state.resolution.scope : null;
-            const expectedAccountId = input.expectedAccountId ?? binding?.accountId ?? scope?.accountId ?? null;
-            let enabled = false;
-            if (viewed && input.enabled && binding && binding.accountId === expectedAccountId) {
-                let current = currentByBinding.get(binding);
-                if (current === undefined) {
-                    current = binding.isCurrent();
-                    currentByBinding.set(binding, current);
-                }
-                enabled = current;
+            const binding = state?.binding;
+            let current = false;
+            if (viewed && input.enabled && binding && (input.expectedAccountId === null || binding.accountId === input.expectedAccountId)) {
+                current = currentByBinding.get(binding) ?? binding.isCurrent();
+                currentByBinding.set(binding, current);
             }
-            return { key: { machineId: input.machineId, serverId: input.serverId || null, expectedAccountId },
-                accountBinding: binding, credentialResolution: state?.resolution.kind ?? 'resolving',
-                accountMatches: !!scope && scope.accountId === expectedAccountId,
-                enabled };
+            const previous = held.current.get(input);
+            if (previous && previous.state === state && previous.current === current) return previous.identity;
+            const identity = projectMachineDaemonReadIdentity(input, state, current);
+            held.current.set(input, { state, current, identity });
+            return identity;
         });
+        const previous = previousProjection.current;
+        if (projected.length === previous.length && projected.every((identity, index) => identity === previous[index])) return previous;
+        previousProjection.current = projected;
+        return projected;
     }, [states, targets, viewed]);
 }
 

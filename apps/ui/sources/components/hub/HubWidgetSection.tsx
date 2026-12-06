@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { resolveHomeHubCardPresentation } from '@/components/hub/HomeHubSectionList';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
@@ -10,10 +11,7 @@ import { WidgetSurface, type WidgetSurfaceProps } from '@/components/widgets/sur
 import { getWidgetSizeFootprintV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import {
-    useMeasuredNearViewport,
-    type NearViewportTracker,
-} from '@/components/widgets/nearViewport';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { isBuiltinWidgetSwitchedOff, readWidgetSourcePluginName, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { t } from '@/text';
@@ -57,7 +55,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     /** Card or plain: this section's override, else Home's Appearance default (resolved by the slot). */
     frameStyle: WidgetFrameStyle;
     /** The page's scroll host; without one the body is always built. */
-    tracker: Pick<NearViewportTracker, 'subscribe' | 'getWindow' | 'measureSpan' | 'getLayoutRevision'> | null;
+    tracker: PluginUiScrollActivityTracker | null;
     testID: string;
     /** While renaming, the field takes the title's place. */
     titleEditor?: React.ReactElement | null;
@@ -159,7 +157,9 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
                 <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
                 <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
-                    <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                    <PluginUiScrollActivityProvider tracker={props.tracker}>
+                        <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                    </PluginUiScrollActivityProvider>
                 </WidgetFrameBodyIdentityContext.Provider>
                 </WidgetFrameBodyMetaContext.Provider>
                 </WidgetFrameBodyCaptionContext.Provider>
@@ -168,7 +168,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             // The body's last height, so leaving and returning never moves the page.
             <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.onRepairInputs, size]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, size]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,

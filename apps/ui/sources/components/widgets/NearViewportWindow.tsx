@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 
-import { isSpanNearViewport, readNearViewportBuildWindow, useMeasuredNearViewport } from '@/components/widgets/nearViewport';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 
 /**
  * Web only: a part holding keyboard focus or a drag in progress stays built wherever the host scrolls, since
@@ -62,12 +62,10 @@ export const NearViewportWindow = React.memo(function NearViewportWindow(props: 
     const tracker = useOptionalPluginUiScrollActivityTracker();
     const shellRef = React.useRef<View | null>(null);
     const overscan = props.overscan === true;
-    const { near, measured } = useMeasuredNearViewport(tracker, shellRef, true, props.id, overscan);
+    const { near } = useMeasuredNearViewport(tracker, shellRef, true, props.id, overscan, props.estimatedTop);
     const [height, setHeight] = React.useState<number | null>(null);
     const held = useHeldByInteraction(shellRef);
-    const built = props.pinned || held || (measured
-        ? near
-        : isSpanNearViewport(readNearViewportBuildWindow(tracker, overscan), { top: props.estimatedTop }));
+    const built = props.pinned || held || near;
     return (
         <View
             ref={shellRef}

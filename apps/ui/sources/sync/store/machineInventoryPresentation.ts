@@ -1,7 +1,7 @@
 import { hasSameMachineDisplayNameSource } from '@/utils/sessions/machineDisplayNames';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { isMachineVisibleForLaunchSelection, selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areMachineFactsEqual, areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
@@ -9,7 +9,7 @@ import { readMachineInventoryListReplacement } from './domains/machines';
 import { compareVisibleMachineOrder, resolveMachinesForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import type { StorageState } from './types';
 
-export type MachineInventoryPresentationPurpose = 'facts' | 'launch' | 'name';
+export type MachineInventoryPresentationPurpose = 'facts' | 'launch' | 'name' | 'fleet';
 type Lists = Record<string, Machine[] | null>;
 type ProjectedInventory = Readonly<{
     input: readonly Machine[];
@@ -17,6 +17,19 @@ type ProjectedInventory = Readonly<{
     indexById: ReadonlyMap<string, number>;
 }>;
 const areExactMachineFactsEqual = (previous: Machine, next: Machine): boolean => areMachineFactsEqual(previous, next, false);
+
+/** Fleet rows use names, presence, a mark and cached CLI update facts. The meter owns its policy and resources. */
+function areFleetPresentationFactsEqual(previous: Machine, next: Machine): boolean {
+    return hasSameMachineDisplayNameSource(previous, next)
+        && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(next)
+        && previous.presenceProtocolVersion === next.presenceProtocolVersion
+        && previous.managedInputRuntime?.state === next.managedInputRuntime?.state
+        && previous.availability?.kind === next.availability?.kind
+        && Boolean(previous.metadata) === Boolean(next.metadata)
+        && previous.metadata?.platform === next.metadata?.platform
+        && previous.metadata?.happyCliVersion === next.metadata?.happyCliVersion
+        && previous.metadata?.cliUpdate === next.metadata?.cliUpdate;
+}
 
 function retainPresentationRow(previous: Machine | null | undefined, next: Machine, equal: (previous: Machine, next: Machine) => boolean): Machine {
     if (!previous || previous.id !== next.id || !equal(previous, next)) return next;
@@ -98,6 +111,7 @@ function createProjections() {
         facts: createProjection(areMachineFactsEqual),
         launch: createProjection(areMachineLaunchInputsEqual),
         name: createProjection(hasSameMachineDisplayNameSource),
+        fleet: createProjection(areFleetPresentationFactsEqual),
     };
 }
 

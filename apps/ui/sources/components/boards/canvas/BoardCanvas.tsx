@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Dimensions, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -96,7 +97,10 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     const previousFootprints = React.useRef<readonly Pick<CanvasMember, 'key' | 'span' | 'kind'>[]>([]);
     const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap);
     // The existing Canvas grid is the quantization boundary; Home's owner supplies demand overscan.
-    const [verticalDemand] = React.useState(() => createNearViewportTracker({ quantum: gridStepPx, initialViewportHeight: viewportHeight }));
+    const [verticalDemand] = React.useState(() => createNearViewportTracker({
+        quantum: gridStepPx, initialViewportHeight: viewportHeight || Dimensions.get('window').height,
+        readContentNode: canvas.readContentNode,
+    }));
     const [horizontalDemand] = React.useState(() => createNearViewportTracker({ quantum: gridStepPx, initialViewportHeight: width, axis: 'x' }));
     const columnCount = resolveBoardCanvasColumnCount(Math.max(0, width - paddingPx * 2));
     const widgets = props.widgets ?? NO_WIDGETS;
@@ -166,6 +170,7 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
         return { positions, settled };
     }, [footprints, heights, props.positionsByItemRef, columnCount, props.snap, width]);
     React.useLayoutEffect(() => {
+        if (previousPositions.current !== positions || previousSettled.current !== settled) verticalDemand.invalidateLayout();
         previousPositions.current = positions; previousSettled.current = settled;
         previousMembers.current = members; previousFootprints.current = footprints;
         if (props.retainedLayout) props.retainedLayout.current = { width, viewportHeight, heights, positions };
@@ -176,7 +181,7 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
             const height = heights.get(member.key);
             if (point && height !== undefined) measured.current.set(member.key, { ...point, width: memberWidthPx(member.span), height });
         }
-    }, [positions, settled, members, footprints, props.retainedLayout, width, viewportHeight, heights]);
+    }, [positions, settled, members, footprints, props.retainedLayout, width, viewportHeight, heights, verticalDemand]);
     // A windowed-out card keeps its measured size; only a member that left the Board forgets it.
     React.useLayoutEffect(() => {
         const keys = new Set(footprints.map(member => member.key));
@@ -517,8 +522,10 @@ function CanvasWidgetBody(props: Readonly<{
     const verticalNear = useIsNearViewport(props.verticalDemand, props.span);
     const horizontalSpan = React.useMemo(() => ({ top: props.left, height: props.width }), [props.left, props.width]);
     const horizontalNear = useIsNearViewport(props.horizontalDemand, horizontalSpan);
-    return <>{props.renderWidget?.(props.widget, { grip: props.grip, lifted: props.lifted,
-        active: (verticalNear && horizontalNear) || props.focused || props.lifted }) ?? null}</>;
+    return <PluginUiScrollActivityProvider tracker={props.verticalDemand}>
+        {props.renderWidget?.(props.widget, { grip: props.grip, lifted: props.lifted,
+            active: (verticalNear && horizontalNear) || props.focused || props.lifted }) ?? null}
+    </PluginUiScrollActivityProvider>;
 }
 
 function CanvasMoveFeedback(props: Readonly<{ binding: WorkBoardEntityBinding; targetId: string }>) {

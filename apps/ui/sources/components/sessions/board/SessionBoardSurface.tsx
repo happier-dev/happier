@@ -3,6 +3,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { Animated, Platform, ScrollView, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 
 import type {
     SessionBoardItemWidth,
@@ -58,7 +59,7 @@ import {
     SessionBoardViewStrip,
     sessionBoardViewTabNativeId,
 } from './SessionBoardViewStrip';
-import { isSpanNearViewport, quantizeScrollOffset, resolveNearViewportWindow } from '@/components/widgets/nearViewport';
+import { createScrollViewNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { resolveSessionBoardAnchoredPointerDrop, type SessionBoardItemRect } from './sessionBoardMoveStrategy';
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
@@ -597,8 +598,12 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const heightBounds = props.heightBounds ?? DEFAULT_HEIGHT_BOUNDS;
     const [gridWidth, setGridWidth] = React.useState(0);
     const windowHeight = useWindowDimensions().height;
-    const [measuredViewportHeight, setMeasuredViewportHeight] = React.useState(0);
-    const [bodyWindowTopOffset, setBodyWindowTopOffset] = React.useState(0);
+    const bodyWindowQuantum = Math.max(1, heightBounds.min);
+    const scrollRef = React.useRef<ScrollView>(null);
+    const [widgetViewport] = React.useState(() => createScrollViewNearViewportTracker(scrollRef, false, {
+        initialViewportHeight: windowHeight, quantum: bodyWindowQuantum,
+    }));
+    const bodyWindow = React.useSyncExternalStore(widgetViewport.subscribe, widgetViewport.getWindow, widgetViewport.getWindow);
     const [renamingViewId, setRenamingViewId] = React.useState<string | null>(null);
     const [mobileQuery, setMobileQuery] = React.useState('');
     const placementRects = React.useRef(new Map<string, SessionBoardItemRect>());
@@ -609,7 +614,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const recoveredRects = React.useRef(new Map<string, SessionBoardItemRect>());
     const recoveredSectionY = React.useRef(0);
     const recoveredRowsY = React.useRef(0);
-    const [, setGeometryRevision] = React.useState(0);
+    const [geometryRevision, setGeometryRevision] = React.useState(0);
+    React.useLayoutEffect(() => { widgetViewport.invalidateLayout(); }, [geometryRevision, widgetViewport]);
     /**
      * A measurement is new information about where a card actually is.
      *
@@ -651,7 +657,6 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const scrollViewportY = React.useRef(0);
     const scrollOffsetY = React.useRef(0);
     const gridContentY = React.useRef(0);
-    const scrollRef = React.useRef<ScrollView>(null);
     const scrollWindow = React.useRef<WindowBounds | null>(null);
     const orderedPresentationItemIds = React.useRef<readonly string[]>([]);
     const presentationKey = `view:${controller.activeViewId}`;
@@ -909,12 +914,6 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
      * Card chrome always renders, so an offscreen card keeps its title, menu and
      * accessibility identity; only the expensive content waits.
      */
-    const bodyWindowQuantum = Math.max(1, heightBounds.min);
-    const bodyWindow = resolveNearViewportWindow({
-        windowTopOffset: bodyWindowTopOffset,
-        viewportHeight: measuredViewportHeight > 0 ? measuredViewportHeight : windowHeight,
-        quantum: bodyWindowQuantum,
-    });
     // The grid wraps, so the unmeasured estimate is placed by ROW, not by ordinal: three
     // `compact` cards share a row at the twelve-column tier, and reading the third one as
     // three rows down pushes cards the person can see out of the window.
@@ -1208,8 +1207,10 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                     </View>
                 ) : null}
 
-                <ScrollView ref={scrollRef} style={styles.scroll} testID={`${testID}-focused-scroll`}
-                    scrollEventThrottle={16}>
+                <PluginUiScrollActivityProvider tracker={widgetViewport}>
+                <ScrollView ref={scrollRef} style={styles.scroll} testID={`${testID}-focused-scroll`} scrollEventThrottle={16}
+                    onScroll={widgetViewport.onScroll} onLayout={widgetViewport.onLayout}
+                    onContentSizeChange={widgetViewport.onContentSizeChange}>
                     <BoardItemArrival>
                         <View style={styles.single}>
                             {props.editor ? (
@@ -1219,6 +1220,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         </View>
                     </BoardItemArrival>
                 </ScrollView>
+                </PluginUiScrollActivityProvider>
 
             </View>
         );
@@ -1299,6 +1301,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             ) : null}
             {layoutCard ?? offlineEmptyCard ?? (
 
+                <PluginUiScrollActivityProvider tracker={widgetViewport}>
                 <ScrollView
                     ref={scrollRef}
                     {...(snapshot.views.length > 1
@@ -1319,10 +1322,10 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         scrollViewportY.current = event.nativeEvent.layout.y;
                         measureDragViewport();
                         scrollViewportHeight.value = event.nativeEvent.layout.height;
-                        setMeasuredViewportHeight(event.nativeEvent.layout.height);
-
+                        widgetViewport.onLayout(event);
                     }}
-                    onContentSizeChange={(_width, height) => {
+                    onContentSizeChange={(width, height) => {
+                        widgetViewport.onContentSizeChange(width, height);
                         scrollContentHeight.value = height;
                         restorePresentationPosition();
                     }}
@@ -1331,11 +1334,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         scrollOffset.value = event.nativeEvent.contentOffset.y;
                         dragRuntime.refresh();
                         capturePresentationPosition(event.nativeEvent.contentOffset.y);
-                        // Quantized by one minimum card height so a flick advances the
-                        // body window once per card rather than once per frame.
-                        const nextWindowTop = quantizeScrollOffset(event.nativeEvent.contentOffset.y, bodyWindowQuantum);
-                        setBodyWindowTopOffset((current) => (current === nextWindowTop ? current : nextWindowTop));
-
+                        widgetViewport.onScroll(event);
                     }}
                 >
                     {/* The sidebar's Open board lives in the pane header, not in a body row. */}
@@ -1478,6 +1477,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         </>
                     )}
                 </ScrollView>
+                </PluginUiScrollActivityProvider>
 
             )}
             <SessionSurfaceEntityFeedback kind="session-board-item" scope={dragScope?.scope ?? null} address={dragAddress} testID={`${testID}-move`} />

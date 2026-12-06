@@ -1268,21 +1268,211 @@ describe('Machines widget presentation', () => {
       id: `no-metrics-${index}`, active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources },
     }));
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
-    const targets = await import('@/sync/domains/machines/useMachineDaemonReadTarget');
-    const identities = vi.spyOn(targets, 'useMachineDaemonReadIdentities');
+    const demand = vi.spyOn(machineResourceStore, 'demand');
     const widget = (metrics: readonly string[]) => <WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
       <MachineFleetWidget input={{ metrics }} serverId={serverId} testID="fleet" />
     </WidgetPresentationProvider>;
     const screen = await renderScreen(widget([]));
-    const requested = () => Math.max(0, ...identities.mock.calls.map(([inputs]) =>
-      inputs.filter(input => input.machineId.startsWith('no-metrics-') && input.enabled !== undefined).length));
+    const requested = () => new Set(demand.mock.calls.map(([key]) => key.machineId)
+      .filter(id => id.startsWith('no-metrics-'))).size;
     try {
       expect(screen.findByTestId('fleet.machine.no-metrics-0')).not.toBeNull();
       expect(requested()).toBe(0);
-      identities.mockClear();
       await screen.update(widget(['cpu']));
-      expect(requested()).toBe(40);
-    } finally { identities.mockRestore(); await screen.unmount(); }
+      await vi.waitFor(() => expect(requested()).toBe(40));
+    } finally { demand.mockRestore(); await screen.unmount(); }
+  });
+
+  it('builds only near Large Fleet cards and holds unchanged card renders through one reason publication', async () => {
+    const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+    const { router } = await import('expo-router');
+    const working = await import('@/components/machines/work/machineWorkingCounts');
+    const renderCard = vi.spyOn(working, 'useMachineWorkingCount');
+    const observe = vi.spyOn(machineResourceStore, 'observe');
+    const at = Date.now();
+    const serverId = getActiveServerSnapshot().serverId;
+    const fleet = Array.from({ length: 400 }, (_, index) => {
+      const id = `window-${String(index).padStart(3, '0')}`;
+      return createMachineFixture({ id, active: true, activeAt: at, daemonStateVersion: 1,
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id, ...(index === 399 ? { cliUpdate: {
+          currentVersion: '1.0.0', latestVersion: '2.0.0', channel: 'stable', installSource: 'managed',
+          canUpdateRemotely: true, updateCommand: null, lastUpdate: null,
+        } } : {}) },
+        daemonState: { resources } });
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, fleet);
+    const { restore } = await installFleetWatchBoundary(at);
+    const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false });
+    let colCount = 1;
+    const shellNodes = new Map<string, EventTarget>();
+    class Shell extends EventTarget {
+      contains() { return false; }
+    }
+    vi.stubGlobal('HTMLElement', Shell);
+    vi.stubGlobal('Node', EventTarget);
+    const tracked = { ...tracker, measureSpan: async (node: unknown) => {
+      for (const [id, shell] of shellNodes) {
+        if (shell !== node) continue;
+        return { top: Math.floor(Number(id.slice(-3)) / colCount) * 260, height: 260 };
+      }
+      return null;
+    } };
+    const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracked}>
+      <WidgetPresentationProvider value={{ size: 'large', footprint: getWidgetSizeFootprintV1('home', 'large')! }}>
+        <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+      </WidgetPresentationProvider>
+    </PluginUiScrollActivityProvider>, { createNodeMock: element => {
+      const id = /^fleet\.card-window\.(window-\d+)$/.exec(String(element.props.testID))?.[1];
+      if (!id) return null;
+      const shell = new Shell();
+      shellNodes.set(id, shell);
+      return shell;
+    } });
+    const mounted = () => [...new Set(screen.findAll(node => typeof node.props.testID === 'string'
+      && /^fleet\.card\.window-\d+:open$/.test(node.props.testID)).map(node => node.props.testID))];
+    try {
+      expect(screen.findByTestId('fleet.card.window-000:open')).not.toBeNull();
+      expect(mounted().length).toBeLessThan(30);
+      console.info('R25 Large initial card frames', mounted().length);
+      expect(screen.findByTestId('fleet.card-window.window-399')).not.toBeNull();
+      expect(screen.findByTestId('fleet.card.window-399:open')).toBeNull();
+      renderCard.mockClear(); observe.mockClear();
+      const first = storage.getState().machineRecordsByServerId[serverId]!['window-000']!;
+      await act(async () => storage.getState().applyMachines([{ ...first,
+        daemonStateVersion: first.daemonStateVersion + 1,
+        daemonState: { resources: { ...resources, attention: { level: 'needs_you', reasons: [{
+          key: 'memory', level: 'needs_you', since: at - 60_000, metric: 'memory',
+          nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true,
+        }] } } },
+      }], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
+      expect(renderCard.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
+      expect(observe.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
+
+      colCount = 3;
+      await act(async () => {
+        invokeTestInstanceHandler(screen.findHostByTestId('fleet.cards'), 'onLayout', {
+          nativeEvent: { layout: { width: 1400, height: 40_000, x: 0, y: 0 } },
+        });
+      });
+      const scrollTo = async (y: number) => act(async () => tracker.onScroll({
+        nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 1400, height: 420 },
+          contentSize: { width: 1400, height: 40_000 } },
+      } as Parameters<typeof tracker.onScroll>[0]));
+      await scrollTo(133 * 260);
+      const cards = mounted();
+      expect(cards.indexOf('fleet.card.window-398:open')).toBeLessThan(cards.indexOf('fleet.card.window-399:open'));
+      const last = 'fleet.card.window-399:open';
+      expect(screen.findByTestId(last)).not.toBeNull();
+      await vi.waitFor(() => expect(machineResourceStore.getState({
+        serverId, expectedAccountId: 'owner', machineId: 'window-399', view: 'summary',
+      }).status).toBe('ready'));
+      vi.mocked(router.push).mockClear();
+      await screen.pressByTestIdAsync(last);
+      expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/window-399?serverId=${encodeURIComponent(serverId)}`);
+      await screen.pressByTestIdAsync('fleet.card.window-399.update');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/updates');
+      await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('focusin')); });
+      await scrollTo(0);
+      expect(screen.findByTestId(last)).not.toBeNull();
+      await act(async () => {
+        const event = Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() });
+        shellNodes.get('window-399')!.dispatchEvent(event);
+      });
+      expect(screen.findByTestId(last)).toBeNull();
+      await scrollTo(133 * 260);
+      expect(screen.findByTestId(last)).not.toBeNull();
+    } finally { renderCard.mockRestore(); observe.mockRestore(); await screen.unmount(); vi.unstubAllGlobals(); restore(); }
+  });
+
+  it('windows Large Fleet cards in the actual Home widget frame', async () => {
+    const { HubWidgetSection } = await import('@/components/hub/HubWidgetSection');
+    const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+    const { readWidgetDescriptor } = await import('@/components/widgets/widgetCatalog');
+    const serverId = getActiveServerSnapshot().serverId;
+    const at = Date.now();
+    const rows = Array.from({ length: 400 }, (_, index) => {
+      const id = `home-window-${String(index).padStart(3, '0')}`;
+      return createMachineFixture({ id, active: true, activeAt: at,
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id } });
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
+    let offset = 0;
+    const measure = (top: number, height: number) => ({
+      measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
+        done(0, top - offset, 400, height),
+    });
+    const origin = measure(0, 400 * 260);
+    const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44,
+      overscan: false, readContentNode: () => origin });
+    const instance = {
+      v: 1, id: 'home-fleet', definition: { kind: 'builtin', id: 'machine_fleet' }, bindings: {},
+    } as const;
+    const screen = await renderScreen(<HubWidgetSection widget={readWidgetDescriptor(null, instance.definition) ?? undefined}
+      instance={instance} size="large" frameStyle="plain" menu={null} tracker={tracker} testID="home-fleet" />, {
+      createNodeMock: element => {
+        const id = String(element.props.testID);
+        if (id === 'home-fleet') return measure(0, 400 * 260);
+        const index = /^home-fleet\.widget\.card-window\.home-window-(\d+)$/.exec(id)?.[1];
+        return index === undefined ? null : measure(Number(index) * 260, 260);
+      },
+    });
+    try {
+      await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('home-fleet'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 420 } },
+      }));
+      const first = 'home-fleet.widget.card.home-window-000:open';
+      const last = 'home-fleet.widget.card.home-window-399:open';
+      expect(screen.findByTestId(first)).not.toBeNull();
+      expect(screen.findByTestId(last)).toBeNull();
+      const mounted = new Set(screen.findAll(node => /^home-fleet\.widget\.card\.home-window-\d+:open$/.test(String(node.props.testID)))
+        .map(node => node.props.testID));
+      expect(mounted.size).toBe(2);
+      await act(async () => {
+        offset = 399 * 260;
+        tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset },
+          layoutMeasurement: { width: 400, height: 420 }, contentSize: { width: 400, height: 400 * 260 } } } as Parameters<typeof tracker.onScroll>[0]);
+      });
+      expect(screen.findByTestId(last)).not.toBeNull();
+      expect(screen.findByTestId(first)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('observes zero live summaries for 12 offline picker columns and one when a row becomes online', async () => {
+    const { MachineSelectionRowColumns } = await import('@/components/sessions/new/components/machineSelection/MachineSelectionRowColumns');
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const serverId = getActiveServerSnapshot().serverId;
+    const at = Date.now();
+    const rows = Array.from({ length: 12 }, (_, index) => createMachineFixture({
+      id: `picker-${index}`, active: false, activeAt: at - 86_400_000, daemonStateVersion: 1,
+      daemonState: { resources: { ...resources, host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 } } },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
+    const observe = vi.spyOn(machineResourceStore, 'observe');
+    const widget = (online: string | null, phone = false) => <>{rows.map(row =>
+      <MachineSelectionRowColumns key={row.id} machineId={row.id} serverId={serverId} online={row.id === online} phone={phone} />,
+    )}</>;
+    const { watches, restore } = await installFleetWatchBoundary(at);
+    const screen = await renderScreen(widget(null));
+    try {
+      expect(screen.findByTestId('machine-selection-size:picker-0')).not.toBeNull();
+      expect(observe).not.toHaveBeenCalled();
+      await act(async () => publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+        [{ ...rows[0]!, active: true, activeAt: at }, ...rows.slice(1)]));
+      await screen.update(widget('picker-0'));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('12%'));
+      expect([...new Set(observe.mock.calls.map(([key]) => key.machineId))]).toEqual(['picker-0']);
+      expect(screen.findByTestId('machine-selection-size:picker-1')).not.toBeNull();
+      await screen.update(widget('picker-0', true));
+      expect(screen.findByTestId('machine-selection-summary:picker-0')).not.toBeNull();
+      await vi.waitFor(() => expect(watches.size).toBe(1));
+      const online = storage.getState().machineRecordsByServerId[serverId]!['picker-0']!;
+      await act(async () => storage.getState().applyMachines([{ ...online, metadataVersion: online.metadataVersion + 1,
+        metadata: { ...online.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) },
+      }], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
+      expect(watches.get('picker-0')?.aborted).toBe(true);
+      expect(screen.findByTestId('machine-selection-summary:picker-0')).not.toBeNull();
+    } finally { observe.mockRestore(); await screen.unmount(); restore(); }
   });
 
   it.each([
@@ -1293,6 +1483,7 @@ describe('Machines widget presentation', () => {
     { size: 'wide', count: 4 },
   ] as const)('holds loaded $size Fleet meters through a reason-only replacement', async ({ size, count }) => {
     const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const monitoring = await import('@/sync/domains/machines/resources/useMachineMonitoringMode');
     const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
@@ -1327,9 +1518,13 @@ describe('Machines widget presentation', () => {
       if (fromDemand()) monitoringResolutions.push(args[2]);
       return original(...args);
     });
-    const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
-      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
-    </WidgetPresentationProvider>);
+    const input = { metrics: ['cpu'] };
+    const widget = (shown: boolean) => <PluginSurfaceFocusEligibilityProvider active={shown}>
+      <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+        <MachineFleetWidget input={input} serverId={serverId} testID="fleet" />
+      </WidgetPresentationProvider>
+    </PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(widget(true));
     const publish = async (id: string, change: (row: typeof fleet[number]) => typeof fleet[number]) => {
       const row = storage.getState().machineRecordsByServerId[serverId]![id]!;
       await act(async () => storage.getState().applyMachines([change(row)], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
@@ -1366,11 +1561,142 @@ describe('Machines widget presentation', () => {
         expect(watches.get(first)?.aborted).toBe(true);
         expect(watches.get(second)?.aborted).toBe(false);
         expect(restarts).toEqual([]);
+
+        measuring = false;
+        await publish(first, row => ({ ...row, metadataVersion: row.metadataVersion + 1, metadata: fleet[0]!.metadata }));
+        await act(async () => waitForHomeGovernance(() => expect(watches.get(first)?.aborted).toBe(false)));
+        expect(watches.get(second)).toBe(survivors.get(second));
+        expect(restarts).toEqual([first]);
+        const shown = [...watches.values()];
+        await screen.update(widget(false));
+        expect(shown.every(watch => watch.aborted)).toBe(true);
+        await screen.update(widget(true));
+        await act(async () => waitForHomeGovernance(() => expect([...watches.values()].filter(watch => !watch.aborted)).toHaveLength(count)));
       }
     } finally { mode.mockRestore(); resolve.mockRestore(); await screen.unmount(); restore(); }
   });
 
-  it('only owns Fleet demand while the body presents meters, across one and two Machines', async () => {
+  it.each(['small', 'medium', 'wide', 'large', 'full', 'tall'] as const)(
+    'counts single-Machine work at 400 in $0 Fleet',
+    { timeout: 45_000 },
+    async (size) => {
+      const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+      const working = await import('@/components/machines/work/machineWorkingCounts');
+      const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
+      const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+      const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+      const at = Date.now();
+      const serverId = getActiveServerSnapshot().serverId;
+      const scope = { serverId, accountId: 'owner' };
+      const attention = (since: number) => ({
+        level: 'needs_you',
+        reasons: [{ key: 'memory', level: 'needs_you', since, metric: 'memory',
+          nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }],
+      });
+      const machine = (index: number) => {
+        const id = `sweep-${String(index).padStart(3, '0')}`;
+        return createMachineFixture({
+          id, active: true, activeAt: at, presenceProtocolVersion: 1, daemonStateVersion: 1,
+          metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+          daemonState: { resources: { ...resources, ...(index < 2 ? { attention: attention(at - 60_000 + index) } : {}) } },
+        });
+      };
+      const fleet = Array.from({ length: 400 }, (_, index) => machine(index));
+      const first = fleet[0]!.id;
+      await publishMachineInventoryForTest(scope, fleet);
+      boundary.rpc.mockImplementation(() => new Promise(() => {}));
+      const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false });
+      const render = vi.spyOn(working, 'useMachineWorkingCount');
+      const observe = vi.spyOn(machineResourceStore, 'observe');
+      const demand = vi.spyOn(machineResourceStore, 'demand');
+      const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracker}>
+        <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+          <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+        </WidgetPresentationProvider>
+      </PluginUiScrollActivityProvider>);
+      const readInventory = () => storage.getState().machineRecordsByServerId[serverId]!;
+      const push = (change: (row: typeof fleet[number]) => typeof fleet[number]) =>
+        storage.getState().applyMachines([change(readInventory()[first]!)], false, {
+          sourceServerId: serverId, sourceAccountId: 'owner',
+        });
+      const originalResolve = resolver.resolveServerScopedMachine;
+      const profiles = await import('@/sync/domains/server/serverProfiles');
+      const normalizeHome = profiles.resolveServerProfileScopeIdForIdentifier;
+      let monitoringReads = 0;
+      let identityInputs = 0;
+      let demandKeys = 0;
+      let namedSubjects = 0;
+      const sentences = await import('@/components/machines/summary/machineResourceSentences');
+      const selectSubjects = sentences.selectAttentionSubjects;
+      const rank = vi.spyOn(sentences, 'selectAttentionSubjects').mockImplementation(subjects => {
+        namedSubjects += subjects.length;
+        return selectSubjects(subjects);
+      });
+      const resolve = vi.spyOn(resolver, 'resolveServerScopedMachine').mockImplementation((...args) => {
+        if (new Error().stack?.includes('createMonitoringSelector') || new Error().stack?.includes('useMachineResourceLiveDemand.ts:')) monitoringReads++;
+        return originalResolve(...args);
+      });
+      const identity = vi.spyOn(profiles, 'resolveServerProfileScopeIdForIdentifier').mockImplementation(server => {
+        if (new Error().stack?.includes('resolveMachineDaemonReadServerId')) identityInputs++;
+        return normalizeHome(server);
+      });
+      const stringify = JSON.stringify;
+      const encode = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+        if (Array.isArray(value) && value[1] === 'summary'
+          && typeof value[0]?.machineId === 'string' && value[0].machineId.startsWith('sweep-')) demandKeys++;
+        return stringify(value, ...args);
+      });
+      const mountObservers = new Set(observe.mock.calls.map(([key]) => key.machineId)).size;
+      const results: Array<Readonly<{ event: string; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
+      const record = async (event: string, id: string, run: () => void | Promise<void>) => {
+        render.mockClear(); observe.mockClear(); demand.mockClear();
+        monitoringReads = 0; identityInputs = 0; demandKeys = 0; namedSubjects = 0;
+        await act(async () => { await run(); });
+        results.push({
+          event, siblings: render.mock.calls.filter(([target]) => target.machineId !== id).length,
+          monitoring: monitoringReads, identities: identityInputs, keys: demandKeys, admits: demand.mock.calls.length,
+          observers: observe.mock.calls.length, named: namedSubjects,
+        });
+      };
+      try {
+        if (size === 'large') {
+          expect(mountObservers).toBeGreaterThan(0);
+          expect(mountObservers).toBeLessThan(30);
+        } else expect(mountObservers).toBe(size === 'small' ? 0 : size === 'wide' ? 2 : 400);
+        await record('reason', first, () => { push(row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+          daemonState: { resources: { ...resources, attention: attention(at - 180_000) } } })); });
+        const metadata = readInventory()[first]!.metadata!;
+        await record('content', first, () => { push(row => ({ ...row, metadataVersion: row.metadataVersion + 1,
+          metadata: { ...row.metadata!, homeDir: '/new-home-directory' } })); });
+        await record('off', first, () => { push(row => ({ ...row, metadataVersion: row.metadataVersion + 1,
+          metadata: { ...row.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) } })); });
+        await record('on', first, () => { push(row => ({ ...row, metadataVersion: row.metadataVersion + 1, metadata })); });
+        const added = machine(400);
+        await record('join', added.id, () => {
+          storage.getState().applyMachines([added], false, { sourceServerId: serverId, sourceAccountId: 'owner' });
+        });
+        await record('remove', added.id, () => publishMachineInventoryForTest(scope,
+          Object.values(readInventory()).filter(row => row.id !== added.id)));
+        await record('presence', first, () => { push(row => ({ ...row, active: false, activeAt: at + 1000 })); });
+        console.info('R25 Fleet counts', JSON.stringify({ size, mountObservers, results }));
+        for (const result of results) {
+          if (['reason', 'content', 'off', 'on'].includes(result.event)) expect(result.siblings, result.event).toBe(0);
+          else expect(result.siblings, result.event).toBeLessThan(10);
+          expect(result.monitoring, result.event).toBeLessThanOrEqual(1);
+          // A column or window boundary can mount a new meter, which reads its own
+          // passive identity while credentials settle. Surviving demand projects at most the changed target.
+          expect(result.identities, result.event).toBeLessThanOrEqual(1 + result.observers * 2);
+          expect(result.keys, result.event).toBeLessThanOrEqual(1 + result.observers);
+          expect(result.named, result.event).toBeLessThanOrEqual(4);
+        }
+      } finally {
+        encode.mockRestore(); rank.mockRestore(); identity.mockRestore(); resolve.mockRestore(); render.mockRestore(); observe.mockRestore(); demand.mockRestore();
+        await screen.unmount();
+      }
+    },
+  );
+
+  it.each(['medium', 'large'] as const)('only owns %s Fleet demand while the body presents meters, across one and two Machines', async (size) => {
     const serverId = getActiveServerSnapshot().serverId;
     const publish = (machines: readonly ReturnType<typeof createMachineFixture>[]) =>
       publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
@@ -1382,26 +1708,27 @@ describe('Machines widget presentation', () => {
     const { watches, restore } = await installFleetWatchBoundary(Date.now());
     const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
     const demand = vi.spyOn(machineResourceStore, 'demand');
-    const widget = (size: 'medium' | 'small', metrics: readonly string[]) =>
+    const widget = (size: 'medium' | 'large' | 'small', metrics: readonly string[]) =>
       <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
         <MachineFleetWidget input={{ metrics }} serverId={serverId} testID="fleet" />
       </WidgetPresentationProvider>;
-    const screen = await renderScreen(widget('medium', ['cpu']));
+    const screen = await renderScreen(widget(size, ['cpu']));
+    const firstTestID = size === 'large' ? 'fleet.card.fleet-first' : 'fleet.machine.fleet-first';
     const demandIds = () => demand.mock.calls.map(([input]) => input.machineId).sort();
     try {
-      expect(screen.findByTestId('fleet.machine.fleet-first')).toBeNull();
+      expect(screen.findByTestId(firstTestID)).toBeNull();
       expect(demandIds()).toEqual([]);
       await act(async () => publish([one!, two!]));
-      expect(screen.findByTestId('fleet.machine.fleet-first')).not.toBeNull();
+      expect(screen.findByTestId(firstTestID)).not.toBeNull();
       expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
       await act(async () => waitForHomeGovernance(() => expect(watches.size).toBe(2)));
       demand.mockClear();
       await act(async () => publish([one!]));
-      expect(screen.findByTestId('fleet.machine.fleet-first')).toBeNull();
+      expect(screen.findByTestId(firstTestID)).toBeNull();
       expect([...watches.values()].every(watch => watch.aborted)).toBe(true);
       await act(async () => publish([one!, two!]));
       expect(demandIds()).toEqual(['fleet-first', 'fleet-second']);
-      await screen.update(widget('medium', []));
+      await screen.update(widget(size, []));
       demand.mockClear();
       await screen.update(widget('small', ['cpu']));
       expect(demandIds()).toEqual([]);

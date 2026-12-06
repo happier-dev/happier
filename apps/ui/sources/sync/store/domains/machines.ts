@@ -73,7 +73,13 @@ type MachineInventoryReplacement = Readonly<{
     rows: readonly Readonly<{ previous: Machine; current: Machine }>[];
 }>;
 
-const inventoryReplacements = new WeakMap<ScopedMachineRecords, WeakMap<ScopedMachineRecords, MachineInventoryReplacement>>();
+type MachineInventoryChange = Readonly<{
+    serverId: string;
+    machineIds: ReadonlySet<string>;
+    replacement?: MachineInventoryReplacement;
+}>;
+
+const inventoryChanges = new WeakMap<ScopedMachineRecords, WeakMap<ScopedMachineRecords, MachineInventoryChange>>();
 const listReplacements = new WeakMap<readonly Machine[], WeakMap<readonly Machine[], MachineInventoryReplacement>>();
 
 export function readMachineInventoryListReplacement(next: readonly Machine[], previous: readonly Machine[]) {
@@ -81,8 +87,12 @@ export function readMachineInventoryListReplacement(next: readonly Machine[], pr
 }
 
 /** The receipt describes only the transition that published these indexed rows. */
+export function readMachineInventoryChange(next: ScopedMachineRecords, previous: ScopedMachineRecords) {
+    return inventoryChanges.get(next)?.get(previous);
+}
+
 export function readMachineInventoryReplacement(next: ScopedMachineRecords, previous: ScopedMachineRecords) {
-    return inventoryReplacements.get(next)?.get(previous);
+    return readMachineInventoryChange(next, previous)?.replacement;
 }
 
 type MachineUpdateObserver = (serverId: string, machineIds: readonly string[], facts?: Readonly<{ workSummaryChanged: true }>) => void;
@@ -421,21 +431,24 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     && nextInventory.byId !== state.machineRecordsByServerId[sourceServerId]
                     ? { ...state.machineRecordsByServerId, [sourceServerId]: nextInventory.byId }
                     : state.machineRecordsByServerId;
-                if (sourceServerId && nextInventory?.sameMembership && machineRecordsByServerId !== state.machineRecordsByServerId
+                if (sourceServerId && nextInventory && machineRecordsByServerId !== state.machineRecordsByServerId
                     && state.machineRecordsByServerId[sourceServerId]
-                    && state.machineListStatusByServerId[sourceServerId] !== undefined
-                    && changedMachines.every(machine => {
+                    && state.machineListStatusByServerId[sourceServerId] !== undefined) {
+                    const machineIds = new Set(changedMachineIds);
+                    const replacement = nextInventory.sameMembership && changedMachines.every(machine => {
                         const previous = currentMachineById[machine.id]!;
                         return isMachineVisibleForSelection(previous) === isMachineVisibleForSelection(machine)
                             && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(machine);
-                    })) {
-                    const receipt = {
-                        serverId: sourceServerId,
-                        machineIds: new Set(changedMachineIds),
+                    }) ? {
+                        serverId: sourceServerId, machineIds,
                         rows: changedMachines.map(current => ({ previous: currentMachineById[current.id]!, current })),
-                    };
-                    inventoryReplacements.set(machineRecordsByServerId, new WeakMap([[state.machineRecordsByServerId, receipt]]));
-                    if (currentScopedMachines) listReplacements.set(nextInventory.machines, new WeakMap([[currentScopedMachines, receipt]]));
+                    } : undefined;
+                    inventoryChanges.set(machineRecordsByServerId, new WeakMap([[state.machineRecordsByServerId, {
+                        serverId: sourceServerId, machineIds, replacement,
+                    }]]));
+                    if (currentScopedMachines && replacement) {
+                        listReplacements.set(nextInventory.machines, new WeakMap([[currentScopedMachines, replacement]]));
+                    }
                 }
                 // Socket/exact rows and warm hydration are not a completed list.
                 // Only the list reader settles it; incremental rows preserve a

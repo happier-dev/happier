@@ -106,7 +106,8 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     });
     const dropDom = useEntityDropDomBinding(runtime);
     const contentRef = React.useCallback((node: View | null) => { content.current = node; }, []);
+    const readContentNode = React.useCallback(() => content.current, []);
     const viewportRef = React.useCallback((node: unknown) => { viewport.current = node; dropDom(node); }, [dropDom]);
-    return React.useMemo(() => ({ targetId, contentRef, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping }),
-        [targetId, contentRef, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping]);
+    return React.useMemo(() => ({ targetId, contentRef, readContentNode, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping }),
+        [targetId, contentRef, readContentNode, viewportRef, refresh, setGrab, readCarryPoint, readSnapping, subscribeSnapping]);
 }

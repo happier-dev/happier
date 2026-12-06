@@ -20,6 +20,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 
 import { BoardByStatus } from './byStatus/BoardByStatus';
 import { BoardCanvas, type BoardCanvasWidget, type BoardCanvasWidgetRender } from './canvas/BoardCanvas';
@@ -135,6 +136,33 @@ function flatStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('WorkBoard widgets', () => {
+    it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
+        const placed = placement(copy('windowed'));
+        const board = boardWith([placed], { [keyOf(placed)]: { x: 0, y: 0 } });
+        const b = boardStore(board);
+        await b.store.refresh();
+        const widgets = canvasWidgets(board);
+        const renderWidget: BoardCanvasWidgetRender = () => <>{Array.from({ length: 400 }, (_, index) =>
+            <NearViewportWindow key={index} id={String(index)} testID={`shell:${index}`}
+                pinned={false} estimatedTop={index * 200} estimatedHeight={200}>
+                <View testID={`body:${index}`} />
+            </NearViewportWindow>)}</>;
+        const screen = await renderScreen(view === 'canvas'
+            ? <BoardCanvas cards={[]} widgets={widgets} renderWidget={renderWidget}
+                positionsByItemRef={board.positionsByItemRef} snap={false} binding={canvasBinding(b, [])} onOpen={() => {}} />
+            : <BoardByStatus cards={[]} widgets={widgets} renderWidget={renderWidget} onOpen={() => {}} stacked />);
+        try {
+            if (view === 'canvas') {
+                await act(async () => screen.findHostByTestId('board-canvas')!.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 420 } },
+                }));
+            }
+            expect(screen.findHostByTestId('body:0')).not.toBeNull();
+            expect(screen.findHostByTestId('shell:399')).not.toBeNull();
+            expect(screen.findHostByTestId('body:399')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('defers a retained placement until the Board supplies its admitted runtime scope', async () => {
         const placed = placement(copy('remote'));
         const b = boardStore(boardWith([placed]));

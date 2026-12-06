@@ -159,10 +159,14 @@ export function resolveMachineReasonAction(reason: MachineResourceReasonV1): Rea
     return null;
 }
 
+export function hasMachineAttentionReason(subject: Pick<MachineAttentionSubject, 'attention'>): boolean {
+    return subject.attention.level !== 'calm' && subject.attention.reasons.length > 0;
+}
+
 /** The subjects that need a look or need you, worst first (needs you, then the longest-standing). */
 export function selectAttentionSubjects<T extends MachineAttentionSubject>(subjects: readonly T[]): readonly T[] {
     return subjects
-        .filter(subject => subject.attention.level !== 'calm' && subject.attention.reasons.length > 0)
+        .filter(hasMachineAttentionReason)
         .sort((left, right) => {
             const l = left.attention.level === 'needs_you' ? 0 : 1;
             const r = right.attention.level === 'needs_you' ? 0 : 1;

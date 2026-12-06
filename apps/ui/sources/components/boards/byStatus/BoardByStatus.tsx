@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { ScrollView } from 'react-native';
 import { Collection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { useHappierCollection, type HappierCollectionGrouping } from '@happier-dev/plugin-ui/presentation';
 
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkStatusBucket, WORK_STATUS_BUCKETS } from '@/components/work/status/workStatusBuckets';
+import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
 
 import { BoardCardActionButton, BoardCardBodyContent, BoardCardFacts, BoardCardMark, BoardCardStatus, shownBoardCardWord } from '../cards/BoardCardView';
@@ -74,6 +76,7 @@ export const BoardByStatus = React.memo(function BoardByStatus(props: Readonly<{
     const current = React.useRef(model);
     current.current = model;
     const scroller = React.useRef<ScrollView | null>(null);
+    const [widgetViewport] = React.useState(() => createScrollViewNearViewportTracker(scroller, false));
     const viewport = model.viewport('board');
     React.useLayoutEffect(() => {
         if (props.visible !== false) scroller.current?.scrollTo({ y: viewport.offsetRef.current, animated: false });
@@ -84,13 +87,16 @@ export const BoardByStatus = React.memo(function BoardByStatus(props: Readonly<{
     if (props.visible === false) return null;
     return <CoreCollectionScope renderPageScroller={passThroughScroller}>
         <ScrollView ref={scroller} style={fillStyle} contentContainerStyle={scrollContentStyle} scrollEventThrottle={16}
-            onScroll={event => { viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>
-            {hasWidgets ? <ItemGroup testID="board-by-status:column:widgets" surface="none" title={t('boards.widgets.group')}
-                titleAccessory={<Text variant="meta">{widgets.length}</Text>}>
-                {widgets.map(widget => <React.Fragment key={widget.key}>
-                    {props.renderWidget?.(widget, { grip: null, lifted: false, active: true })}
-                </React.Fragment>)}
-            </ItemGroup> : null}
+            onLayout={widgetViewport.onLayout} onContentSizeChange={widgetViewport.onContentSizeChange}
+            onScroll={event => { viewport.offsetRef.current = event.nativeEvent.contentOffset.y; widgetViewport.onScroll(event); }}>
+            {hasWidgets ? <PluginUiScrollActivityProvider tracker={widgetViewport}>
+                <ItemGroup testID="board-by-status:column:widgets" surface="none" title={t('boards.widgets.group')}
+                    titleAccessory={<Text variant="meta">{widgets.length}</Text>}>
+                    {widgets.map(widget => <React.Fragment key={widget.key}>
+                        {props.renderWidget?.(widget, { grip: null, lifted: false, active: true })}
+                    </React.Fragment>)}
+                </ItemGroup>
+            </PluginUiScrollActivityProvider> : null}
         <Collection model={model} anatomy={anatomy} accessibilityLabel={t('boards.header.byStatus')}
             presentation="board" boardLayout={props.stacked ? 'stacked' : 'columns'} detail="none" scroll="page"
             minListWidth={280} minDetailWidth={0} preferredListRatio={1} testID="board-by-status" />

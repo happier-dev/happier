@@ -3,6 +3,7 @@ import type { ActiveSelectionMachineGroup } from '@/components/settings/machines
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { hasMachineAttentionReason } from '@/components/machines/summary/machineResourceSentences';
 import { hasSameMachineDisplayNameSource, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 type MachineAttentionRow = Readonly<{
@@ -12,11 +13,24 @@ type MachineAttentionRow = Readonly<{
 
 type MachineAttentionGroup = Pick<ActiveSelectionMachineGroup, 'serverId' | 'accountScope'>;
 
-export function createMachineAttentionGroupReader(group: MachineAttentionGroup, named = false) {
+export function createMachineAttentionGroupReader(group: MachineAttentionGroup, presentation: 'unnamed' | 'named' | 'reasons' = 'unnamed') {
+    const named = presentation !== 'unnamed';
     let rows = new Map<string, MachineAttentionRow>();
+    const reasons = presentation === 'reasons' ? new Map<string, MachineAttentionRow>() : undefined;
+    let onlineCount = 0;
+    let reportingCount = 0;
     let machinesById = new Map<string, Machine>();
     let names: ReadonlyMap<string, string> | undefined;
-    let snapshot = { rows, names };
+    let snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount };
+
+    function recordReason(id: string, previous: MachineAttentionRow | undefined, row: MachineAttentionRow | undefined) {
+        if (!reasons) return;
+        onlineCount += Number(row?.inputs[0] ?? false) - Number(previous?.inputs[0] ?? false);
+        reportingCount += Number(Boolean(row?.report)) - Number(Boolean(previous?.report));
+        if (row?.report && hasMachineAttentionReason(row.report.entry)) reasons.set(id, row);
+        else reasons.delete(id);
+    }
+
     return (nowMs: number, changed: ReadonlySet<Machine> | undefined, readRoster: () => readonly Machine[],
         replacement?: PresenceInventoryReplacement<Machine>) => {
         const replaced = replacement && areServerProfileIdentifiersEquivalent(replacement.serverId, group.serverId)
@@ -51,19 +65,26 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
         if (named && (membershipChanged || namesChanged || !names)) {
             names = resolveMachineDisplayNames(roster ?? [...machinesById.values()]);
         }
-        if (updates.length || membershipChanged) {
-            const nextRows = new Map(rows);
-            if (updates.length) {
-                const reports = collectMachineAttention(group.serverId, updates.flatMap(({ machine, inputs: [online] }) => online ? [machine] : []));
-                for (const { machine, inputs } of updates) nextRows.set(machine.id, { inputs, report: reports.get(machine.id) });
+        if (updates.length) {
+            const reports = collectMachineAttention(group.serverId, updates.flatMap(({ machine, inputs: [online] }) => online ? [machine] : []));
+            for (const { machine, inputs } of updates) {
+                const row = { inputs, report: reports.get(machine.id) };
+                recordReason(machine.id, rows.get(machine.id), row);
+                rows.set(machine.id, row);
             }
-            if (membershipChanged) {
-                const ids = [...machinesById.keys()];
-                if (!named) ids.sort((left, right) => left.localeCompare(right));
-                rows = new Map(ids.map(id => [id, nextRows.get(id)!]));
-            } else rows = nextRows;
         }
-        if (rows !== snapshot.rows || names !== snapshot.names) snapshot = { rows, names };
+        if (membershipChanged) {
+            if (reasons) {
+                for (const [id, row] of rows) if (!machinesById.has(id)) recordReason(id, row, undefined);
+            }
+            const ids = [...machinesById.keys()];
+            if (!named) ids.sort((left, right) => left.localeCompare(right));
+            rows = new Map(ids.map(id => [id, rows.get(id)!]));
+        }
+        // The presence source consumes these maps synchronously and holds the materialized value.
+        if (updates.length || membershipChanged || names !== snapshot.names) {
+            snapshot = { rows: reasons ?? rows, names, onlineCount, reportingCount };
+        }
         return snapshot;
     };
 }

@@ -627,7 +627,28 @@ describe('machine resource visibility and demand', () => {
         await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, rows);
         await publishMachineInventoryForTest({ serverId: homeB, accountId: 'owner-b' }, [rows[0]!]);
         boundary.rpc.mockImplementation(() => new Promise(() => {}));
-        const keys = rows.map(row => ({ serverId: homeA, machineId: row.id }));
+        let identityRows = 0;
+        let demandVisits = 0;
+        const stringify = JSON.stringify;
+        const count = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...rest) => {
+            if (Array.isArray(value) && value.length > 0) {
+                if (typeof value[0]?.machineId === 'string' && value[0].machineId.startsWith('monitor-')) {
+                    const caller = new Error().stack ?? '';
+                    if (caller.includes('useMachineDaemonReadTarget.ts')) identityRows += value.length;
+                    if (caller.includes('useMachineResourceLiveDemand.ts') && value[1] === 'summary') demandVisits++;
+                }
+            }
+            return Reflect.apply(stringify, JSON, [value, ...rest]);
+        });
+        let keyedVisits = 0;
+        const mapGet = Map.prototype.get;
+        const reconcile = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key) {
+            if (typeof key === 'string' && key.startsWith('[{"machineId":"monitor-')
+                && new Error().stack?.includes('at reconcile (')) keyedVisits++;
+            return mapGet.call(this, key);
+        });
+        const keys = [...rows.map(row => ({ serverId: homeA, machineId: row.id })),
+            { serverId: homeA, machineId: rows[0]!.id, expectedAccountId: 'different-account' }];
         const hook = await renderHook(() => useMachineResourceLiveDemand(keys, { detail: 'summary' }));
         try {
             await waitForHomeGovernance(() => expect(demand).toHaveBeenCalledTimes(400));
@@ -652,6 +673,9 @@ describe('machine resource visibility and demand', () => {
             expect(mode).not.toHaveBeenCalled();
             expect(demand).not.toHaveBeenCalled();
 
+            identityRows = 0;
+            demandVisits = 0;
+            keyedVisits = 0;
             const off = current(homeA);
             await push({ ...off, metadataVersion: off.metadataVersion + 1, metadata: {
                 ...off.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
@@ -659,10 +683,15 @@ describe('machine resource visibility and demand', () => {
             expect(resolve.mock.calls.filter(([, , id]) => id.startsWith('monitor-')).length).toBeLessThanOrEqual(1);
             expect(mode).toHaveBeenCalledTimes(1);
             expect(demand).not.toHaveBeenCalled();
+            expect({ identityRows, demandVisits, keyedVisits }).toEqual({ identityRows: 0, demandVisits: 0, keyedVisits: 1 });
+            identityRows = 0;
+            demandVisits = 0;
+            keyedVisits = 0;
             const on = current(homeA);
             await push({ ...on, metadataVersion: on.metadataVersion + 1, metadata: report.metadata });
-            expect(demand.mock.calls.map(([input]) => input.machineId)).toEqual([off.id]);
-        } finally { await hook.unmount(); demand.mockRestore(); resolve.mockRestore(); mode.mockRestore(); }
+            expect(demand.mock.calls.map(([input]) => [input.machineId, input.expectedAccountId])).toEqual([[off.id, 'owner']]);
+            expect({ identityRows, demandVisits, keyedVisits }).toEqual({ identityRows: 0, demandVisits: 0, keyedVisits: 1 });
+        } finally { reconcile.mockRestore(); count.mockRestore(); await hook.unmount(); demand.mockRestore(); resolve.mockRestore(); mode.mockRestore(); }
     });
 
     it('checks one current credential lifetime for 400 daemon targets in one Home', async () => {

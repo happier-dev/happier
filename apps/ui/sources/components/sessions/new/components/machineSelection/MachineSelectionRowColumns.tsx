@@ -56,67 +56,74 @@ export const MachineSelectionRowColumns = React.memo(
     }>,
   ) {
     const { machineId, serverId, online, phone } = props;
-    const availability = useMachineResourceSummary({ machineId, serverId });
-    const host = useMachineField(machineId, 'daemonState', 'resources', {
-      serverId,
-      enabled: !online,
-    })?.host;
-    const size = React.useMemo(
-      (): MachineSizeFacts | null =>
-        host
-          ? {
-              cpuCores: resolveMachineCoreCount(host),
-              memoryBytes: host.memoryTotalBytes,
-            }
-          : null,
-      [host],
-    );
-    const measureRef = React.useRef<View>(null);
-    const demandKeys = React.useMemo(() => [{ serverId: serverId ?? '', machineId }], [machineId, serverId]);
-    if (!online) {
-      return phone ? (
-        <MachineSizeFact
-          size={size}
-          testID={`machine-selection-size:${machineId}`}
-        />
-      ) : (
-        <MachineSizeColumns
-          size={size}
-          metrics={MACHINE_PICKER_METRICS}
-          testID={`machine-selection-size:${machineId}`}
-        />
-      );
-    }
-    return (
-      <MachineResourceLiveDemand
-        machineKeys={demandKeys}
-        detail="summary"
-        enabled={Boolean(serverId)}
-        viewportRef={measureRef}
-      >
-        {(measure) => (
-          <View ref={measureRef} collapsable={false} onLayout={measure}>
-            {phone ? (
-              <MachineSummaryStrip
-                availability={availability}
-                style="numbers"
-                metrics={DISK_ONLY}
-                layout="fact"
-                testID={`machine-selection-summary:${machineId}`}
-              />
-            ) : (
-              <MachineSummaryStrip
-                availability={availability}
-                style="bars"
-                metrics={MACHINE_PICKER_METRICS}
-                layout="columns"
-                columns={MACHINE_PICKER_COLUMNS}
-                testID={`machine-selection-summary:${machineId}`}
-              />
-            )}
-          </View>
-        )}
-      </MachineResourceLiveDemand>
-    );
+    return online ? <OnlineMachineSelectionColumns {...{ machineId, serverId, phone }} />
+      : <OfflineMachineSelectionColumns {...{ machineId, serverId, phone }} />;
   },
 );
+
+type MachineSelectionColumnsProps = Readonly<{ machineId: string; serverId: string | null; phone: boolean }>;
+
+function OfflineMachineSelectionColumns({ machineId, serverId, phone }: MachineSelectionColumnsProps) {
+  const host = useMachineField(machineId, 'daemonState', 'resources', {
+    serverId,
+  })?.host;
+  const size = React.useMemo(
+    (): MachineSizeFacts | null =>
+      host
+        ? {
+            cpuCores: resolveMachineCoreCount(host),
+            memoryBytes: host.memoryTotalBytes,
+          }
+        : null,
+    [host],
+  );
+  return phone ? (
+    <MachineSizeFact
+      size={size}
+      testID={`machine-selection-size:${machineId}`}
+    />
+  ) : (
+    <MachineSizeColumns
+      size={size}
+      metrics={MACHINE_PICKER_METRICS}
+      testID={`machine-selection-size:${machineId}`}
+    />
+  );
+}
+
+function OnlineMachineSelectionColumns({ machineId, serverId, phone }: MachineSelectionColumnsProps) {
+  const availability = useMachineResourceSummary({ machineId, serverId });
+  const measureRef = React.useRef<View>(null);
+  const demandKeys = React.useMemo(() => [{ serverId: serverId ?? '', machineId }], [machineId, serverId]);
+  return (
+    <MachineResourceLiveDemand
+      machineKeys={demandKeys}
+      detail="summary"
+      enabled={Boolean(serverId)}
+      viewportRef={measureRef}
+    >
+      {(measure) => (
+        <View ref={measureRef} collapsable={false} onLayout={measure}>
+          {phone ? (
+            <MachineSummaryStrip
+              availability={availability}
+              style="numbers"
+              metrics={DISK_ONLY}
+              layout="fact"
+              testID={`machine-selection-summary:${machineId}`}
+            />
+          ) : (
+            <MachineSummaryStrip
+              availability={availability}
+              style="bars"
+              metrics={MACHINE_PICKER_METRICS}
+              layout="columns"
+              columns={MACHINE_PICKER_COLUMNS}
+              testID={`machine-selection-summary:${machineId}`}
+            />
+          )}
+        </View>
+      )}
+    </MachineResourceLiveDemand>
+  );
+}

@@ -5,10 +5,10 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { readMachineInventoryReplacement } from '@/sync/store/domains/machines';
+import { readMachineInventoryChange } from '@/sync/store/domains/machines';
 import type { StorageState } from '@/sync/store/types';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { useStorage } from '@/sync/domains/state/storageStore';
+import { storage } from '@/sync/domains/state/storageStore';
 import { useMachineDaemonReadIdentities } from '../useMachineDaemonReadTarget';
 import { machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
@@ -17,6 +17,8 @@ import { readMachineMonitoringMode } from './useMachineMonitoringMode';
 const NO_MACHINE_RESOURCE_KEYS: readonly MachineResourceKey[] = [];
 
 type Demand = Readonly<{ binding: NonNullable<ReturnType<typeof useMachineDaemonReadIdentities>[number]['accountBinding']>; release(): void }>;
+type ReadIdentity = ReturnType<typeof useMachineDaemonReadIdentities>[number];
+type Target = { key: string; identity: ReadIdentity; binding: Demand['binding']; indices: number[] };
 
 /**
  * Mounted visible surfaces own demand; passive row readers never start an RPC. A machine whose monitoring is
@@ -24,39 +26,93 @@ type Demand = Readonly<{ binding: NonNullable<ReturnType<typeof useMachineDaemon
  */
 export function useMachineResourceLiveDemand(machineKeys: readonly MachineResourceKey[], options: Readonly<{ detail: MachineVitalsView; enabled?: boolean }>): void {
     const enabledKeys = options.enabled === false ? NO_MACHINE_RESOURCE_KEYS : machineKeys;
-    const off = useMachinesMonitoringOff(enabledKeys);
-    const identityInputs = React.useMemo(() =>
-        enabledKeys.map((input, index) => ({ ...input, enabled: !off[index] })), [enabledKeys, off]);
-    const identities = useMachineDaemonReadIdentities(identityInputs);
-    const versionsKey = React.useMemo(() => JSON.stringify(identities.map((target, index) => ({ ...target.key,
-        daemonStateVersion: enabledKeys[index]?.daemonStateVersion }))), [identities, enabledKeys]);
-    // One demand per machine. A machine that comes or goes changes only its own demand, so its neighbours
-    // keep their held read and watch instead of releasing and re-reading with the whole fleet.
+    const monitoring = useMonitoringTargets(enabledKeys);
+    const identities = useMachineDaemonReadIdentities(enabledKeys);
+    const versions = React.useRef(new WeakMap<(typeof identities)[number], number | null | undefined>());
+    const demandKeys = React.useMemo(() => new WeakMap<ReadIdentity, string>(), [options.detail]);
+    const projection = React.useRef<{ monitoring: typeof monitoring; targets: Map<string, Target> } | null>(null);
+    // One demand per Machine. Roster changes keep surviving reads and watches.
     const demands = React.useRef(new Map<string, Demand>());
 
     React.useEffect(() => {
-        for (const input of JSON.parse(versionsKey) as MachineResourceKey[]) {
-            if (input.expectedAccountId) machineResourceStore.daemonStateChanged(input, input.daemonStateVersion);
+        for (const [index, identity] of identities.entries()) {
+            const version = enabledKeys[index]?.daemonStateVersion;
+            if (!identity.key.expectedAccountId || (versions.current.has(identity) && versions.current.get(identity) === version)) continue;
+            versions.current.set(identity, version);
+            machineResourceStore.daemonStateChanged(identity.key, version);
         }
-    }, [versionsKey]);
+    }, [identities, enabledKeys]);
 
     React.useEffect(() => {
-        const wanted = new Map(identities.filter(target => target.enabled).map(target => [JSON.stringify([target.key, options.detail]), target] as const));
-        for (const [key, demand] of demands.current) {
-            if (wanted.get(key)?.accountBinding === demand.binding) continue;
+        monitoring.configure(enabledKeys);
+        const previous = projection.current;
+        const changed = new Set<Target>();
+        const targets = new Map<string, Target>();
+        const targetsByIndex = new Map<number, Target>();
+        for (const [index, identity] of identities.entries()) {
+            if (!identity.enabled || !identity.accountBinding) continue;
+            let key = demandKeys.get(identity);
+            if (key === undefined) {
+                key = JSON.stringify([identity.key, options.detail]);
+                demandKeys.set(identity, key);
+            }
+            let target = targets.get(key);
+            if (!target) {
+                target = { key, identity, binding: identity.accountBinding, indices: [] };
+                targets.set(key, target);
+                const old = previous?.targets.get(key);
+                if (previous?.monitoring !== monitoring || old?.identity !== identity || old.indices.length !== 1) changed.add(target);
+            } else {
+                // Aliases can affect whether this exact demand has any eligible input.
+                changed.add(target);
+            }
+            target.indices.push(index);
+            targetsByIndex.set(index, target);
+        }
+        projection.current = { monitoring, targets };
+        const held = demands.current;
+        for (const [key, demand] of held) {
+            if (targets.get(key)?.binding === demand.binding) continue;
             demand.release();
-            demands.current.delete(key);
+            held.delete(key);
         }
-        for (const [key, target] of wanted) {
-            if (demands.current.has(key)) continue;
-            const binding = target.accountBinding!;
-            const release = machineResourceStore.demand({ ...target.key, view: options.detail });
-            const retirement = binding.onRetire(release);
-            demands.current.set(key, { binding, release: () => { retirement.dispose(); release(); } });
-        }
-    }, [identities, options.detail]);
+        if (targets.size === 0) return;
+        const reconcile = (target: Target) => {
+            const { key, binding } = target;
+            const existing = held.get(key);
+            if (target.indices.every(monitoring.isOff)) {
+                if (existing) {
+                    existing.release();
+                    held.delete(key);
+                }
+                return;
+            }
+            if (existing) return;
+            let release: (() => void) | undefined;
+            let retired = false;
+            const retirement = binding.onRetire(() => {
+                retired = true;
+                release?.();
+                held.delete(key);
+            });
+            if (retired) return;
+            release = machineResourceStore.demand({ ...target.identity.key, view: options.detail });
+            held.set(key, { binding, release: () => { retirement.dispose(); release?.(); } });
+        };
+        monitoring.read(storage.getState(), index => {
+            const target = targetsByIndex.get(index);
+            if (target) changed.add(target);
+        });
+        for (const target of changed) reconcile(target);
+        // A mode change borrows this presentation's credential decision and touches only its demand.
+        return monitoring.subscribe(state => monitoring.read(state, index => {
+            const target = targetsByIndex.get(index);
+            if (target) reconcile(target);
+        }));
+    }, [demandKeys, enabledKeys, identities, monitoring, options.detail]);
 
     React.useEffect(() => () => {
+        projection.current = null;
         for (const demand of demands.current.values()) demand.release();
         demands.current.clear();
     }, []);
@@ -102,71 +158,103 @@ function PresentedMachineResourceLiveDemand(props: MachineResourceLiveDemandProp
 /** Hold the monitoring mode by mounted Home and Machine. A stable inventory publication
  * carries the exact rows; only a Home whose inventory or settlement moved needs reconciliation.
  */
-function createMonitoringSelector(machineKeys: readonly MachineResourceKey[], activeServerId: string) {
+function createMonitoringSelector(activeServerId: string) {
     const resolveScopeId = captureServerProfileScopeResolver();
-    type Group = { targetId: string; indices: Map<string, number[]>; inputs?: readonly unknown[] };
-    const homes = new Map<string, Group>();
-    for (const [index, key] of machineKeys.entries()) {
-        const targetId = key.serverId?.trim() || activeServerId;
-        const homeId = resolveScopeId(targetId);
-        let group = homes.get(homeId);
-        if (!group) homes.set(homeId, group = { targetId, indices: new Map() });
-        const machineId = key.machineId.trim();
-        const indices = group.indices.get(machineId);
-        if (indices) indices.push(index);
-        else group.indices.set(machineId, [index]);
-    }
-    const metadata: unknown[] = [];
-    let off: readonly boolean[] = machineKeys.map(() => false);
+    type Entry = { indices: number[]; metadata: unknown; off: boolean };
+    type Group = { targetId: string; entries: Map<string, Entry>; inputs?: readonly unknown[] };
+    let homes = new Map<string, Group>();
+    let byIndex: Entry[] = [];
+    let configuredKeys: readonly MachineResourceKey[] | undefined;
+    let subscription = serverScopedMachineSubscription([]);
     let previousRecords: StorageState['machineRecordsByServerId'] | undefined;
-    let previousLists: StorageState['machineListByServerId'] | undefined;
     let previousStatuses: StorageState['machineListStatusByServerId'] | undefined;
+    let previousLists: StorageState['machineListByServerId'] | undefined;
     let previousActive: StorageState['machines'] | undefined;
-    return (state: StorageState): readonly boolean[] => {
-        if (homes.size === 0) return off;
+    const pending = new Map<Group, Set<string>>();
+    function configure(machineKeys: readonly MachineResourceKey[]) {
+        if (machineKeys === configuredKeys) return;
+        configuredKeys = machineKeys;
+        const nextHomes = new Map<string, Group>();
+        const nextByIndex: Entry[] = [];
+        pending.clear();
+        for (const [index, key] of machineKeys.entries()) {
+            const targetId = key.serverId?.trim() || activeServerId;
+            const homeId = resolveScopeId(targetId);
+            let group = nextHomes.get(homeId);
+            const previous = homes.get(homeId);
+            if (!group) nextHomes.set(homeId, group = { targetId, entries: new Map(), inputs: previous?.inputs });
+            const id = key.machineId.trim();
+            let entry = group.entries.get(id);
+            if (!entry) {
+                const held = previous?.entries.get(id);
+                entry = { indices: [], metadata: held?.metadata, off: held?.off ?? false };
+                group.entries.set(id, entry);
+                if (!held) {
+                    let ids = pending.get(group);
+                    if (!ids) pending.set(group, ids = new Set());
+                    ids.add(id);
+                }
+            }
+            entry.indices.push(index);
+            nextByIndex[index] = entry;
+        }
+        homes = nextHomes;
+        byIndex = nextByIndex;
+        subscription = serverScopedMachineSubscription(machineKeys.map(key => key.machineId));
+    }
+    function read(state: StorageState, onChange?: (index: number) => void): void {
         const { machineRecordsByServerId: records, machineListByServerId: lists, machineListStatusByServerId: statuses, machines } = state;
-        if (records === previousRecords && lists === previousLists && statuses === previousStatuses && machines === previousActive) return off;
-        const receipt = previousRecords && statuses === previousStatuses
-            ? readMachineInventoryReplacement(records, previousRecords) : undefined;
+        if (pending.size === 0 && records === previousRecords && lists === previousLists
+            && statuses === previousStatuses && machines === previousActive) return;
+        const change = previousRecords && statuses === previousStatuses
+            ? readMachineInventoryChange(records, previousRecords) : undefined;
         previousRecords = records;
-        previousLists = lists;
         previousStatuses = statuses;
+        previousLists = lists;
         previousActive = machines;
-        let next: boolean[] | undefined;
-        for (const group of homes.values()) {
+        for (const [homeId, group] of homes) {
             const keys = resolveServerScopedMachineInventoryKeys({ serverId: group.targetId, machineListByServerId: lists }, resolveScopeId);
             const inputs: unknown[] = keys.flatMap(key => [lists[key], records[key], statuses[key]]);
             if (areServerProfileIdentifiersEquivalent(group.targetId, activeServerId, resolveScopeId)) inputs.push(machines);
             const before = group.inputs;
-            if (before && inputs.length === before.length && inputs.every((entry, index) => entry === before[index])) continue;
+            const stable = before && inputs.length === before.length && inputs.every((entry, index) => entry === before[index]);
             group.inputs = inputs;
-            const changedIds = receipt && before && areServerProfileIdentifiersEquivalent(group.targetId, receipt.serverId, resolveScopeId)
-                ? receipt.machineIds : group.indices.keys();
-            for (const id of changedIds) {
-                const indices = group.indices.get(id);
-                if (!indices) continue;
-                const value = resolveServerScopedMachine(state, group.targetId, id)?.metadata ?? null;
-                if (metadata[indices[0]!] === value) continue;
-                const isOff = readMachineMonitoringMode(value) === 'off';
-                for (const index of indices) {
-                    metadata[index] = value;
-                    if (off[index] === isOff) continue;
-                    next ??= off.slice();
-                    next[index] = isOff;
-                }
+            const visit = (id: string) => {
+                const entry = group.entries.get(id);
+                if (!entry) return;
+                const metadata = resolveServerScopedMachine(state, group.targetId, id)?.metadata ?? null;
+                if (entry.metadata === metadata) return;
+                entry.metadata = metadata;
+                const off = readMachineMonitoringMode(metadata) === 'off';
+                if (entry.off === off) return;
+                entry.off = off;
+                for (const index of entry.indices) onChange?.(index);
+            };
+            const added = pending.get(group);
+            if (stable) {
+                added?.forEach(visit);
+            } else if (before && change && homeId === resolveScopeId(change.serverId)) {
+                change.machineIds.forEach(visit);
+                added?.forEach(id => { if (!change.machineIds.has(id)) visit(id); });
+            } else {
+                group.entries.forEach((_entry, id) => visit(id));
             }
         }
-        if (next) off = next;
-        return off;
+        pending.clear();
+    }
+    return {
+        configure,
+        read,
+        isOff: (index: number) => byIndex[index]?.off ?? false,
+        subscribe: (listener: (state: StorageState) => void) => storage.subscribe(listener, subscription),
     };
 }
 
-function useMachinesMonitoringOff(machineKeys: readonly MachineResourceKey[]): readonly boolean[] {
+function useMonitoringTargets(machineKeys: readonly MachineResourceKey[]) {
     const active = useActiveServerSnapshot(machineKeys.length > 0);
     const profiles = useServerProfilesGeneration(machineKeys.length > 0);
-    const subscription = React.useMemo(() => machineKeys.length > 0
-        ? serverScopedMachineSubscription(machineKeys.map(key => key.machineId)) : {}, [machineKeys]);
-    const select = React.useMemo(() => createMonitoringSelector(machineKeys, active.serverId),
-        [machineKeys, active.serverId, profiles]);
-    return useStorage(select, subscription);
+    return React.useMemo(() => {
+        void profiles;
+        return createMonitoringSelector(active.serverId);
+    }, [active.serverId, profiles]);
 }
