@@ -4,6 +4,7 @@ import type { Socket } from "socket.io";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMetadata } from "@/app/session/sessionWriteService";
@@ -49,6 +50,7 @@ describe("private viewer read state (SQLite integration)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-viewer-read-state-",
             initAuth: false,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -101,6 +103,21 @@ describe("private viewer read state (SQLite integration)", () => {
         });
         return { owner, collaborator, session };
     }
+
+    it("inserts the owner cursor for a fresh Session with one SQL statement", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const sessionId = await inTx(async tx => {
+            const session = await tx.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}" } });
+            const { summary } = await captureSqlTelemetry(() => initializeSessionOwnerReadStateInTx(tx, {
+                accountId: owner.id, sessionId: session.id,
+            }));
+            expect(summary?.sqlCount).toBe(1);
+            return session.id;
+        });
+        expect(await db.accountSessionReadState.findUnique({
+            where: { accountId_sessionId: { accountId: owner.id, sessionId } },
+        })).toMatchObject({ lastViewedSessionSeq: 0, unreadSince: null });
+    });
 
     it("projects a never-opened personal rule's inception boundary without enrollment and clears it through the normal read cursor", async () => {
         const { collaborator, session } = await createSharedSession({ seq: 0 });

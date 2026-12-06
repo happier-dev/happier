@@ -227,22 +227,21 @@ export async function isSessionPersonallyTrackedInTx(
 
 /**
  * Owner initialization, part of the canonical Session creation transaction. A
- * new Session starts caught up for its owner and quiet for everybody else.
+ * freshly inserted Session starts caught up for its owner and quiet for
+ * everybody else. Call this once, in the transaction that inserts the Session.
  */
 export async function initializeSessionOwnerReadStateInTx(
     tx: ReadStateClient,
     params: Readonly<{ accountId: string; sessionId: string; lastViewedSessionSeq?: number }>,
 ): Promise<void> {
     const lastViewedSessionSeq = normalizeReadSeq(params.lastViewedSessionSeq) ?? 0;
-    await tx.accountSessionReadState.upsert({
-        where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-        create: {
+    await tx.accountSessionReadState.create({
+        data: {
             accountId: params.accountId,
             sessionId: params.sessionId,
             lastViewedSessionSeq,
             unreadSince: null,
         },
-        update: {},
     });
 }
 
