@@ -243,8 +243,9 @@ export class Encryption {
     static createForRotatedAccount(params: Readonly<{
         readContentRoot: () => Promise<Uint8Array>;
         readHistory?: ScopedRecoveryHistoryReader;
+        contentKeyFingerprint?: string;
     }>): Encryption {
-        return new Encryption('', null, null, false, undefined, params.readHistory, params.readContentRoot);
+        return new Encryption('', null, null, false, undefined, params.readHistory, params.readContentRoot, params.contentKeyFingerprint);
     }
 
     private readonly fallbackEncryption: (Encryptor & Decryptor) | null;
@@ -307,6 +308,7 @@ export class Encryption {
         private readonly pairedContentRoot?: Uint8Array,
         private readonly readRecoveryHistory?: ScopedRecoveryHistoryReader,
         private readonly loadRotatedContentRoot?: () => Promise<Uint8Array>,
+        private readonly rotatedContentKeyFingerprint?: string,
     ) {
         this.anonID = anonID;
         this.contentKeyPair = contentKeyPair;
@@ -1110,6 +1112,13 @@ export class Encryption {
             this.rotatedContentRoot = undefined;
             throw error;
         }));
+    }
+
+    /** Borrows the read-only root for a finite operation. Only the Account owner clears it. */
+    async borrowAdmittedRotatedContentRoot(fingerprint: string): Promise<Uint8Array | undefined> {
+        if (this.rotatedContentKeyFingerprint !== fingerprint) return undefined;
+        const root = await this.readRotatedContentRoot();
+        return this.isAccountMaterialCurrent() ? root : undefined;
     }
 
     private deriveFromContentRoot<T>(

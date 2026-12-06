@@ -7613,6 +7613,12 @@ contains no key material and is available only through the existing installed
 Pending admission. Home rejects the predecessor startup bootstrap for an existing
 SELF owner tuple. These writers remain inactive until the shared PQC activation.
 
+After the Account write policy switches, ordinary layout-1 birth and private metadata
+updates use the current Account root for the owner metadata and owner display
+envelopes. Each operation uses its existing scoped Account currentness. The layout-1
+reader shares the admitted Account material across its finite batch, while shared
+projections remain under the Session key and require no Account proof per row.
+
 ## Session storage modes
 
 Sessions can store transcript content in encrypted-at-rest or plaintext-at-rest mode. This is a storage mode, not a transport-security or authentication mode.

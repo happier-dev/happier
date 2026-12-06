@@ -1,3 +1,4 @@
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -92,6 +93,7 @@ type SessionEncryption = {
 };
 
 export type SessionByIdEncryption = {
+  borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,
@@ -851,12 +853,20 @@ export async function fetchAndApplySessionById(params: Readonly<{
     if (!isHydrationCurrent()) return staleResult();
   }
   const accountMode = params.accountMode ?? accountCurrentness?.mode;
+  const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
+  const rotatedOwnerRoot = rotatedFingerprint && accountMode === 'e2ee' && metadataLayoutVersion === 1
+    && !recipientAuthority && row.ownerMetadata?.t === 'encrypted'
+    && row.ownerMetadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+    ? await params.encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint) : undefined;
+  if (!isHydrationCurrent()) return staleResult();
   const ownerMetadataRead = metadataLayoutVersion === 1
     ? readSessionLayout1OwnerMetadata({
         access,
         accountMode,
         accountCurrentness,
-        readAccountMaterial: params.readAccountMaterial,
+        readAccountMaterial: rotatedFingerprint
+          ? () => rotatedOwnerRoot ? { type: 'contentRoot', contentRoot: rotatedOwnerRoot } : null
+          : params.readAccountMaterial,
         ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: row.ownerMetadata,
         credentials: params.credentials,

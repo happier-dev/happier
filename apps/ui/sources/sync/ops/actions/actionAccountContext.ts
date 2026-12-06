@@ -28,6 +28,7 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifac
 import type { ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -511,7 +512,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
             async (modeRequest, modeSignal, transport) => {
                 const readMode = () => fetchAccountEncryptionMode(credentials,
-                    { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity' });
+                    { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity', includeIdentity: true });
                 try { return await readMode(); }
                 catch (error) {
                     if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
@@ -542,10 +543,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const resolveAccountMode = async (operationSignal?: AbortSignal) => (await resolveAccountModeWitness(operationSignal)).mode;
         const loadAccountEncryption = async (operationSignal?: AbortSignal) => {
-            const { mode: accountMode, pqEnrollmentAvailable } = await resolveAccountModeWitness(operationSignal);
-            const encryption = accountMode === 'plain' ? null : await createEncryptionFromAuthCredentials(credentials);
+            const { mode: accountMode, pqEnrollmentAvailable, identity } = await resolveAccountModeWitness(operationSignal);
+            const encryption = accountMode === 'plain' ? null : identity?.rotatedContentKeyFingerprint
+                ? await resolveScopedAccountEncryption({ serverId, serverUrl: endpointUrl, credentials, observedIdentity: identity })
+                : await createEncryptionFromAuthCredentials(credentials);
             assertCurrent();
-            return { accountMode, encryption, ...(pqEnrollmentAvailable ? { pqEnrollmentAvailable } : {}) };
+            return { accountMode, encryption, ...(identity ? { identity } : {}),
+                ...(pqEnrollmentAvailable ? { pqEnrollmentAvailable } : {}) };
         };
         type CapturedAccountEncryption = Awaited<ReturnType<typeof loadAccountEncryption>>;
         let accountEncryption: CapturedAccountEncryption | null = null;

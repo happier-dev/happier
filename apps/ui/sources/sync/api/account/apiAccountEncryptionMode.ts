@@ -29,7 +29,9 @@ import {
 } from '@happier-dev/protocol/account/encryptionMode';
 
 type AccountEncryptionMode = AccountEncryptionModeResponse['mode'];
-type AccountEncryptionModeResult = Readonly<{ mode: AccountEncryptionMode; updatedAt: number; pqEnrollmentAvailable?: true }>;
+type AccountEncryptionModeResult = Readonly<{
+    mode: AccountEncryptionMode; updatedAt: number; pqEnrollmentAvailable?: true; identity?: AccountEncryptionIdentity;
+}>;
 
 export type AccountEncryptionReadUsage = 'identity' | 'fresh-authority';
 
@@ -612,6 +614,7 @@ export async function fetchAccountEncryptionMode(
         readTransport?: CapturedServerReadTransport;
         /** Final disclosure/sealing checks retain a fresh HTTP authority point. */
         usage?: AccountEncryptionReadUsage;
+        includeIdentity?: true;
     }> = {},
 ): Promise<AccountEncryptionModeResult> {
     throwIfAborted(opts.signal);
@@ -624,6 +627,7 @@ export async function fetchAccountEncryptionMode(
         const read = async () => {
             const identity = binding ? await binding.read(opts.signal) : await readPendingAccountEncryptionCurrentness(credentials, opts);
             return { mode: identity.mode, updatedAt: identity.updatedAt,
+                ...(opts.includeIdentity ? { identity: 'version' in identity ? projectAccountEncryptionIdentity(identity) : identity } : {}),
                 ...(identity.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true as const } : {}) };
         };
         try {

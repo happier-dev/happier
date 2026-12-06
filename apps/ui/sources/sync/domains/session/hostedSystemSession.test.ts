@@ -1,3 +1,5 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     createSessionOwnerMetadataV1,
@@ -105,6 +107,35 @@ function createEncryptionFixture() {
 }
 
 describe('createHostedSystemSessionEnsurer', () => {
+    it('seals current-only layout-1 owner metadata and display on the existing SELF birth request', async () => {
+        const credentials = createLegacyCredentials();
+        const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(13));
+        const material = { type: 'contentRoot' as const, contentRoot };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const routes: string[] = [];
+        const result = await createSessionCreateOrLoad({
+            credentials, accountMode: 'e2ee', encryption,
+            accountOwnerContent: { material, writePolicy: { accountScopedWriteV2At: 123 } },
+            selfBirthTarget: { machineId: 'target-machine', installationId: 'target-installation' },
+            tag: 'current-owner', metadata: { name: 'Rooted Session', path: '/private/birth' },
+            randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
+            request: async (path, init) => {
+                routes.push(path);
+                const body = JSON.parse(String(init.body));
+                expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.ownerMetadata }))
+                    .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: '/private/birth' } } });
+                expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', material, envelope: body.displayProjectionV1.owner }))
+                    .toMatchObject({ ok: true });
+                return sessionResponse({
+                    id: 'known-by-home', metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+                    dataEncryptionKey: body.dataEncryptionKey, encryptionMode: 'e2ee', created: false,
+                });
+            },
+        });
+        expect(result).toMatchObject({ disposition: 'rejoined', session: { id: 'known-by-home' } });
+        expect(routes).toEqual(['/v1/sessions']);
+    });
+
     it('sends a purpose-bound SELF envelope before the Home allocates a Session ID', async () => {
         const credentials = createLegacyCredentials();
         const encryption = await createEncryptionFromAuthCredentials(credentials);

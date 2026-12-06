@@ -67,6 +67,7 @@ export async function createEncryptionFromAuthCredentials(
         return Encryption.createForRotatedAccount({
             readContentRoot: () => readRotatedAccountContentRoot(credentials, admission),
             readHistory: admission.readHistory,
+            contentKeyFingerprint: admission.contentKeyFingerprint,
         });
     }
     if (isDataKeyAuthCredentials(credentials)) {

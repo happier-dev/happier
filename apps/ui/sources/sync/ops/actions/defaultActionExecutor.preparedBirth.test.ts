@@ -129,11 +129,13 @@ it.each([
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
+    { mode: 'e2ee', outcome: 'own_root_current' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
     const encryptedGuest = mode === 'e2ee' && outcome === 'accepted';
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
-    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team';
+    const currentOwner = outcome === 'own_root_current';
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
     const protectedBirth = ownRoot && !teamAudience && pqcWriterActivationEnabled;
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
@@ -163,7 +165,8 @@ it.each([
     }
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
         body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
-            ...(ownRoot ? { pqEnrollmentAvailable: true } : {}) },
+            ...(ownRoot ? { pqEnrollmentAvailable: true } : {}),
+            ...(currentOwner ? { accountScopedWriteV2At: 1 } : {}) },
     });
     let sessionDataEncryptionKey: string | null = null;
     const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
@@ -220,6 +223,18 @@ it.each([
             expect(raw).not.toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.machineSetupExecution');
         }
         if (!raw || typeof raw !== 'object') throw new Error('Missing birth');
+        if (currentOwner) {
+            const owner = Reflect.get(raw, 'ownerMetadata');
+            expect(owner).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+            const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: owner,
+                material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true) });
+            expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: { sessionCreationCorrespondenceV1: {
+                recipe: { agentTarget: input.agentTarget },
+            } } } });
+            expect(Reflect.get(raw, 'displayProjectionV1')).toMatchObject({
+                owner: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) },
+            });
+        }
         if (encryptedGuest) {
             const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: Reflect.get(raw, 'ownerMetadata'),
                 material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });

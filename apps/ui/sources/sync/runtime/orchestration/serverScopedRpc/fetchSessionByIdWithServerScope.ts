@@ -2,6 +2,7 @@ import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { createPlainSessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { AccountScopedContentRootRequiredError, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type {
@@ -163,7 +164,8 @@ function resolveCurrentAccountOwnerMetadataMaterialSnapshot(params: Readonly<{
             'Plain Account metadata does not use Account encryption material',
         );
     }
-    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot(params);
+    const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ ...params,
+        includeContentRoot: params.accountCurrentness.accountScopedWriteV2At != null });
     if (!snapshot) {
         throw new Error(
             'Account encryption material does not match current Account state',
@@ -174,6 +176,7 @@ function resolveCurrentAccountOwnerMetadataMaterialSnapshot(params: Readonly<{
 
 export function getScopedSessionByIdEncryption(context: Readonly<{
     decryptEncryptionKey: SessionByIdEncryption['decryptEncryptionKey'];
+    borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
     initializeSessions: SessionByIdEncryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => unknown;
     removeSessionEncryption?: (sessionId: string) => void;
@@ -189,6 +192,9 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
     }
     return {
         decryptEncryptionKey: (value, options) => context.decryptEncryptionKey(value, options),
+        ...(context.borrowAdmittedRotatedContentRoot ? {
+            borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
+        } : {}),
         initializeSessions: (keys, options) => context.initializeSessions(keys, options),
         removeSessionEncryption: (sessionId) => context.removeSessionEncryption?.(sessionId),
         ...(context.getCurrentEncryptionGenerationScope ? {
@@ -292,13 +298,31 @@ async function withMetadataTupleWriterContext<T extends Awaited<
         await params.accountCurrentnessSource.ensureCurrent();
         return encrypted;
     };
+    const accountCurrentness = params.accountCurrentnessSource.peek();
+    const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
+    const rotatedRoot = accountCurrentness?.mode === 'e2ee' && rotatedFingerprint
+        ? await params.encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint) : undefined;
+    params.accountCurrentnessSource.assertCurrent();
+    const readOwnerMaterial = () => {
+        params.accountCurrentnessSource.assertCurrent();
+        if (!accountCurrentness || accountCurrentness.mode !== 'e2ee') return null;
+        return rotatedFingerprint
+            ? rotatedRoot ? { type: 'contentRoot' as const, contentRoot: rotatedRoot } : null
+            : params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material;
+    };
+    const usesCurrentOwnerPolicy = accountCurrentness?.mode === 'e2ee' && usesAccountScopedV2Writes(accountCurrentness);
+    const currentOwnerMaterial = usesCurrentOwnerPolicy ? readOwnerMaterial() : null;
+    if (usesCurrentOwnerPolicy && !currentOwnerMaterial?.contentRoot) throw new AccountScopedContentRootRequiredError();
     const displayCrypto = createSessionDisplayCrypto({
         sessionMode: params.result.session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-        accountMode: params.accountCurrentnessSource.peek()?.mode, credentials: params.credentials,
-        sessionEncryption });
+        accountMode: accountCurrentness?.mode, credentials: params.credentials,
+        sessionEncryption,
+        ...(currentOwnerMaterial && accountCurrentness ? {
+            accountOwnerContent: { material: currentOwnerMaterial, writePolicy: accountCurrentness },
+        } : {}),
+    });
     let result = params.result;
     if (mutationSnapshot.mode === 'owner') {
-        const accountCurrentness = params.accountCurrentnessSource.peek();
         const linked = validateSessionDisplayProjectionV1({
             projection: mutationSnapshot.displayProjectionV1,
             sessionMode: params.result.session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
@@ -310,7 +334,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
         const owner = linked.ok && accountCurrentness !== undefined
             && displayCrypto.openOwnerDisplay(linked.projection.owner, accountCurrentness, accountCurrentness.mode === 'e2ee'
                 ? () => {
-                    try { return params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material; }
+                    try { return readOwnerMaterial(); }
                     catch { return null; }
                 }
                 : undefined).ok;
@@ -344,13 +368,13 @@ async function withMetadataTupleWriterContext<T extends Awaited<
         };
     }
     // Only a tuple writer needs the witness; a retired caller has no result to publish.
-    const accountCurrentness = params.accountCurrentnessSource.peek();
     if (!accountCurrentness) {
         throw new Error(
             `Account currentness is required to mutate metadata for ${params.sessionId}`,
         );
     }
-    const ownerMigrationCurrentness = resolveOwnerMigrationCurrentness({
+    // Rotated history is read-only. An existing layout-1 owner update does not require the predecessor migration witness.
+    const ownerMigrationCurrentness = rotatedFingerprint ? undefined : resolveOwnerMigrationCurrentness({
         readProof: params.accountCurrentnessSource.readAccountMaterialProof, accountCurrentness,
     });
     return {
@@ -373,7 +397,8 @@ async function withMetadataTupleWriterContext<T extends Awaited<
                 return accountCurrentness.mode === 'plain'
                     ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
                     : sealSessionOwnerMetadataEnvelopeV1({
-                        material: params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material,
+                        material: currentOwnerMaterial ?? params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material,
+                        accountScopedWriteV2At: accountCurrentness.accountScopedWriteV2At,
                         ownerMetadata,
                         randomBytes: getRandomBytes,
                     });

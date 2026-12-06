@@ -5,6 +5,7 @@ import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
     materializeSessionInitialAccessCreateFields, resolveVerifiedSessionRecipientContentPublicKey,
     SessionInitialAccessEnvelopeHostError, type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
+import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeHex } from '@/encryption/hex';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -18,13 +19,15 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { Encryptor } from '@/sync/encryption/encryptor';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
-import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import { createSessionDisplayCrypto, resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type {
     ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 type HostedSystemSessionEncryption = Readonly<{
     openEncryption(dataEncryptionKey: Uint8Array | null): Promise<Encryptor>;
+    borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
     encryptEncryptionKey(key: Uint8Array, selfPurpose?: 'session'): Promise<Uint8Array | null>;
 }>;
 
@@ -33,6 +36,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
+    accountOwnerContent?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AccountScopedWritePolicy }>;
     tag: string;
     metadata: Readonly<Record<string, unknown>>;
     organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'];
@@ -66,7 +70,7 @@ type HostedSystemSessionEnsurerDeps = Readonly<{
     fetchAccountEncryptionCurrentness(
         credentials: AuthCredentials,
         request: ServerAccountRequestAuthority['request'],
-    ): Promise<Readonly<{ mode: 'plain' | 'e2ee' }>>;
+    ): Promise<Pick<AccountEncryptionIdentity, 'mode'> & Partial<AccountEncryptionIdentity>>;
     randomBytes(length: number): Uint8Array;
     request(
         path: string,
@@ -169,6 +173,7 @@ async function buildCreateBody(
             sessionMode: input.accountMode,
             accountMode: input.accountMode,
             credentials: input.credentials,
+            accountOwnerContent: input.accountOwnerContent,
             sessionEncryption: encryptor ? {
                 encryptRaw: async (payload) => {
                     const [encrypted] = await encryptor.encrypt([payload]);
@@ -230,9 +235,8 @@ async function buildCreateBody(
             ciphertext: encodeBase64(encryptedSharedMetadata, 'base64'),
         },
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
-            material: resolveAccountScopedCryptoMaterialFromCredentials(
-                input.credentials,
-            ),
+            material: input.accountOwnerContent?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(input.credentials),
+            ...input.accountOwnerContent?.writePolicy,
             ownerMetadata: ownerMetadata.ownerMetadata,
             randomBytes: input.randomBytes,
         }),
@@ -292,11 +296,14 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
             if (!deps.isScopeCurrent(input.scopeKey)) throw new Error('Hosted system session account scope changed');
         };
         assertCurrent();
-        const accountMode = await deps.fetchAccountEncryptionCurrentness(input.credentials, input.authority.request);
+        const identity = await deps.fetchAccountEncryptionCurrentness(input.credentials, input.authority.request);
+        const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: input.credentials,
+            identity, encryption: input.encryption, serverId: input.serverBasis.serverId });
         const created = await createSessionCreateOrLoad({
-            ...input, accountMode: accountMode.mode, randomBytes: deps.randomBytes, assertCurrent,
+            ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
             request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
-        });
+            ...(accountOwnerContent ? { accountOwnerContent } : {}),
+        }).finally(() => accountOwnerContent?.release());
         const sessionId = created.session.id;
         const hydration = await deps.hydrate(sessionId, input.authority);
         if (

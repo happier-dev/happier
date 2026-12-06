@@ -15,6 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@/encryption/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isDataKeyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -126,6 +127,30 @@ describe('readSessionLayout1OwnerMetadata', () => {
             expect(openBatch().every(result => result.kind === 'owner')).toBe(true);
             expect(derivations).toHaveBeenCalledTimes(2);
         } finally { derivations.mockRestore(); }
+    });
+
+    it('opens current owner metadata in a finite read with the same one Account proof', () => {
+        const accountCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), accountScopedWriteV2At: 1 };
+        const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+        const envelopes = ['/one', '/two'].map(path => sealSessionOwnerMetadataEnvelopeV1({
+            material, accountScopedWriteV2At: 1, ownerMetadata: { v: 1, workspace: { path } },
+            randomBytes: length => new Uint8Array(length).fill(22),
+        }));
+        const request = vi.fn(async () => Response.json(accountCurrentness));
+        const source = createOperationAccountCurrentnessSource({ credentials, initial: accountCurrentness, request });
+        const derivations = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
+        try {
+            expect(envelopes.map(envelope => readSessionLayout1OwnerMetadata({
+                access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
+                credentials, accountCurrentness, accountMode: accountCurrentness.mode,
+                ownerMetadataEnvelope: envelope, readAccountMaterial: source.readAccountMaterial,
+            }))).toMatchObject([
+                { kind: 'owner', ownerMetadata: { workspace: { path: '/one' } } },
+                { kind: 'owner', ownerMetadata: { workspace: { path: '/two' } } },
+            ]);
+            expect(derivations).toHaveBeenCalledTimes(1);
+            expect(request).not.toHaveBeenCalled();
+        } finally { derivations.mockRestore(); source.dispose(); }
     });
 
     it('retains the same admitted plain owner facts only after validating fresh input', () => {

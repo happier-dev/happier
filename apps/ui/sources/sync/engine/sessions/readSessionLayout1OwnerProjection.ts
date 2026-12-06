@@ -9,7 +9,8 @@ import {
     type SessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import { isSessionAccessOwner, type NormalizedSessionAccessProjection } from './normalizeSessionAccessProjection';
@@ -67,9 +68,9 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     accountMode?: AccountEncryptionCurrentnessResponse['mode'];
     accountCurrentness?: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity;
     /** The containing finite Account read has already bound this material to its identity. */
-    readAccountMaterial?: () => AccountScopedCryptoMaterial | null;
+    readAccountMaterial?: () => AccountScopedContentCryptoMaterial | null;
     /** A finite list read can reuse the same owner-domain key across its validated ciphertexts. */
-    openAccountOwnerMetadata?: (material: AccountScopedCryptoMaterial, ciphertext: string) => ReturnType<typeof openSessionOwnerMetadataV1>;
+    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => ReturnType<typeof openSessionOwnerMetadataV1>;
     credentials: AuthCredentials;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
@@ -125,15 +126,17 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
         ? (() => {
             try {
                 if (params.readAccountMaterial) return params.readAccountMaterial();
-                return params.accountCurrentness
-                    ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials, accountCurrentness: params.accountCurrentness })?.material ?? null
+                return params.accountCurrentness && !params.accountCurrentness.rotatedContentKeyFingerprint
+                    ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: params.credentials, accountCurrentness: params.accountCurrentness,
+                        includeContentRoot: validated.envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) })?.material ?? null
                     : null;
             } catch {
                 return null;
             }
         })()
         : null;
-    if (validated.envelope.t === 'encrypted' && !material) {
+    if (validated.envelope.t === 'encrypted' && (!material ||
+        validated.envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) && !material.contentRoot)) {
         return { kind: 'unavailable', reason: 'material_unavailable' };
     }
     // The envelope and persisted mode were admitted above. Use the same canonical

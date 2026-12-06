@@ -123,6 +123,7 @@ type SessionEncryption = {
 type SessionDataKeyEnvelopeCache = Map<string, string>;
 
 export type SessionListEncryption = SessionDataKeyHydrationEncryption & {
+    borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
     initializeSessions: (
         sessionKeys: Map<string, Uint8Array | null>,
         scope?: SessionEncryptionScopeInput,
@@ -1810,6 +1811,12 @@ export async function fetchAndApplySessions(params: {
         if (!shouldContinue()) return buildFetchResult();
     }
 
+    if (accountCurrentness?.rotatedContentKeyFingerprint && sessions.some(row =>
+        row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
+        await ownerContentReader.prepareRotatedMaterial(encryption);
+        if (!shouldContinue()) return buildFetchResult();
+    }
+
     const sessionsNeedingEncryption = sessions.filter((session) => session.encryptionMode !== 'plain');
     const sessionDataKeyEnvelopes = params.sessionDataKeyEnvelopes;
     const admissionScope = resolveDocumentAdmissionScope(params.serverId, credentials, accountCurrentness);
@@ -2105,6 +2112,10 @@ export async function fetchAndApplySessions(params: {
         && readSessionAccessRole(row, { allowLegacy: true }) === 'owner' && row.ownerMetadata != null)) {
         accountCurrentness = await readAccountCurrentness();
         if (!shouldContinue()) return buildFetchResult();
+    }
+    if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
+        row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
+        await ownerContentReader.prepareRotatedMaterial(encryption);
     }
     if (!isDataKeyHydrationCurrent()) return buildFetchResult();
 

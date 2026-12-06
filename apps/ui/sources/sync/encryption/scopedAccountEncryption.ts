@@ -108,6 +108,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     serverUrl: string;
     credentials: AuthCredentials;
     onAdmission?: HomeAdmissionReadObservation;
+    observedIdentity?: AccountEncryptionIdentity;
 }>): Promise<Encryption | null> {
     const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
@@ -115,8 +116,12 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     if (previous) {
         if (previous.serverUrl === serverUrl && isOwnerCurrent(previous)
             && areCredentialsEqual(previous.material, params.credentials)) {
-            if (previous.checkingIdentity) return await previous.checkingIdentity;
-            if (!previous.identityInvalidated) return await previous.pending;
+            if (previous.checkingIdentity || !previous.identityInvalidated) {
+                const encryption = await (previous.checkingIdentity ?? previous.pending);
+                if (!params.observedIdentity || previous.identity
+                    && sameAccountEncryptionIdentity(previous.identity, params.observedIdentity)) return encryption;
+                if (owners.get(serverId) !== previous) return await resolveScopedAccountEncryption(params);
+            }
             previous.checkingIdentity = previous.pending.then(async encryption => {
                 previous.identityInvalidated = false;
                 if (!previous.readIdentity) throw new AccountEncryptionMaterialUnavailableError();
@@ -126,7 +131,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 }
                 if (!previous.identity || !sameAccountEncryptionIdentity(identity, previous.identity)) {
                     retireOwner(previous);
-                    return await resolveScopedAccountEncryption(params);
+                    return await resolveScopedAccountEncryption({ ...params, observedIdentity: identity });
                 }
                 return encryption;
             }).catch(error => {
@@ -224,7 +229,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     throw error;
                 }
             };
-            const identity = await owner.readIdentity(params.onAdmission);
+            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission);
             if (!isOwnerCurrent(owner)) {
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }

@@ -25,6 +25,8 @@ import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/p
 import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
 import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
@@ -170,9 +172,12 @@ export async function createUiPreparedSessionBirthV1(
     }, ...(input.directory.kind === 'path' ? { directory: input.directory.path } : {}),
         agentModeId: input.agentModeId, accountSettings,
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });
+    const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: account.credentials,
+        identity: accountEncryption.identity, encryption, serverId: account.serverId });
     const result = await commitPreparedSessionBirthV1({
         commit: async () => {
             const created = await createSessionCreateOrLoad({ credentials: account.credentials, accountMode, encryption,
+                ...(accountOwnerContent ? { accountOwnerContent } : {}),
                 tag: correspondence.sessionCreationTag, metadata, randomBytes,
                 ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId } } : {}),
                 organizationPlacement: correspondence.recipe.organization, initialAccess: input.initialAccess,
@@ -185,8 +190,13 @@ export async function createUiPreparedSessionBirthV1(
                 metadataRevision: created.session.metadataVersion, value: created.session };
         },
         authenticateRejoin: async birth => {
-            const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope: birth.value.ownerMetadata,
-                ...(accountMode === 'e2ee' ? { material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials) } : {}) });
+            const ownerEnvelope = birth.value.ownerMetadata;
+            const material = accountMode !== 'e2ee' ? null
+                : ownerEnvelope?.t === 'encrypted' && ownerEnvelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+                    ? accountOwnerContent?.material ?? null
+                    : accountEncryption.identity?.rotatedContentKeyFingerprint ? null
+                        : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
+            const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope: ownerEnvelope, material });
             if (!opened.ok || !sessionCreationCorrespondenceMatchesV1(
                 opened.ownerMetadata.system?.sessionCreationCorrespondenceV1, correspondence,
             )) throw Object.assign(new Error('Session creation correspondence conflicts'), { code: 'creation_conflict' });
@@ -294,7 +304,7 @@ export async function createUiPreparedSessionBirthV1(
                 return { status: 'outcomeUnknown', localId, code: 'session_input_action_execution_failed' };
             }
         },
-    });
+    }).finally(() => accountOwnerContent?.release());
     return { type: 'success' as const, sessionId: result.birth.sessionId, executionTarget: input.executionTarget,
         organizationPlacement: correspondence.recipe.organization,
         disposition: result.birth.disposition, initialInput: result.initialInput };
