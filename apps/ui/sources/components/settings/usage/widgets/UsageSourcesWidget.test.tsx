@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { USAGE_SOURCE_CONSENT_DISCLOSURE, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -31,6 +32,7 @@ import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -773,6 +775,46 @@ describe('Usage Sources body', () => {
     expect(screen.getTextContent()).toContain('MacBook Pro');
     expect(homeDomainAction).toHaveBeenCalledTimes(1);
     expect(usageSourceAction).not.toHaveBeenCalled();
+  });
+
+  it('issues no Sources reads while retained and hidden, then reads current Machine and offline coverage on return', async () => {
+    let recordCount = 100;
+    const coverage = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => ({ imports: [
+      { machineId: 'offline', agentId: 'claude', recordCount, firstObservedAtMs: 1000, lastObservedAtMs: 2000, lastReceivedAtMs: 2000 },
+    ] }));
+    const boundary = machineBoundary();
+    const home = createActionExecutor({ homeDomainAction: coverage } as ActionExecutorDeps);
+    const executor = { execute: (...args: Parameters<typeof home.execute>) =>
+      args[0] === USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 ? home.execute(...args) : boundary.executor.execute(...args) };
+    const machines = [{ id: 'mac', name: 'MacBook Pro', online: true }, { id: 'offline', name: 'Offline', online: false }];
+    const input = { agents: [], machines: [], sources: [] };
+    const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+      <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={executor} testID="sources" input={input} machines={machines} />
+    </PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(view(true));
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 100'));
+      expect(boundary.calls).toEqual(['usage.sources.discover']);
+      expect(coverage).toHaveBeenCalledTimes(1);
+      await screen.update(view(false));
+      recordCount = 200;
+      boundary.setDiscovery([{ ...found, sourceId: 'found-while-hidden' }]);
+      const notice = UsageSourcesInvalidationV1Schema.parse({
+        type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+      });
+      await act(async () => {
+        applyUsageSocketUpdate(notice, 'home', 'account');
+        publishHomeAccountChange('home', undefined, { source: 'snapshot' });
+      });
+      expect([boundary.calls.length - 1, coverage.mock.calls.length - 1], 'hidden Machine and Account reads').toEqual([0, 0]);
+      await screen.update(view(true));
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('sources.machine.mac.source.found-while-hidden')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 200');
+      });
+      expect(boundary.calls).toHaveLength(2);
+      expect(coverage).toHaveBeenCalledTimes(2);
+    } finally { await screen.unmount(); }
   });
 
   it('says the server disclosure once for the page however many sources can be added', async () => {

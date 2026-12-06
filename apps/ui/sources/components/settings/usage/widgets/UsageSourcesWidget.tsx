@@ -56,6 +56,7 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useUsageDisclosureCommand } from './usageMountedControls';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -424,10 +425,12 @@ const MachineSources = React.memo(function MachineSources(
     lifetime: props.lifetime,
     ...(props.executor ? { executor: props.executor } : {}),
   });
-  // Mounting is visible demand (the area only mounts bodies near the viewport): read metadata once.
+  const presented = useLayoutPresentationActive();
   React.useEffect(() => {
-    if (controller && props.online && ready) void controller.discover();
-  }, [controller, props.online, ready]);
+    if (!controller || !presented || !props.online || !ready) return;
+    void controller.discover();
+    return controller.stopWatching;
+  }, [controller, presented, props.online, ready]);
   const inScope = (source: UsageSourceV1) => matchesUsageSourceAccountingScope(source, props.accountingSources)
     && (!props.agentIds.length || props.agentIds.some(agentId =>
       areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));

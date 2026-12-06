@@ -8,6 +8,7 @@ import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol
 import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import type { UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 export type UsageSourcesHookOptions = Omit<Parameters<typeof createUsageSourcesController>[0], 'lifetime' | 'credentials'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
@@ -66,6 +67,7 @@ type ImportCoverage = UsageNativeImportCoverageResult | 'unavailable' | null;
 /** One Account read for the whole offline cohort, refreshed by the existing accounting feed. */
 export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | null, input: UsageSourceInventoryScope,
     executor?: UsageSourcesHookOptions['executor']): ImportCoverage {
+    const presented = useLayoutPresentationActive();
     const mounted = useMountedActionExecution(lifetime?.scope);
     const execute = executor?.execute;
     const executeUi = mounted.execute;
@@ -75,7 +77,7 @@ export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | nu
     }> | null>(null);
 
     useEffect(() => {
-        if (!lifetime?.isCurrent() || !ready) return;
+        if (!presented || !lifetime?.isCurrent() || !ready) return;
         let read: AbortController | undefined;
         const retirement = lifetime.onRetire(() => read?.abort());
         const refresh = async () => {
@@ -99,7 +101,7 @@ export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | nu
         }, { serverIds: [lifetime.scope.serverId] });
         void refresh();
         return () => { read?.abort(); unwatch(); retirement.dispose(); };
-    }, [lifetime, input, execute, executeUi, ready]);
+    }, [presented, lifetime, input, execute, executeUi, ready]);
 
     return lifetime?.isCurrent() && settled?.lifetime === lifetime && settled.input === input ? settled.result : null;
 }

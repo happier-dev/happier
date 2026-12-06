@@ -1449,6 +1449,37 @@ describe('mounted current-context descendant commands', () => {
         } finally { filter.mockRestore(); }
     });
 
+    it('reconciles a Work-sized command inventory with linear lookup work on one title change', async () => {
+        const commands = Array.from({ length: 5_562 }, (_, index) => ({
+            key: `work-command-cost-${index}`, title: `Work ${index}`, invoke() {},
+        }));
+        const isCurrent = () => true;
+        const definitions = new Map<string, object>();
+        let keyReads = 0;
+        function Inventory({ updated }: Readonly<{ updated: boolean }>) {
+            const rows = useCurrentUiContextLocalCommandDefinitions(updated
+                ? [{ ...commands[0]!, title: 'Updated Work' }, ...commands.slice(1)] : commands, isCurrent);
+            for (const row of rows) {
+                if (!updated && !definitions.has(row.key)) {
+                    const key = row.key;
+                    definitions.set(key, row.command);
+                    Object.defineProperty(row, 'key', { get() { keyReads++; return key; } });
+                }
+            }
+            if (updated) {
+                expect(rows[0]?.title).toBe('Updated Work');
+                expect(rows.at(-1)?.command).toBe(definitions.get(commands.at(-1)!.key));
+            }
+            return null;
+        }
+        const screen = await renderScreen(<Inventory updated={false} />);
+        try {
+            keyReads = 0;
+            await screen.update(<Inventory updated />);
+            expect(keyReads).toBeLessThanOrEqual(commands.length * 2);
+        } finally { await screen.unmount(); }
+    });
+
     it('replaces focused commands without retiring ordinary commands or clearing the newer focus', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://command-registry-focus.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });

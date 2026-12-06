@@ -40,6 +40,7 @@ export type UsageSourcesController = Readonly<{
     setRoot(sourceId: string, root: string | null, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
     stop(sourceId: string): Promise<ActionExecuteResult>;
     deleteHistory(sourceId: string, dateRange?: UsageSourceDateRangeV1): Promise<ActionExecuteResult>;
+    stopWatching(): void;
     dispose(): void;
 }>;
 
@@ -88,12 +89,16 @@ export function createUsageSourcesController(options: Readonly<{
         }
         for (const listener of listeners) listener();
     };
+    const stopWatching = () => {
+        refreshRequested = false;
+        unsubscribeWake?.();
+        unsubscribeWake = undefined;
+    };
     const dispose = () => {
         if (snapshot.retired) return;
         for (const controller of operations.keys()) controller.abort();
         operations.clear();
-        refreshRequested = false;
-        unsubscribeWake?.();
+        stopWatching();
         retirement?.dispose();
         publish({ sources: [], dismissedSources: [], loaded: false, retired: true, pending: [], error: null, approval: null,
             historyDeletion: null, machineReadFailed: false });
@@ -279,6 +284,7 @@ export function createUsageSourcesController(options: Readonly<{
         stop: sourceId => run(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }),
         deleteHistory: (sourceId, dateRange) => run(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...target, sourceId,
             ...(dateRange === undefined ? {} : { dateRange }) }),
+        stopWatching,
         dispose,
     };
 }

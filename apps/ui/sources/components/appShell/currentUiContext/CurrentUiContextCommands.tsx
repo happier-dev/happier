@@ -286,8 +286,15 @@ export function useCurrentUiContextLocalCommandDefinitions(
         paletteDemand: setCommandPalettePresented !== undefined })));
     const definitions = React.useMemo(() => {
         const prior = previous.current?.isCurrent === isCurrent && previous.current.contextKey === contextKey ? previous.current.rows : [];
+        const priorByKey = new Map<string, Definition[]>();
+        for (const row of prior) {
+            const key = row.key;
+            const matches = priorByKey.get(key);
+            if (matches) matches.push(row);
+            else priorByKey.set(key, [row]);
+        }
         const rows = commands.map(({ key, title, description, setting, setCommandPalettePresented }) => {
-            const kept = prior.find(row => row.key === key && row.title === title && row.description === description
+            const kept = priorByKey.get(key)?.find(row => row.title === title && row.description === description
                 && (row.setting === setting || row.setting?.anchor === setting?.anchor && areServerAccountScopesEqual(row.setting?.scope, setting?.scope)));
             if (kept) return kept;
             const lifetime = { mounted: false };
