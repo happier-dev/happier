@@ -342,7 +342,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
 
     it('FLOWBUDGET reads no unopened bodies, one body on open, and none on return', async () => {
         const sessionId = 'flowbudget-open';
-        const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 });
+        const row = createPlainSessionWithDisplayRecordFixture({ id: sessionId, seq: 1 });
         const transport = countTransportRequests(sessionHttpBoundary, (input, init) =>
             `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -367,24 +367,26 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             expect.objectContaining({ realID: 'flowbudget-message', kind: 'user-text', text: 'Measured transcript' }),
         ]);
         console.info('FLOWBUDGET_OPEN_COLD', JSON.stringify(transport.read()));
-        // Measured four physical HTTP requests, informational only. One demanded
-        // Session snapshot and one transcript page each cross HTTP once.
+        // One demanded Session snapshot and one transcript page each cross HTTP once.
         expect(transport.read()['POST /v2/sessions/read-batch']).toBe(1);
         expect(transport.read()[`GET /v1/sessions/${sessionId}/messages`]).toBe(1);
         const retained = readStoredSessionMessages(storage.getState(), sessionId)[0];
         // History navigates to the ordinary Session route. Its hydration can
         // finish before SessionView mounts and announces visibility.
-        markSessionSurfaceVisible(sessionId, getActiveServerSnapshot().serverId);
-        onTestFinished(() => markSessionSurfaceHidden(sessionId, getActiveServerSnapshot().serverId));
+        const serverId = getActiveServerSnapshot().serverId;
+        markSessionSurfaceVisible(sessionId, serverId);
+        onTestFinished(() => markSessionSurfaceHidden(sessionId, serverId));
         sync.onSessionVisible(sessionId);
         // Await the actual loader rather than guessing its completion from elapsed time.
         const queues = Reflect.get(sync, 'messagesSync') as ReadonlyMap<string, { awaitQueue(): Promise<void> }>;
         await act(async () => { await queues.get(sessionId)?.awaitQueue(); });
         expect(transport.read()[`GET /v1/sessions/${sessionId}/messages`]).toBe(1);
+        await act(async () => { markSessionSurfaceHidden(sessionId, serverId); });
         transport.reset();
-        await act(async () => { markSessionSurfaceHidden(sessionId, getActiveServerSnapshot().serverId); });
-        expect(transport.read()[`GET /v1/sessions/${sessionId}/messages`] ?? 0).toBe(0);
         await expect(open()).resolves.toMatchObject({ kind: 'available' });
+        markSessionSurfaceVisible(sessionId, serverId);
+        sync.onSessionVisible(sessionId);
+        await act(async () => { await queues.get(sessionId)?.awaitQueue(); });
         expect(readStoredSessionMessages(storage.getState(), sessionId)[0]).toBe(retained);
         console.info('FLOWBUDGET_OPEN_WARM', JSON.stringify(transport.read()));
         expect(transport.read()).toEqual({});
