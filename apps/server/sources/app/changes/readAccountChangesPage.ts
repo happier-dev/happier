@@ -27,6 +27,8 @@ function canProjectPendingExecutionRunTargets(value: unknown): boolean {
     return !(hint.v === 1 && hint.lifecycle === "deleted");
 }
 
+const EMPTY_PENDING_RUN_IDS: ReadonlyMap<string, readonly string[]> = new Map();
+
 /** One committed AccountChange row as stored (the feed reads it; a publishing write returns it). */
 export type AccountChangeRowFacts = Readonly<{ cursor: number; kind: string; entityId: string; changedAt: Date; hint: unknown }>;
 
@@ -241,49 +243,70 @@ export async function readAccountChangesPage(input: Readonly<{
         ...(hiddenKinds.length === 0 ? {} : { notIn: hiddenKinds }),
     } };
 
-    const readPage = async (read: <T>(operation: (tx: Tx) => Promise<T>, singleStatement?: boolean) => Promise<T>) => {
-        const account = await read(tx => tx.account.findUnique({
-            where: { id: userId },
-            select: { seq: true, changesFloor: true },
-        }), true);
-        if (!account) return { status: 'account-not-found' } as const;
-        if (after > account.seq) return { status: 'cursor-gone', account, reason: 'cursor-in-future' } as const;
-        if (after < account.changesFloor) return { status: 'cursor-gone', account, reason: 'cursor-behind-floor' } as const;
+    const readSingle = <T>(operation: (tx: Tx) => Promise<T>): Promise<T> =>
+        inReadSnapshot(operation, { singleStatementRead: true });
 
-        const readRows = await read(tx => tx.accountChange.findMany({
-            where: {
-                accountId: userId,
-                cursor: { gt: after, ...(readThroughSnapshot ? { lte: account.seq } : {}) },
-                ...(sessionId === undefined ? {} : { entityId: sessionId }),
-                ...kindFilter,
-            },
-            orderBy: [{ cursor: 'asc' }, { kind: 'asc' }, { entityId: 'asc' }],
-            take: supportsFull ? limit + 1 : limit,
-            select: { cursor: true, kind: true, entityId: true, changedAt: true, hint: true },
-        }), true);
-        const { rows, full } = cutAccountChangesPage(readRows, limit, { supportsFull });
-        // Retention advances the floor and removes rows atomically. Keep
-        // this second, fresh read after rows, even within one transaction.
-        const currentAccount = await read(tx => tx.account.findUnique({
-            where: { id: userId },
-            select: { seq: true, changesFloor: true },
-        }), true);
-        if (currentAccount && after < currentAccount.changesFloor) {
-            return { status: 'cursor-gone', account: currentAccount, reason: 'cursor-behind-floor-after-rows' } as const;
-        }
-        const visibleRows = supportsFull ? rows.filter(row => isAccountChangeRowVisibleToCompatibility(row, compatibility)) : rows;
-        const pendingRunIdsBySessionId = await read(tx => readAccountChangeRowsPendingRunIds(tx, userId, visibleRows), true);
-        const sessionAccessResolutions = compatibility.supportsSessionAccessWitnessProtocol
-            ? await read(tx => readAccountChangeRowsSessionAccess(tx, userId, visibleRows, input.readAuthentication))
-            : undefined;
-        return { status: 'ok', account, rows, full, visibleRows, pendingRunIdsBySessionId, sessionAccessResolutions } as const;
-    };
-    const page = await withAccountChangesReads(readPage);
-    if (page.status === 'account-not-found') return page;
-    if (page.status === 'cursor-gone') {
-        return { status: 'cursor-gone', currentCursor: page.account.seq, changesFloor: page.account.changesFloor, reason: page.reason };
+    const account = await readSingle(tx => tx.account.findUnique({
+        where: { id: userId },
+        select: { seq: true, changesFloor: true },
+    }));
+    if (!account) return { status: 'account-not-found' } as const;
+    if (after > account.seq) {
+        return { status: 'cursor-gone', currentCursor: account.seq, changesFloor: account.changesFloor, reason: 'cursor-in-future' } as const;
     }
-    const { account, rows, full } = page;
+    if (after < account.changesFloor) {
+        return { status: 'cursor-gone', currentCursor: account.seq, changesFloor: account.changesFloor, reason: 'cursor-behind-floor' } as const;
+    }
+    // Linearizable caught-up fast path: at this committed Account snapshot,
+    // every AccountChange row has cursor <= account.seq == after and
+    // changesFloor <= after, so zero rows with cursor > after exist.
+    if (after === account.seq) {
+        return projectAccountChangesPage({
+            visibleRows: [],
+            after,
+            nextCursor: after,
+            ...(supportsFull ? { full: false } : {}),
+            pendingRunIdsBySessionId: EMPTY_PENDING_RUN_IDS,
+            sessionAccessResolutions: supportsFull ? [] : undefined,
+        });
+    }
+
+    const readRows = await readSingle(tx => tx.accountChange.findMany({
+        where: {
+            accountId: userId,
+            cursor: { gt: after, ...(readThroughSnapshot ? { lte: account.seq } : {}) },
+            ...(sessionId === undefined ? {} : { entityId: sessionId }),
+            ...kindFilter,
+        },
+        orderBy: [{ cursor: 'asc' }, { kind: 'asc' }, { entityId: 'asc' }],
+        take: supportsFull ? limit + 1 : limit,
+        select: { cursor: true, kind: true, entityId: true, changedAt: true, hint: true },
+    }));
+    const { rows, full } = cutAccountChangesPage(readRows, limit, { supportsFull });
+    // Retention advances the floor and removes rows atomically. Keep
+    // this second, fresh read after rows so a concurrent floor advance is never missed.
+    const currentAccount = await readSingle(tx => tx.account.findUnique({
+        where: { id: userId },
+        select: { seq: true, changesFloor: true },
+    }));
+    if (currentAccount && after < currentAccount.changesFloor) {
+        return { status: 'cursor-gone', currentCursor: currentAccount.seq, changesFloor: currentAccount.changesFloor, reason: 'cursor-behind-floor-after-rows' } as const;
+    }
+    const visibleRows = supportsFull ? rows.filter(row => isAccountChangeRowVisibleToCompatibility(row, compatibility)) : rows;
+    const hasPendingRunEligibleSessionRows = visibleRows.some(
+        row => row.kind === 'session' && canProjectPendingExecutionRunTargets(row.hint),
+    );
+    const hasSessionAccessRows = visibleRows.some(
+        row => row.kind === 'session' && row.entityId.trim().length > 0,
+    );
+    const pendingRunIdsBySessionId = hasPendingRunEligibleSessionRows
+        ? await readSingle(tx => readAccountChangeRowsPendingRunIds(tx, userId, visibleRows))
+        : EMPTY_PENDING_RUN_IDS;
+    const sessionAccessResolutions = !compatibility.supportsSessionAccessWitnessProtocol
+        ? undefined
+        : hasSessionAccessRows
+            ? await inReadSnapshot(tx => readAccountChangeRowsSessionAccess(tx, userId, visibleRows, input.readAuthentication))
+            : [];
 
     // V4 can continue after a short projected page using `full`. Legacy reads
     // and selected reads cover a captured Account snapshot. Once their read
@@ -292,6 +315,6 @@ export async function readAccountChangesPage(input: Readonly<{
     const nextCursor = readThroughSnapshot && !full
         ? account.seq
         : rows.length > 0 ? rows[rows.length - 1]!.cursor : after;
-    return projectAccountChangesPage({ visibleRows: page.visibleRows, after, nextCursor, ...(supportsFull ? { full } : {}),
-        pendingRunIdsBySessionId: page.pendingRunIdsBySessionId, sessionAccessResolutions: page.sessionAccessResolutions });
+    return projectAccountChangesPage({ visibleRows, after, nextCursor, ...(supportsFull ? { full } : {}),
+        pendingRunIdsBySessionId, sessionAccessResolutions });
 }

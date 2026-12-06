@@ -58,6 +58,7 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   const listeners = new Set<() => void>();
   type RetainedWork = Readonly<{ runId: string; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
   const retainedProjections = new Map<string, RetainedExecutionRunProjection<RetainedWork>>();
+  const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
   let invalidated = true;
   let pending: Promise<Awaited<ReturnType<LiveWorkProducerV1['read']>>> | undefined;
   let watcher: FSWatcher | undefined;
@@ -76,6 +77,7 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
     watchedDirectory = undefined;
     watchedIdentity = undefined;
     retainedProjections.clear();
+    markerProjections.clear();
     current?.close();
   };
   const armWatcher = () => {
@@ -115,12 +117,41 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
       const observedIdentity = watchedIdentity;
       let coverage: 'complete' | 'unknown' = observedWatcher ? 'complete' : 'unknown';
       const incomplete = () => { coverage = 'unknown'; };
-      const observations = await Promise.allSettled([
-        listExecutionRunMarkersRaw(incomplete), readRetainedExecutionRunProjections({ onUnavailable: incomplete,
-          projections: retainedProjections, project: record => ({ runId: record.state.runId,
-            state: record.state.status === 'running' || record.terminalEventId ? 'active' as const : 'settled' as const,
-            attribution: record.requesterWorkAttributionV1 }) }), readPendingExecutionRunWorkerUpdates(incomplete),
-      ]);
+      await Promise.all(retainedStateWrites.values());
+      const directory = resolveExecutionRunMarkerDir();
+      let sharedEntries: readonly string[] | undefined;
+      let sharedDirStat: BigIntStats | null = null;
+      let sharedReadError: unknown;
+      try {
+        [sharedEntries, sharedDirStat] = await Promise.all([
+          readdir(directory).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [] as string[];
+            throw error;
+          }),
+          lstat(directory, { bigint: true }).catch(() => null),
+        ]);
+      } catch (error) {
+        sharedReadError = error;
+      }
+      const observations = sharedReadError !== undefined
+        ? [
+          { status: 'rejected' as const, reason: sharedReadError },
+          { status: 'rejected' as const, reason: sharedReadError },
+          { status: 'rejected' as const, reason: sharedReadError },
+        ]
+        : await Promise.allSettled([
+          listExecutionRunMarkersRaw(incomplete, { entries: sharedEntries, dirStat: sharedDirStat, projections: markerProjections }),
+          readRetainedExecutionRunProjections({
+            onUnavailable: incomplete,
+            entries: sharedEntries,
+            dirStat: sharedDirStat,
+            projections: retainedProjections,
+            project: record => ({ runId: record.state.runId,
+              state: record.state.status === 'running' || record.terminalEventId ? 'active' as const : 'settled' as const,
+              attribution: record.requesterWorkAttributionV1 }),
+          }),
+          readPendingExecutionRunWorkerUpdates(incomplete, [], { entries: sharedEntries, dirStat: sharedDirStat }),
+        ]);
       const items = new Map<string, LiveWorkItemV1>();
       const put = (runId: string, state: LiveWorkItemV1['state'], attribution?: RequesterWorkAttributionV1) => {
         const prior = items.get(runId);
@@ -222,16 +253,33 @@ function retainedEntryStatIdentity(value: BigIntStats): string {
   return [value.dev, value.ino, value.size, value.mtimeNs, value.ctimeNs, value.mode, value.uid].join(':');
 }
 
+function buildRetainedEntryObservation(
+  entry: BigIntStats,
+  key: BigIntStats,
+  directory: BigIntStats,
+  admittedKeyIdentity?: string,
+): string | null {
+  const keyIdentity = retainedEntryStatIdentity(key);
+  if (admittedKeyIdentity !== undefined && (keyIdentity !== admittedKeyIdentity
+    || entry.ino === 0n || key.ino === 0n || directory.ino === 0n)) return null;
+  return `${retainedEntryStatIdentity(entry)}|${keyIdentity}|${directory.dev}:${directory.ino}:${directory.mode}:${directory.uid}`;
+}
+
+function buildMarkerEntryObservation(
+  entry: BigIntStats,
+  directory: BigIntStats,
+): string | null {
+  if (entry.ino === 0n || directory.ino === 0n) return null;
+  return `${retainedEntryStatIdentity(entry)}|${directory.dev}:${directory.ino}:${directory.mode}:${directory.uid}`;
+}
+
 async function retainedEntryObservation(path: string, admittedKeyIdentity?: string): Promise<string | null> {
   try {
     const [entry, key, directory] = await Promise.all([
       lstat(path, { bigint: true }), lstat(configuration.deviceLocalSecretKeyFile, { bigint: true }),
       lstat(resolveExecutionRunMarkerDir(), { bigint: true }),
     ]);
-    const keyIdentity = retainedEntryStatIdentity(key);
-    if (admittedKeyIdentity !== undefined && (keyIdentity !== admittedKeyIdentity
-      || entry.ino === 0n || key.ino === 0n || directory.ino === 0n)) return null;
-    return `${retainedEntryStatIdentity(entry)}|${keyIdentity}|${directory.dev}:${directory.ino}:${directory.mode}:${directory.uid}`;
+    return buildRetainedEntryObservation(entry, key, directory, admittedKeyIdentity);
   } catch { return null; }
 }
 
@@ -341,35 +389,49 @@ export async function readRetainedExecutionRunRecords(onUnavailable?: () => void
 }
 
 type RetainedExecutionRunProjection<T> = Readonly<{ runId: string; observation: string; value: T }>;
+type ExecutionRunMarkerProjection = Readonly<{ observation: string; marker: ExecutionRunMarkerPersistenceRead }>;
 
 /** Full readers and compact live-work readers share persistence admission. Only
  * the live producer retains its admitted projection between observations. */
 async function readRetainedExecutionRunProjections<T>(input: Readonly<{
   onUnavailable?: () => void;
+  entries?: readonly string[];
+  dirStat?: BigIntStats | null;
   project(record: RetainedExecutionRunRecord): T;
   projections?: Map<string, RetainedExecutionRunProjection<T>>;
 }>): Promise<readonly T[]> {
   const { onUnavailable } = input;
-  await Promise.all(retainedStateWrites.values());
+  const dir = resolveExecutionRunMarkerDir();
+  if (input.entries === undefined) await Promise.all(retainedStateWrites.values());
   let entries: string[];
-  try { entries = (await readdir(resolveExecutionRunMarkerDir())).filter((entry) => retainedStateEntryPattern.test(entry)); }
-  catch (error) { if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { pruneUnavailableRetainedEntries('state-', []); input.projections?.clear(); return []; } throw error; }
+  if (input.entries !== undefined) {
+    entries = input.entries.filter((entry) => retainedStateEntryPattern.test(entry));
+  } else {
+    try { entries = (await readdir(dir)).filter((entry) => retainedStateEntryPattern.test(entry)); }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { pruneUnavailableRetainedEntries('state-', []); input.projections?.clear(); return []; } throw error; }
+  }
   pruneUnavailableRetainedEntries('state-', entries);
   if (input.projections) {
-    const present = new Set(entries.map(entry => join(resolveExecutionRunMarkerDir(), entry)));
+    const present = new Set(entries.map(entry => join(dir, entry)));
     for (const path of input.projections.keys()) if (!present.has(path)) input.projections.delete(path);
   }
   if (!entries.length) return [];
   const keyPath = configuration.deviceLocalSecretKeyFile;
-  // Bind projected facts to the key revision that existed when storage was opened.
-  const keyIdentity = input.projections
-    ? await lstat(keyPath, { bigint: true }).then(retainedEntryStatIdentity, () => undefined)
-    : undefined;
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: keyPath });
+  // Bind projected facts to the key and directory revisions captured once for this pass.
+  const [keyStat, dirStat] = await Promise.all([
+    lstat(keyPath, { bigint: true }).catch(() => null),
+    input.dirStat !== undefined ? Promise.resolve(input.dirStat) : lstat(dir, { bigint: true }).catch(() => null),
+  ]);
+  const keyIdentity = input.projections && keyStat ? retainedEntryStatIdentity(keyStat) : undefined;
+  let storagePromise: Promise<Awaited<ReturnType<typeof readOrCreateDeviceLocalSecretStorage>>> | undefined;
+  const getStorage = () => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath }));
   const records = new Map<string, T>();
   for (const entry of entries) {
-    const path = join(resolveExecutionRunMarkerDir(), entry);
-    const observation = await retainedEntryObservation(path, keyIdentity);
+    const path = join(dir, entry);
+    const entryStat = await lstat(path, { bigint: true }).catch(() => null);
+    const observation = entryStat && keyStat && dirStat
+      ? buildRetainedEntryObservation(entryStat, keyStat, dirStat, keyIdentity)
+      : null;
     const projected = input.projections?.get(path);
     try {
       if (keyIdentity !== undefined && observation !== null && projected?.observation === observation) {
@@ -383,6 +445,7 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
         onUnavailable?.();
         continue;
       }
+      const storage = await getStorage();
       const ciphertext = await readProtectedLocalStateFile(path);
       const parsed = createStoredReadSchema(RetainedExecutionRunRecordSchema).safeParse(storage.openJson({
         purpose: 'execution_run_state', ciphertext,
@@ -600,8 +663,12 @@ export async function retainExecutionRunWorkerUpdate(input: RetainedExecutionRun
 export async function readPendingExecutionRunWorkerUpdates(
   onUnavailable?: () => void,
   admittedUpdates: Iterable<RetainedExecutionRunWorkerUpdate> = [],
+  options?: Readonly<{ entries?: readonly string[]; dirStat?: BigIntStats | null }>,
 ): Promise<readonly RetainedExecutionRunWorkerUpdate[]> {
-  const entries = await listWorkerUpdateEntries();
+  const dir = resolveExecutionRunMarkerDir();
+  const entries = options?.entries !== undefined
+    ? options.entries.filter((entry) => workerUpdateEntryPattern.test(entry))
+    : await listWorkerUpdateEntries();
   pruneUnavailableRetainedEntries('worker-update-', entries);
   if (!entries.length) return [];
   // Completion custody is published once and only removed by acceptance. Reuse
@@ -610,21 +677,35 @@ export async function readPendingExecutionRunWorkerUpdates(
   const admittedByEntry = new Map([...admittedUpdates].map(update => [
     resolveWorkerUpdateEntry(update.update.workerId, update.localId), update,
   ]));
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+  const keyPath = configuration.deviceLocalSecretKeyFile;
+  let sharedStatsPromise: Promise<readonly [BigIntStats | null, BigIntStats | null]> | undefined;
+  const getSharedStats = () => (sharedStatsPromise ??= Promise.all([
+    lstat(keyPath, { bigint: true }).catch(() => null),
+    options?.dirStat !== undefined ? Promise.resolve(options.dirStat) : lstat(dir, { bigint: true }).catch(() => null),
+  ]));
+  let storagePromise: Promise<Awaited<ReturnType<typeof readOrCreateDeviceLocalSecretStorage>>> | undefined;
+  const getStorage = () => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath }));
   const result = new Map<string, RetainedExecutionRunWorkerUpdate>();
   for (const entry of entries) {
-    const path = join(resolveExecutionRunMarkerDir(), entry);
+    const path = join(dir, entry);
     const admitted = admittedByEntry.get(entry);
     if (admitted) {
       result.set(path, admitted);
       continue;
     }
-    const observation = await retainedEntryObservation(path);
+    const [[keyStat, dirStat], entryStat] = await Promise.all([
+      getSharedStats(),
+      lstat(path, { bigint: true }).catch(() => null),
+    ]);
+    const observation = entryStat && keyStat && dirStat
+      ? buildRetainedEntryObservation(entryStat, keyStat, dirStat)
+      : null;
     if (unavailableRetainedEntries.has(path) && unavailableRetainedEntries.get(path)?.observation === observation) {
       onUnavailable?.();
       continue;
     }
     try {
+      const storage = await getStorage();
       const ciphertext = await readProtectedLocalStateFile(path);
       const parsed = createStoredReadSchema(RetainedWorkerUpdateSchema).safeParse(storage.openJson({
         purpose: 'execution_run_worker_update',
@@ -868,23 +949,65 @@ export async function clearExecutionRunConnectedServicesCleanupReceipt(
   notifyExecutionRunLiveWorkChanged();
 }
 
-async function listExecutionRunMarkersRaw(onUnavailable?: () => void): Promise<ExecutionRunMarkerPersistenceRead[]> {
+async function listExecutionRunMarkersRaw(
+  onUnavailable?: () => void,
+  options?: Readonly<{
+    entries?: readonly string[];
+    dirStat?: BigIntStats | null;
+    projections?: Map<string, ExecutionRunMarkerProjection>;
+  }>,
+): Promise<ExecutionRunMarkerPersistenceRead[]> {
   const dir = resolveExecutionRunMarkerDir();
-  await mkdir(dir, { recursive: true });
-
-  const entries = await readdir(dir);
+  let entries: readonly string[];
+  if (options?.entries !== undefined) {
+    entries = options.entries;
+  } else {
+    await mkdir(dir, { recursive: true });
+    entries = await readdir(dir);
+  }
+  const markerEntries = entries.filter(isExecutionRunMarkerEntry);
+  if (options?.projections) {
+    const present = new Set(markerEntries.map(entry => join(dir, entry)));
+    for (const path of options.projections.keys()) if (!present.has(path)) options.projections.delete(path);
+  }
+  if (!markerEntries.length) return [];
+  const dirStat = options?.projections
+    ? (options.dirStat !== undefined ? options.dirStat : await lstat(dir, { bigint: true }).catch(() => null))
+    : null;
   const recovered = new Map<string, Readonly<{
     marker: ExecutionRunMarkerPersistenceRead;
     isCanonical: boolean;
   }>>();
-  for (const entry of entries) {
-    if (!isExecutionRunMarkerEntry(entry)) continue;
+  for (const entry of markerEntries) {
     const path = join(dir, entry);
-    const marker = await readExecutionRunMarkerFile(path);
+    const nextIsCanonical = isCanonicalExecutionRunMarkerEntry(entry);
+    let marker: ExecutionRunMarkerPersistenceRead | null = null;
+    if (options?.projections && nextIsCanonical) {
+      const entryStat = await lstat(path, { bigint: true }).catch(() => null);
+      const observation = entryStat && dirStat ? buildMarkerEntryObservation(entryStat, dirStat) : null;
+      const projected = observation !== null ? options.projections.get(path) : undefined;
+      if (projected && projected.observation === observation) {
+        marker = projected.marker;
+      } else {
+        options.projections.delete(path);
+        marker = await readExecutionRunMarkerFile(path);
+        if (marker && observation !== null) {
+          const [postEntryStat, postDirStat] = await Promise.all([
+            lstat(path, { bigint: true }).catch(() => null),
+            lstat(dir, { bigint: true }).catch(() => null),
+          ]);
+          const postObservation = postEntryStat && postDirStat ? buildMarkerEntryObservation(postEntryStat, postDirStat) : null;
+          if (postObservation === observation) {
+            options.projections.set(path, { observation, marker });
+          }
+        }
+      }
+    } else {
+      marker = await readExecutionRunMarkerFile(path);
+    }
     if (!marker) { onUnavailable?.(); continue; }
 
     const current = recovered.get(marker.runId);
-    const nextIsCanonical = isCanonicalExecutionRunMarkerEntry(entry);
     if (!current) {
       recovered.set(marker.runId, { marker, isCanonical: nextIsCanonical });
       continue;

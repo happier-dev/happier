@@ -20,6 +20,9 @@ const filesystemBoundary = vi.hoisted(() => ({
   writeFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['writeFile']>) => void>(),
   openSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['open']>) => void>(),
   readdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readdir']>) => void>(),
+  readFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readFile']>) => void>(),
+  lstatSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['lstat']>) => void>(),
+  mkdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['mkdir']>) => void>(),
   watchers: new Set<import('node:fs').FSWatcher>(),
 }));
 
@@ -42,6 +45,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       filesystemBoundary.readdirSpy(...args);
       return actual.readdir(...args);
     },
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      filesystemBoundary.lstatSpy(...args);
+      return actual.lstat(...args);
+    },
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      filesystemBoundary.mkdirSpy(...args);
+      return actual.mkdir(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       filesystemBoundary.openSpy(...args);
       const handle = await actual.open(...args);
@@ -53,6 +64,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return handle;
     },
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      filesystemBoundary.readFileSpy(...args);
       const contents = await actual.readFile(...args);
       await filesystemBoundary.afterRead?.(args[0]);
       return contents;
@@ -82,6 +94,9 @@ describe('executionRunRegistry', () => {
     filesystemBoundary.writeFileSpy.mockClear();
     filesystemBoundary.openSpy.mockClear();
     filesystemBoundary.readdirSpy.mockClear();
+    filesystemBoundary.readFileSpy.mockClear();
+    filesystemBoundary.lstatSpy.mockClear();
+    filesystemBoundary.mkdirSpy.mockClear();
     // Reload the real live configuration instead of rebuilding the entire Protocol/CLI graph.
     reloadConfiguration();
   });
@@ -1433,5 +1448,116 @@ describe('executionRunRegistry', () => {
     });
     expect((await listExecutionRunMarkers()).map((marker) => marker.runId))
       .toEqual(['run_keep_running']);
+  });
+
+  it('bounds steady-state live-work observation I/O to 1 readdir, 0 unchanged marker reads, 0 key opens, and hoisted dir/key lstats', async () => {
+    const registry = executionRunRegistry;
+    const runCount = 25;
+    for (let index = 0; index < runCount; index++) {
+      const runId = `steady-run-${index}`;
+      await registry.writeExecutionRunMarker({
+        pid: process.pid,
+        happySessionId: `sess-${index}`,
+        runId,
+        callId: `call-${index}`,
+        sidechainId: `call-${index}`,
+        intent: 'review',
+        backendTarget: { kind: 'backend', backendId: 'codex' },
+        permissionMode: 'read_only',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        retentionPolicy: 'resumable',
+        status: 'running',
+        startedAtMs: 1000 + index,
+        updatedAtMs: 1000 + index,
+      });
+      await registry.retainExecutionRunState({
+        runId,
+        callId: `call-${index}`,
+        sidechainId: `call-${index}`,
+        sessionId: `sess-${index}`,
+        depth: 0,
+        intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        backendId: 'codex',
+        instructions: 'steady-state-test',
+        permissionMode: 'read_only',
+        retentionPolicy: 'resumable',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        status: 'running',
+        startedAtMs: 1000 + index,
+      });
+    }
+
+    const producer = registry.createExecutionRunLiveWorkProducer();
+    const unsubscribe = producer.subscribe(() => {});
+    try {
+      const initial = await producer.read();
+      expect(initial.coverage).toBe('complete');
+      expect(initial.items).toHaveLength(runCount);
+
+      // 1. Steady-state unchanged confirmation read:
+      //    - 1 readdir (shared across markers, retained states, and worker updates; not 3)
+      //    - 0 mkdir calls during read
+      //    - 0 marker readFile calls (all 25 markers verified by stat identity)
+      //    - 0 protected file / key file opens (all 25 sealed states verified by stat identity)
+      //    - hoisted dir/key lstat: <= 1 dir + 1 key + 25 markers + 25 states = 52 (not 76+)
+      filesystemBoundary.readdirSpy.mockClear();
+      filesystemBoundary.readFileSpy.mockClear();
+      filesystemBoundary.openSpy.mockClear();
+      filesystemBoundary.lstatSpy.mockClear();
+      filesystemBoundary.mkdirSpy.mockClear();
+
+      const confirmed = await producer.read();
+      expect(confirmed.coverage).toBe('complete');
+      expect(confirmed.items).toHaveLength(runCount);
+      expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.mkdirSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.openSpy).toHaveBeenCalledTimes(0);
+      expect(filesystemBoundary.lstatSpy.mock.calls.length).toBeLessThanOrEqual(runCount * 2 + 2);
+
+      // 2. Mutating only 1 marker re-reads only that 1 marker (not all 25) and 0 sealed/key opens.
+      await registry.writeExecutionRunMarker({
+        pid: process.pid,
+        happySessionId: 'sess-0',
+        runId: 'steady-run-0',
+        callId: 'call-0',
+        sidechainId: 'call-0',
+        intent: 'review',
+        backendTarget: { kind: 'backend', backendId: 'codex' },
+        permissionMode: 'read_only',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+        retentionPolicy: 'resumable',
+        status: 'succeeded',
+        startedAtMs: 1000,
+        updatedAtMs: 2000,
+        finishedAtMs: 2000,
+      });
+
+      filesystemBoundary.readdirSpy.mockClear();
+      filesystemBoundary.readFileSpy.mockClear();
+      filesystemBoundary.openSpy.mockClear();
+      filesystemBoundary.lstatSpy.mockClear();
+
+      const afterOneMarkerChange = await producer.read();
+      expect(afterOneMarkerChange.coverage).toBe('complete');
+      expect(afterOneMarkerChange.items).toHaveLength(runCount);
+      expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(1);
+      expect(filesystemBoundary.openSpy).toHaveBeenCalledTimes(0);
+
+      // 3. Out-of-process corruption of a marker file is detected immediately on confirmation read.
+      const corruptPath = join(happyHomeDir, 'tmp', 'daemon-execution-runs', markerEntry('steady-run-1'));
+      writeFileSync(corruptPath, '{corrupt json');
+      filesystemBoundary.readFileSpy.mockClear();
+      const afterCorrupt = await producer.read();
+      expect(afterCorrupt.coverage).toBe('unknown');
+      expect(filesystemBoundary.readFileSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });
