@@ -199,6 +199,8 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         enqueueLine(line, range);
       };
 
+      const readPendingMultiline = (): MultilineJsonState | null => multiline;
+
       let completed = false;
       try {
         for (;;) {
@@ -230,10 +232,11 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         const last = finishLine();
         const tail = last.text + decoder.decode();
         // The ACP stream accepts one final complete frame without a trailing LF.
-        if (multiline) {
-          const joined = multiline.chunks.join('\n');
+        const pendingMultiline = readPendingMultiline();
+        if (pendingMultiline) {
+          const joined = pendingMultiline.chunks.join('\n');
           const candidate = tail.length > 0 ? `${joined}\n${tail}` : joined;
-          const range = joinHolderReplayRanges(multiline.range, last.range);
+          const range = joinHolderReplayRanges(pendingMultiline.range, last.range);
           if (!tryFlushMultiline(candidate, range)) {
             // Let the canonical ACP stream distinguish protocol failure from diagnostics.
             enqueueLine(candidate, range);
