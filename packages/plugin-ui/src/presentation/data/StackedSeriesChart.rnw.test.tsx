@@ -29,6 +29,47 @@ function animates(element: Element): boolean {
 }
 
 describe('neutral series dataset', () => {
+  it.each([
+    {
+      label: 'Daily usage · Cost by agent · Nov 23, 2026 – Nov 29, 2026',
+      measuredCaptionWidth: 386,
+      costs: [{ agent: 'Codex', value: 12.35 }],
+    },
+    {
+      label: 'Daily usage · Cost by agent · Last 7 days',
+      measuredCaptionWidth: 271,
+      costs: [{ agent: 'Claude', value: 3.25 }, { agent: 'Codex', value: 12.35 }],
+    },
+  ])('keeps every cost series visible at phone width for $label', ({ label, measuredCaptionWidth, costs }) => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label={label}
+      width={324} variant="bar" size="full" valuesLabel="Show all" testID="cost-details"
+      series={costs.map(({ agent, value }) => ({
+        id: agent, label: agent, points: [{ id: 'nov-25', x: 'Nov 25', y: value }, { id: 'nov-27', x: 'Nov 27', y: null }],
+      }))} />);
+    try {
+      act(() => find(mount.container, 'cost-details-values-toggle').click());
+      const table = find(mount.container, 'cost-details-values');
+      const measure = (node: Element, width: number) => {
+        const element = node as HTMLElement & { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+        element.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } });
+      };
+      act(() => {
+        measure(table, 324);
+        const headers = [...table.firstElementChild!.children];
+        measure(headers[0]!, headers[0]!.textContent === label ? measuredCaptionWidth : 36);
+        for (const header of headers.slice(1)) measure(header, 45);
+      });
+      expect(table.getAttribute('aria-label')).toBe(label);
+      const rows = [...table.querySelectorAll('[role="row"]')];
+      const cells = (row: Element) => [...row.querySelectorAll('[role="cell"]')].map((cell) => cell.textContent);
+      const headings = [...rows[0]!.querySelectorAll('[role="columnheader"]')].map((cell) => cell.textContent);
+      expect(headings.slice(1)).toEqual(costs.map(({ agent }) => agent));
+      expect(headings[0]).toBeTruthy();
+      expect(cells(rows[1]!)).toEqual(['Nov 25', ...costs.map(({ value }) => String(value))]);
+      expect(cells(rows[2]!)).toEqual(['Nov 27', ...costs.map(() => '—')]);
+    } finally { mount.unmount(); }
+  });
+
   it('reads independently sampled numeric histories in plot order', () => {
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Greenhouse readings" width={360}
       variant="line" size="full" testID="greenhouse" series={[

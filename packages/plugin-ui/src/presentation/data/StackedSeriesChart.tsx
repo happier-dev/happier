@@ -1021,7 +1021,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
         { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
     </View> : valuesExpanded ? <View style={{ marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
-      columns={[{ label: props.label }, ...exactColumns.map((entry) => ({ label: entry.label }))]}
+      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
+      columns={[{ label: localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
+        ...exactColumns.map((entry) => ({ label: entry.label }))]}
       // Details keeps every meaningful digit (a display formatter may abbreviate); coordinates read in the caller's words.
       rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
         ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
