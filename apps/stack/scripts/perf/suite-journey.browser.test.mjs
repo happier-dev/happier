@@ -51,9 +51,10 @@ test('perf run counts the registered journey action and excludes preparation', a
   }));
   const status = await runSuite(['--suite', 'requests,bytes', '--flow', 'open-storage', '--journey', definition,
     '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', out]);
-  assert.equal(status, 0);
+  assert.equal(status, 1);
   const flow = JSON.parse(await readFile(out, 'utf8')).flows['open-storage'];
   assert.equal(flow.requests, 1);
+  assert.deepEqual(flow.justification.failures.map(row => row.endpoint), ['GET /v1/storage-items']);
   assert.deepEqual(flow.requestDetails.map(row => row.endpoint), ['GET /v1/storage-items']);
   assert.equal(flow.bytes.httpDecoded, Buffer.byteLength('observed response'));
 
@@ -64,7 +65,7 @@ test('perf run counts the registered journey action and excludes preparation', a
   const directOut = fixture.path('direct-report.json');
   const opened = await runSuite(['--suite', 'requests,bytes', '--flow', 'open-storage', '--journey', definition,
     '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', directOut]);
-  assert.equal(opened, 0);
+  assert.equal(opened, 1);
   const direct = JSON.parse(await readFile(directOut, 'utf8')).flows['open-storage'];
   assert.deepEqual(direct.requestDetails.map(row => row.endpoint).filter(endpoint => endpoint.startsWith('GET /v1/')),
     ['GET /v1/storage-items']);

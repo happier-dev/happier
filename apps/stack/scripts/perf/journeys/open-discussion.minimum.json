@@ -1,0 +1,125 @@
+{
+  "basis": "Cold signed-in desktop direct link to one populated, plain, unanchored Discussion with a visible Discussions column and quiet Inbox. Budget covers document and application traffic. Build-specific asset fanout is tracked as excess and assessed in the capture audit.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "destination-document",
+      "consumer": "Desktop browser",
+      "reason": "feature",
+      "why": "Load the application entry document for the direct navigation.",
+      "http": [
+        {"endpoint": "GET /discussions/:id", "count": 1, "bytes": 16384}
+      ]
+    },
+    {
+      "id": "resolve-home",
+      "consumer": "Home selection at document boot",
+      "reason": "correctness",
+      "why": "Resolve the deployment descriptor that binds the document to its Home.",
+      "http": [
+        {"endpoint": "GET /.well-known/happier-ui-deployment", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "home-capabilities",
+      "consumer": "App shell and destination access decisions",
+      "reason": "security",
+      "why": "Resolve public bootstrap capabilities and the signed-in Account policy once.",
+      "http": [
+        {"endpoint": "GET /v1/features", "count": 1, "bytes": 20480},
+        {"endpoint": "GET /v1/features/authenticated", "count": 1, "bytes": 20480}
+      ]
+    },
+    {
+      "id": "restore-account-preferences",
+      "consumer": "App shell and destination presentation",
+      "reason": "feature",
+      "why": "Read the signed-in Account preferences used to render the destination.",
+      "http": [
+        {"endpoint": "GET /v2/account/settings", "count": 1, "bytes": 4096}
+      ]
+    },
+    {
+      "id": "open-change-stream",
+      "consumer": "Mounted destination and Inbox badge",
+      "reason": "correctness",
+      "why": "Establish the updates transport and seed its reconnect cursor. Reserve one polling handshake for the browser transport.",
+      "http": [
+        {"endpoint": "GET /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "POST /v1/updates/", "count": 1, "bytes": 4096},
+        {"endpoint": "GET /v2/cursor", "count": 1, "bytes": 1024}
+      ]
+    },
+    {
+      "id": "thread-detail",
+      "consumer": "Discussion header, access capabilities and read state",
+      "reason": "security",
+      "why": "Resolve the viewer and Discussion once for the title, posting capability, participant roster and private cursor.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/:id", "count": 1, "bytes": 4096}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "DiscussionGrant", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "DiscussionParticipant", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "DiscussionReadState", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id", "verb": "SELECT", "table": "DiscussionMessage", "count": 1}
+      ]
+    },
+    {
+      "id": "thread-history",
+      "consumer": "Discussion timeline",
+      "reason": "feature",
+      "why": "Read the first visible message page and authors in one independently admitted snapshot.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/:id/messages", "count": 1, "bytes": 8192}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/:id/messages", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id/messages", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/:id/messages", "verb": "SELECT", "table": "DiscussionMessage", "count": 1}
+      ]
+    },
+    {
+      "id": "discussion-column",
+      "consumer": "Discussions column",
+      "reason": "feature",
+      "why": "Read one visible page of eligible Discussions with unread state and latest-message previews.",
+      "http": [
+        {"endpoint": "GET /v1/discussions", "count": 1, "bytes": 8192}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "DiscussionGrant", "count": 1},
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "DiscussionParticipant", "count": 1},
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "DiscussionReadState", "count": 1},
+        {"endpoint": "GET /v1/discussions", "verb": "SELECT", "table": "DiscussionMessage", "count": 1}
+      ]
+    },
+    {
+      "id": "restore-discussion-draft",
+      "consumer": "Discussion composer",
+      "reason": "correctness",
+      "why": "Restore the exact saved composer draft for this Discussion.",
+      "http": [
+        {"endpoint": "POST /v2/account/session-drafts/read", "count": 1, "bytes": 2048}
+      ]
+    },
+    {
+      "id": "discussion-attention",
+      "consumer": "App rail Inbox badge",
+      "reason": "feature",
+      "why": "Read one bounded Discussion attention projection. A quiet fixture needs the viewer decision, key availability check and unread or proposal frontier.",
+      "http": [
+        {"endpoint": "GET /v1/discussions/attention", "count": 1, "bytes": 2048}
+      ],
+      "sql": [
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Account", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "SELECT", "table": "Discussion", "count": 1},
+        {"endpoint": "GET /v1/discussions/attention", "verb": "WITH", "table": "Discussion", "count": 1}
+      ]
+    }
+  ]
+}

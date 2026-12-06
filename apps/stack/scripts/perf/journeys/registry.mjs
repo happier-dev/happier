@@ -1,3 +1,9 @@
+import openDiscussionMinimum from './open-discussion.minimum.json' with { type: 'json' };
+import discussionThreadReplyMinimum from './discussion-thread-reply.minimum.json' with { type: 'json' };
+import openStorageMinimum from './open-storage.minimum.json' with { type: 'json' };
+import openStoreMinimum from './open-store.minimum.json' with { type: 'json' };
+import openWorkflowsMinimum from './open-workflows.minimum.json' with { type: 'json' };
+import openCommandPaletteMinimum from './open-command-palette.minimum.json' with { type: 'json' };
 import { readFile } from 'node:fs/promises';
 import coldMinimum from './cold.minimum.json' with { type: 'json' };
 import switchMinimum from './switch.minimum.json' with { type: 'json' };
@@ -248,13 +254,13 @@ export const journeys = Object.freeze({
   homeTeamsVisibilityPolicy: { browser: { definition: true, fixtureOverride: true } },
   publicPlansFixtureResponse: { browser: { definition: true, fixtureOverride: true } },
   sessionTerminalFirstOutput: { browser: { definition: true, fixtureOverride: true } },
-  'open-discussion': { browser: { definition: true, fixtureOverride: true } },
+  'open-discussion': { justification: openDiscussionMinimum, browser: { definition: true, fixtureOverride: true } },
   inboxApprovalReadback: { browser: { definition: true, fixtureOverride: true } },
-  'discussion-thread-reply': { browser: { definition: true, fixtureOverride: true } },
-  'open-storage': { browser: { definition: true } },
-  'open-store': { browser: { definition: true } },
-  'open-workflows': { browser: { definition: true } },
-  'open-command-palette': { browser: { definition: true } },
+  'discussion-thread-reply': { justification: discussionThreadReplyMinimum, browser: { definition: true, fixtureOverride: true } },
+  'open-storage': { justification: openStorageMinimum, browser: { definition: true } },
+  'open-store': { justification: openStoreMinimum, browser: { definition: true } },
+  'open-workflows': { justification: openWorkflowsMinimum, browser: { definition: true } },
+  'open-command-palette': { justification: openCommandPaletteMinimum, browser: { definition: true } },
   'dbw-open-data': { browser: { definition: true, fixtureOverride: true } },
   'dbw-console-run': { browser: { definition: true, fixtureOverride: true } },
   'dbw-insights-worker': { browser: { definition: true, fixtureOverride: true } },
