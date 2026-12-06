@@ -20,7 +20,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { UsagePlanDisclosure } from './UsagePlanParts';
 import { t } from '@/text';
 import { exportUsageTextDocument } from '../../usageExportFile';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useUsageSelectorMachineId } from './useUsagePlans';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { UsagePlanAccount } from './usagePlansModel';
@@ -116,11 +116,12 @@ type UsagePlanWriteActionId = 'session.pending.resetStart.set' | 'session.pendin
 export function useUsagePlanAction(expectedServerId?: string): Readonly<{
   state: UsagePlanActionState;
   failureMessage: string | null;
+  failure: ActionExecuteFailure | null;
   run(actionId: UsagePlanWriteActionId, input: unknown, onSettled: () => void): Promise<void>;
 }> {
   const viewer = useActiveServerAccountScope();
   const scopeKey = JSON.stringify([viewer?.serverId ?? null, viewer?.accountId ?? null]);
-  const [presentation, setPresentation] = React.useState<Readonly<{ scopeKey: string; state: UsagePlanActionState; errorCode?: string }>>({ scopeKey, state: 'idle' });
+  const [presentation, setPresentation] = React.useState<Readonly<{ scopeKey: string; state: UsagePlanActionState; failure?: ActionExecuteFailure }>>({ scopeKey, state: 'idle' });
   const pending = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => { pending.current?.abort(); }, []);
   const state = presentation.scopeKey === scopeKey ? presentation.state : 'idle';
@@ -128,7 +129,7 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
   const { execute, isCurrent } = useMountedActionExecution(expectedServerId ?? viewer?.serverId ?? null,
     { onApprovalPending });
   const run = React.useCallback(async (actionId: UsagePlanWriteActionId, input: unknown, onSettled: () => void) => {
-    const setState = (next: UsagePlanActionState, errorCode?: string) => setPresentation({ scopeKey, state: next, errorCode });
+    const setState = (next: UsagePlanActionState, failure?: ActionExecuteFailure) => setPresentation({ scopeKey, state: next, failure });
     if (!isCurrent()) { setState('failed'); return; }
     setState('pending');
     const controller = new AbortController();
@@ -139,13 +140,14 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
       if (controller.signal.aborted) return;
       if (!isCurrent()) { setState('idle'); return; }
       if (result.ok) { setState('idle'); onSettled(); return; }
-      setState('failed', result.errorCode);
+      setState('failed', result);
     } catch { if (!controller.signal.aborted && isCurrent()) setState('failed'); }
     finally { if (pending.current === controller) pending.current = null; }
   }, [execute, isCurrent, scopeKey]);
-  const failureMessage = state === 'failed' && isActionApprovalDeclinedErrorCode(presentation.errorCode)
+  const failure = state === 'failed' ? presentation.failure ?? null : null;
+  const failureMessage = isActionApprovalDeclinedErrorCode(failure?.errorCode)
     ? t('usage.board.plans.approvalDeclined') : null;
-  return { state, failureMessage, run };
+  return { state, failure, failureMessage, run };
 }
 
 /** The entered price is personal metadata. Its Action owns Account-mode sealing and persistence. */

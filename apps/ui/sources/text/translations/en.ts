@@ -21253,6 +21253,7 @@ const enUsage = {
       planValueTitle: "Plan value",
       planDetails: "Details",
       moreDetailLater: "More detail appears after a few weeks of readings.",
+      pooledValueMissingWitness: "Estimating unused pool value requires priced usage tied to the allowance consumed in each matching reset window.",
       attributionNote: "This usage isn't tied to these accounts yet, so plan value can't be worked out.",
       plansAndResets: "Plans and resets",
       paceTargetLink: "Pace target",

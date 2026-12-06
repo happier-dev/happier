@@ -18,6 +18,7 @@ import { evaluateUsageCoach, projectRetainedCoachConfiguration } from './coach/e
 import { createUsageCoachDigestSuggestion } from './coach/coachDigestSuggestion.js';
 import { createUsagePricingReuse, projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse, type UsagePricingReuse, type UsagePricingReuseSource } from './usageCostProjection.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
+import { projectUsagePoolHeadline } from './usagePoolHeadline.js';
 import { projectUsagePlanInsights } from './usagePlanInsights.js';
 import { hasSameUsageQueryWorkEvidenceMembership, type NormalizeUsageAgentRoutingId } from './usageWorkEvidence.js';
 import { projectUsageAgentAccountingCalendar, resolveUsageAccountingCalendarPeriod, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
@@ -33,6 +34,8 @@ export { canRetainUsageReadFailure, readUsageAuthorityRefusalCode, readUsageOlde
   UsageQueryResultSliceSchema, UsageQuerySourceStateSchema, UsageQuerySourceStatusSchema } from './projectUsageQueryDelivery.js';
 export type { UsagePoolSourceSnapshot, UsageQueryBatchResult, UsageQueryPoolSnapshot, UsageQueryResultSlice,
   UsageQuerySourceState } from './projectUsageQueryDelivery.js';
+export { projectUsagePoolHeadline, projectUsagePoolRoster } from './usagePoolHeadline.js';
+export { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from './usagePlanInsights.js';
 export type { UsagePlanInsights } from './usagePlanInsights.js';
 
 /** One finite accounting publication shares tariff operands across its periods. */
@@ -576,7 +579,7 @@ export function resolveUsageQuotaSourceSnapshot(input: Pick<UsagePageAggregation
 
 /** Shared B admission and source projection for accounting-backed and quota-only slices. */
 export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggregationInput['quota'], observedPools: readonly UsageQueryPoolSnapshot[] | undefined,
-  previousPools?: readonly UsageQueryPoolSnapshot[]) {
+  previousPools?: readonly UsageQueryPoolSnapshot[], nowMs?: number) {
   if (query.includeQuota === false) return { sources: [] as UsageQuerySourceState[] };
   const pools = observedPools?.map(pool => {
     const previous = previousPools?.find(candidate => sameStrictJsonValue(candidate.group, pool.group));
@@ -598,10 +601,14 @@ export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggre
       status: pool.selection.status, ...(pool.selection.asOfMs === undefined ? {} : { asOfMs: pool.selection.asOfMs }),
       ...(pool.selection.errorCode === undefined ? {} : { errorCode: pool.selection.errorCode }) })) ?? []),
   ];
+  const admittedQuota = quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? [...quota.value] : undefined;
+  const admittedPools = pools?.map(pool => ({ ...pool, selection: ['available', 'stale'].includes(pool.selection.status)
+    ? pool.selection : { ...pool.selection, value: undefined } }));
+  const pooledHeadline = projectUsagePoolHeadline(admittedPools, admittedQuota, sources, nowMs);
   return { sources,
-    ...(quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? { quota: [...quota.value] } : {}),
-    ...(pools ? { pools: pools.map(pool => ({ ...pool, selection: ['available', 'stale'].includes(pool.selection.status)
-      ? pool.selection : { ...pool.selection, value: undefined } })) } : {}),
+    ...(admittedQuota ? { quota: admittedQuota } : {}),
+    ...(admittedPools ? { pools: admittedPools } : {}),
+    ...(pooledHeadline ? { pooledHeadline } : {}),
   };
 }
 
@@ -684,7 +691,7 @@ export function resolveUsageQuotaPageAggregation(input: Pick<UsagePageAggregatio
   const results = [...queries].map(([key, query]): UsageQueryResultSlice => {
     const quota = resolveUsageQuotaSourceSnapshot(input, query);
     const { sources: quotaSources, ...quotaFields } = projectUsageQuotaFields(query, quota, poolsByQuery.get(key),
-      input.previous?.results.find(slice => slice.key === key)?.pools);
+      input.previous?.results.find(slice => slice.key === key)?.pools, input.nowMs);
     const sources: UsageQuerySourceState[] = [
       { source: 'accounting', status: 'unsupported' },
       { source: 'work', status: 'not_loaded' },
@@ -764,7 +771,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const admitted = (projectionPrevious.get(key) as ProjectedUsageSlice | undefined)?.[usagePageProjections];
     const pools = poolsByQuery.get(key);
     const quota = resolveUsageQuotaSourceSnapshot(input, query);
-    const { sources: quotaSources, ...quotaFields } = projectUsageQuotaFields(query, quota, pools, prior?.pools);
+    const { sources: quotaSources, ...quotaFields } = projectUsageQuotaFields(query, quota, pools, prior?.pools, input.nowMs);
     const sourceStates = (input.sources ?? []).filter(source => !source.source.startsWith('quota:')
       || query.includeQuota !== false && !input.quotaByQuery && !quota?.sources);
     const priorAccountingSource = prior?.accounting ? prior.sources.find(source => source.source === 'accounting') : undefined;

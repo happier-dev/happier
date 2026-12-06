@@ -313,13 +313,15 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }, [instances, limitsSources]);
   const planOwnershipNotice = React.useMemo(() => ({ registerLimits, leaderBySource }), [registerLimits, leaderBySource]);
   // Cards whose measure needs read Happier sessions say so once, as the view's one line (81 R4).
-  const [dependencies, setDependencies] = React.useState<ReadonlyMap<string, UsagePageDependency>>(() => new Map());
+  const [dependencies, setDependencies] = React.useState<ReadonlyMap<string, readonly UsagePageDependency[]>>(() => new Map());
   const registerDependency = React.useCallback((dependency: UsagePageDependency, cardId: string | null) => {
     if (cardId === null) return () => {};
-    setDependencies(current => new Map(current).set(cardId, dependency));
+    setDependencies(current => new Map(current).set(cardId, [...current.get(cardId) ?? [], dependency]));
     return () => setDependencies(current => {
       const next = new Map(current);
-      next.delete(cardId);
+      const remaining = current.get(cardId)?.filter(value => value !== dependency) ?? [];
+      if (remaining.length) next.set(cardId, remaining);
+      else next.delete(cardId);
       return next;
     });
   }, []);
@@ -377,10 +379,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }, [onOmittedWidgets, omittedIds, absent, foldedProjections]);
   const dependencyReasons = React.useMemo((): readonly UsagePageDetailReason[] => [
     ...allocationDetails,
-    ...instances.flatMap(card => {
-      const dependency = dependencies.get(card.id);
-      return dependency ? [{ card, reason: usagePageDependencyReason(dependency) }] : [];
-    }),
+    ...instances.flatMap(card => (dependencies.get(card.id) ?? [])
+      .map(dependency => ({ card, reason: usagePageDependencyReason(dependency) }))),
     ...foldedProjections.map(card => ({ card, reason: t('usage.board.plans.projectionsNoneConnected') })),
     ...absent.flatMap(({ card, reason: absence }) => {
       const reason = usagePagePlacementAbsenceReason(absence);
@@ -690,6 +690,7 @@ function usagePageDependencyReason(dependency: UsagePageDependency): string {
     case 'busy': return [t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }), t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ');
     case 'resetStartNoReading': return t('usage.board.plans.resetStartNoReading');
     case 'planValueUnattributed': return t('usage.board.plans.attributionNote');
+    case 'meter_window_attribution_unavailable': return t('usage.board.plans.pooledValueMissingWitness');
   }
 }
 

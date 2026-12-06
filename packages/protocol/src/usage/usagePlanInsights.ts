@@ -60,11 +60,20 @@ const RecordedWeekSchema = lazyZodSchema(() => z.union([
   InsufficientSchema,
 ]));
 
+/** A priced contribution currently has no witness for the allowance meter and window it consumed. */
+export const USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE = {
+  status: 'insufficient_basis', reason: 'meter_window_attribution_unavailable',
+} as const;
+
 /** Read-only facts on the existing Usage result. Every envelope is closed; no input or authority is added. */
 export const UsagePlanInsightsSchema = lazyZodSchema(() => z.strictObject({
   accounts: z.array(z.strictObject({ source: ConnectedServiceQuotaGetResultV1Schema.shape.source,
     value: AccountValueSchema, weather: z.array(WeatherSchema), pricePerReset: z.array(PricePerResetSchema), modelHeadroom: z.array(ModelHeadroomSchema) })),
   recordedWeek: RecordedWeekSchema,
+  pooledUnusedValue: z.optional(z.strictObject({
+    status: z.literal(USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE.status),
+    reason: z.literal(USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE.reason),
+  })),
 }));
 export type UsagePlanInsights = z.infer<typeof UsagePlanInsightsSchema>;
 
@@ -178,5 +187,5 @@ function recordedWeek(input: Parameters<typeof projectUsagePlanInsights>[0]): Us
 /** Existing A/B/H composition only: no query, cache, inferred account link or model chooser. */
 export function projectUsagePlanInsights(input: Readonly<{ query: UsageQuery; nowMs?: number; quota?: readonly ConnectedServiceQuotaGetResultV1[];
   accounting?: UsageAnalyticsQueryResponse; accountingAsOfMs?: number; howYouWork?: UsageHowYouWork }>): UsagePlanInsights {
-  return { accounts: (input.quota ?? []).map(read => accountInsights(read, input)), recordedWeek: recordedWeek(input) };
+  return { accounts: (input.quota ?? []).map(read => accountInsights(read, input)), recordedWeek: recordedWeek(input), pooledUnusedValue: USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE };
 }

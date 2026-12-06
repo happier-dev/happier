@@ -1226,6 +1226,8 @@ describe('resolveUsagePageAggregation', () => {
         range: { ...period, complete: false }, ranked: [], sources: [] } } }] }, bundledUsageModelPriceCatalog);
     expect(relativeResult.results[0]).toMatchObject({ shownQuery: relative,
       planInsights: { accounts: [{ value: { status: 'available', amountUsd: 4, period } }] }, coach: { period } });
+    const pooledUnusedValue = UsageQueryBatchResultSchema.parse(relativeResult).results[0]!.planInsights?.pooledUnusedValue;
+    expect(pooledUnusedValue).toEqual({ status: 'insufficient_basis', reason: 'meter_window_attribution_unavailable' });
     expect(project({ ...read, current: { ...read.current!, subscription: { ...read.current!.subscription!,
       enteredMonthlyPrice: { amount: 2, currency: 'EUR', enteredAtMs: 100 } } } })).toMatchObject({ amountUsd: 4,
         priceMultiple: { status: 'insufficient_basis', reason: 'currency_mismatch' } });
@@ -1410,12 +1412,26 @@ describe('resolveUsagePageAggregation', () => {
       { group: { service, groupId: 'secondary' }, memberAccountIds: ['work'], activeAccountId: null,
         selection: { status: 'error' as const, errorCode: 'permission_denied', value } },
     ];
-    const result = resolveUsagePageAggregation({ queries: [query], pools: [{ query, value: pools }] }, bundledUsageModelPriceCatalog);
+    const nowMs = 100;
+    function quotaRead(accountId: string, limit: number, used: number) {
+      const recordKey = { providerId: 'codex', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+      return ConnectedServiceQuotaGetResultV1Schema.parse({ source: { ref: { service, accountId }, bindingKind: 'account' },
+        current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
+          accountSubject: { kind: 'providerSubject', id: accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
+          staleAfterMs: 300_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+          meters: [{ meterId: 'weekly', label: 'Weekly', used, limit, utilizationPct: used / limit * 100,
+            unit: 'count', status: 'ok', resetsAt: 604_800_000, windowDurationMs: 604_800_000 }] }, pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
+    }
+    const result = resolveUsagePageAggregation({ queries: [query], nowMs, pools: [{ query, value: pools }],
+      quota: { status: 'available', value: [quotaRead('work', 100, 26), quotaRead('personal', 200, 150)] } }, bundledUsageModelPriceCatalog);
     expect(result.results[0]).toMatchObject({ pools: [pools[0], {
       group: pools[1]!.group, memberAccountIds: ['work'], activeAccountId: null,
       selection: { status: 'error', errorCode: 'permission_denied' },
     }] });
-    expect(UsageQueryBatchResultSchema.safeParse(result).success).toBe(true);
+    const headline = UsageQueryBatchResultSchema.parse(result).results[0]!.pooledHeadline;
+    expect(headline).toMatchObject({ kind: 'available', accountCount: 2, windowLabel: 'Weekly',
+      segments: [{ accountId: 'work', meterId: 'weekly' }, { accountId: 'personal', meterId: 'weekly' }] });
+    expect(headline?.kind === 'available' ? headline.remainingFraction : undefined).toBeCloseTo(124 / 300);
     expect(UsageQueryBatchResultSchema.safeParse({ ...result, results: [{ ...result.results[0], pools: [pools[1]] }] }).success).toBe(false);
   });
   it('retains exact admitted pool decisions through repeated failed reads and replaces them on recovery', () => {

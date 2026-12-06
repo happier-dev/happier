@@ -393,6 +393,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       }] }, { surface: 'mcp', serverId: 'home' });
       expect(result.ok).toBe(true);
       const { results } = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
+      expect(results[0]?.pooledHeadline).toEqual({ kind: 'member_count', accountCount: 2 });
       expect(results[0]?.pools).toMatchObject([{ group: group.ref, memberAccountIds: borrowedQuota.map(row => row.profileId),
         selection: { status: 'available', machineId, value: { borrowedQuota } } }]);
     } finally {

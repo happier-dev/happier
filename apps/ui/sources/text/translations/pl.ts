@@ -18683,6 +18683,7 @@ settingsSession: {
       planValueTitle: "Wartość planu",
       planDetails: "Szczegóły",
       moreDetailLater: "Więcej szczegółów pojawi się po kilku tygodniach odczytów.",
+      pooledValueMissingWitness: "Aby oszacować niewykorzystaną wartość puli, trzeba powiązać wycenione użycie z limitem zużytym w każdym odpowiadającym mu okresie resetowania.",
       attributionNote: "To użycie nie jest jeszcze przypisane do tych kont, więc nie da się obliczyć wartości planu.",
       plansAndResets: "Plany i resety",
       paceTargetLink: "Docelowe tempo",

@@ -920,7 +920,7 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
  * nothing it can do yet (Pending messages before any allowance is read) registers and leaves. The page header says each
  * sentence once under Details (82D B8: one header status line). Off the page a body says its own sentence.
  */
-export type UsagePageDependency = 'busy' | 'resetStartNoReading' | 'planValueUnattributed';
+export type UsagePageDependency = 'busy' | 'resetStartNoReading' | 'planValueUnattributed' | 'meter_window_attribution_unavailable';
 export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency, cardId: string | null) => () => void) | null>(null);
 
 /** The page assigns each qualified ownership cause to one eligible Limits placement. */

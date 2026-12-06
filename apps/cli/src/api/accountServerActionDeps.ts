@@ -1,5 +1,5 @@
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -894,12 +894,12 @@ export function createAccountServerActionDeps(input: Readonly<{
             if (!result.ok) throw result.error;
             if (!result.value) return [];
             const groups = result.value.profile.connectedAccountGroupsV4.map(group => {
-              const members = projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members);
+              const roster = projectUsagePoolRoster(group.members);
               return {
                 group: group.ref, groupKey: createCanonicalJsonSigningInput(group.ref),
-                memberAccountIds: members.flatMap(row => row.kind === 'owned' || row.member.enabled ? [row.profileId] : []),
+                ...roster,
                 activeAccountId: group.activeConnectedAccountId,
-                includeBorrowedQuota: members.some(row => row.kind === 'borrowed' && row.member.enabled),
+                includeBorrowedQuota: roster.borrowedMemberAccountIds !== undefined,
               };
             });
             const canReadSelection = !context.externalActionCredential && !context.externalActionExecutionAuthorization;

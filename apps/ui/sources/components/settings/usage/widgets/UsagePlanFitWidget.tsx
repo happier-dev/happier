@@ -37,6 +37,7 @@ import {
   UsagePlanDisclosure,
 } from './plans/UsagePlanParts';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { useUsageDisclosureCommand } from './usageMountedControls';
 
 /**
@@ -62,6 +63,9 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   const attributionInDetails = planFitGaps.attribution && registerDependency !== null;
   React.useLayoutEffect(() => attributionInDetails ? registerDependency?.('planValueUnattributed', cardId) : undefined,
     [attributionInDetails, registerDependency, cardId]);
+  const pooledValueDetails = projection.pools.length > 0
+    ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
+    : null;
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
@@ -75,6 +79,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
         />
         {props.slice.planInsights?.recordedWeek.status === 'available'
           ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null}
+        {pooledValueDetails}
       </View>
     );
   }
@@ -156,6 +161,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
           {paceTargetLink}
         </UsagePlanDisclosure>
         {recordedWeek}
+        {pooledValueDetails}
         <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
           onRetry={props.model.refresh} testID={`${props.testID}.state`} promise={t('usage.board.plans.planFitNoneConnected')} />
       </View>
@@ -171,6 +177,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
           onToggle={() => setCaveatsOpen(open => !open)} />
       ) : null}
       {recordedWeek}
+      {pooledValueDetails}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
         onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={drawn.length === 0}
         showStandaloneUnreadCount

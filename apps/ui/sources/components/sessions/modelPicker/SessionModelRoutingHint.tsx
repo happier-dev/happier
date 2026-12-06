@@ -4,6 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
+import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { UsagePooledValueDetails } from '@/components/settings/usage/widgets/plans/UsagePooledValueDetails';
 import { readUsageWidgetSelection } from '@/components/settings/usage/usageWidgetSelectionRead';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
@@ -226,6 +228,8 @@ function RoutingHintBody(
           )}
         </View>
       ))}
+      <UsagePooledValueDetails value={USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE}
+        testID={`${props.testID ?? 'session-model-routing-hint'}.pooledValueDetails`} />
       <View style={styles.footer}>
         <Text style={styles.footerText} numberOfLines={1}>
           {t('usage.board.plans.hintFooter')}

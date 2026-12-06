@@ -18725,6 +18725,7 @@ settingsSession: {
             planValueTitle: "Valore del piano",
             planDetails: "Dettagli",
             moreDetailLater: "Altri dettagli appariranno dopo qualche settimana di letture.",
+            pooledValueMissingWitness: "Per stimare il valore inutilizzato del gruppo, l’utilizzo con prezzo deve essere associato alla quota consumata in ogni periodo di rinnovo corrispondente.",
             attributionNote: "Questo utilizzo non è ancora collegato a questi account, quindi il valore del piano non si può calcolare.",
             plansAndResets: "Piani e reset",
             paceTargetLink: "Obiettivo di ritmo",

@@ -8980,6 +8980,14 @@ allocation shape; the inspected 0.2 predecessor has no such seam. There is no ne
 SDK ABI, released-client floor or compatibility adapter. The scoped-clean 0.2
 frontier above has no corresponding Usage Action result seam.
 
+A development `usage.query` slice can carry `pooledHeadline`. Plans reads the
+weighted remaining fraction from this same projection. It uses a member count
+when any member lacks a fresh compatible reading with a known capacity. Signed
+plan insights carry `pooledUnusedValue` with status `insufficient_basis` and
+reason `meter_window_attribution_unavailable` while priced usage lacks attribution
+to a witnessed provider meter and reset window. These closed optional fields
+require matching development writers and strict readers.
+
 `connectedServices.quota.get` is a read, not a provider refresh. It opens current
 and requested history under the captured Account encryption mode and projects
 pace only from witnessed window duration, reset and utilization facts. Unknown

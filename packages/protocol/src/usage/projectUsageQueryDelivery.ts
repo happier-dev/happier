@@ -112,6 +112,7 @@ export type UsageQuerySourceState = z.infer<typeof UsageQuerySourceStateSchema>;
 export const UsageQueryPoolSnapshotSchema: z.ZodMiniObject<{
     group: typeof QualifiedConnectedAccountGroupRefSchema;
     memberAccountIds: z.ZodMiniArray<z.ZodMiniString<string>>;
+    borrowedMemberAccountIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
     activeAccountId: z.ZodMiniNullable<z.ZodMiniString<string>>;
     selection: z.ZodMiniObject<(ReturnType<typeof z.extend<ReturnType<typeof z.omit<typeof UsageQuerySourceStateSchema, { source: true }>>, {
         machineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -120,6 +121,7 @@ export const UsageQueryPoolSnapshotSchema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   group: QualifiedConnectedAccountGroupRefSchema,
   memberAccountIds: z.array(z.string().check(z.trim(), z.minLength(1))),
+  borrowedMemberAccountIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   activeAccountId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   selection: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(UsageQuerySourceStateSchema, { source: true }), {
     machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -154,6 +156,14 @@ function readMergedLinkFacts({ outcomes, ...facts }: UsageMergedOutcomeSummary) 
   return { ...facts, outcomes: outcomes.map(({ key, mergedAtMs }) => ({ key, mergedAtMs })) };
 }
 
+const UsagePoolHeadlineSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('member_count'), accountCount: z.number().check(z.int(), z.minimum(2)) }),
+  z.strictObject({ kind: z.literal('available'), accountCount: z.number().check(z.int(), z.minimum(2)),
+    service: QualifiedConnectedAccountGroupRefSchema.shape.service, windowLabel: z.string(),
+    remainingFraction: z.number().check(z.minimum(0), z.maximum(1)),
+    segments: z.array(z.strictObject({ accountId: z.string(), meterId: z.string() })) }),
+]));
+
 export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
   key: z.string().check(z.minLength(1)),
   requestedQuery: UsageQuerySchema,
@@ -165,6 +175,7 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
   costFactTotals: z.optional(z.array(UsageCostFactTotalSchema)),
   quota: z.optional(z.array(ConnectedServiceQuotaGetResultV1Schema)),
   pools: z.optional(z.array(UsageQueryPoolSnapshotSchema)),
+  pooledHeadline: z.optional(UsagePoolHeadlineSchema),
   planInsights: z.optional(UsagePlanInsightsSchema),
   comparison: z.optional(z.strictObject({ query: UsageQuerySchema, accounting: z.optional(UsageQueryAccountingSchema),
     costFactTotals: z.optional(z.array(UsageCostFactTotalSchema)),

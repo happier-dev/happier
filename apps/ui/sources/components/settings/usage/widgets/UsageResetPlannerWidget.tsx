@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usageResetStartFailureMessage } from './plans/usageResetStartFailure';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -471,7 +472,8 @@ function WaitingRow(
     state === 'approval'
       ? t('usage.board.plans.waitingApproval')
       : state === 'failed'
-        ? t('usage.board.plans.waitingCancelFailed')
+        ? action.failureMessage ?? (action.failure?.errorCode === 'reset_start_unavailable'
+          ? usageResetStartFailureMessage(action.failure) : t('usage.board.plans.waitingCancelFailed'))
         : props.ready
           ? t('usage.board.plans.waitingReady')
           : t('usage.board.plans.waitingHeld');

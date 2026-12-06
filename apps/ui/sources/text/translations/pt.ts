@@ -18458,6 +18458,7 @@ settingsSession: {
             planValueTitle: "Valor do plano",
             planDetails: "Detalhes",
             moreDetailLater: "Mais detalhes aparecem após algumas semanas de leituras.",
+            pooledValueMissingWitness: "Para estimar o valor não utilizado do grupo, o uso com preço precisa estar associado à cota consumida em cada período de redefinição correspondente.",
             attributionNote: "Este uso ainda não está vinculado a estas contas, por isso não é possível calcular o valor do plano.",
             plansAndResets: "Planos e reinícios",
             paceTargetLink: "Meta de ritmo",

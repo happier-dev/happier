@@ -18631,6 +18631,7 @@ settingsSession: {
             planValueTitle: "プランの価値",
             planDetails: "詳細",
             moreDetailLater: "数週間分の読み取りがたまると、詳細が表示されます。",
+            pooledValueMissingWitness: "プールの未使用分の価値を見積もるには、料金が確認できる使用量と、各対象リセット期間に消費した利用枠との対応が必要です。",
             attributionNote: "この使用量はまだこれらのアカウントに紐付いていないため、プランの価値を算出できません。",
             plansAndResets: "プランとリセット",
             paceTargetLink: "ペース目標",

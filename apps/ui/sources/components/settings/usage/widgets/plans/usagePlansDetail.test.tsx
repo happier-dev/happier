@@ -1919,7 +1919,8 @@ it('shows the known retry from the selector for a wholly used-up pool and keeps 
 
   await screen.update(wrap(<UsageCapacityWidget {...propsFor(selection)} id="usage_capacity" testID="cap" />));
   expect.soft(screen.findByTestId('cap.firstBack')).toBeNull();
-  expect(screen.findHostByTestId('cap.tightest')?.props.accessibilityLabel).toContain('0%');
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.findHostByTestId('cap.cell.a')?.props.accessibilityLabel).toContain('0%');
 });
 
 it('gives each Limits pool its own exhausted tone and distinguishes low and healthy quota', async () => {
@@ -1981,6 +1982,10 @@ it('gives each Limits pool its own exhausted tone and distinguishes low and heal
     expect.soft([...new Set(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor))], id)
       .toEqual([tone === 'neutral' ? agentColour : lightTheme.colors.state[tone].foreground]);
   }
+  const spentHead = screen.findHostByTestId('cap.usedFirst.spent');
+  const routedHead = screen.findHostByTestId('cap.usedFirst.routed');
+  expect(spentHead?.findAllByType('Text').flatMap(collectNodeText).join(' ')).toContain(formatMoment(now + DAY, now));
+  expect(routedHead?.findAllByType('Text').flatMap(collectNodeText).join(' ')).toContain(t('common.next'));
   expect(screen.findHostByTestId('cap.cell.unread')).toBeNull();
 });
 
@@ -2593,6 +2598,15 @@ it("binds one Session's pending message to a reset with the exact witnessed inpu
         />, credentials,
       ),
     );
+    setReading({ ...witnessed, current: { ...witnessed.current!, observedAtMs: now - 7 * DAY } });
+    const stalePicker = screen.findAllByType(DropdownMenu)
+      .find(node => node.props.testID === 'reset.resetStart.local-1.pick')!;
+    await act(async () => { stalePicker.props.onSelect(stalePicker.props.items[0].id); });
+    await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeTruthy());
+    await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('usage.board.plans.resetStartStale')));
+    expect(requests()).toEqual([]);
+    setReading(witnessed);
     const picker = screen
       .findAllByType(DropdownMenu)
       .find((node) => node.props.testID === 'reset.resetStart.local-1.pick')!;

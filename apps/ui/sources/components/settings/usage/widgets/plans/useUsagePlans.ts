@@ -25,10 +25,8 @@ import { t } from '@/text';
 import { isUsageQuotaOwnershipUnproven } from '../usageBodyKit';
 import {
   projectUsagePlans,
-  projectUsagePoolHeadline,
   type UsagePlanAccount,
   type UsagePlansProjection,
-  type UsagePoolHeadline,
 } from './usagePlansModel';
 
 export type UsagePlanAccountName = Readonly<{
@@ -47,7 +45,7 @@ export type UsagePlanAccountName = Readonly<{
   legacyServiceId: ConnectedServiceId | null;
 }>;
 
-const accountKeyOf = (
+export const accountKeyOf = (
   service: Readonly<{ pluginId: string; localId: string }>,
   accountId: string,
 ) => `${service.pluginId}/${service.localId}:${accountId}`;
@@ -61,7 +59,7 @@ const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
  * Nothing here ranks or weights accounts.
  */
 export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh']): Readonly<{
-  projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsagePoolHeadline }>;
+  projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsageQueryResultSlice['pooledHeadline'] }>;
   selectionPools: UsagePlansProjection['pools'];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
   inUse: ReadonlySet<string>;
@@ -90,10 +88,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
     enabled: admittedPools.length > 0,
   });
-  const pooledHeadline = React.useMemo(
-    () => projectUsagePoolHeadline(baseProjection.accounts, admittedPools),
-    [baseProjection.accounts, admittedPools],
-  );
+  const pooledHeadline = admittedPools.length === baseProjection.pools.length ? slice.pooledHeadline : undefined;
   const projection = React.useMemo(() => ({ ...baseProjection, pooledHeadline, pools: admittedPools.map(pool => ({
     ...pool,
     name: presentQualifiedConnectedAccountTarget({ target: { kind: 'group', service: pool.service, groupId: pool.groupId },

@@ -18516,6 +18516,7 @@ settingsSession: {
             planValueTitle: "Planwert",
             planDetails: "Details",
             moreDetailLater: "Mehr Details erscheinen nach ein paar Wochen mit Messwerten.",
+            pooledValueMissingWitness: "Der ungenutzte Wert des Pools lässt sich schätzen, wenn die bepreiste Nutzung dem verbrauchten Kontingent im jeweiligen Rücksetzzeitraum zugeordnet ist.",
             attributionNote: "Diese Nutzung ist diesen Konten noch nicht zugeordnet, daher lässt sich der Tarifwert nicht ermitteln.",
             plansAndResets: "Tarife und Zurücksetzungen",
             paceTargetLink: "Tempoziel",

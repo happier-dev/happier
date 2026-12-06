@@ -1,5 +1,3 @@
-import { isOwnedQualifiedConnectedAccountGroupMemberV4,
-    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
@@ -20,7 +18,7 @@ import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalize
 import { collectUsageWorkSources, readUsageWorkSessionTurns, resolveUsageWorkSessionTarget } from '@happier-dev/protocol/usage/usageWorkSources';
 import { hasSameUsageQueryWorkEvidenceMembership, usageQueryNeedsSessionCandidates } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageSessionEvidenceCoverage } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
-import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaFields, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaFields, projectUsagePoolHeadline, projectUsagePoolRoster, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { isMachineRpcTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -411,8 +409,7 @@ function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readon
     const scope = readOpenedQuotaScope(context);
     const groups = (scope?.state.profile.connectedAccountGroupsV4 ?? []).map(group => ({
         group: group.ref,
-        memberAccountIds: projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members)
-            .flatMap(row => row.kind === 'owned' || row.member.enabled ? [row.profileId] : []),
+        ...projectUsagePoolRoster(group.members),
         activeAccountId: group.activeConnectedAccountId,
     }));
     const previousByKey = new Map(previous?.results.map(slice => [slice.key, slice.pools]));
@@ -433,6 +430,7 @@ async function readUiUsagePools(context: UsageQueryAccountContext, opened: reado
     const targets = new Map<string, {
         machineId: string;
         group: UsageQueryPoolSnapshot['group'];
+        includeBorrowedQuota: boolean;
         positions: { queryIndex: number; poolIndex: number }[];
     }>();
     opened.forEach((snapshot, queryIndex) => snapshot.value.forEach((pool, poolIndex) => {
@@ -442,20 +440,17 @@ async function readUiUsagePools(context: UsageQueryAccountContext, opened: reado
         const target = targets.get(key);
         const position = { queryIndex, poolIndex };
         if (target) target.positions.push(position);
-        else targets.set(key, { machineId, group: pool.group, positions: [position] });
+        else targets.set(key, { machineId, group: pool.group, includeBorrowedQuota: pool.borrowedMemberAccountIds !== undefined, positions: [position] });
     }));
     if (!targets.size) return opened;
-    const borrowedGroups = new Set((readOpenedQuotaScope(context)?.state.profile.connectedAccountGroupsV4 ?? [])
-        .filter(group => group.members.some(member => member.enabled && !isOwnedQualifiedConnectedAccountGroupMemberV4(member)))
-        .map(group => JSON.stringify(group.ref)));
     let values = [...opened];
     try {
         await withUiConnectedServiceReader(context, signal, async (_quota, readSelection) => {
-            await Promise.all([...targets.values()].map(async ({ machineId, group, positions }) => {
+            await Promise.all([...targets.values()].map(async ({ machineId, group, includeBorrowedQuota, positions }) => {
                 let selection: UsageQueryPoolSnapshot['selection'];
                 try {
                     const value = await readSelection({ machineId, group,
-                        ...(borrowedGroups.has(JSON.stringify(group)) ? { includeBorrowedQuota: true } : {}) });
+                        ...(includeBorrowedQuota ? { includeBorrowedQuota: true } : {}) });
                     selection = 'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
                         : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
                 } catch (error) {
@@ -2273,12 +2268,12 @@ export async function readUiUsageQueryBatch(
                 const prior = shownByKey.get(key);
                 if (query.includeQuota === false) return prior ? [prior] : [];
                 const view = resolveUsageQuotaSourceSnapshot({ quota: pricedQuota, quotaByQuery: pricedQuota.quotaByQuery }, query);
-                const { sources: allowanceSources, ...fields } = projectUsageQuotaFields(query, view, poolsByKey.get(key), prior?.pools);
+                const { sources: allowanceSources, ...fields } = projectUsageQuotaFields(query, view, poolsByKey.get(key), prior?.pools, Date.now());
                 const independentSources = prior?.sources.filter(({ source }) => usagePageReadFamily(source) !== 'quota'
                     && !source.startsWith('selection:')) ?? [{ source: 'accounting', status: query.includeAccounting ? 'pending' : 'unsupported' } satisfies UsageQuerySourceState];
                 const sources = [...independentSources, ...allowanceSources];
                 return [{ ...prior, key, requestedQuery: query, shownQuery: prior?.shownQuery ?? query, sources,
-                    quota: fields.quota, pools: fields.pools,
+                    quota: fields.quota, pools: fields.pools, pooledHeadline: fields.pooledHeadline,
                     pending: sources.some(source => isUsageQuerySourceOutstanding(query, source)) }];
             });
             return retainUsageQueryResultReferences({ v: 1, results }, shown);
@@ -3564,8 +3559,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                                 sources.filter(state => state.source.startsWith('quota:')).map(state => ({
                                     state, value: quota.get(state.source.slice('quota:'.length)) ?? null,
                                 })), 'partial');
-                            return { ...slice, quota: [...quota.values()], sources: sources.map(state => state.source === 'quota'
-                                ? { source: 'quota', ...aggregate } : state) };
+                            const updatedQuota = [...quota.values()];
+                            const updatedSources = sources.map(state => state.source === 'quota' ? { source: 'quota', ...aggregate } : state);
+                            return { ...slice, quota: updatedQuota, sources: updatedSources,
+                                pooledHeadline: projectUsagePoolHeadline(slice.pools, updatedQuota, updatedSources, Date.now()) };
                         }) };
                     }
                     // Reconcile each revision against the same entry's admitted

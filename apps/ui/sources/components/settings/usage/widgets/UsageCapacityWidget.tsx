@@ -29,6 +29,7 @@ import {
 } from './usageBodyKit';
 import type { UsagePlanAccount, UsagePlanPool, UsagePlanWindow } from './plans/usagePlansModel';
 import {
+  accountKeyOf,
   useUsagePlans,
   useUsagePoolSelections,
   type UsagePlanAccountName,
@@ -203,34 +204,19 @@ function buildRuns(
   return runs;
 }
 
-/** Resolve the selector's pick to the existing Plan row. */
-function readNextPoolAccount(
-  pools: readonly UsagePlanPool[],
-  selections: ReadonlyMap<string, UsagePoolSelectionState>,
+function readPoolRouting(
+  pool: UsagePlanPool,
+  state: UsagePoolSelectionState | undefined,
+  exhaustion: UsagePoolExhaustion | undefined,
   accounts: readonly UsagePlanAccount[],
-): UsagePlanAccount | null {
-  for (const pool of pools) {
-    const state = selections.get(pool.key);
-    if (!state || typeof state === 'string' || 'status' in state || !state.selection.selected) continue;
-    const { profileId } = state.selection.selected;
-    const picked = readUsagePoolAccount(pool, accounts, profileId);
-    if (picked) return picked;
-  }
-  return null;
-}
-
-function readNextLimitsQuotaRetry(
-  pools: readonly UsagePlanPool[],
-  poolExhaustion: ReadonlyMap<string, UsagePoolExhaustion>,
-  accounts: readonly UsagePlanAccount[],
-): Readonly<{ account: UsagePlanAccount; retryAtMs: number }> | null {
-  for (const pool of pools) {
-    const retry = poolExhaustion.get(pool.key)?.nextQuotaRetry;
-    if (!retry) continue;
-    const account = readUsagePoolAccount(pool, accounts, retry.profileId);
-    if (account) return { account, retryAtMs: retry.retryAtMs };
-  }
-  return null;
+) {
+  const selected = state && typeof state === 'object' && !('status' in state) ? state.selection.selected : null;
+  const retry = exhaustion?.nextQuotaRetry;
+  const retryAccount = retry ? readUsagePoolAccount(pool, accounts, retry.profileId) : null;
+  return {
+    next: selected ? readUsagePoolAccount(pool, accounts, selected.profileId) : null,
+    firstBack: retry && retryAccount ? { account: retryAccount, retryAtMs: retry.retryAtMs } : null,
+  };
 }
 
 /** A run's identity as a list key: an account can belong to several pools, so the account's own key alone repeats across runs. */
@@ -273,7 +259,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         const exhaustion = readUsagePoolExhaustion(pool, projection.accounts, state.selection, nowMs);
         if (exhaustion) poolExhaustion.set(pool.key, exhaustion);
       }
-      const built = buildRuns(drawn, projection.pools, selections, poolExhaustion, nowMs);
+      // Plans keeps counted pool members visible even where no allowance was read.
+      // Compact meters continue to draw the measured accounts only.
+      const accounts = pooled ? drawn : projection.accounts.filter(account => isUsagePlanAccountDrawn(account)
+        || (account.source === null && projection.pools.some(pool => pool.accountKeys.includes(account.key))));
+      const built = buildRuns(accounts, projection.pools, selections, poolExhaustion, nowMs);
       const exhaustedByAccount = new Map<string, boolean>();
       for (const { cells } of built) {
         for (const cell of cells) {
@@ -300,18 +290,27 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ),
     [projection.accounts, nameOf],
   );
-  const nextPoolAccount = selections && readNextPoolAccount(selectionPools, selections, projection.accounts);
+  const routing = new Map(projection.pools.map(pool => [pool.key,
+    readPoolRouting(pool, selections?.get(pool.key), poolExhaustion.get(pool.key), projection.accounts)]));
+  const singlePool = projection.pools.length === 1 ? routing.get(projection.pools[0]!.key) : undefined;
+  const nextPoolAccount = singlePool?.next ?? null;
   const solo = projection.accounts.length === 1 ? projection.accounts[0] : undefined;
   const next = nextPoolAccount ?? (selections !== null && solo
     && !selectionPools.some(pool => pool.accountKeys.includes(solo.key))
     && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null);
-  const nextRemaining = nextPoolAccount?.headline?.remainingFraction ?? null;
+  const nextLine = (account: UsagePlanAccount) => {
+    const fraction = account.headline?.remainingFraction;
+    return [`${t('common.next')} ${nameOf(account).title}`, fraction == null
+      ? t('usage.board.plans.cellUnknown')
+      : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(fraction) })].join(' · ');
+  };
+  const retryLine = (retry: NonNullable<ReturnType<typeof readPoolRouting>['firstBack']>) =>
+    [t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(retry.account).title }),
+      formatMoment(retry.retryAtMs, nowMs)].join(' · ');
   // Until the selector answers, which account leads is not known: the headline's room is held and no caption is said,
   // so the tightest standing in never turns into the next account after arrival (acceptance 11-13 #2).
-  const deciding = selections !== null && next === null && [...selections.values()].some(state => state === 'loading');
-  const spentRetry = selections !== null && next === null && !deciding
-    ? readNextLimitsQuotaRetry(selectionPools, poolExhaustion, projection.accounts)
-    : null;
+  const deciding = singlePool !== undefined && next === null && [...selections?.values() ?? []].some(state => state === 'loading');
+  const spentRetry = next === null && !deciding ? singlePool?.firstBack ?? null : null;
   // Beside other widgets the headline account is one figure and one meter and the rest one line: the next account
   // always, the tightest standing in when the pooled bar has no room for a label per segment. Listing them instead
   // grew the column ~240 px past the Daily chart beside it (R6 N12); their figures are Plans' to compare.
@@ -319,8 +318,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // `d2top-A` "47% left across 7 accounts"): the figure, then one segment per counted member. The selector's pick does
   // not change the pooled figure, so it leads before the selector answers too. Only "first back at" (every route used
   // up) says more than it.
-  const pooledHeadline = projection.pooledHeadline.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
-  const memberCount = projection.pooledHeadline.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
+  const pooledHeadline = projection.pooledHeadline?.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
+  const memberCount = projection.pooledHeadline?.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
   const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
@@ -337,7 +336,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // account whose allowance was never read is not one more figure: it is said apart.
   const lead = deciding ? null : next ?? projection.tightest?.account ?? null;
   // The accounts the headline already says: the pooled headline's counted members, or the one account it names.
-  const saidKeys = pooledHeadline !== null ? new Set(pooledHeadline.segments.map(segment => segment.accountKey))
+  const saidKeys = pooledHeadline !== null ? new Set(pooledHeadline.segments.map(segment => accountKeyOf(pooledHeadline.service, segment.accountId)))
     : compact && lead !== null ? new Set([lead.key]) : null;
   const othersLine = saidKeys === null || (pooledHeadline !== null && !pooled) ? null : (() => {
     const others = projection.accounts.filter((account) => !saidKeys.has(account.key));
@@ -418,9 +417,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     othersLine,
   ].filter(Boolean).join(' · ') || null;
   // Meter the pooled window in the same switching order as the account rows.
-  const pooledWindows = new Map(pooledHeadline?.segments.map(segment => [segment.accountKey, segment.window]));
+  const pooledWindows = new Map(pooledHeadline?.segments.map(({ accountId, meterId }) =>
+    [accountKeyOf(pooledHeadline.service, accountId), meterId]));
   const pooledCells = pooledHeadline === null ? null : runs.flatMap(run => run.cells.flatMap((cell): Cell[] => {
-    const window = pooledWindows.get(cell.account.key);
+    const meterId = pooledWindows.get(cell.account.key);
+    const window = cell.account.windows.find(window => window.meterId === meterId);
     if (!window) return [];
     pooledWindows.delete(cell.account.key);
     return [{ ...cell, window }];
@@ -571,9 +572,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ) : null}
       {isPlans && nextPoolAccount ? (
         <Text style={[styles.subline, text.detail]} numberOfLines={1} testID={`${props.testID}.nextAccount`}>
-          {[`${t('common.next')} ${nameOf(nextPoolAccount).title}`, nextRemaining === null
-            ? t('usage.board.plans.cellUnknown')
-            : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(nextRemaining) })].join(' · ')}
+          {nextLine(nextPoolAccount)}
         </Text>
       ) : null}
       {pooledCells !== null && pooled ? (
@@ -591,38 +590,42 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} lone={lone} testID={props.testID} />
       ) : runs.length > 0 ? (
       <View style={listed ? styles.list : styles.bar} accessibilityRole="list" testID={listed ? `${props.testID}.accounts` : undefined}>
-        {runs.map((run) => (
-          <View
-            key={runKey(run)}
-            testID={run.pool && isFramedRun(run, runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
-            style={[
-              // The outline only parts a pool from what sits beside it; a lone pool is the card's whole content, so a
-              // second box inside the card would say nothing (M33; lab p2pool A4 groups by its head alone).
-              isFramedRun(run, runs) ? runs.length > 1 ? styles.pool : styles.poolAlone : listed ? styles.list : styles.run,
-              // A run keeps room for every cell's name and address; when the runs cannot all hold it on one line
-              // (nine accounts beside a sidebar) a pool takes the next line instead of cutting each address to a
-              // fragment (acceptance 11-21 #4).
-              listed ? null : { flexGrow: run.cells.length, flexBasis: 0, minWidth: Math.min(run.cells.length * CELL_READABLE_MIN_WIDTH_PX, width ?? Infinity) },
-            ]}
-          >
-            {/* An outline says which pool it holds, so the cells beside it read as accounts outside it. A pool's head
-                also says the rule it picks by and opens Why; its cells carry their places (82C B5). */}
-            {isFramedRun(run, runs) && (run.outside || run.pool!.name) ? (
-              <View testID={`${props.testID}.pool.${run.outside ? 'outside' : run.pool!.groupId}.label`}>
-                {run.pool && selections !== null ? (
-                  <UsagePoolHead serverId={props.serverId} query={props.query} pools={projection.pools} accounts={projection.accounts}
-                    selections={selections} nameOf={nameOf} nowMs={nowMs} pool={run.pool} title={run.pool.name!}
-                    testID={`${props.testID}.usedFirst.${run.pool.groupId}`} />
-                ) : (
-                  <Text style={[styles.poolLabel, text.detail]} numberOfLines={1}>
-                    {run.outside ? t('usage.board.plans.poolOutside') : run.pool!.name}
-                  </Text>
-                )}
-              </View>
-            ) : null}
-            {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run)}</View> : renderCells(run)}
-          </View>
-        ))}
+        {runs.map((run) => {
+          const route = singlePool === undefined && run.pool ? routing.get(run.pool.key) : undefined;
+          const summary = route?.next ? nextLine(route.next) : route?.firstBack ? retryLine(route.firstBack) : undefined;
+          return (
+            <View
+              key={runKey(run)}
+              testID={run.pool && isFramedRun(run, runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
+              style={[
+                // The outline only parts a pool from what sits beside it; a lone pool is the card's whole content, so a
+                // second box inside the card would say nothing (M33; lab p2pool A4 groups by its head alone).
+                isFramedRun(run, runs) ? runs.length > 1 ? styles.pool : styles.poolAlone : listed ? styles.list : styles.run,
+                // A run keeps room for every cell's name and address; when the runs cannot all hold it on one line
+                // (nine accounts beside a sidebar) a pool takes the next line instead of cutting each address to a
+                // fragment (acceptance 11-21 #4).
+                listed ? null : { flexGrow: run.cells.length, flexBasis: 0, minWidth: Math.min(run.cells.length * CELL_READABLE_MIN_WIDTH_PX, width ?? Infinity) },
+              ]}
+            >
+              {/* An outline says which pool it holds, so the cells beside it read as accounts outside it. A pool's head
+                  also says the rule it picks by and opens Why; its cells carry their places (82C B5). */}
+              {isFramedRun(run, runs) && (run.outside || run.pool!.name) ? (
+                <View testID={`${props.testID}.pool.${run.outside ? 'outside' : run.pool!.groupId}.label`}>
+                  {run.pool && selections !== null ? (
+                    <UsagePoolHead serverId={props.serverId} query={props.query} pools={projection.pools} accounts={projection.accounts}
+                      selections={selections} nameOf={nameOf} nowMs={nowMs} pool={run.pool} title={run.pool.name!} routingSummary={summary}
+                      testID={`${props.testID}.usedFirst.${run.pool.groupId}`} />
+                  ) : (
+                    <Text style={[styles.poolLabel, text.detail]} numberOfLines={1}>
+                      {run.outside ? t('usage.board.plans.poolOutside') : run.pool!.name}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
+              {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run)}</View> : renderCells(run)}
+            </View>
+          );
+        })}
       </View>
       ) : null}
       {compactLine ?? pooledLine ? (

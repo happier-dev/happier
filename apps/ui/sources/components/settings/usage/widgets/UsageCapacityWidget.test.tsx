@@ -972,7 +972,7 @@ it('says a lone account read a while ago once too, and a used-up lone plan offer
   expect(left.findAllHostsByTestId('capacity.nextStep')).toHaveLength(0);
 });
 
-it('says Limits beside other widgets as the account the next session uses: its figure and reset, the rest in one line (owner 11-11)', async () => {
+it('keeps the selected account separate in Plans when the pool has no absolute capacities', async () => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const now = Date.now();
@@ -991,8 +991,8 @@ it('says Limits beside other widgets as the account the next session uses: its f
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   });
-  const base = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
-    pools: [{ query, value: [{ group: { service, groupId: 'team' }, memberAccountIds: ['work', 'credit-backed'], activeAccountId: 'work', selection: { status: 'pending', machineId: 'machine' } }] }],
+  const base = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: quota },
+    pools: [{ query, value: [{ group: { service, groupId: 'duo' }, memberAccountIds: ['work', 'credit-backed'], activeAccountId: 'work', selection: { status: 'pending', machineId: 'machine' } }] }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   // The selector's current pick is 'work' (60% left), not the tightest account ('spare', used up).
   const slice = { ...base, pools: base.pools!.map(pool => {
@@ -1010,6 +1010,7 @@ it('says Limits beside other widgets as the account the next session uses: its f
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
   const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
   const captions: (string | null)[] = [];
   const lend = (caption: string | null) => { if (caption !== null && captions.at(-1) !== caption) captions.push(caption); };
@@ -1021,30 +1022,19 @@ it('says Limits beside other widgets as the account the next session uses: its f
     </WidgetPresentationProvider>
     </WidgetFrameBodyCaptionContext.Provider>
   </InjectedAuthProvider>;
-  // While the selector has not answered, the headline's room is held: no tightest account standing in, no caption
-  // that changes meaning when the pick lands (acceptance 11-13 #2: "every plan · longest window" → "next session").
+  // The aggregate has a roster but no absolute caps. The selected account remains a separate Plans fact.
   const screen = await renderScreen(medium(base));
   expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
-  expect(screen.findByTestId('capacity.reading')).not.toBeNull();
-  expect(screen.getTextContent()).not.toContain(', the tightest');
+  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
   await screen.update(medium(slice));
-  expect(captions).toEqual([t('usage.board.plans.limitsCaption')]);
-  const text = screen.getTextContent();
-  expect(text).toContain('60%');
-  expect(screen.findHostByTestId('capacity.tightest')).not.toBeNull();
-  expect(text).toMatch(/60%\s*left on /);
-  expect.soft(text).toContain(t('usage.board.plans.limitsOthers', { count: 2, usedUp: 1 }));
-  expect(text).not.toContain(t('usage.board.plans.limitsOthers', { count: 2, usedUp: 2 }));
-  // The other accounts are that one line, not a segment or a cell each; the full view (Plans) keeps those.
-  expect(screen.findHostByTestId('capacity.pooled')).toBeNull();
-  expect(screen.findHostByTestId('capacity.cell.credit-backed')).toBeNull();
-  expect(screen.findHostByTestId('capacity.cell.spare')).toBeNull();
-  expect(text).not.toContain(', the tightest');
-  // At full width (Plans, a full-width Home card) the headline means the same; every plan's cell follows it.
+  expect(captions.at(-1)).toBe(t('usage.board.plans.limitsCaption'));
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
   await screen.update(<InjectedAuthProvider credentials={null}>
-    <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </UsagePageCaptionHost>
   </InjectedAuthProvider>);
-  expect(screen.getTextContent()).toMatch(/60%\s*left on /);
+  expect(String(screen.findHostByTestId('capacity.nextAccount')?.props.children)).toContain('60%');
   const creditBacked = screen.findHostByTestId('capacity.cell.credit-backed');
   expect(creditBacked?.props.accessibilityLabel).toContain('0%');
   expect(creditBacked?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUsedUp'));
@@ -1143,7 +1133,7 @@ function pooledLimitsSlice(
       selection: selectionResult,
     }),
   } : { status: 'pending' as const };
-  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: quota },
     pools: [{ query, value: [{ group, memberAccountIds: ['max', 'pro'], activeAccountId: 'max', selection }] }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,

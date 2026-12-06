@@ -1,3 +1,5 @@
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageQuotaPageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { describe, expect, it } from 'vitest';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import {
@@ -9,7 +11,6 @@ import {
   adviseUsageBankedReset,
   projectUsagePastCycles,
   projectUsagePlans,
-  projectUsagePoolHeadline,
   resolveUsageResetStartBinding,
   summarizeUsagePlanFit,
 } from './usagePlansModel';
@@ -120,6 +121,11 @@ describe('Pooled Limits headline', () => {
   const pool = (memberAccountIds: string[]) => ({
     group, memberAccountIds, activeAccountId: null, selection: { status: 'pending' as const },
   });
+  const headlineOf = (reads: readonly ConnectedServiceQuotaGetResultV1[] | undefined, pools: NonNullable<Parameters<typeof projectUsagePlans>[2]>) => {
+    const query = normalizeUsageQuery({ includeAccounting: false });
+    return resolveUsageQuotaPageAggregation({ queries: [query], nowMs: NOW, pools: [{ query, value: pools }],
+      ...(reads ? { quota: { status: 'available', value: [...reads] } } : {}) }).results[0]!.pooledHeadline;
+  };
   const read = (accountId: string, ...meters: MeterInput[]) => quotaRead({ accountId, meters });
 
   it('projects borrowed member windows from the selector even when the recipient owns no plans', () => {
@@ -149,13 +155,16 @@ describe('Pooled Limits headline', () => {
     const plans = projectUsagePlans(undefined, NOW, [{
       ...pool(candidates.map(candidate => candidate.profileId)), selection: { status: 'available', value: observed },
     }], [{ source: 'quota', status: 'unsupported', errorCode: 'no_connected_accounts' }]);
+    expect(plans.events).toHaveLength(2);
+    expect(plans.events.map(event => event.atMs)).toEqual([NOW + DAY, NOW + DAY]);
     expect(plans.noPlansConnected).toBe(false);
     expect(plans.pools[0]?.accountKeys).toEqual(plans.accounts.map(account => account.key));
     expect(plans.accounts.map(account => account.headline)).toMatchObject([
       { label: 'Weekly', remainingFraction: 1, resetAtMs: NOW + DAY },
       { label: 'Weekly', remainingFraction: 0.31, resetAtMs: NOW + DAY },
     ]);
-    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'member_count', accountCount: 2 });
+    expect(headlineOf(undefined, [pool(candidates.map(candidate => candidate.profileId))]))
+      .toEqual({ kind: 'member_count', accountCount: 2 });
   });
 
   it('uses sum of remaining allowance / sum of total allowance across comparable pool members', () => {
@@ -171,25 +180,53 @@ describe('Pooled Limits headline', () => {
       read('outside', counted),
     ];
     const members = ['large', 'small', 'spent'];
-    const plans = projectUsagePlans(reads, NOW, [pool(members), {
+    const headline = headlineOf(reads, [pool(members), {
       ...pool(['small']), group: { ...group, groupId: 'overlapping-pool' },
     }]);
-    const headline = projectUsagePoolHeadline(plans.accounts, plans.pools);
     expect(headline).toMatchObject({
       kind: 'available', accountCount: 3, windowLabel: 'Weekly', remainingFraction: 40 / 120,
     });
-    expect(headline.kind === 'available' && headline.segments.map(({ accountKey, window }) => [
-      plans.accounts.find(account => account.key === accountKey)?.accountId, window.remainingFraction,
-    ])).toEqual([['large', 0.25], ['small', 1], ['spent', 0]]);
+    expect(headline?.kind === 'available' && headline.segments).toEqual(
+      ['large', 'small', 'spent'].map(accountId => ({ accountId, meterId: 'weekly' })));
+  });
+
+  it('preserves a borrowed member whose window could not be read', () => {
+    const plans = projectUsagePlans(undefined, NOW, [{
+      ...pool(['team:first', 'team:second']),
+      selection: { status: 'error' },
+    }]);
+    expect(plans.unreadAccounts.map(account => account.accountId)).toEqual(['team:first', 'team:second']);
+    expect(plans.accounts.every(account => account.headline === null && account.source === null)).toBe(true);
+  });
+
+  it('keeps stale and elapsed windows out of the signed headline', () => {
+    const roster = [pool(['small', 'old'])];
+    const freshReset = { ...counted, resetAtMs: NOW + DAY };
+    const pastReset = { ...counted, resetAtMs: NOW - HOUR };
+    const count = { kind: 'member_count', accountCount: 2 };
+    expect(headlineOf([read('small', freshReset),
+      quotaRead({ accountId: 'old', observedAtMs: NOW - 2 * HOUR, meters: [freshReset] })], roster)).toEqual(count);
+    expect(headlineOf([read('small', pastReset), read('old', pastReset)], roster)).toEqual(count);
+  });
+
+  it('keeps a failed borrowed member distinct from an owned account with the same profile ID in another pool', () => {
+    const owned = pool(['team:shared', 'personal']);
+    const shared = { ...pool(['team:shared']), group: { ...owned.group, groupId: 'shared' },
+      borrowedMemberAccountIds: ['team:shared'], selection: { status: 'error' as const } };
+    const reads = [read('team:shared', counted), read('personal', counted)];
+    expect(headlineOf(reads, [owned, shared])).toEqual({ kind: 'member_count', accountCount: 3 });
+    const plans = projectUsagePlans(reads, NOW, [owned, shared]);
+    expect(plans.unreadAccounts.map(({ accountId, groupId }) => ({ accountId, groupId })))
+      .toEqual([{ accountId: 'team:shared', groupId: 'shared' }]);
   });
 
   it('shows the full member count when only a subset can be weighted', () => {
-    const plans = projectUsagePlans([
+    const headline = headlineOf([
       read('small', counted),
       read('large', { ...counted, used: 60, limit: 80 }),
       read('percent-only', { ...weekly, usedPct: 20 }),
-    ], NOW, [pool(['small', 'large', 'percent-only', 'unread'])]);
-    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'member_count', accountCount: 4 });
+    ], [pool(['small', 'large', 'percent-only', 'unread'])]);
+    expect(headline).toEqual({ kind: 'member_count', accountCount: 4 });
   });
 
   it.each([
@@ -200,9 +237,8 @@ describe('Pooled Limits headline', () => {
     { reason: 'no reported caps', reads: [read('first', { ...weekly, usedPct: 10 }), read('second', { ...weekly, usedPct: 20 })] },
     { reason: 'no reading', reads: [] },
   ])('has no pooled percentage when there is no comparable pair ($reason)', ({ reason, reads }) => {
-    const plans = projectUsagePlans(reads, NOW, [pool(reason === 'single member' ? ['first'] : ['first', 'second'])]);
-    expect(projectUsagePoolHeadline(plans.accounts, plans.pools))
-      .toEqual(reason === 'single member' ? { kind: 'absent' } : { kind: 'member_count', accountCount: 2 });
+    expect(headlineOf(reads, [pool(reason === 'single member' ? ['first'] : ['first', 'second'])]))
+      .toEqual(reason === 'single member' ? undefined : { kind: 'member_count', accountCount: 2 });
   });
 });
 

@@ -1,5 +1,4 @@
 import { isQuotaReadingExpired, resolveQuotaReadingExpiry } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
-import { resolveConnectedServiceQuotaMeterLimitIdentity } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { projectBorrowedPoolQuotaMeter } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -96,19 +95,6 @@ export type UsagePlanPool = Readonly<{
   /** The machine that supplied this pool's selector read; no consumer chooses a substitute. */
   selectorMachineId?: string;
 }>;
-
-type UsagePoolHeadlineSegment = Readonly<{ accountKey: string; window: UsagePlanWindow }>;
-
-export type UsagePoolHeadline =
-  | Readonly<{ kind: 'absent' }>
-  | Readonly<{ kind: 'member_count'; accountCount: number }>
-  | Readonly<{
-    kind: 'available';
-    remainingFraction: number;
-    accountCount: number;
-    windowLabel: string;
-    segments: readonly UsagePoolHeadlineSegment[];
-  }>;
 
 export type UsagePlanEvent = Readonly<{
   key: string;
@@ -328,24 +314,24 @@ export function projectUsagePlans(
     )
       tightest = { account, window, stale: older, provisional };
   }
-  events.sort(
-    (left, right) =>
-      left.atMs - right.atMs || left.key.localeCompare(right.key),
-  );
   const qualifiedPools = memberships?.map(pool => {
     const { service, groupId } = pool.group;
     const key = `${serviceKey(service)}:${groupId}`;
     const observed = pool.selection.value;
     const admitted = new Map((observed && 'selection' in observed ? observed.borrowedQuota : undefined)
       ?.map(row => [row.profileId, row]));
+    const borrowed = new Set(pool.borrowedMemberAccountIds ?? admitted.keys());
     const accountKeys = pool.memberAccountIds.map(profileId => {
       const row = admitted.get(profileId);
-      if (!row || !observed || !('selection' in observed)) return `${serviceKey(service)}:${profileId}`;
-      const { windows, freshness } = row;
+      const ownedKey = `${serviceKey(service)}:${profileId}`;
+      if (!borrowed.has(profileId) && sources.has(ownedKey)) return ownedKey;
+      const windows = row?.windows ?? [];
+      const freshness = row?.freshness;
+      const selectedAt = observed && 'selection' in observed ? observed.observedAtMs : nowMs;
       const accountKey = JSON.stringify([key, profileId]);
       const stale = pool.selection.status !== 'available' || !freshness || !isConnectedServiceQuotaObservationFresh({
         observedAtMs: freshness.capturedAtMs, maxAgeMs: freshness.staleAfterMs,
-        nowMs: Math.max(nowMs, observed.observedAtMs),
+        nowMs: Math.max(nowMs, selectedAt),
       });
       const meters = windows.map(projectBorrowedPoolQuotaMeter);
       const planWindows = meters.map(meter => projectWindow(accountKey, meter, undefined));
@@ -354,15 +340,25 @@ export function projectUsagePlans(
         state: { source: 'quota', status: windows.length === 0 ? 'unknown' : stale ? 'stale' : 'available' },
         planLabel: null, accountLabel: null, windows: planWindows, headline: pickHeadline(planWindows),
         stale, quotaExhausted: readConnectedServiceQuotaExhaustion(meters) === true,
-        observedAtMs: windows.length > 0 ? freshness?.capturedAtMs ?? observed.observedAtMs : null,
+        observedAtMs: windows.length > 0 ? freshness?.capturedAtMs ?? selectedAt : null,
         subscription: null, prices: projectProviderAccountSubscriptionMonetaryFacts({ subscription: null, nowMs }),
         recoveryCredits: null,
       });
+      if (!stale && freshness) {
+        const scheduled = projectUsageScheduledEvents([], { account: { service, accountId: profileId }, groupId,
+          meters, observedAtMs: freshness.capturedAtMs });
+        for (const event of scheduled) {
+          if (event.atMs <= nowMs) continue;
+          const window = planWindows.find(window => window.meterId === event.meterId);
+          if (window) events.push({ key: event.key, accountKey, kind: 'reset', atMs: event.atMs, label: window.label, window });
+        }
+      }
       return accountKey;
     });
     return { key, service, groupId, accountKeys,
       ...(pool.selection.machineId ? { selectorMachineId: pool.selection.machineId } : {}) };
   });
+  events.sort((left, right) => left.atMs - right.atMs || left.key.localeCompare(right.key));
   const readAccounts = accounts.filter(account => account.observedAtMs !== null);
   const unreadAccounts = accounts.filter(account => account.observedAtMs === null);
   const noPlansConnected = accounts.length === 0 && !qualifiedPools?.some(pool => pool.accountKeys.length > 0) && sourceStates?.some(state => state.source === 'quota'
@@ -370,71 +366,6 @@ export function projectUsagePlans(
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
     projectionReading: projectUsageProjectionReading(accounts),
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
-}
-
-/**
- * A single Limits headline from the pools admitted for presentation. Each account contributes at most
- * once to a cohort, even if it belongs to multiple pools. A cap weights the same fraction shown in
- * the account's window meter. Percent-only readings can't establish a weight.
- */
-export function projectUsagePoolHeadline(
-  accounts: readonly UsagePlanAccount[],
-  pools: readonly UsagePlanPool[],
-): UsagePoolHeadline {
-  const members = new Set(pools.flatMap(pool => pool.accountKeys));
-  if (members.size < 2) return { kind: 'absent' };
-
-  const byAccount = new Map(accounts.map(account => [account.key, account]));
-  type Cohort = {
-    duration: number;
-    segments: Map<string, UsagePoolHeadlineSegment>;
-    remaining: number;
-    limit: number;
-  };
-  const cohorts = new Map<string, Cohort>();
-  for (const key of members) {
-    const account = byAccount.get(key);
-    const meters = account?.read?.current?.meters;
-    if (!account || !meters || account.observedAtMs === null) continue;
-    // The Plans projection retains one window for each snapshot meter, in the same order.
-    for (const [index, window] of account.windows.entries()) {
-      const meter = meters[index]!;
-      const { limit, unit, currency } = meter;
-      if (!window.comparable || window.remainingFraction === null || limit === null || limit <= 0 ||
-        (unit === 'unknown' && !currency)) continue;
-
-      const cohortKey = JSON.stringify([
-        serviceKey(account.service), resolveConnectedServiceQuotaMeterLimitIdentity(meter),
-        meter.scope ?? meter.details?.scope, meter.modelId ?? null, window.windowDurationMs, unit, currency,
-      ]);
-      const cohort: Cohort = cohorts.get(cohortKey) ?? {
-        duration: window.windowDurationMs ?? 0, segments: new Map(), remaining: 0, limit: 0,
-      };
-      if (cohort.segments.has(key)) continue;
-      cohort.segments.set(key, { accountKey: key, window });
-      cohort.remaining += window.remainingFraction * limit;
-      cohort.limit += limit;
-      cohorts.set(cohortKey, cohort);
-    }
-  }
-
-  // A shared percentage requires a comparable measured cap for every member.
-  // Prefer the longest complete window, as for individual account headlines.
-  let best: Cohort | undefined;
-  for (const cohort of cohorts.values()) {
-    if (cohort.segments.size !== members.size) continue;
-    if (!best || cohort.duration > best.duration) best = cohort;
-  }
-  if (!best) return { kind: 'member_count', accountCount: members.size };
-
-  const segments = [...best.segments.values()];
-  return {
-    kind: 'available',
-    remainingFraction: best.remaining / best.limit,
-    accountCount: segments.length,
-    windowLabel: segments[0]!.window.label,
-    segments,
-  };
 }
 
 export function readUsagePlanFitAccountInsight(account: UsagePlanAccount, insights: UsagePlanInsights | undefined) {

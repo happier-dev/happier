@@ -18224,6 +18224,7 @@ settingsSession: {
             planValueTitle: "Valeur du forfait",
             planDetails: "Détails",
             moreDetailLater: "Plus de détails apparaîtront après quelques semaines de relevés.",
+            pooledValueMissingWitness: "Pour estimer la valeur inutilisée du groupe, il faut relier l’usage tarifé au quota consommé dans chaque période de réinitialisation correspondante.",
             attributionNote: "Cet usage n’est pas encore rattaché à ces comptes : la valeur du forfait ne peut pas être calculée.",
             plansAndResets: "Forfaits et réinitialisations",
             paceTargetLink: "Objectif de rythme",

@@ -7,6 +7,7 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import type { ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { UsageFileResultSchema, type UsageFileResult } from './usageExport.js';
+import type { ConnectedServiceQuotaMeterV1 } from '../connect/connectedServiceSchemas.js';
 
 export const UsageCalendarExportInputSchema = lazyZodSchema(() => z.strictObject({
   query: UsageQuerySchema,
@@ -22,21 +23,30 @@ export type UsageScheduledEvent = Readonly<{ key: string; account: CalendarAccou
 const accountKey = (account: CalendarAccount) => JSON.stringify([account.service.pluginId, account.service.localId, account.accountId]);
 
 /** Date facts have one owner shared by Plans and export; unknown renewal dates are never inferred. */
-export function projectUsageScheduledEvents(reads: readonly ConnectedServiceQuotaGetResultV1[]): readonly UsageScheduledEvent[] {
+export function projectUsageScheduledEvents(
+  reads: readonly ConnectedServiceQuotaGetResultV1[],
+  borrowed?: Readonly<{ account: CalendarAccount; groupId: string; observedAtMs: number;
+    meters: readonly ConnectedServiceQuotaMeterV1[] }>,
+): readonly UsageScheduledEvent[] {
   const events = new Map<string, UsageScheduledEvent>();
-  for (const read of reads) {
-    const snapshot = read.current;
-    if (!snapshot) continue;
-    const account = read.source.ref;
-    const add = (kind: UsageScheduledEvent['kind'], atMs: number, observedAtMs: number, label?: string, meterId?: string) => {
-      const identity = JSON.stringify([accountKey(account), snapshot.recordId, kind, meterId ?? null, atMs]);
+  const addForAccount = (account: CalendarAccount, readingId: string) =>
+    (kind: UsageScheduledEvent['kind'], atMs: number, observedAtMs: number, label?: string, meterId?: string) => {
+      const identity = JSON.stringify([accountKey(account), readingId, kind, meterId ?? null, atMs]);
       const key = encodeBase64(sha256(new TextEncoder().encode(identity))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       events.set(key, { key, account, kind, atMs, observedAtMs, ...(label ? { label } : {}), ...(meterId ? { meterId } : {}) });
     };
-    for (const meter of snapshot.meters) {
+  const addResets = (add: ReturnType<typeof addForAccount>, meters: readonly ConnectedServiceQuotaMeterV1[], observedAtMs: number) => {
+    for (const meter of meters) {
       const atMs = meter.resetAtMs ?? meter.resetsAt;
-      if (atMs != null) add('reset', atMs, snapshot.observedAtMs, meter.label, meter.meterId);
+      if (atMs != null) add('reset', atMs, observedAtMs, meter.label, meter.meterId);
     }
+  };
+  if (borrowed) addResets(addForAccount(borrowed.account, borrowed.groupId), borrowed.meters, borrowed.observedAtMs);
+  for (const read of reads) {
+    const snapshot = read.current;
+    if (!snapshot) continue;
+    const add = addForAccount(read.source.ref, snapshot.recordId);
+    addResets(add, snapshot.meters, snapshot.observedAtMs);
     const subscription = snapshot.subscription;
     if (subscription?.status === 'subscribed' && subscription.currentPeriodEndAtMs != null && subscription.renewal !== 'unknown') {
       add(subscription.renewal === 'on' ? 'renewal' : 'ending', subscription.currentPeriodEndAtMs, subscription.observedAtMs);

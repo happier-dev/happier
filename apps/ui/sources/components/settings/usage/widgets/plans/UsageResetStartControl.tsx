@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usageResetStartFailureMessage } from './usageResetStartFailure';
 import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { View } from 'react-native';
@@ -216,7 +217,8 @@ function ResetStartRow(
     action.state === 'approval'
       ? t('usage.board.plans.waitingApproval')
       : action.state === 'failed'
-        ? t('usage.board.plans.resetStartFailed')
+        ? action.failureMessage ?? (action.failure?.errorCode === 'reset_start_unavailable'
+          ? usageResetStartFailureMessage(action.failure) : t('usage.board.plans.resetStartFailed'))
         : !authorityCurrent
           ? t('common.unavailable')
           : null;

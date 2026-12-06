@@ -6,6 +6,7 @@ import {
   HappierPressable,
 } from '@happier-dev/plugin-ui/presentation';
 import { ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -232,7 +233,7 @@ type PoolOrderProps = Readonly<{
  * ends soonest first") or why its order is not read, and "Why this account?". The meters under it carry each member's
  * place and the one in use, so the order is never listed again; every member's reason is in Why.
  */
-export function UsagePoolHead(props: Omit<PoolOrderProps, 'testID'> & Readonly<{ pool: UsagePlanPool; title: string; testID: string }>) {
+export function UsagePoolHead(props: Omit<PoolOrderProps, 'testID'> & Readonly<{ pool: UsagePlanPool; title: string; testID: string; routingSummary?: string }>) {
   const text = usePlanText();
   const state = props.selections.get(props.pool.key) ?? 'not_loaded';
   const ordered = readOrderedQueue(state);
@@ -253,6 +254,7 @@ export function UsagePoolHead(props: Omit<PoolOrderProps, 'testID'> & Readonly<{
         <Text testID={rule === t('usage.board.plans.queueAllUsedUp') ? `${props.testID}.allUsedUp` : undefined}
           style={[styles.headMeta, text.detail]}>{[rule, cause].filter(Boolean).join(' · ')}</Text>
       ) : null}
+      {props.routingSummary ? <Text style={[styles.headMeta, text.detail]}>{props.routingSummary}</Text> : null}
       {cause && state === 'choose_machine' ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
       {ordered && explained ? (
         <View style={styles.headAction}>
@@ -814,7 +816,9 @@ function PoolWhyPopover(
 }
 
 const EMPTY_COMPARISON: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
-const COMPARISON_STRATEGIES = ['manual', 'priority', 'least_limited', 'expiry_first'] as const;
+const comparisonOrder = (strategy: string) => strategy === 'manual' ? -1 : strategy === 'expiry_first' ? 1 : 0;
+const COMPARISON_STRATEGIES = [...ConnectedServiceAuthGroupStrategyV1Schema.options]
+  .sort((left, right) => comparisonOrder(left) - comparisonOrder(right));
 
 function readComparisonResponse(snapshot: PluginUiResourceSnapshot) {
   if (isUsageQueryResourceAuthorityLost(snapshot) || !snapshot.value) return null;

@@ -17992,6 +17992,7 @@ settingsSession: {
             planValueTitle: "套餐价值",
             planDetails: "详情",
             moreDetailLater: "积累几周读数后会显示更多详情。",
+            pooledValueMissingWitness: "要估算池中未使用的价值，需将有价格记录的用量与相应重置周期内消耗的配额关联起来。",
             attributionNote: "这些用量尚未关联到这些账户，因此无法计算方案价值。",
             plansAndResets: "方案与重置",
             paceTargetLink: "节奏目标",

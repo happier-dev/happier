@@ -30,7 +30,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
@@ -315,6 +317,12 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   // the Coach (hidden, checks, digest, preferences) stays on the Coach view.
   const glance = isUsageCoachGlance(presentation);
   const strip = isUsageCoachStrip(presentation);
+  const activeScope = useActiveServerAccountScope(props.serverId);
+  const hasPools = useStorage(state => areServerAccountScopesEqual(state.profileScope, activeScope)
+    && state.profile.connectedAccountGroupsV4.length > 0);
+  const pooledValueDetails = hasPools && !glance
+    ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
+    : null;
   const reading = readUsageCoachState(props.slice) === 'reading';
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
@@ -336,6 +344,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
               title={t('usage.board.coach.unavailableTitle')}
             />}
           {configuration}
+          {pooledValueDetails}
           <UsageCoverageLine
             slice={props.slice}
             sources={USAGE_COACH_COVERAGE_SOURCES}
@@ -471,6 +480,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           />
         ) : null}
         {glance ? null : configuration}
+        {pooledValueDetails}
         <UsageCoverageLine
           slice={props.slice}
           sources={USAGE_COACH_COVERAGE_SOURCES}
