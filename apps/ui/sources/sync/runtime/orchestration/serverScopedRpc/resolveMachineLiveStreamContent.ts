@@ -53,7 +53,10 @@ export async function resolveMachineLiveStreamContent(
         expectedRunnerBinding: trust?.expectedRunnerBinding,
         trustedMachineKind: trust?.trustedMachineKind, timeoutMs: context.timeoutMs,
         ...(context.encryption ? { encryption: context.encryption,
-            decryptEncryptionKey: (value: string) => context.encryption!.decryptEncryptionKey(value) } : {}),
+            decryptEncryptionKey: (value: string) => context.encryption!.decryptEncryptionKey(value, {
+                serverId: context.targetServerId, accountId: context.targetAccountId,
+                dataKeyPurpose: 'machine', workClass: 'interactive',
+            }) } : {}),
     });
     if (!machine) throw new MachineLiveStreamPayloadErrorV1('stream_payload_mode_mismatch');
     const isMachineCurrent = () => machine.context?.isCurrent() !== false;

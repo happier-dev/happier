@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from "privacy-kit";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -130,7 +130,7 @@ export function resolveViewerSessionContentReadAvailability(
  * only: the server cannot tell whether the recipient can actually open it.
  */
 export function isStructurallyValidSessionDataKeyEnvelope(bytes: Uint8Array): boolean {
-    return parseEncryptedDataKeyEnvelopeV1(new Uint8Array(bytes)) !== null;
+    return isLegacyEncryptedDataKeyEnvelopeV1(bytes);
 }
 
 export type SessionDataKeyEnvelopeWriteResult =
@@ -169,7 +169,7 @@ export async function writeSessionDataKeyEnvelopeInTx(
     }>,
 ): Promise<SessionDataKeyEnvelopeWriteResult> {
     const encryptedDataKey = new Uint8Array(params.encryptedDataKey);
-    if (parseEncryptedDataKeyEnvelopeV1(encryptedDataKey) === null) {
+    if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey)) {
         return { ok: false, error: "invalid_envelope" };
     }
 

@@ -17,7 +17,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createDiscussion, postDiscussionMessage } from "./mutations";
 import { getDiscussion, listDiscussions, readDiscussionMessages } from "./queries";
-import { filterDiscussionsWithCurrentReadAccessInTx, resolveDiscussionContextInTx } from "./access";
+import { filterDiscussionsWithCurrentReadAccessInTx, readDiscussionAttentionAccessInTx, resolveDiscussionContextInTx } from "./access";
 import { commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, leaveDiscussion, listDiscussionParticipants, readDiscussionRecipientCensus, removeDiscussionParticipant, setDiscussionGrant, transferDiscussionOwner } from "./accessService";
 
 // Public blob storage is an external boundary; keep profile sanitization and all grants/DB logic real.
@@ -44,6 +44,28 @@ describe("Discussion grant service (SQLite)", () => {
         if (!created.ok) throw new Error(created.error);
         return { owner, invitee, outsider, discussionId: created.value.discussion.id };
     }
+
+    it('does not rescan stored Discussion envelopes whose suite and byte length agree', async () => {
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(keys.publicKey) } });
+        const rows = await Promise.all([[0, 105], [1, 73], [2, 1169]].map(([tag, length]) => {
+            const dataEncryptionKey = new Uint8Array(length);
+            dataEncryptionKey[0] = tag;
+            return db.discussion.create({ data: {
+                creationLocalId: crypto.randomUUID(), ownerAccountId: owner.id, encryptionMode: 'e2ee',
+                titleContent: { t: 'encrypted', c: 'opaque-title' }, dataEncryptionKey, creationEqualityEvidenceV1: {}, lastMessageAt: new Date(),
+            } });
+        }));
+        const read = () => inTx(tx => readDiscussionAttentionAccessInTx(tx, { accountId: owner.id, authentication }));
+        const ready = await read();
+        expect(ready?.incomplete).toBe(false);
+        expect(ready?.discussions.size).toBe(0);
+        const invalid = new Uint8Array(105);
+        invalid[0] = 1;
+        await db.discussion.update({ where: { id: rows[0].id }, data: { dataEncryptionKey: invalid } });
+        expect((await read())?.keylessDiscussionIds).toEqual([rows[0].id]);
+    });
 
     it.each(['plain', 'e2ee'] as const)('admits the owning Account automation publisher without granting Session authorship (%s)', async mode => {
         const keys = tweetnacl.box.keyPair();

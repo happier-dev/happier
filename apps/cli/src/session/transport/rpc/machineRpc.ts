@@ -451,7 +451,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     ) });
     if (mode.kind === 'resolved') expectedAccountMode = mode.mode;
   }
-  const codec = resolvePublishedMachineContentCodec({
+  const codec = await resolvePublishedMachineContentCodec({
     credentials: contentCredentials,
     machineId: params.machineId,
     expectedAccountMode,

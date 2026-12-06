@@ -129,7 +129,7 @@ export async function prepareMachineAccessKeyEnvelopes(
         // This manager-only worklist proved permission and the current caller tuple. A foreign
         // recipient tuple can only be committed after owner preparation; it is not an owner
         // envelope and never permits the historical Account-key fallback.
-        const context = resolvePublishedMachineEncryptionContext({
+        const context = await resolvePublishedMachineEncryptionContext({
           credentials: params.credentials, machineId: page.machineId, expectedAccountMode: page.encryptionMode,
           publishedDataEncryptionKey: page.callerDataEncryptionKey,
           access: { custodian: { accountId: page.custodianAccountId, displayName: '' }, role: 'manage', resourceMode: page.encryptionMode, accessState: 'ready' },

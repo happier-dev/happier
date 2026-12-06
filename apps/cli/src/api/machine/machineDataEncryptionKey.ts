@@ -1,12 +1,10 @@
 import type { StoredCredentials } from '@/persistence';
 
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { AccountScopedCryptoMaterial, ExpectedRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { admitCliMachineRowPlainMode } from '@/api/client/accountModeAdmission';
-import { decodeBase64, encodeBase64 } from '../encryption';
+import { openResourceDataKeyEnvelope } from '../encryption/resourceDataKey';
 import {
   createMachineContentCodec,
   type MachineContentCodec,
@@ -75,9 +73,9 @@ export function resolveExpectedRunnerMachineContentKeyBindingScope(params: Reado
  * that envelope; neither failed opening nor malformed presence permits fallback.
  * Genuine null/absence retains the released credential-specific Machine reader.
  */
-export function resolvePublishedMachineEncryptionContext(
+export async function resolvePublishedMachineEncryptionContext(
   params: PublishedMachineContentInput,
-): MachineContentEncryptionContext {
+): Promise<MachineContentEncryptionContext> {
   const published = params.publishedDataEncryptionKey;
   if (params.expectedAccountMode === 'unknown') {
     throw new MachineContentKeyUnavailableError(params.machineId);
@@ -88,12 +86,11 @@ export function resolvePublishedMachineEncryptionContext(
     : encryption?.type === 'legacy'
       ? { type: 'legacy', secret: encryption.secret }
       : null;
-  const accountContentSecret = accountScopedMaterial ? resolveAccountContentSecretKey(accountScopedMaterial) : null;
   const openedDataEncryptionKey =
     typeof published === 'string'
     && !isPlainMachineDataKeyMarker(published)
-    && accountContentSecret
-      ? openPublishedEnvelope(published, accountContentSecret)
+    && encryption
+      ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published, purpose: 'machine' })
       : null;
   const viewerAccountId = readAccountIdFromToken(params.credentials.token) ?? undefined;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({
@@ -139,22 +136,6 @@ export function resolvePublishedMachineEncryptionContext(
   throw new MachineContentKeyUnavailableError(params.machineId);
 }
 
-export function resolvePublishedMachineContentCodec(params: PublishedMachineContentInput): MachineContentCodec {
-  return createMachineContentCodec(resolvePublishedMachineEncryptionContext(params));
-}
-
-function openPublishedEnvelope(
-  published: string,
-  accountContentSecret: Uint8Array,
-): Uint8Array | null {
-  try {
-    const envelope = decodeBase64(published);
-    if (encodeBase64(envelope) !== published) return null;
-    return openEncryptedDataKeyEnvelopeV1({
-      envelope,
-      recipientSecretKeyOrSeed: accountContentSecret,
-    });
-  } catch {
-    return null;
-  }
+export async function resolvePublishedMachineContentCodec(params: PublishedMachineContentInput): Promise<MachineContentCodec> {
+  return createMachineContentCodec(await resolvePublishedMachineEncryptionContext(params));
 }

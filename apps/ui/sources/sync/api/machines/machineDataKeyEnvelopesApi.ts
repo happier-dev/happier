@@ -127,7 +127,10 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         }
                         return preparedOwner.encryptionKey;
                     }
-                    return await authority.context.encryption?.decryptEncryptionKey(page.callerDataEncryptionKey) ?? null;
+                    return await encryption.decryptEncryptionKey(page.callerDataEncryptionKey, {
+                        ...authority.scope, dataKeyPurpose: 'machine', workClass: 'interactive',
+                        signal: guard.signal, shouldContinue: isCurrent,
+                    });
                 },
                 transport: {
                     fetchPage: async cursor => {

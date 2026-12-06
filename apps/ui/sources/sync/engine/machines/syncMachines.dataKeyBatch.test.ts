@@ -4,6 +4,8 @@ import type { MachineDataKeyCacheEntry } from './syncMachines';
 import tweetnacl from 'tweetnacl';
 import { createDeferred, createMachineFixture } from '@/dev/testkit';
 import { Encryption } from '@/sync/encryption/encryption';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
     computeRunnerMachineContentKeyFingerprintV1,
@@ -397,6 +399,42 @@ describe('fetchAndApplyMachines machine data-key unwrapping', () => {
 
 
 describe('fetchAndApplyMachines real selected-envelope hydration', () => {
+    it('hydrates v0 and Machine SELF together from paired custody and leaves a wrong-purpose row locked', async () => {
+        const fetchAndApplyMachines = await loadFetchAndApplyMachines();
+        const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(82));
+        const contentRoot = new Uint8Array(32).fill(41);
+        const credentials = { token: legacyCredentials.token, encryption: {
+            publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.secretKey),
+            contentRoot: encodeBase64(contentRoot),
+        } };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        encryption.configureNativeCryptoWorker({ worker: createFakeCryptoWorker(), routing: { mode: 'require' } });
+        const dataKey = new Uint8Array(32).fill(39);
+        const metadata = createMachineFixture().metadata!;
+        const codec = await encryption.openEncryption(dataKey);
+        const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!);
+        const legacy = encodeBase64(await encryption.encryptEncryptionKey(dataKey));
+        // Independent HMAC-SHA-512 and libsodium fixtures for the same DEK under distinct purposes.
+        const machineSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF4zUUSEOS/15v6vjCnyxJ4+h2dam0Zdwqr5hYjT7+xATNSoVoX0Ob5S/XpKs8jHJZQ==';
+        const sessionSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxsottnX67maaCGrndBsAmqW0RgZARd42nX/sBJlXBJ6nnmEtf1KukVi+cLWU/Kypg==';
+        const rows = [machineRow('legacy', legacy), machineRow('machine-self', machineSelf), machineRow('wrong-purpose', sessionSelf)]
+            .map(row => ({ ...row, storageMode: 'e2ee', metadata: ciphertext }));
+        const applied: import('@/sync/domains/state/storageTypes').Machine[] = [];
+        try {
+            await fetchAndApplyMachines({ credentials, sourceServerId: 'home-1', expectedAccountMode: 'e2ee',
+                encryption, machineDataKeys: new Map(), request: async () => jsonResponse(rows),
+                applyMachines: (machines) => { applied.push(...machines); },
+            });
+            expect(applied).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'legacy', metadata }),
+                expect.objectContaining({ id: 'machine-self', metadata }),
+                expect.objectContaining({ id: 'wrong-purpose', metadata: null, availability: expect.objectContaining({ kind: 'locked' }) }),
+            ]));
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it.each(['use', 'manage'] as const)('keeps a shared %s Machine visible in list/detail with readable or locked E2EE content', async role => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { fetchAndApplyMachines } = await import('./syncMachines');

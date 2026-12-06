@@ -4,6 +4,8 @@ import { sha512 } from '@noble/hashes/sha512';
 import tweetnacl from 'tweetnacl';
 
 import { openBoxBundle } from './boxBundle.js';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from './encryptedDataKeyEnvelopeFormatV1.js';
+import { xWingDraft11Vectors, xWingMachineVector } from './fixtures/xWingDraft11Vectors.js';
 import { CRYPTO_GOLDEN_VECTORS } from './cryptoGoldenVectors.js';
 import {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
@@ -183,4 +185,59 @@ describe('encryptedDataKeyEnvelopeV1', () => {
       })).toThrow(/data key length/i);
     }
   });
+});
+
+describe('post-quantum fixed data key envelope', () => {
+  const root = bytesFromHex('d73e3d7f874f0386583e2f9f8b2c7e447ebe5a07c54d233fac32e68381ffb7da');
+  const dek = Uint8Array.from({ length: 32 }, (_, index) => index);
+  // Independently computed with HMAC-SHA-512 and libsodium crypto_secretbox_easy.
+  const selfEnvelope = bytesFromHex(
+    '01000102030405060708090a0b0c0d0e0f1011121314151617d1b30d40fd322c905d615304993c52d4712aa2049846a19521a4f2637d8f77f01fa13c41bbf9398d6861212bcd8f34bc',
+  );
+
+  it('distinguishes canonical SELF from the same bytes with a different tag or length', () => {
+    expect(parseEncryptedDataKeyEnvelopeV1(selfEnvelope)?.tag).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    const changedTag = selfEnvelope.slice();
+    changedTag[0] = 2;
+    expect(parseEncryptedDataKeyEnvelopeV1(changedTag)).toBeNull();
+    expect(parseEncryptedDataKeyEnvelopeV1(selfEnvelope.subarray(0, -1))).toBeNull();
+  });
+
+  it('matches the independent SELF vector and requires the admitted purpose and root', () => {
+    expect(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self',
+      dataKey: dek,
+      purpose: 'machine',
+      contentRoot: root,
+      randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
+    })).toEqual(selfEnvelope);
+
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope: selfEnvelope, purpose: 'machine', contentRoot: root })).toEqual(dek);
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope: selfEnvelope, purpose: 'session', contentRoot: root })).toBeNull();
+    expect(openEncryptedDataKeyEnvelopeV1({
+      envelope: selfEnvelope,
+      recipientSecretKeyOrSeed: root,
+    })).toBeNull();
+  });
+});
+
+
+it('opens an independent draft-11 OTHER envelope for the admitted purpose and recipient', () => {
+  const vector = xWingDraft11Vectors[0];
+  const recipient = { publicKey: bytesFromHex(vector.pk), secretKey: bytesFromHex(vector.seed) };
+  // The KEM boundary is pinned separately against all Appendix C vectors. Exercise the
+  // application envelope independently of encapsulation randomness.
+  const kem = {
+    decapsulate(ciphertext: Uint8Array, secretKey: Uint8Array) {
+      expect(ciphertext).toEqual(bytesFromHex(vector.ct));
+      expect(secretKey).toEqual(recipient.secretKey);
+      return bytesFromHex(vector.ss);
+    },
+    encapsulate() { throw new Error('Unexpected encapsulation'); },
+  };
+  const envelope = bytesFromHex(`02${vector.ct}${xWingMachineVector.sealedDataKeyHex}`);
+  expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'machine', recipient, kem })).toEqual(
+    Uint8Array.from({ length: 32 }, (_, index) => index),
+  );
+  expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'artifact', recipient, kem })).toBeNull();
 });

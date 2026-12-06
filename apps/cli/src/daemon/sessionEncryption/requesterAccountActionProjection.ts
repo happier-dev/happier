@@ -393,8 +393,8 @@ async function projectAdmittedAccountCustody(
           });
         }
       },
-      resolveMachineContentEncryptionContext: row => {
-        const context = resolvePublishedMachineEncryptionContext({ credentials: bootstrap.credentials,
+      resolveMachineContentEncryptionContext: async row => {
+        const context = await resolvePublishedMachineEncryptionContext({ credentials: bootstrap.credentials,
           machineId: row.id, expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? currentness.mode,
           access: row.access, publishedDataEncryptionKey: row.dataEncryptionKey, machineKind: row.kind,
           installationId: row.installationId, runnerContentKeyBinding: row.runnerContentKeyBinding });

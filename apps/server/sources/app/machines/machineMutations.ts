@@ -3,6 +3,7 @@ import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -275,6 +276,14 @@ export async function createMachineWithInstallationIdentityInTx(
             dataEncryptionKey: params.dataEncryptionKey,
         })) {
             throw new MachineStorageModeMismatchError();
+        }
+        if (currentness.currentness.encryptionMode === "e2ee" && typeof params.dataEncryptionKey === "string") {
+            // Registration is create-only. Protected suites require current Account binding
+            // and installation custody admission before they can seed a Machine row.
+            const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey);
+            if (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope)) {
+                throw new MachineStorageModeMismatchError();
+            }
         }
         const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
             accountId: params.accountId,

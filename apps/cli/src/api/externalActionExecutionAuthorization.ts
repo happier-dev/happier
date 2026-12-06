@@ -809,15 +809,15 @@ function projectExternalActionInstalledMachineResult(machineId: string,
  * read: its E2EE content opened with this Account's material, so Home's delivered key is not taken on trust.
  * Content this Account cannot open throws; callers fail closed.
  */
-function readOwnInstalledExecutorKeyPin(installed: InstalledMachine, credentials: StoredCredentials,
-  accountMode: 'plain' | 'e2ee'): InstallationKeyPinV1 | null | undefined {
+async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine, credentials: StoredCredentials,
+  accountMode: 'plain' | 'e2ee'): Promise<InstallationKeyPinV1 | null | undefined> {
   if (accountMode !== 'e2ee') return undefined;
   const row: Readonly<Record<string, unknown>> = installed;
   if (typeof row.metadata !== 'string') return null;
-  const metadata = StoredMachinePublishedMetadataV1Schema.parse(resolvePublishedMachineContentCodec({ credentials,
+  const metadata = StoredMachinePublishedMetadataV1Schema.parse((await resolvePublishedMachineContentCodec({ credentials,
     machineId: installed.id, expectedAccountMode: accountMode, access: installed.access,
     publishedDataEncryptionKey: row.dataEncryptionKey, machineKind: installed.kind, installationId: installed.installationId,
-    runnerContentKeyBinding: row.runnerContentKeyBinding }).decodeStored(row.metadata));
+    runnerContentKeyBinding: row.runnerContentKeyBinding })).decodeStored(row.metadata));
   return readExecutorKeyPinFromMachineContentV1({ machineId: installed.id, contentMode: 'e2ee',
     installationPublicKey: metadata.installationPublicKey });
 }
@@ -1682,7 +1682,7 @@ async function prepareOriginalAccountAction(
       try {
         // Own-Account target: the sealer checks Home's key against its own content. A foreign
         // custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
-        const executorKeyPin = foreignLeaf ? undefined : readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
+        const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
         const authorization = controllerCodec && material
           ? sealManagedControllerActionCodecV1({ authorization: minted.authorization, material, executorKeyPin,
             ...(input.invocation ? { invocation: input.invocation } : {}),
@@ -1798,7 +1798,7 @@ async function prepareOriginalAccountAction(
           }
           // A foreign custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
           const executorKeyPin = foreign || !installedPublication ? undefined
-            : readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
+            : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
           authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
             credentials: encodeRequesterCredentials(input.credentials), purpose: { kind: 'external_action' },
             ...(invocation ? { invocation } : {}),
@@ -1931,7 +1931,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         ?? input.authorization.requesterAccountProjection?.accountEncryptionMode
         ?? (input.credentials.encryption ? 'e2ee' : 'plain');
       const executorKeyPin = foreign ? undefined
-        : readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
+        : await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
       const sealed = await seal({
         authorization,
         purpose: { kind: 'external_action' },

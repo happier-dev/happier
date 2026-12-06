@@ -374,7 +374,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const sourceContent = publishedMachineContent('source');
     // The standalone SOURCE transport consumes its published Machine key at
     // the same content-adoption owner as the installed ApiMachine receiver.
-    sourceRpc?.adoptEncryptionContext(resolvePublishedMachineEncryptionContext({ credentials: protectedMoveCredentials,
+    sourceRpc?.adoptEncryptionContext(await resolvePublishedMachineEncryptionContext({ credentials: protectedMoveCredentials,
       machineId: ref.machineId, expectedAccountMode: sourceContent.storageMode, access: sourceContent.access,
       publishedDataEncryptionKey: sourceContent.dataEncryptionKey, machineKind: 'persistent',
       installationId: sourceInstallation.installationId }));

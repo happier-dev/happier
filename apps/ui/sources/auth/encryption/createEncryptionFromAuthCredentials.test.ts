@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import sodium from '@/encryption/libsodium.lib';
 import { encodeBase64 } from '@/encryption/base64';
@@ -15,10 +18,39 @@ describe('createEncryptionFromAuthCredentials', () => {
         { token: 'data-key-material-token', encryption: {
             publicKey: encodeBase64(new Uint8Array(31)), machineKey: encodeBase64(new Uint8Array(32)),
         } },
+        { token: 'bad-root-token', encryption: {
+            publicKey: encodeBase64(new Uint8Array(32)), machineKey: encodeBase64(new Uint8Array(32)),
+            contentRoot: encodeBase64(new Uint8Array(31)),
+        } },
     ] as const)('classifies malformed Account material as typed unavailable', async credentials => {
         await expect(createEncryptionFromAuthCredentials(credentials)).rejects.toMatchObject({
             code: 'encryption-material-unavailable',
         });
+    });
+
+    it('opens a paired recipient grant on exact demand without enabling OTHER in an inventory batch', async () => {
+        const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(11));
+        const contentRoot = new Uint8Array(32).fill(76);
+        const material = { publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.secretKey) };
+        const credentials = { token: 'test-token', encryption: { ...material, contentRoot: encodeBase64(contentRoot) } };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const rootless = await createEncryptionFromAuthCredentials({ token: credentials.token, encryption: material });
+        const dataKey = new Uint8Array(32).fill(15);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'other', purpose: 'machine', recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11(),
+            randomBytes: tweetnacl.randomBytes, dataKey,
+        }));
+        const demand = { dataKeyPurpose: 'machine', workClass: 'interactive' } as const;
+        try {
+            await expect(encryption.decryptEncryptionKey(envelope, demand)).resolves.toEqual(dataKey);
+            await expect(encryption.decryptEncryptionKey(envelope, { ...demand, dataKeyPurpose: 'session' })).resolves.toBeNull();
+            await expect(rootless.decryptEncryptionKey(envelope, demand)).rejects.toMatchObject({ code: 're_link_required' });
+            await expect(encryption.decryptEncryptionKeys([envelope], demand)).resolves.toEqual([null]);
+        } finally {
+            encryption.retireAccountMaterial();
+            rootless.retireAccountMaterial();
+        }
     });
 
     it('creates Encryption from dataKey credentials (publicKey + machineKey) that can decrypt encryption keys', async () => {

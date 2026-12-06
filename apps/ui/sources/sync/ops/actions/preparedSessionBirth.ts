@@ -61,7 +61,9 @@ async function resolvePreparedBirthNativeSandbox(
             expectedRunnerBinding: trust?.expectedRunnerBinding, trustedMachineKind: trust?.trustedMachineKind,
             observedMachine: machine, signal: scopedSignal,
             ...(encryption ? { encryption,
-                decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value, cryptoScope) } : {}) });
+                decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value, {
+                    ...cryptoScope, dataKeyPurpose: 'machine', workClass: 'interactive',
+                }) } : {}) });
         let metadata: unknown;
         try {
             if (transport?.mode === 'plain') {

@@ -42,6 +42,12 @@ export class DataKeyOpenings {
         scope?.abort.abort();
     }
 
+    deleteGeneration(generationKey: string): void {
+        for (const key of this.scopes.keys()) {
+            if (key.startsWith(`${generationKey}\u0000`)) this.delete(key);
+        }
+    }
+
     /** Each key, or null for a completed refusal; rejects with `DataKeyOpeningCancelledError` when stopped. */
     async open(values: readonly string[], options: Readonly<{
         scopeKey: string;

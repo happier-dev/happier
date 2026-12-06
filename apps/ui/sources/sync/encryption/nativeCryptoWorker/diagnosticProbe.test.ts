@@ -74,11 +74,11 @@ describe('runNativeCryptoWorkerProbe', () => {
 
     it('ships cryptographically valid wrong-length data-key envelopes through the probe batch', async () => {
         const inner = createFakeCryptoWorker();
-        let dataKeyItems: readonly { envelopeBase64: string }[] = [];
+        const dataKeyItems: { envelopeBase64: string }[] = [];
         const worker: NativeCryptoWorker = {
             probe: inner.probe,
             async decryptDataKeyEnvelopeV1(request) {
-                dataKeyItems = request.items;
+                dataKeyItems.push(...request.items);
                 return inner.decryptDataKeyEnvelopeV1(request);
             },
             decryptSecretboxJson: inner.decryptSecretboxJson,
@@ -116,14 +116,16 @@ describe('runNativeCryptoWorkerProbe', () => {
     it('includes lenient-valid base64 vectors in the runtime probe batches', async () => {
         const inner = createFakeCryptoWorker();
         const captured = {
-            dataKey: [] as readonly unknown[],
+            dataKey: [] as unknown[],
+            dataKeyMaterial: [] as unknown[],
             secretbox: [] as readonly unknown[],
             aesGcm: [] as readonly unknown[],
         };
         const worker: NativeCryptoWorker = {
             probe: inner.probe,
             async decryptDataKeyEnvelopeV1(request) {
-                captured.dataKey = request.items;
+                captured.dataKey.push(...request.items);
+                captured.dataKeyMaterial.push(request.material);
                 return inner.decryptDataKeyEnvelopeV1(request);
             },
             async decryptSecretboxJson(request) {
@@ -147,6 +149,8 @@ describe('runNativeCryptoWorkerProbe', () => {
             expect.objectContaining({
                 envelopeBase64: expect.stringMatching(/\s/),
             }),
+        ]));
+        expect(captured.dataKeyMaterial).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 recipientSecretKeyOrSeedBase64: expect.not.stringMatching(/=/),
             }),

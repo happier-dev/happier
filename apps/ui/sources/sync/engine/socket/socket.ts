@@ -2149,7 +2149,12 @@ export async function handleUpdateContainer(params: {
             && !isPlainMachineDataKeyMarker(publishedDataEncryptionKey)
         ) {
             try {
-                decryptedDataKey = await encryption.decryptEncryptionKey(publishedDataEncryptionKey);
+                decryptedDataKey = await encryption.decryptEncryptionKey(publishedDataEncryptionKey, {
+                    serverId: params.sourceServerId,
+                    accountId: viewerAccountId ?? undefined,
+                    dataKeyPurpose: 'machine',
+                    shouldContinue: isMachineCurrent,
+                });
             } catch (error) {
                 // A cancelled opening publishes no locked placeholder for a key nobody
                 // refused; the canonical refresh owns this Machine's row.

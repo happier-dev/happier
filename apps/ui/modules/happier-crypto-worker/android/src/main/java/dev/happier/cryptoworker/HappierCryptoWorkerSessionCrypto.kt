@@ -16,10 +16,9 @@ public object HappierCryptoWorkerSessionCrypto {
   public fun openSessionDataKey(
     envelopeBase64: String,
     recipientSecretKeyOrSeedBase64: String,
-  ): String? = HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(listOf(mapOf(
-    "envelopeBase64" to envelopeBase64,
+  ): String? = HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(listOf(envelopeBase64), mapOf(
     "recipientSecretKeyOrSeedBase64" to recipientSecretKeyOrSeedBase64,
-  ))).firstOrNull()
+  )).firstOrNull()
 
   @JvmStatic
   public fun decryptSessionPayload(

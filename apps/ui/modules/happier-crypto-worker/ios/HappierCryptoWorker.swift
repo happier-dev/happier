@@ -13,8 +13,8 @@ enum HappierCryptoWorker {
     values
   }
 
-  static func decryptDataKeyEnvelopeV1Batch(_ items: [[String: String]]) -> [String?] {
-    HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch(items)
+  static func decryptDataKeyEnvelopeV1Batch(_ envelopes: [String], material: [String: String]) -> [String?] {
+    HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch(envelopes, material: material)
   }
 
   static func decryptSecretboxJsonBatch(_ items: [[String: String]]) -> [String?] {

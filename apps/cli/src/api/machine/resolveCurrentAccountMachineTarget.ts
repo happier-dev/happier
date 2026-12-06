@@ -204,7 +204,7 @@ async function projectCurrentAccountMachineInventory(
       try {
         const declaredMode = row.access?.resourceMode ?? row.storageMode;
         const expectedAccountMode = declaredMode === 'plain' || declaredMode === 'e2ee' ? declaredMode : await readAccountMode(params.credentials);
-        const codec = resolvePublishedMachineContentCodec({ credentials: params.credentials, machineId: row.id,
+        const codec = await resolvePublishedMachineContentCodec({ credentials: params.credentials, machineId: row.id,
           expectedAccountMode, access: row.access, publishedDataEncryptionKey: row.dataEncryptionKey,
           machineKind: row.kind, installationId: typeof row.installationId === 'string' ? row.installationId : null,
           runnerContentKeyBinding: row.runnerContentKeyBinding });

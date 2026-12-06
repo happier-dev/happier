@@ -130,15 +130,14 @@ describe('web crypto worker through Encryption', () => {
     it('preserves the canonical direct-key and seed vectors and rejects non-32-byte data keys', async () => {
         const vectors = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1;
         const selected = [vectors.directSecretKey, vectors.compatibilitySeed, vectors.undersizedDataKeyEnvelope, vectors.oversizedDataKeyEnvelope];
-        const result = await createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
+        const worker = createNativeCryptoWorker();
+        const results = await Promise.all(selected.map(vector => worker.decryptDataKeyEnvelopeV1({
             scope,
-            items: selected.map(vector => ({
-                envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-                recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
-            })),
-        });
-        expect(result.status).toBe('ok');
-        expect(result.items).toEqual([
+            items: [{ envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)) }],
+            material: { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) },
+        })));
+        expect(results.map(result => result.status)).toEqual(selected.map(() => 'ok'));
+        expect(results.flatMap(result => result.items)).toEqual([
             encodeBase64(decodeHex(vectors.directSecretKey.dataKey.hex)),
             encodeBase64(decodeHex(vectors.compatibilitySeed.dataKey.hex)), null, null,
         ]);
@@ -273,8 +272,8 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const item = {
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         };
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const owner = {};
         const worker = createNativeCryptoWorker();
         const controller = new AbortController();
@@ -284,7 +283,7 @@ describe('web crypto worker through Encryption', () => {
                 workClass, items, signal: controller.signal,
                 dispatch: async (batch, context) => {
                     const result = await worker.decryptDataKeyEnvelopeV1({
-                        scope, workClass, items: batch, signal: context.signal,
+                        scope, workClass, items: batch, material, signal: context.signal,
                     });
                     if (result.status !== 'ok') throw new Error('Worker request cancelled');
                     return result.items;
@@ -299,7 +298,7 @@ describe('web crypto worker through Encryption', () => {
             await vi.advanceTimersByTimeAsync(0);
             expect(TestWorker.instances).toHaveLength(1);
             const bulkWorker = TestWorker.instances[0]!;
-            expect(bulkWorker.requestBuffers).toHaveLength(128);
+            expect(bulkWorker.requestBuffers).toHaveLength(65);
             TestWorker.hold = false;
             const interactive = run('interactive', [item]).then(items => ({ items }), error => ({ error }));
             await vi.advanceTimersByTimeAsync(0);
@@ -323,16 +322,16 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const items = [{
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         }];
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const expected = { status: 'ok', source: 'native', items: [encodeBase64(decodeHex(vector.dataKey.hex))] };
         const bulkController = new AbortController();
         const interactiveController = new AbortController();
         TestWorker.hold = true;
         vi.useFakeTimers();
-        const bulk = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, signal: bulkController.signal });
+        const bulk = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, material, signal: bulkController.signal });
         const interactive = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
-            scope, items, workClass: 'interactive', signal: interactiveController.signal,
+            scope, items, material, workClass: 'interactive', signal: interactiveController.signal,
         }).then(result => ({ result }), error => ({ error }));
         try {
             await vi.advanceTimersByTimeAsync(0);
@@ -349,12 +348,12 @@ describe('web crypto worker through Encryption', () => {
             expect(bulkWorker!.terminated).toBe(false);
             TestWorker.hold = false;
             await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
-                scope: { ...scope, accountId: 'other-account' }, items, workClass: 'interactive',
+                scope: { ...scope, accountId: 'other-account' }, items, material, workClass: 'interactive',
             })).resolves.toEqual(expected);
             expect(TestWorker.instances).toHaveLength(3);
             await bulkWorker!.pendingReplies.shift()!();
             await expect(bulk).resolves.toEqual(expected);
-            await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, workClass: 'interactive' }))
+            await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, items, material, workClass: 'interactive' }))
                 .resolves.toEqual(expected);
             expect(TestWorker.instances).toHaveLength(3);
         } finally {
@@ -369,8 +368,8 @@ describe('web crypto worker through Encryption', () => {
         const vector = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
         const items = [{
             envelopeBase64: encodeBase64(decodeHex(vector.envelope.hex)),
-            recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)),
         }];
+        const material = { recipientSecretKeyOrSeedBase64: encodeBase64(decodeHex(vector.recipientSecretKeyOrSeed.hex)) };
         const expected = { result: { status: 'ok', source: 'native', items: [encodeBase64(decodeHex(vector.dataKey.hex))] } };
         const controller = new AbortController();
         const worker = createNativeCryptoWorker();
@@ -381,7 +380,7 @@ describe('web crypto worker through Encryption', () => {
         syncPerformanceTelemetry.reset();
         TestWorker.hold = true;
         const run = (workClass: 'bulk' | 'interactive') => worker.decryptDataKeyEnvelopeV1({
-            scope, items, workClass, signal: controller.signal,
+            scope, items, material, workClass, signal: controller.signal,
         }).then(result => ({ result }), error => ({ error }));
         const first = run('bulk');
         const pending = [first];
@@ -466,7 +465,8 @@ describe('web crypto worker through Encryption', () => {
         const controller = new AbortController();
         const pending = createNativeCryptoWorker().decryptDataKeyEnvelopeV1({
             scope, signal: controller.signal,
-            items: [{ envelopeBase64: 'AA==', recipientSecretKeyOrSeedBase64: 'AA==' }],
+            items: [{ envelopeBase64: 'AA==' }],
+            material: { recipientSecretKeyOrSeedBase64: 'AA==' },
         });
         await Promise.resolve();
         controller.abort();

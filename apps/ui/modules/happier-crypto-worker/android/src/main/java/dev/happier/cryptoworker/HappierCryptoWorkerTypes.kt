@@ -1,7 +1,7 @@
 package dev.happier.cryptoworker
 
 internal object HappierCryptoWorkerTypes {
-  const val moduleVersion = 1
+  const val moduleVersion = 2
   const val platform = "android"
 
   val supportedOperations = listOf(

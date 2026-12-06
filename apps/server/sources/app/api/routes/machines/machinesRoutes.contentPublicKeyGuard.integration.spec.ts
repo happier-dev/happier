@@ -63,6 +63,18 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(incumbent);
     });
 
+    it.each([[1, 105], [1, 73], [2, 1169]])(
+        "refuses an envelope with tag %i and length %i on Machine creation before PQ admission",
+        async (tag, length) => {
+            const envelope = Buffer.alloc(length);
+            envelope[0] = tag;
+            const response = await invoke({ ...proposal(), id: "m2", dataEncryptionKey: envelope.toString("base64"),
+                contentPublicKey: Buffer.from(binding.contentPublicKey).toString("base64") });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
+        },
+    );
+
     it("rejects encrypted machine content for a keyless plaintext account before mutation", async () => {
         await makePlain();
         const response = await invoke(proposal());

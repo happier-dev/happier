@@ -1,4 +1,5 @@
 import { decodeBase64 } from '@/encryption/base64';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { Encryption } from '@/sync/encryption/encryption';
 import {
     type AuthCredentials,
@@ -22,7 +23,16 @@ export async function createEncryptionFromAuthCredentials(credentials: AuthCrede
         if (publicKey.length !== 32 || machineKey.length !== 32) {
             throw new AccountEncryptionMaterialUnavailableError('Invalid dataKey credential key lengths');
         }
-        return await Encryption.createFromContentKeyPair({ publicKey, machineKey });
+        const encodedRoot = credentials.encryption.contentRoot;
+        if (encodedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(encodedRoot) !== 32) {
+            throw new AccountEncryptionMaterialUnavailableError('Invalid dataKey credential content root');
+        }
+        const contentRoot = encodedRoot === undefined ? undefined : decodeBase64(encodedRoot, 'base64');
+        try {
+            return await Encryption.createFromContentKeyPair({ publicKey, machineKey, contentRoot });
+        } finally {
+            contentRoot?.fill(0);
+        }
     }
 
     if (!isLegacyAuthCredentials(credentials)) {

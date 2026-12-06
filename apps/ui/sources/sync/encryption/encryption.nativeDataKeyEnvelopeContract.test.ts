@@ -9,11 +9,7 @@ import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
 import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWorker/nativeCryptoWorkerRouting';
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
 import { resetDefaultNativeCryptoWorkerRoutingForTests } from './nativeCryptoWorker/nativeCryptoWorkerRoutingConfig';
-import type {
-    CryptoWorkerBatchRequest,
-    NativeCryptoWorker,
-    NativeCryptoWorkerDataKeyEnvelopeItem,
-} from './nativeCryptoWorker/types';
+import type { NativeCryptoWorker } from './nativeCryptoWorker/types';
 
 /**
  * Wraps the canonical fake worker and replaces one opened item with a
@@ -24,7 +20,7 @@ function createWrongSizedResultWorker(replacements: ReadonlyMap<number, Uint8Arr
     const inner = createFakeCryptoWorker();
     return {
         probe: () => inner.probe(),
-        decryptDataKeyEnvelopeV1: async (request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>) => {
+        decryptDataKeyEnvelopeV1: async (request) => {
             const result = await inner.decryptDataKeyEnvelopeV1(request);
             if (result.status !== 'ok') return result;
             return {

@@ -29,8 +29,8 @@ class HappierCryptoWorkerModule : Module() {
       return@AsyncFunction HappierCryptoWorker.echoBatchForDiagnostics(values)
     }.runOnQueue(Queues.DEFAULT)
 
-    AsyncFunction("decryptDataKeyEnvelopeV1Batch") { items: List<Map<String, String>> ->
-      return@AsyncFunction HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(items)
+    AsyncFunction("decryptDataKeyEnvelopeV1SharedMaterialBatch") { envelopes: List<String>, material: Map<String, String> ->
+      return@AsyncFunction HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(envelopes, material)
     }.runOnQueue(Queues.DEFAULT)
 
     AsyncFunction("decryptSecretboxJsonBatch") { items: List<Map<String, String>> ->

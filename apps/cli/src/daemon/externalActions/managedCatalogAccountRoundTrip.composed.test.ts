@@ -725,7 +725,7 @@ describe('managed catalog original Account transport', () => {
       data: { ...machinePeer.data, clientType: 'machine-scoped', userId: machineCustodian.id, machineId },
       timeout: () => ({ emitWithAck: async (_event: string, packet: SocketRpcRequestPayload) => {
         if (packet.method === `${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
-          const codec = resolvePublishedMachineContentCodec({ credentials: software.credentials, machineId,
+          const codec = await resolvePublishedMachineContentCodec({ credentials: software.credentials, machineId,
             publishedDataEncryptionKey: software.readHomeMachine().dataEncryptionKey, expectedAccountMode: mode });
           const content = codec.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
             cipher: { encryptRaw: async (value: unknown) => codec.encodeRpc(value),

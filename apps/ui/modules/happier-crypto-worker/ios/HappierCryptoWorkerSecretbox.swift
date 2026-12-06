@@ -21,7 +21,7 @@ enum HappierCryptoWorkerSecretbox {
     }
   }
 
-  private static func openSecretbox(ciphertext: Data, key: Data) -> Data? {
+  static func openSecretbox(ciphertext: Data, key: Data) -> Data? {
     guard sodium_init() >= 0 else {
       return nil
     }

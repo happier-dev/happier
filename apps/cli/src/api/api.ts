@@ -1065,7 +1065,9 @@ export class ApiClient {
     const raw = await this.readPublishedMachineRow(machineId, options);
     if (!raw) return null;
     try {
-      return this.decodePublishedMachine(machineId, raw, accountMode);
+      const machine = await this.decodePublishedMachine(machineId, raw, accountMode);
+      options?.signal?.throwIfAborted();
+      return machine;
     } catch (error) {
       if (daemonServerId === undefined || !isAccountModeDowngradeUnverifiedError(error)) throw error;
       // A running daemon can observe the owner's local keep-keys decision without
@@ -1073,7 +1075,9 @@ export class ApiClient {
       const stored = await readStoredCredentialCustodyForServerId(daemonServerId).catch(() => null);
       options?.signal?.throwIfAborted();
       if (stored?.token !== this.credential.token || readAccountE2eeCustody(stored) !== 'historical') throw error;
-      return ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, stored);
+      const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, stored);
+      options?.signal?.throwIfAborted();
+      return machine;
     }
   }
 
@@ -1087,9 +1091,13 @@ export class ApiClient {
       || account.accountId !== http.accountId || account.serverId !== http.serverId
       || !await account.isCurrent() || !await http.isCurrent()) throw new MachineContentKeyUnavailableError(machineId);
     const raw = await readPublishedMachineRow(machineId, undefined, options);
+    options.signal?.throwIfAborted();
+    const machine = raw
+      ? await ApiClient.decodePublishedMachineForAuthority(machineId, raw, account.accountEncryptionMode, undefined, options.authorization)
+      : null;
     if (!await account.isCurrent() || !await http.isCurrent()) throw new MachineContentKeyUnavailableError(machineId);
     options.signal?.throwIfAborted();
-    return raw ? ApiClient.decodePublishedMachineForAuthority(machineId, raw, account.accountEncryptionMode, undefined, options.authorization) : null;
+    return machine;
   }
 
   private async readPublishedMachineRow(machineId: string, options?: Readonly<{ signal?: AbortSignal;
@@ -1098,12 +1106,12 @@ export class ApiClient {
     return readPublishedMachineRow(machineId, this.credential, options);
   }
 
-  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode): Machine & { encryptionMode: 'plain' | 'e2ee' } {
+  private decodePublishedMachine(machineId: string, raw: PublishedMachineRow, accountMode: ConnectedServiceAccountEncryptionMode): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       return ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, this.credential);
   }
 
-  private static decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
-    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1): Machine & { encryptionMode: 'plain' | 'e2ee' } {
+  private static async decodePublishedMachineForAuthority(machineId: string, raw: PublishedMachineRow,
+    accountMode: ConnectedServiceAccountEncryptionMode, credentials?: StoredCredentials, authorization?: ExternalActionExecutionAuthorizationV1): Promise<Machine & { encryptionMode: 'plain' | 'e2ee' }> {
       if (raw.id !== machineId) throw new MachineContentKeyUnavailableError(machineId);
       const access = raw.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
       if (access && access.accessState !== 'ready') throw new MachineContentKeyUnavailableError(machineId);
@@ -1116,7 +1124,7 @@ export class ApiClient {
       }
       const expectedAccountMode = access?.resourceMode ?? raw.storageMode ?? accountMode;
       if (authorization && !account?.resolveMachineContentEncryptionContext) throw new MachineContentKeyUnavailableError(machineId);
-      const encryptionContext = account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
+      const encryptionContext = await (account?.resolveMachineContentEncryptionContext?.(raw) ?? resolvePublishedMachineEncryptionContext({
         credentials: credentials!,
         machineId,
         expectedAccountMode,
@@ -1125,7 +1133,7 @@ export class ApiClient {
         machineKind: raw.kind,
         installationId: raw.installationId,
         runnerContentKeyBinding: raw.runnerContentKeyBinding,
-      });
+      }));
       const machineCodec = createMachineContentCodec(encryptionContext);
       const openedMetadata = raw.metadata ? machineCodec.decodeStored(raw.metadata) : null;
       const openedDaemonState = raw.daemonState ? machineCodec.decodeStored(raw.daemonState) : null;
@@ -1504,7 +1512,7 @@ export class ApiClient {
       if (recovered.encryptionMode !== 'plain') throw new MachineContentKeyUnavailableError(opts.machineId);
       incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     }
-    const incumbent = incumbentRow ? this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode) : null;
+    const incumbent = incumbentRow ? await this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode) : null;
     if (incumbent?.access && incumbent.access.custodian.accountId !== readAccountIdFromToken(this.credential.token)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
@@ -1617,7 +1625,7 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      return this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
+      return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
       if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
         && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {

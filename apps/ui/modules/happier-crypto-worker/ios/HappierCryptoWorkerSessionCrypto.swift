@@ -8,10 +8,9 @@ public enum HappierCryptoWorkerSessionCrypto {
     envelopeBase64: String,
     recipientSecretKeyOrSeedBase64: String
   ) -> String? {
-    HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch([[
-      "envelopeBase64": envelopeBase64,
+    HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch([envelopeBase64], material: [
       "recipientSecretKeyOrSeedBase64": recipientSecretKeyOrSeedBase64,
-    ]]).first ?? nil
+    ]).first ?? nil
   }
 
   public static func decryptSessionPayload(

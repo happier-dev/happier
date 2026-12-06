@@ -7,7 +7,7 @@ import {
     type MachineContentKeyTransitionResultV1,
 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireMachineAccessPublicationLocksInTx } from './machineAccess';
@@ -87,7 +87,7 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
     } catch {
         return { kind: "refused", code: "encryption_material_unavailable" };
     }
-    if ((targetMode === "e2ee" && !parseEncryptedDataKeyEnvelopeV1(nextEnvelope))
+    if ((targetMode === "e2ee" && !isLegacyEncryptedDataKeyEnvelopeV1(nextEnvelope))
         || privacyKit.encodeBase64(nextEnvelope) !== input.next.dataEncryptionKey) {
         return { kind: "refused", code: "encryption_material_unavailable" };
     }

@@ -5,14 +5,14 @@ import { isMachineRetiredForKeyPreparationV1 } from '@happier-dev/protocol/machi
 import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
 import { log } from '@/log';
-import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { Machine, MachineLockedReason } from '@/sync/domains/state/storageTypes';
 import { serverFetch, StaleServerGenerationError } from '@/sync/http/client';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { buildMachineDisplayRenderableFromMachine, type MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
-import type { MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
+import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -35,7 +35,7 @@ type MachineEncryption = {
 };
 
 type SyncEncryption = {
-    decryptEncryptionKeys: (values: readonly string[]) => Promise<Array<Uint8Array | null>>;
+    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
     initializeMachines: (machineKeysMap: Map<string, Uint8Array | null>, unavailableMachineIds?: ReadonlySet<string>, options?: Readonly<{ isMachineCurrent?: (machineId: string) => boolean }>) => Promise<void>;
     getMachineEncryption: (machineId: string) => MachineEncryption | null;
     captureMachineEncryptionContext: (machineId: string, input: MachineEncryptionContextInput) => MachineEncryptionContext;
@@ -632,7 +632,12 @@ export async function fetchAndApplyMachines(params: {
         let pendingDecryptedKeys: Array<Uint8Array | null> = [];
         if (encryption && pendingEnvelopes.length > 0) {
             try {
-                pendingDecryptedKeys = await encryption.decryptEncryptionKeys(pendingEnvelopes);
+                pendingDecryptedKeys = await encryption.decryptEncryptionKeys(pendingEnvelopes, {
+                    serverId: params.sourceServerId,
+                    accountId: viewerAccountId ?? undefined,
+                    dataKeyPurpose: 'machine',
+                    shouldContinue,
+                });
             } catch (error) {
                 // A cancelled opening is not a refusal: this read publishes no locked rows.
                 if (isDataKeyOpeningCancelled(error)) throw error;

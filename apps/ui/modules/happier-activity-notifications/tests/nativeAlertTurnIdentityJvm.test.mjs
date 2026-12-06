@@ -608,7 +608,7 @@ class ComponentName(context: Context, type: Class<*>)
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
-      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1(envelope: ByteArray, recipient: ByteArray): ByteArray? = if (envelope.contentEquals(byteArrayOf(1)) && recipient.contentEquals(byteArrayOf(9))) ByteArray(32) { 7 } else null; fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
+      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if (it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) ByteArray(32) { 7 } else null }.toTypedArray(); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', `package com.google.firebase.messaging
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
@@ -765,6 +765,13 @@ test('Android worker opens shared content vectors and seals byte AES through rea
 import java.util.Base64
 fun main(args: Array<String>) {
   val key = ${JSON.stringify(fixture.keyBase64)}
+  // Independent HMAC-SHA-512 and libsodium vector also exercised in Swift and Protocol.
+  val selfEnvelope = Base64.getDecoder().decode("AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF9GzDUD9MiyQXWFTBJk8UtRxKqIEmEahlSGk8mN9j3fwH6E8Qbv5OY1oYSErzY80vA==")
+  val envelopes = listOf(selfEnvelope, selfEnvelope.dropLast(1).toByteArray(), byteArrayOf(2) + selfEnvelope.drop(1).toByteArray())
+  val encodedEnvelopes = envelopes.map { Base64.getEncoder().encodeToString(it) }
+  val selfMaterial = mapOf("selfWrappingKeyBase64" to "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY=")
+  check(HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(encodedEnvelopes, selfMaterial) ==
+    listOf("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", null, null)) { "native SELF batch disagreed with the fixed envelope vector" }
   for ((variant, ciphertext, expected64) in listOf(${rows})) {
     val opened = if (variant == "dataKey") HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to ciphertext, "keyBase64" to key))).single()
       else HappierCryptoWorker.decryptSecretboxJsonBatch(listOf(mapOf("ciphertextBase64" to ciphertext, "keyBase64" to key))).single()

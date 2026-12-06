@@ -37,8 +37,8 @@ public final class HappierCryptoWorkerModule: Module {
       HappierCryptoWorker.echoBatchForDiagnostics(values)
     }.runOnQueue(Self.workerQueue)
 
-    AsyncFunction("decryptDataKeyEnvelopeV1Batch") { (items: [[String: String]]) in
-      HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(items)
+    AsyncFunction("decryptDataKeyEnvelopeV1SharedMaterialBatch") { (envelopes: [String], material: [String: String]) in
+      HappierCryptoWorker.decryptDataKeyEnvelopeV1Batch(envelopes, material: material)
     }.runOnQueue(Self.workerQueue)
 
     AsyncFunction("decryptSecretboxJsonBatch") { (items: [[String: String]]) in

@@ -1995,6 +1995,10 @@ export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => 
  * carrier only after requester custody has been proved. They are not wire
  * fields: the strict authorization schema never accepts them from a caller.
  */
+type ExternalActionMachineContentEncryptionContext = Readonly<
+  { encryptionMode: 'plain' } | { encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey' }
+>;
+
 export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
   accountId: string;
   serverId: string;
@@ -2016,9 +2020,8 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     purpose: ExternalActionRequesterAccountContextPurposeV1;
     installationPublicKey: Uint8Array;
   }>): Promise<ExternalActionExecutionAuthorizationV1 | null>;
-  resolveMachineContentEncryptionContext?(row: MachinePublishedRowV1): Readonly<
-    { encryptionMode: 'plain' } | { encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey' }
-  >;
+  resolveMachineContentEncryptionContext?(row: MachinePublishedRowV1):
+    ExternalActionMachineContentEncryptionContext | Promise<ExternalActionMachineContentEncryptionContext>;
   /** Host-private owner read; never exposes a Session envelope or Account credential. */
   readOwnSessionWorkspace?(input: Readonly<{
     sessionId: string; machineId: string; currentMachineHost: string; currentMachineHomeDir: string;

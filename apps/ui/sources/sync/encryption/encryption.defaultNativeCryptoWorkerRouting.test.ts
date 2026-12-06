@@ -11,15 +11,15 @@ import { resetNativeCryptoWorkerCapabilityCacheForTests } from './nativeCryptoWo
 import { resetNativeCryptoWorkerQueueLifecycleForTests } from './nativeCryptoWorker/nativeCryptoWorkerQueue';
 import { resetDefaultNativeCryptoWorkerRoutingForTests } from './nativeCryptoWorker/nativeCryptoWorkerRoutingConfig';
 import type {
-    CryptoWorkerBatchRequest,
     NativeCryptoWorker,
-    NativeCryptoWorkerDataKeyEnvelopeItem,
+    NativeCryptoWorkerDataKeyEnvelopeRequest,
 } from './nativeCryptoWorker/types';
 
 type RecordedBatch = Readonly<{
     accountId: string;
     serverId: string | null;
-    items: readonly NativeCryptoWorkerDataKeyEnvelopeItem[];
+    items: NativeCryptoWorkerDataKeyEnvelopeRequest['items'];
+    material: NativeCryptoWorkerDataKeyEnvelopeRequest['material'];
 }>;
 
 /**
@@ -33,11 +33,12 @@ function createRecordingCryptoWorker(): { worker: NativeCryptoWorker; batches: R
         batches,
         worker: {
             probe: () => inner.probe(),
-            decryptDataKeyEnvelopeV1: (request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>) => {
+            decryptDataKeyEnvelopeV1: (request) => {
                 batches.push({
                     accountId: request.scope.accountId,
                     serverId: request.scope.serverId,
                     items: request.items,
+                    material: request.material,
                 });
                 return inner.decryptDataKeyEnvelopeV1(request);
             },
@@ -56,6 +57,28 @@ async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Arra
 }
 
 describe('Encryption native crypto worker routing default', () => {
+    it('sends one recipient key with a batch of distinct data-key envelopes', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+        const worker = createFakeCryptoWorker();
+        const bridgePayloads: string[] = [];
+        encryption.configureNativeCryptoWorker({
+            worker: { ...worker, decryptDataKeyEnvelopeV1: request => {
+                bridgePayloads.push(JSON.stringify(request));
+                return worker.decryptDataKeyEnvelopeV1(request);
+            } },
+            routing: { mode: 'require', minPayloadBytes: 0 },
+        });
+        try {
+            const keys = [new Uint8Array(32).fill(83), new Uint8Array(32).fill(84), new Uint8Array(32).fill(85)];
+            const envelopes = await sealDataKeys(encryption, keys);
+            await expect(encryption.decryptEncryptionKeys(envelopes)).resolves.toEqual(keys);
+            expect(bridgePayloads).toHaveLength(1);
+            expect(bridgePayloads[0]?.match(/"recipientSecretKeyOrSeedBase64":/g)).toHaveLength(1);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it('joins signal-owned interactive openings and lets one borrower cancel without retiring its peer', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(81));
         const { worker, batches } = createRecordingCryptoWorker();
@@ -373,10 +396,8 @@ describe('Encryption native crypto worker routing default', () => {
         expect(recorderB.batches[0]!.accountId).toBe('account-b');
         // No item of A's batch carries B's secret, and neither batch carries the other's
         // ciphertext: a merged queue would show up here as a 4-item batch or a mixed key.
-        expect(recorderA.batches[0]!.items.map((item) => item.recipientSecretKeyOrSeedBase64))
-            .toEqual([secretA, secretA]);
-        expect(recorderB.batches[0]!.items.map((item) => item.recipientSecretKeyOrSeedBase64))
-            .toEqual([secretB, secretB]);
+        expect(recorderA.batches[0]!.material.recipientSecretKeyOrSeedBase64).toBe(secretA);
+        expect(recorderB.batches[0]!.material.recipientSecretKeyOrSeedBase64).toBe(secretB);
         expect(recorderA.batches[0]!.items.map((item) => item.envelopeBase64)).toEqual(envelopesA);
         expect(recorderB.batches[0]!.items.map((item) => item.envelopeBase64)).toEqual(envelopesB);
     });

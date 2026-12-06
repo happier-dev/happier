@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKeyEnvelopeInputV1,
     ResourceRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
@@ -611,7 +611,7 @@ export function projectResourceRecipientCensus(input: Readonly<{
 
 /** Shared structural framing owner for both first-share and subsequent key commits. */
 export function validateResourceRecipientKeyEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[]): boolean {
-    return envelopes.every(envelope => parseEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey)) !== null);
+    return envelopes.every(envelope => isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey)));
 }
 
 /** Owner-key fence and structural envelope validation precede every resource commit. */
@@ -643,7 +643,7 @@ export function validateResourceAccountEncryptionMigrationKeys(input: Readonly<{
     const expected = new Map(ready.map(recipient => [recipient.recipientAccountId, recipient.contentPublicKeyFingerprint]));
     const seen = new Set<string>();
     for (const envelope of envelopes) {
-        if (seen.has(envelope.recipientAccountId) || !parseEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey))) return false;
+        if (seen.has(envelope.recipientAccountId) || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey))) return false;
         seen.add(envelope.recipientAccountId);
         if (envelope.recipientAccountId !== input.ownerAccountId
             && expected.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint) return false;

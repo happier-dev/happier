@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { parseEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ScheduledArtifactKeyHandoffSchema, verifyScheduledArtifactBindingTag,
     type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { SESSION_DATA_KEY_NONCE_BYTES, SESSION_DATA_KEY_TAG_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -28,9 +28,9 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
     if (!parsed.success) return { ok: false, error: 'artifact_content_unavailable' };
     const { binding } = parsed.data;
     let envelope;
-    try { envelope = parseEncryptedDataKeyEnvelopeV1(decodeBase64(handoff.keyEnvelope)); }
+    try { envelope = decodeBase64(handoff.keyEnvelope); }
     catch { return { ok: false, error: 'artifact_content_unavailable' }; }
-    if (!envelope) return { ok: false, error: 'artifact_content_unavailable' };
+    if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return { ok: false, error: 'artifact_content_unavailable' };
     const recipient = readConfiguredGrowthWorkerRecipientPublic();
     if (!recipient) return { ok: false, error: 'growth_worker_recipient_unavailable' };
     if (binding.recipientKeyId !== recipient.recipientKeyId) return { ok: false, error: 'artifact_recipient_mismatch' };

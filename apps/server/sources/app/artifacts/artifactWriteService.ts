@@ -31,7 +31,7 @@ import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/pr
 import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
@@ -521,9 +521,9 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             return { status: "invalid_content" };
         }
         if (!ArtifactRecipientKeyEnvelopesV1Schema.safeParse(item.recipientKeyEnvelopes).success
-            || item.recipientKeyEnvelopes.some(envelope => !parseEncryptedDataKeyEnvelopeV1(new Uint8Array(Buffer.from(envelope.encryptedDataKey, "base64"))))
+            || item.recipientKeyEnvelopes.some(envelope => !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey)))
             || item.recipientKeyEnvelopes.some(envelope => envelope.encryptedProvenanceDataKey !== undefined
-                && (!provenanceDataEncryptionKey || !parseEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedProvenanceDataKey))))
+                && (!provenanceDataEncryptionKey || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedProvenanceDataKey))))
             || (item.recipientKeyEnvelopes.length > 0 && params.toMode === "plain")) {
             return { status: "invalid_content" };
         }
@@ -989,7 +989,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
             dataEncryptionKey: existing.dataEncryptionKey, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
             content: existing.provenance }) : null;
         if (existing.provenance && !openedProvenance) return { ok: false, error: 'internal' };
-        if (!artifactProvenanceMatchesAccountMode({ mode, artifactId: existing.id, bodyVersion: existing.bodyVersion,
+        if (!artifactStoredProvenanceMatchesAccountMode({ mode, artifactId: existing.id, bodyVersion: existing.bodyVersion,
             provenance: null, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey })) {
             return { ok: false, error: 'internal' };
         }

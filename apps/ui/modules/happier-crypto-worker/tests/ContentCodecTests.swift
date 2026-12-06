@@ -31,6 +31,15 @@ import Foundation
       ]])[0] == nil, "modified ciphertext opened")
       precondition(HappierCryptoWorkerAesGcm.openAesGcmContentBatch([["encryptedPayloadBase64": tampered.base64EncodedString(), "keyBase64": key]])[0]["status"] == "authentication_failed", "tampered ciphertext classification failed")
     }
+    // Independent HMAC-SHA-512 and libsodium secretbox vector shared with Protocol's Machine test.
+    let selfEnvelope = Data(base64Encoded: "AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF9GzDUD9MiyQXWFTBJk8UtRxKqIEmEahlSGk8mN9j3fwH6E8Qbv5OY1oYSErzY80vA==")!
+    let selfKey = "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY="
+    let expectedDataKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    for (envelope, expected) in [(selfEnvelope, expectedDataKey), (Data(selfEnvelope.dropLast()), nil), (Data([2]) + selfEnvelope.dropFirst(), nil)] {
+      precondition(HappierCryptoWorkerDataKeyEnvelope.decryptDataKeyEnvelopeV1Batch(
+        [envelope.base64EncodedString()], material: ["selfWrappingKeyBase64": selfKey]
+      )[0] == expected, "native SELF suite or fixed-length check failed")
+    }
     let keyBytes = Data(base64Encoded: key)!
     let nonceBytes = Data(repeating: 7, count: 12)
     for invalidFrame in [Data([2]), Data([1, 1, 2, 3]), Data([0, 0xff])] {

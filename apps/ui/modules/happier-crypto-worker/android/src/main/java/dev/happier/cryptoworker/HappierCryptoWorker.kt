@@ -77,13 +77,19 @@ internal object HappierCryptoWorker {
     } catch (_: Exception) { null }
   }
 
-  fun decryptDataKeyEnvelopeV1Batch(items: List<Map<String, String>>): List<String?> =
-    items.map { item ->
-      val envelope = HappierCryptoWorkerBase64.decode(item["envelopeBase64"]) ?: return@map null
-      val secret = HappierCryptoWorkerBase64.decode(item["recipientSecretKeyOrSeedBase64"]) ?: return@map null
-      val opened = HappierCryptoWorkerNative.openDataKeyEnvelopeV1(envelope, secret) ?: return@map null
-      Base64.encodeToString(opened, Base64.NO_WRAP)
+  fun decryptDataKeyEnvelopeV1Batch(envelopes: List<String>, material: Map<String, String>): List<String?> {
+    val legacy = HappierCryptoWorkerBase64.decode(material["recipientSecretKeyOrSeedBase64"])
+    val self = HappierCryptoWorkerBase64.decode(material["selfWrappingKeyBase64"])
+    try {
+      val openings = HappierCryptoWorkerNative.openDataKeyEnvelopeV1Batch(
+        envelopes.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), legacy, self,
+      )
+      return openings.map { it?.let { opened -> Base64.encodeToString(opened, Base64.NO_WRAP) } }
+    } finally {
+      legacy?.fill(0)
+      self?.fill(0)
     }
+  }
 
   fun decryptSecretboxJsonBatch(items: List<Map<String, String>>): List<String?> =
     items.map { item ->

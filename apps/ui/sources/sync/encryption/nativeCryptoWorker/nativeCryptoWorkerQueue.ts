@@ -49,6 +49,7 @@ export type RunNativeCryptoWorkerQueuedBatchOptions<T, R> = Readonly<{
     owner: object;
     operation: NativeCryptoWorkerOperation;
     scope: CryptoWorkerScope;
+    purpose?: string;
     workClass?: CryptoWorkerWorkClass;
     maxBatchSize: number;
     items: readonly T[];
@@ -506,6 +507,7 @@ function queueKeyFor(options: RunNativeCryptoWorkerQueuedBatchOptions<unknown, u
     return [
         options.operation,
         options.workClass ?? 'bulk',
+        options.purpose ?? '',
         options.scope.accountId,
         options.scope.serverId ?? '',
         String(options.scope.generation),

@@ -65,34 +65,34 @@ describe('createNativeCryptoWorker native', () => {
             nativeVersion: 1,
             warmupMs: expect.any(Number),
             supportedOperations: [
-                NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1,
                 NATIVE_CRYPTO_WORKER_OPERATION.decryptSecretboxJson,
             ],
         });
     });
 
     it('routes data-key envelope batches to the native module', async () => {
-        const decryptDataKeyEnvelopeV1Batch = vi.fn(async () => ['opened-key', null]);
+        const decryptDataKeyEnvelopeV1SharedMaterialBatch = vi.fn(async () => ['opened-key', null]);
         nativeModuleMock.requireNativeModule.mockReturnValueOnce({
-            getCapabilities: async () => ({ moduleVersion: 1, supportedOperations: ['decryptDataKeyEnvelopeV1'], platform: 'android' }),
+            getCapabilities: async () => ({ moduleVersion: 2, supportedOperations: ['decryptDataKeyEnvelopeV1'], platform: 'android' }),
             echoBatchForDiagnostics: async (values: readonly string[]) => values,
-            decryptDataKeyEnvelopeV1Batch,
+            decryptDataKeyEnvelopeV1SharedMaterialBatch,
         });
         const { createNativeCryptoWorker } = await import('./nativeCryptoWorker.native');
 
         const request = {
             scope: { accountId: 'account', serverId: 'server', generation: 1 },
             items: [
-                { envelopeBase64: 'envelope-1', recipientSecretKeyOrSeedBase64: 'secret-1' },
-                { envelopeBase64: 'envelope-2', recipientSecretKeyOrSeedBase64: 'secret-2' },
+                { envelopeBase64: 'envelope-1' },
+                { envelopeBase64: 'envelope-2' },
             ],
+            material: { recipientSecretKeyOrSeedBase64: 'legacy', selfWrappingKeyBase64: 'self' },
         };
         await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1(request)).resolves.toEqual({
             status: 'ok',
             source: 'native',
             items: ['opened-key', null],
         });
-        expect(decryptDataKeyEnvelopeV1Batch).toHaveBeenCalledWith(request.items);
+        expect(decryptDataKeyEnvelopeV1SharedMaterialBatch).toHaveBeenCalledWith(['envelope-1', 'envelope-2'], request.material);
     });
 
     it('routes secretbox JSON batches to the native module and parses per-item results', async () => {

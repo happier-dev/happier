@@ -11,7 +11,8 @@ import {
     type NativeCryptoWorkerAesGcmJsonItem,
     type NativeCryptoWorkerBatchResult,
     type NativeCryptoWorkerCapability,
-    type NativeCryptoWorkerDataKeyEnvelopeItem,
+    type NativeCryptoWorkerDataKeyEnvelopeMaterial,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerOperation,
     type NativeCryptoWorkerProbeFailureReason,
     type NativeCryptoWorkerSecretboxJsonItem,
@@ -34,8 +35,9 @@ type HappierCryptoWorkerNativeModule = Readonly<{
     derivePasswordEnvelopeKey?: (request: NativePasswordEnvelopeKeyRequest) => Promise<string>;
     getCapabilities?: () => Promise<NativeCapabilitiesResult>;
     echoBatchForDiagnostics?: (values: readonly string[]) => Promise<readonly string[]>;
-    decryptDataKeyEnvelopeV1Batch?: (
-        items: readonly NativeCryptoWorkerDataKeyEnvelopeItem[],
+    decryptDataKeyEnvelopeV1SharedMaterialBatch?: (
+        envelopes: readonly string[],
+        material: NativeCryptoWorkerDataKeyEnvelopeMaterial,
     ) => Promise<readonly (string | null)[]>;
     decryptSecretboxJsonBatch?: (
         items: readonly NativeCryptoWorkerSecretboxJsonItem[],
@@ -153,7 +155,9 @@ async function probeNativeModule(module: HappierCryptoWorkerNativeModule): Promi
         failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.ok,
         nativeVersion,
         warmupMs: normalizeWarmupMs(startedAtMs),
-        supportedOperations: normalizeSupportedOperations(capabilities.supportedOperations),
+        supportedOperations: normalizeSupportedOperations(capabilities.supportedOperations).filter(operation =>
+            operation !== NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1
+            || typeof module.decryptDataKeyEnvelopeV1SharedMaterialBatch === 'function'),
     };
 }
 
@@ -178,19 +182,19 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
             }
         },
         async decryptDataKeyEnvelopeV1(
-            request: CryptoWorkerBatchRequest<NativeCryptoWorkerDataKeyEnvelopeItem>,
+            request: NativeCryptoWorkerDataKeyEnvelopeRequest,
         ): Promise<NativeCryptoWorkerBatchResult<string | null>> {
             if (request.signal?.aborted === true) {
                 return { status: 'cancelled', source: 'cancelled', items: [] };
             }
             const module = getNativeModule();
-            if (!module?.decryptDataKeyEnvelopeV1Batch) {
+            if (request.other || !module?.decryptDataKeyEnvelopeV1SharedMaterialBatch) {
                 return unavailableResult(request);
             }
             return {
                 status: 'ok',
                 source: 'native',
-                items: await module.decryptDataKeyEnvelopeV1Batch(request.items),
+                items: await module.decryptDataKeyEnvelopeV1SharedMaterialBatch(request.items.map(item => item.envelopeBase64), request.material),
             };
         },
         async decryptSecretboxJson(

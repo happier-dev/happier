@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionWrappedTaskKeyV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -54,7 +54,7 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
             const taskKey = taskKeys.get(taskRowId);
             const mode = row.encryptionMode;
             if (!taskKey || row._count.grants || row.keyEnvelopes.length || (mode !== 'plain' && mode !== 'e2ee')
-                || !keyMatchesMode(common.dataEncryptionKey, mode, true)) throw new Error('Discussion Task key unavailable');
+                || !keyMatchesMode(common.dataEncryptionKey, mode, true, 'stored')) throw new Error('Discussion Task key unavailable');
             items.push({ ...common, taskKey });
         } else {
             const census = await readDiscussionRecipientCensusInTx(tx, { actorAccountId: input.accountId,
@@ -76,11 +76,13 @@ function matchesMode(content: unknown, mode: 'plain' | 'e2ee', title = false): b
     if (!parsed.success || parsed.data.t !== (mode === 'plain' ? 'plain' : 'encrypted')) return false;
     return parsed.data.t === 'encrypted' || (title ? DiscussionTitleV1StoredSchema : DiscussionMessageContentV1StoredSchema).safeParse(parsed.data.v).success;
 }
-function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned = false): boolean {
+function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean, admission: 'stored' | 'write'): boolean {
     if (mode === 'plain') return key === ARTIFACT_PLAIN_DATA_KEY_MARKER;
     try {
         const bytes = privacyKit.decodeBase64(key);
-        if (!taskOwned) return parseEncryptedDataKeyEnvelopeV1(bytes) !== null;
+        if (!taskOwned) return admission === 'write'
+            ? isLegacyEncryptedDataKeyEnvelopeV1(bytes)
+            : readEncryptedDataKeyEnvelopeV1Tag(bytes) !== null;
         return DiscussionWrappedTaskKeyV1Schema.safeParse(new TextDecoder().decode(bytes)).success;
     }
     catch { return false; }
@@ -101,7 +103,7 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
             || privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== item.dataEncryptionKey) return { status: 'mismatch' };
         const taskRowId = taskRowIdForDiscussion(row.id);
         if (taskRowId !== null && (!input.managedTasks?.has(taskRowId) || row._count.grants !== 0 || row.keyEnvelopes.length !== 0
-            || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true))) return { status: 'mismatch' };
+            || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true, 'stored'))) return { status: 'mismatch' };
         const messages = new Map(item.messages.map(message => [message.id, message]));
         if (messages.size !== item.messages.length || messages.size !== row.messages.length
             || row.messages.some(message => !isDeepStrictEqual(message.content, messages.get(message.id)?.content))) return { status: 'mismatch' };
@@ -145,7 +147,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         const taskOwned = taskRowId !== null;
         if (!item || row.encryptionMode !== input.fromMode || !isDeepStrictEqual(row.titleContent, item.expectedTitleContent)
             || privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== item.expectedDataEncryptionKey
-            || !keyMatchesMode(item.expectedDataEncryptionKey, input.fromMode, taskOwned) || !keyMatchesMode(item.dataEncryptionKey, input.toMode, taskOwned)
+            || !keyMatchesMode(item.expectedDataEncryptionKey, input.fromMode, taskOwned, 'stored')
+            || !keyMatchesMode(item.dataEncryptionKey, input.toMode, taskOwned, 'write')
             || !matchesMode(row.titleContent, input.fromMode, true) || !matchesMode(item.titleContent, input.toMode, true)) return { status: 'migration_incomplete' };
         if (taskOwned && (!input.managedTasks?.has(taskRowId) || row._count.grants !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0)) return { status: 'migration_incomplete' };
@@ -207,9 +210,10 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         const recipientIds = new Set<string>();
         for (const envelope of item.recipientKeyEnvelopes) {
             const account = byAccountId.get(envelope.recipientAccountId);
-            if (recipientIds.has(envelope.recipientAccountId) || envelope.recipientAccountId === input.accountId
+            const encryptedDataKey = privacyKit.decodeBase64(envelope.encryptedDataKey);
+            if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey) || recipientIds.has(envelope.recipientAccountId) || envelope.recipientAccountId === input.accountId
                 || !audience.includes(envelope.recipientAccountId) || !account
-                || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) })) return { status: 'migration_incomplete' };
+                || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey })) return { status: 'migration_incomplete' };
             recipientIds.add(envelope.recipientAccountId);
         }
     }

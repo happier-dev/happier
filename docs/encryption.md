@@ -5377,6 +5377,15 @@ The frontier does not infer Account mode from keys or create encryption material
 
 ### Machine metadata + daemon state
 
+The 0.3 Machine data-key reader dispatches by the exact stored envelope tag
+and byte length. It opens released NaCl-box envelopes (tag `00`, 105 bytes),
+Machine-purpose SELF envelopes under the Account content root (tag `01`, 73
+bytes), and admitted X-Wing draft-11 recipient envelopes (tag `02`, 1169
+bytes). OTHER uses the pinned Noble 0.7.1 provider and a purpose-bound
+secretbox. A present envelope that fails to open leaves the Machine key
+unavailable. The released absent-envelope history read continues. Protected
+writes require the enrolled Account and the applicable recipient custody gate.
+
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,
 attach or replace an installation key, or retire a different Machine through

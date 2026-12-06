@@ -77,7 +77,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     // Account's recovery-secret codec reads both stored content and RPC frames.
     const machineKey = mode === 'plain' ? machine.dataEncryptionKey : null;
     const access = { ...machine.access!, resourceMode: mode };
-    const machineCodec = resolvePublishedMachineContentCodec({ credentials, machineId: machine.id,
+    const machineCodec = await resolvePublishedMachineContentCodec({ credentials, machineId: machine.id,
         expectedAccountMode: mode, publishedDataEncryptionKey: machineKey, access,
         machineKind: 'persistent', installationId: machine.installationId });
     const rpcContent: SocketRpcContent = machineCodec.mode === 'plain' ? { mode: 'plain' } : {

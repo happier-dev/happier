@@ -1,5 +1,5 @@
 import { decodeBase64 } from "privacy-kit";
-import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { SessionRecipientEnvelopeInputV1Schema, type SessionDataKeyEnvelopeErrorCodeV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
 import type {
@@ -79,7 +79,7 @@ export function admitDirectSessionRecipientEnvelope(
     // rejected here rather than stored as an unopenable tuple.
     const parsed = SessionRecipientEnvelopeInputV1Schema.safeParse(params.input);
     if (!parsed.success) return { outcome: "rejected", error: "invalid_request" };
-    if (parseEncryptedDataKeyEnvelopeV1(decodeBase64(parsed.data.encryptedDataKey)) === null) {
+    if (!isLegacyEncryptedDataKeyEnvelopeV1(decodeBase64(parsed.data.encryptedDataKey))) {
         return { outcome: "rejected", error: "invalid_request" };
     }
     if (params.recipientReadiness.status === "unavailable") {

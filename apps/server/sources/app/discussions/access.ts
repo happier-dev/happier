@@ -21,7 +21,7 @@ import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { discussionSqlName as name } from './readSql';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -566,8 +566,14 @@ async function hasDiscussionWithUnavailableKeyInTx(tx: Tx, input: DiscussionView
         await resolve([input.discussionId]);
         return contexts.get(input.discussionId)?.keyReadiness === false;
     }
-    const envelopeShape = (column: Prisma.Sql) => sql.sql`(LENGTH(${column}) = ${ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES}
-        AND SUBSTR(${column}, 1, 1) = ${new Uint8Array([ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE])})`;
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const envelopeShape = (column: Prisma.Sql) => {
+        const byteLength = sqlite ? sql.sql`LENGTH(${column})` : sql.sql`OCTET_LENGTH(${column})`;
+        const firstByte = sql.sql`SUBSTR(${column}, 1, 1)`;
+        const variants = Object.entries(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES).map(([tag, { bytes }]) =>
+            sql.sql`(${byteLength} = ${bytes} AND ${firstByte} = ${new Uint8Array([Number(tag)])})`);
+        return sql.sql`(${column} IS NOT NULL AND (${sql.join(variants, ' OR ')}))`;
+    };
     const ready = readiness.status === 'available' ? sql.sql`(
         (d.${name('ownerAccountId')} = ${input.accountId} AND ${envelopeShape(sql.sql`d.${name('dataEncryptionKey')}`)})
         OR (d.${name('ownerAccountId')} <> ${input.accountId} AND EXISTS (

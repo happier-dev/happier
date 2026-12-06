@@ -540,6 +540,9 @@ async function machineRpcWithServerTransport<R, A>(
                             ? {
                                 decryptEncryptionKey: (value: string) =>
                                     context.encryption!.decryptEncryptionKey(value, {
+                                        serverId: context.targetServerId,
+                                        accountId: context.targetAccountId,
+                                        dataKeyPurpose: 'machine',
                                         signal: setupCancellation.signal,
                                         workClass: 'interactive',
                                         shouldContinue: () => !socketLifetime.finished,

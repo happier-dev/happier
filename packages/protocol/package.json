@@ -202,6 +202,7 @@
       "default": "./dist/connect/qualifiedConnectedAccountProjectionsV4.js"
     },
     "./crypto/fixtures/accountKvLegacyV0": null,
+    "./crypto/fixtures/xWingDraft11Vectors": null,
     "./daemon/agent-install-jobs": {
       "happier-source": "./src/daemon/agentInstallJobs.ts",
       "types": "./dist/daemon/agentInstallJobs.d.ts",
