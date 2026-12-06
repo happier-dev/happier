@@ -375,7 +375,7 @@ async function admitChannelComment(input: Readonly<{
     const permission = comment.endpointKind === 'pullRequest' && comment.body !== null
       ? githubWebhookCommentPermissionResult.parse(await services.actions.execute({
         pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
-      }, { connection, actor: { id: actor.id, label: actor.label } }, { signal }))
+      }, { connection, actor: actor.label === undefined ? { id: actor.id } : { id: actor.id, label: actor.label } }, { signal }))
       : {};
     const observation = projectGithubIssueCommentIngress({
       config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit, ...permission,
