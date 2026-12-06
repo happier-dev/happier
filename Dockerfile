@@ -430,6 +430,7 @@ ENV SENTRY_RELEASE=$SENTRY_RELEASE
 ENV HAPPIER_RELEASE_SOURCE_SHA=$SENTRY_RELEASE
 COPY --from=server-runtime --chown=node:node /repo/node_modules /repo/node_modules
 COPY --from=server-runtime --chown=node:node /repo/scripts/workspaces /repo/scripts/workspaces
+COPY --from=server-runtime --chown=node:node /repo/packages/channels-protocol /repo/packages/channels-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common/windowsCommandInvocation.mjs /repo/packages/cli-common/windowsCommandInvocation.mjs
 COPY --from=server-runtime --chown=node:node /repo/apps/server /repo/apps/server
 COPY --from=server-runtime --chown=node:node /repo/packages/agents /repo/packages/agents
@@ -443,14 +444,32 @@ COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-sdk /repo/packages/plugin-sdk
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-ui /repo/packages/plugin-ui
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-discord /repo/packages/plugins/channel-discord
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-railway /repo/packages/plugins/deploy-railway
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-vercel /repo/packages/plugins/deploy-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/kiro /repo/packages/plugins/kiro
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-agent37 /repo/packages/plugins/machine-agent37
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-daytona /repo/packages/plugins/machine-daytona
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-e2b /repo/packages/plugins/machine-e2b
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-fly /repo/packages/plugins/machine-fly
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-freestyle /repo/packages/plugins/machine-freestyle
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-maritime /repo/packages/plugins/machine-maritime
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-railway /repo/packages/plugins/machine-railway
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-superserve /repo/packages/plugins/machine-superserve
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-upstash-box /repo/packages/plugins/machine-upstash-box
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-vercel /repo/packages/plugins/machine-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-coderabbit /repo/packages/plugins/review-coderabbit
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-deepsec /repo/packages/plugins/review-deepsec
 COPY --from=server-runtime --chown=node:node /repo/packages/privacy-kit /repo/packages/privacy-kit
 COPY --from=server-runtime --chown=node:node /repo/packages/protocol /repo/packages/protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/railway-api /repo/packages/railway-api
 COPY --from=server-runtime --chown=node:node /repo/packages/release-runtime /repo/packages/release-runtime
 COPY --from=server-runtime --chown=node:node /repo/packages/session-core /repo/packages/session-core
 COPY --from=server-runtime --chown=node:node /repo/packages/transfers /repo/packages/transfers
+COPY --from=server-runtime --chown=node:node /repo/packages/vercel-api /repo/packages/vercel-api
 COPY --from=server-runtime /repo/apps/server/scripts/run-server.sh /usr/local/bin/run-server
 RUN chmod +x /usr/local/bin/run-server
 RUN mkdir -p /data && chown -R node:node /data
