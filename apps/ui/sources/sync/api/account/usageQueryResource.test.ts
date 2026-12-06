@@ -13879,6 +13879,64 @@ describe('Usage compact fact publication', () => {
 
 
 describe('Usage projected batch settlement', () => {
+  it('publishes the exact summary from one stream while a sibling still awaits contribution detail', async () => {
+    const finishDetail = createDeferred<void>();
+    const period = { startMs: 0, endMs: 1000 };
+    const summary = normalizeUsageQuery({ period, agents: ['claude'], includeContributions: false,
+      includeCoach: false, includeWorkEvidence: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeComparison: false, includeQuota: false });
+    const detail = normalizeUsageQuery({ ...summary, agents: ['codex'], includeContributions: true });
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const demand = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const initial = demand.queries.find(query => query.filters?.agentIds?.includes('claude'))!;
+      const detailed = demand.queries.find(query => query.filters?.agentIds?.includes('codex'))!;
+      const contributions = Array.from({ length: detailed.topLimit + 1 }, (_, index) => ({
+        ...workContribution, id: `ordered-event-${index}`, sessionId: null, turnId: null,
+      }));
+      const [catalog, first, sibling, page, last] = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: [
+        { query: initial, value },
+        { query: detailed, value: { ...value, contributions, totals: { ...value.totals, eventCount: contributions.length } } },
+      ] }, demand, true)];
+      const encoder = new TextEncoder();
+      const encode = (frame: unknown) => encoder.encode(JSON.stringify(frame) + '\n');
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const frame of [catalog, first, sibling, page]) controller.enqueue(encode(frame));
+        },
+        async pull(controller) {
+          await finishDetail.promise;
+          controller.enqueue(encode(last));
+          controller.close();
+        },
+      }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [summary, detail] }) });
+    const read = () => {
+      const content = entry.getSnapshot().value;
+      return content && decodeUsageQueryResource(content).results;
+    };
+    const requests = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
+    const release = entry.subscribe(() => {}, false);
+    expect(read()).toBeUndefined();
+    const refreshing = entry.refresh();
+    try {
+      await expect.poll(() => read()?.[0]?.accounting?.totals).toEqual(value.totals);
+      expect(read()?.[1]).toMatchObject({ pending: true,
+        sources: expect.arrayContaining([expect.objectContaining({ source: 'accounting', status: 'pending' })]) });
+      expect(read()?.[1]?.accounting).toBeUndefined();
+      expect(requests()).toHaveLength(1);
+      expect(UsageAnalyticsQueryBatchRequestSchema.parse(requests()[0]!.body).contributionQueries)
+        .toEqual([expect.objectContaining({ filters: expect.objectContaining({ agentIds: ['codex'] }) })]);
+    } finally { finishDetail.resolve(); await refreshing; release(); }
+    expect(read()?.[0]?.accounting?.totals).toEqual(value.totals);
+    const detailRows = UsageAnalyticsQueryBatchRequestSchema.parse(requests()[0]!.body).contributionQueries![0]!.topLimit + 1;
+    expect(read()?.[1]?.accounting?.contributions).toHaveLength(detailRows);
+    expect(read()?.[1]?.pending).toBe(false);
+    expect(requests()).toHaveLength(1);
+  });
+
   it('leaves unread history retryable after a request-level 503 without failing every selected Session', async () => {
     const nowMs = Date.UTC(2026, 10, 9);
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
