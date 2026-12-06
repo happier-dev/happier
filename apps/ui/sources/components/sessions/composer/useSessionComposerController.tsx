@@ -37,7 +37,7 @@ import { resolveSessionComposerSendActions } from '@/sync/domains/session/contro
 import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
-import { useComposerTextStore } from "@/components/sessions/agentInput/composerTextStore";
+import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
 import { SessionComposerAgentInput } from "@/components/sessions/composer/SessionComposerAgentInput";
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
@@ -669,7 +669,6 @@ export function useSessionComposerController({
     );
     const [pendingMessageEdit, setPendingMessageEdit] = React.useState<PendingMessageComposerEditState | null>(null);
     const pendingMessageEditRef = React.useRef(pendingMessageEdit);
-    pendingMessageEditRef.current = pendingMessageEdit;
     const activeComposerRef = React.useMemo<ComposerRefV1>(() => pendingMessageEdit
         ? { kind: 'pendingMessage', sessionId, localId: pendingMessageEdit.localId }
         : { kind: 'session', sessionId }, [pendingMessageEdit?.localId, sessionId]);
@@ -1225,6 +1224,11 @@ export function useSessionComposerController({
         lifecycleAgentId,
     ]);
     const pendingComposerDocumentOwnerRef = React.useRef<MutableComposerDocumentOwner | null>(null);
+    const pendingComposerDocumentOwner = pendingMessageEdit ? pendingComposerDocumentOwnerRef.current : null;
+    const pendingComposerTextSource = React.useMemo<ComposerTextSource | null>(() => pendingComposerDocumentOwner ? {
+        getPrompt: () => pendingComposerDocumentOwner.read().document.text,
+        subscribe: pendingComposerDocumentOwner.observe,
+    } : null, [pendingComposerDocumentOwner]);
     const sessionComposerRef = React.useMemo<Extract<ComposerRefV1, { kind: 'session' }>>(
         () => ({ kind: 'session', sessionId }),
         [sessionId],
@@ -3297,7 +3301,11 @@ export function useSessionComposerController({
         const document = { ...candidate, revision };
         const next = { ...current, document };
         pendingMessageEditRef.current = next;
-        setPendingMessageEdit(next);
+        // Text is published by the document owner. The controller presents only
+        // the edit lifecycle and its structured fields.
+        if (document.mentions !== current.document.mentions || document.attachments !== current.document.attachments) {
+            setPendingMessageEdit(next);
+        }
         notifyComposerPresentationTargetChanged({
             kind: 'pendingMessage',
             sessionId,
@@ -6920,9 +6928,8 @@ export function useSessionComposerController({
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
-                textStore={composerTextStore}
+                value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
-                pendingText={pendingComposerDocument?.text ?? null}
                 placeholder={isReadOnly
                     ? t('session.sharing.viewOnlyMode')
                     : guardComposerState?.kind === 'stopped'

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { AgentInput } from '@/components/sessions/agentInput';
-import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import {
     useSessionComposerStructuredInputMentions,
     type SessionAgentInputComposerPersistence,
@@ -9,13 +8,9 @@ import { useSessionComposerColumn } from './SessionComposerColumn';
 
 /** The live text is subscribed by the composer's text leaf, outside the Session screen's and the chrome's render graph. */
 export function SessionComposerAgentInput({
-    textStore,
-    pendingText,
     structuredInputPersistence,
     ...props
-}: Omit<React.ComponentPropsWithoutRef<typeof AgentInput>, 'value' | 'maxPanelHeight' | 'inputMaxHeight' | 'inputExpansion'> & Readonly<{
-    textStore: ComposerTextStore;
-    pendingText: string | null;
+}: Omit<React.ComponentPropsWithoutRef<typeof AgentInput>, 'maxPanelHeight' | 'inputMaxHeight' | 'inputExpansion'> & Readonly<{
     structuredInputPersistence: SessionAgentInputComposerPersistence['structuredInputPersistence'];
 }>) {
     const mentions = useSessionComposerStructuredInputMentions(structuredInputPersistence);
@@ -27,5 +22,5 @@ export function SessionComposerAgentInput({
         inputMaxHeight={caps?.inputMaxHeight}
         inputExpansion={caps?.inputExpansion}
         onTextlessHeightChange={column?.reportTextlessHeight}
-        value={pendingText ?? textStore} structuredInputMentions={props.structuredInputMentions ?? mentions} />;
+        structuredInputMentions={props.structuredInputMentions ?? mentions} />;
 }

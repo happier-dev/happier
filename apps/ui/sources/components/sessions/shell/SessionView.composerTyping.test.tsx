@@ -207,9 +207,21 @@ const runtime = installSessionPaneRuntimeTestHarness({
         return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record }));
       }
     }
-    const machineResponse = createPlainMachineReadHttpResponseFixture(new URL(String(url)).pathname, init, 'account-a');
+    const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
     if (machineResponse) return machineResponse;
-    if (new URL(String(url)).pathname !== '/v2/sessions/s1/pending') return null;
+    if (pendingEditCase && init?.method === 'PATCH' && path.startsWith('/v2/sessions/s1/pending/')) {
+      const localId = decodeURIComponent(path.slice('/v2/sessions/s1/pending/'.length));
+      const index = submittedMessages.findIndex(message => message.localId === localId);
+      const previous = submittedMessages[index];
+      if (!previous) return Response.json({ error: 'Pending message not found' }, { status: 404 });
+      const body: unknown = JSON.parse(String(init.body));
+      if (!body || typeof body !== 'object' || !('content' in body)) throw new Error('Expected the Pending edit envelope');
+      const message = { ...previous, content: SessionStoredMessageContentSchema.parse(body.content) };
+      submittedMessages[index] = message;
+      return Response.json({ localId, requestedAction: message.requestedAction,
+        pending: { ...message, messageRole: 'user', status: 'queued', createdAt: 1, updatedAt: 2, position: 1 } });
+    }
+    if (path !== '/v2/sessions/s1/pending') return null;
     if ((init?.method ?? 'GET') === 'GET') return Response.json({ pending: submittedMessages.map(message => ({
       ...message, messageRole: 'user', status: 'queued', createdAt: 1, updatedAt: 1, position: 1,
     })) });
@@ -780,6 +792,8 @@ describe('SessionView composer typing', () => {
   });
 
   it('edits a real queued submission without rendering the unrelated transcript layout per character', async () => {
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
     const screen = await renderScreen();
     await typeCharacters(screen, '', 'queued original');
     await renderer.act(async () => { await findAgentInput(screen).props.onSend(); });
@@ -801,15 +815,54 @@ describe('SessionView composer typing', () => {
     await vi.waitFor(() => expect(readFrame().sessionPluginRuntime?.phase).toBe('unavailable'));
     const previousFrame = readFrame();
     const previousLayout = screen.tree.findAllByType('AgentContentView' as React.ElementType).at(-1)!.props;
-    const edited = await typeCharacters(screen, 'queued original', ' edited');
+    const rendersBefore = shellRenders.mock.calls.length;
+    const edited = await typeCharacters(screen, 'queued original', ' with twenty letters');
     expect(composerText(findAgentInput(screen))).toBe(edited);
     // An ended Session's Continue reads the unsent edit here (W22-05: withdrawal unmounts the editor).
     expect(readFrame().readPendingMessageEditText?.()).toBe(edited);
     expect(storage.getState().sessionPending.s1!.messages[0]!.text).toBe('queued original');
+    expect(shellRenders.mock.calls.length - rendersBefore, 'composer controller renders during queued edit').toBe(0);
     const frame = readFrame();
     const changed = Object.keys(frame).filter(key => !Object.is(frame[key], previousFrame[key]));
     expect(screen.tree.findAllByType('AgentContentView' as React.ElementType).at(-1)!.props, changed.join(', ')).toBe(previousLayout);
+
+    await renderer.act(async () => { await findAgentInput(screen).props.onSend(); });
+    await vi.waitFor(() => expect(submittedMessages).toEqual([expect.objectContaining({ localId: message.localId,
+      content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: edited } }) },
+    })]));
+    await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(''));
     await screen.unmount();
+  });
+
+  it('keeps the mounted composer still across twenty text updates to an open streaming segment', async () => {
+    const screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', 'Keep this draft');
+      const localId = 'assistant-stream';
+      const writeSegment = async (delta: number) => {
+        await renderer.act(async () => {
+          storage.getState().applyMessages('s1', [{
+            id: localId, localId, seq: 0, createdAt: 1_000, isSidechain: false, role: 'agent',
+            content: [{ type: 'text', text: 'stream ' + 'x'.repeat(delta), uuid: localId, parentUUID: null }],
+            meta: { happierStreamSegmentV1: {
+              v: 1, segmentKind: 'assistant', segmentLocalId: localId, segmentState: 'streaming',
+              startedAtMs: 1_000, updatedAtMs: 1_000 + delta,
+            } },
+          }]);
+        });
+      };
+      await writeSegment(0);
+      const rendersBefore = shellRenders.mock.calls.length;
+      for (let delta = 1; delta <= 20; delta++) await writeSegment(delta);
+
+      expect(Object.values(storage.getState().sessionMessages.s1!.messagesById)).toContainEqual(
+        expect.objectContaining({ text: 'stream ' + 'x'.repeat(20) }),
+      );
+      expect(composerText(findAgentInput(screen))).toBe('Keep this draft');
+      expect(shellRenders.mock.calls.length - rendersBefore, 'composer controller renders during text deltas').toBe(0);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('retains populated composer catalog and model props across host rerenders while Agent, target, readiness and model changes remain fresh', async () => {
