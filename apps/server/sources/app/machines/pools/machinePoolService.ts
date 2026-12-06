@@ -252,8 +252,10 @@ export async function getMachinePool(params: Readonly<{
         const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolAggregate });
         if (!stored) return null;
         const access = await resolveMachinePoolAccessInTx(tx, params, stored);
+        if (access && 'error' in access) return { error: access.error };
         return access ? { stored, access } : null;
     });
+    if (result && 'error' in result) return { ok: false, error: { code: result.error } };
     return result
         ? { ok: true, value: projectPool(result.stored,
             await inventoryFor(result.stored.accountId, params.io, [result.stored]), result.access, params.accountId) }

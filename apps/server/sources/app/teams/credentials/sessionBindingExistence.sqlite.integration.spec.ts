@@ -104,12 +104,21 @@ describe('Session Team credential binding refuses unknown and foreign resources 
         code: 'session_team_credential_binding_rejected',
         reason: 'resource_changed',
       });
+      await db.teamMembership.update({ where: { id: mine.creatorMembership.id }, data: { role: 'guest' } });
+      await db.team.update({ where: { id: mine.team.id }, data: { paidSeats: 1 } });
+      const unseated = await patch(mine.resource.id);
+      expect({ status: unseated.statusCode, body: unseated.json() }).toEqual({
+        status: 403, body: { code: 'session_team_credential_binding_rejected', reason: 'team_seat_required' },
+      });
+      await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+      await db.team.update({ where: { id: mine.team.id }, data: { paidSeats: 0 } });
+      expect((await patch(mine.resource.id)).statusCode).toBe(200);
     });
     await expect(
       db.sessionTeamCredentialBinding.count({
         where: { sessionId: session.id },
       }),
-    ).resolves.toBe(0);
+    ).resolves.toBe(1);
   });
 
   it("answers the required-visibility access grant identically for an unknown and another Team's resource id", async () => {

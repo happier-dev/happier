@@ -4,7 +4,9 @@ import { readPolarConfig } from "@/app/billing/polarClient";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import type { Tx } from "@/storage/inTx";
+import { TeamRole } from "@/storage/enums.generated";
 import { activeTeamInvitationWhere } from "../invitations/invitationLifecycle";
+import { isSeatedTeamRole } from "./effectiveMembership";
 
 export type TeamGrowthRefusal =
     | Readonly<{ ok: false; error: "team_member_limit_reached" }>
@@ -32,32 +34,56 @@ export async function assertTeamCanGrowInTx(
         env: NodeJS.ProcessEnv;
         now: Date;
         countPending: boolean;
+        role: TeamRole;
+        /** Reactivation changes active capacity without adding a retained membership. */
+        checkRetainedLimit?: boolean;
+        /** A seated-to-guest role change also removes one active seat. */
+        seatDelta?: number;
         teamPlan?: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
     }>,
 ): Promise<TeamGrowthRefusal | null> {
     const { teamsMaxMembers: max, plansEnabled } = readPlansFeatureEnv(input.env);
-    const free = plansEnabled ? readHostedTeamOffer(input.env)?.freeSeats ?? null : null;
-    if (max === null && free === null) return null;
+    // The free Team limit comes from the Hosted offer even before an operator
+    // configures the Polar product ID needed to sell paid seats.
+    const config = readPlansConfig(input.env);
+    const free = plansEnabled && readPolarConfig(input.env) && config.ok
+        ? config.config?.teams?.freeSeats ?? null : null;
+    if (max === null && free === null && input.role !== TeamRole.guest) return null;
 
-    const team = free === null ? null : input.teamPlan ?? await tx.team.findUnique({
+    const team = free === null && input.role !== TeamRole.guest ? null : input.teamPlan ?? await tx.team.findUnique({
         where: { id: input.teamId },
         select: { paidSeats: true, planEndsAt: true },
     });
     const enforceFree = free !== null && team !== null && !hasActiveTeamPlan(team, input.now);
-    if (max === null && !enforceFree) return null;
+    const enforcePaidGuestCap = team !== null && hasActiveTeamPlan(team, input.now) && input.role === TeamRole.guest;
+    if (max === null && !enforceFree && !enforcePaidGuestCap) return null;
 
     const pending = input.countPending ? await tx.teamInvitation.count({
-        where: { teamId: input.teamId, ...activeTeamInvitationWhere(input.now) },
+        where: { teamId: input.teamId, ...activeTeamInvitationWhere(input.now),
+            ...(enforcePaidGuestCap ? { role: TeamRole.guest } : {}) },
     }) : 0;
     const memberships = await tx.teamMembership.groupBy({
-        by: ["status"], where: { teamId: input.teamId }, _count: { _all: true },
+        by: ["status", "role"], where: { teamId: input.teamId }, _count: { _all: true },
     });
     // Retained memberships occupy the operator's slots even when suspended.
     const retained = memberships.reduce((sum, bucket) => sum + bucket._count._all, 0) + pending;
-    if (max !== null && retained >= max) return { ok: false, error: "team_member_limit_reached" };
-    const current = (memberships.find(bucket => bucket.status === "active")?._count._all ?? 0) + pending;
+    if (input.checkRetainedLimit !== false && max !== null && retained >= max) {
+        return { ok: false, error: "team_member_limit_reached" };
+    }
+    const current = memberships.filter(bucket => bucket.status === "active")
+        .reduce((sum, bucket) => sum + bucket._count._all, 0) + pending;
     if (enforceFree && current > 0 && current >= free) {
         return { ok: false, error: "team_seats_required", details: { current, free } };
+    }
+    if (enforcePaidGuestCap) {
+        const seats = memberships.filter(bucket => bucket.status === "active" && isSeatedTeamRole(bucket.role))
+            .reduce((sum, bucket) => sum + bucket._count._all, 0);
+        const guests = memberships.filter(bucket => bucket.status === "active" && bucket.role === TeamRole.guest)
+            .reduce((sum, bucket) => sum + bucket._count._all, 0) + pending;
+        const guestLimit = (seats + (input.seatDelta ?? 0)) * 5;
+        if (guests + 1 > guestLimit) {
+            return { ok: false, error: "team_seats_required", details: { current: guests, free: guestLimit } };
+        }
     }
     return null;
 }

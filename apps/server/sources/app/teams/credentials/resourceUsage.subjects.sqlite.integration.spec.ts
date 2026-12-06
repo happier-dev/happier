@@ -77,6 +77,20 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         expect((await query(f.admin.id, { subject: { kind: 'team', teamId: f.teams[0]!.id }, ...range })).statusCode).toBe(404);
     });
 
+    it('returns a seated-role refusal for a paid guest with an explicit credential grant', async () => {
+        const f = await fixture();
+        const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId: f.teams[0]!.id, accountId: f.member.id } });
+        await db.teamCredentialMemberGrant.create({ data: { resourceId: f.resources[0]!.id,
+            teamMembershipId: membership.id, deliveryMode: 'brokered' } });
+        await db.teamMembership.update({ where: { id: membership.id }, data: { role: 'guest' } });
+        const payload = { resourceId: f.resources[0]!.id, startMs: f.startMs, endMs: f.endMs };
+        expect((await query(f.member.id, payload)).statusCode).toBe(200);
+        await db.team.update({ where: { id: f.teams[0]!.id }, data: { paidSeats: 1 } });
+        const refused = await query(f.member.id, payload);
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: 'team_seat_required' });
+    });
+
     it('admits Home administrators, forbids visible Home members, and hides Home usage from inactive or absent Accounts', async () => {
         const f = await fixture();
         const payload = { subject: { kind: 'home' }, startMs: f.startMs, endMs: f.endMs };

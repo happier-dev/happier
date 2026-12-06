@@ -676,6 +676,7 @@ export function registerTeamCredentialResourceRoutes(
         }), { isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);
+            if (result.reason === 'team_seat_required') return reply.code(403).send({ error: result.reason });
             return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: "unavailable", reason: result.reason }));
         }
         return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({

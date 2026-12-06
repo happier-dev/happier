@@ -1,7 +1,8 @@
 import type { MachinePoolAccessV1, MachinePoolAudienceV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
-import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isSeatedTeamRole } from '@/app/teams/memberships/effectiveMembership';
+import { hasActiveTeamPlan } from '@/app/teams/memberships/teamGrowth';
 import {
     resolveTeamActorContextInTx, resolveTeamActorContextsInTx,
     readActiveTeamMembershipsInTx,
@@ -17,16 +18,24 @@ export type MachinePoolIdentity = Readonly<{ accountId: string; teamId: string |
 export const CUSTODIAN_POOL_ACCESS = { canManage: true, canResolve: true, canViewMembers: true } as const;
 export const TEAM_POOL_ACCESS = { canManage: false, canResolve: false, canViewMembers: false } as const;
 
+function isPaidTeamGuest(context: TeamActorContext): boolean {
+    return context.team.archivedAt === null && context.accountStatus === 'active'
+        && context.membership?.status === 'active' && !isSeatedTeamRole(context.membership.role)
+        && hasActiveTeamPlan(context.team, new Date());
+}
+
 export function machinePoolAudience(pool: MachinePoolIdentity): MachinePoolAudienceV1 {
     return pool.teamId ? { kind: 'team', teamId: pool.teamId } : { kind: 'private' };
 }
 
 /** Team-derived access is decided by the same current membership/authentication owner as presets. */
 export async function resolveMachinePoolAccessInTx(tx: Tx, actor: MachinePoolActor,
-    pool: MachinePoolIdentity): Promise<MachinePoolAccessV1 | null> {
+    pool: MachinePoolIdentity): Promise<MachinePoolAccessV1 | Readonly<{ error: 'team_seat_required' }> | null> {
     if (actor.accountId === pool.accountId) return CUSTODIAN_POOL_ACCESS;
     if (!pool.teamId) return null;
-    if (!await canReadMachinePoolTeamInTx(tx, actor, pool.teamId)) return null;
+    const qualification = await readMachinePoolTeamQualificationInTx(tx, actor, pool.teamId);
+    if (qualification?.ok === false && qualification.error === 'team_seat_required') return { error: 'team_seat_required' };
+    if (!qualification?.ok) return null;
     const active = await readActiveTeamMembershipsInTx(tx, { memberships: [{ teamId: pool.teamId, accountId: pool.accountId }] });
     return active.get(pool.teamId)?.has(pool.accountId) ? TEAM_POOL_ACCESS : null;
 }
@@ -36,11 +45,12 @@ export async function canReadMachinePoolTeamInTx(tx: Tx, actor: MachinePoolActor
 }
 
 export function canViewActiveMachinePoolTeam(context: TeamActorContext): boolean {
-    return context.team.archivedAt === null && context.teamCapabilities.viewTeam;
+    return context.team.archivedAt === null && context.teamCapabilities.viewTeam && !isPaidTeamGuest(context);
 }
 
 async function readMachinePoolTeamQualificationInTx(tx: Tx, actor: MachinePoolActor, teamId: string) {
     const context = actor.admittedTeamActor ?? await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: actor.accountId });
+    if (context && isPaidTeamGuest(context)) return { ok: false as const, error: 'team_seat_required' as const };
     if (!context || !canViewActiveMachinePoolTeam(context)) return null;
     return await qualifyTeamOperationAuthenticationInTx(tx, { ...actor.authentication, context });
 }

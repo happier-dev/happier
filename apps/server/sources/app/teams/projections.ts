@@ -22,6 +22,9 @@ import type {
  */
 export const TEAM_PROJECTION_SELECT = {
     id: true,
+    paidSeats: true,
+    autoApproveSeats: true,
+    planEndsAt: true,
     name: true,
     description: true,
     logo: true,
@@ -49,6 +52,9 @@ export const TEAM_PROJECTION_SELECT = {
 
 export type TeamRecord = Readonly<{
     id: string;
+    paidSeats: number;
+    autoApproveSeats: boolean;
+    planEndsAt: Date | null;
     name: string;
     description: string | null;
     logo: unknown;

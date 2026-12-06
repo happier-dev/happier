@@ -1,14 +1,102 @@
 import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
+import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
+import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
 import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
-import { PolarRequestError, type PolarTeamClient } from "./polarClient";
+import { PolarRequestError, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
-import { countActiveTeamSeats, resolveTeamSubscriptionUnits } from "./teamSeats";
+import { countActiveTeamSeats, resolveTeamSubscriptionUnits, schedulePendingTeamSeatConfirmationInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
+
+function findTeamSubscription(
+    subscriptions: readonly PolarUnitSubscription[], teamId: string, productId: string,
+): PolarUnitSubscription | undefined {
+    return subscriptions.find(candidate =>
+        candidate.metadata?.team_id === teamId
+        && candidate.product_id === productId
+        && candidate.product?.metadata?.happier_kind === "team"
+        && LIVE_SUBSCRIPTION_STATUSES.has(candidate.status));
+}
+
+export type TeamSeatConfirmationResult =
+    | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
+    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" }>;
+
+/** Confirm Polar quantity before the membership owner publishes a seated role. */
+export async function confirmPendingTeamSeatRequest(input: Readonly<{
+    teamId: string;
+    requestId: string;
+    env: NodeJS.ProcessEnv;
+    polar: PolarTeamClient;
+}>): Promise<TeamSeatConfirmationResult> {
+    const request = await db.teamSeatRequest.findUnique({ where: { id: input.requestId } });
+    if (!request || request.teamId !== input.teamId || !isSeatedTeamRole(request.requestedRole)) {
+        return { ok: false, reason: "request_not_ready" };
+    }
+    if (request.status === "confirmed") return { ok: true, outcome: "already_confirmed" };
+    if (request.status !== "pending_confirmation") return { ok: false, reason: "request_not_ready" };
+    const oldest = await db.teamSeatRequest.findFirst({
+        where: { teamId: input.teamId, status: "pending_confirmation" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+    });
+    if (oldest?.id !== request.id) return { ok: false, reason: "waiting_for_prior_request" };
+
+    const offer = readHostedTeamOffer(input.env);
+    if (!offer) return { ok: false, reason: "billing_unavailable" };
+    let subscriptions: PolarUnitSubscription[];
+    try {
+        subscriptions = await input.polar.listSubscriptionsForTeam(input.teamId);
+    } catch {
+        return { ok: false, reason: "provider_unavailable" };
+    }
+    const subscription = findTeamSubscription(subscriptions, input.teamId, offer.polarProductId);
+    if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
+        return { ok: false, reason: "billing_unavailable" };
+    }
+    const planEndsAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
+    if (planEndsAt && Number.isNaN(planEndsAt.getTime())) return { ok: false, reason: "provider_unavailable" };
+    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, input.teamId) + 1);
+    let confirmedUnits = subscription.units;
+    if (confirmedUnits < desired) {
+        try {
+            confirmedUnits = (await input.polar.changeTeamSubscriptionUnits(subscription.id, desired)).units;
+        } catch {
+            return { ok: false, reason: "provider_unavailable" };
+        }
+    }
+    if (confirmedUnits < desired) return { ok: false, reason: "provider_unavailable" };
+
+    let result: Awaited<ReturnType<typeof finalizeConfirmedTeamSeatRequestInTx>>;
+    try {
+        result = await inTx(async tx => {
+            const finalized = await finalizeConfirmedTeamSeatRequestInTx(tx, {
+                requestId: request.id, teamId: input.teamId,
+                accountId: request.accountId, requestedRole: request.requestedRole, env: input.env,
+            });
+            await writeTeamPlanStateInTx(tx, input.teamId, {
+                paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
+            });
+            const next = await tx.teamSeatRequest.findFirst({
+                where: { teamId: input.teamId, status: "pending_confirmation" },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                select: { id: true },
+            });
+            if (next) schedulePendingTeamSeatConfirmationInTx(tx, { teamId: input.teamId, requestId: next.id });
+            return finalized;
+        });
+    } catch (error) {
+        if (error instanceof Error && error.message.startsWith("team_seat_request_")) {
+            return { ok: false, reason: "admission_unavailable" };
+        }
+        throw error;
+    }
+    return { ok: true, outcome: result.outcome };
+}
 
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
@@ -27,11 +115,7 @@ export async function reconcileTeamBilling(
         isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
     ]);
     await recordVerifiedPolarTeamOrders(teamId, orders, input.env);
-    const subscription = subscriptions.find(candidate =>
-        candidate.metadata?.team_id === teamId
-        && candidate.product_id === offer.polarProductId
-        && candidate.product?.metadata?.happier_kind === "team"
-        && LIVE_SUBSCRIPTION_STATUSES.has(candidate.status));
+    const subscription = findTeamSubscription(subscriptions, teamId, offer.polarProductId);
     if (!subscription) {
         if (team.paidSeats === 0) return;
         const now = new Date();
@@ -45,7 +129,14 @@ export async function reconcileTeamBilling(
     if (!subscription.units || (periodEnd && Number.isNaN(periodEnd.getTime()))) {
         throw new PolarRequestError("Invalid Polar Team subscription facts", null);
     }
-    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
+    const seated = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
+    const pendingConfirmation = subscription.units === seated + 1
+        ? await db.teamSeatRequest.count({ where: { teamId, status: "pending_confirmation" } })
+        : 0;
+    // A PATCH may have committed at Polar before its response reached us. Keep
+    // that one confirmed but unpublished seat until the pending request retries.
+    const desired = pendingConfirmation > 0 && subscription.units === seated + 1
+        ? subscription.units : seated;
     const paidSeats = await syncPolarSubscriptionUnits(
         { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
         { id: subscription.id, units: subscription.units },

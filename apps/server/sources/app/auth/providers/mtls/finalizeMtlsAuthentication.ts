@@ -168,6 +168,7 @@ export async function finalizeMtlsAuthenticationInTx(
     }
 
     const invitation = params.team?.invitation;
+    let pendingSeat = false;
     if (invitation) {
         if (!team || team.admissionMode !== "invite_only") abort("not-eligible");
         if (existingAccount) {
@@ -178,6 +179,7 @@ export async function finalizeMtlsAuthenticationInTx(
                 accountId,
             });
             if (admitted.teamId !== team.id) abort("not-eligible");
+            pendingSeat = admitted.outcome === "seat_pending";
         }
     }
 
@@ -204,7 +206,7 @@ export async function finalizeMtlsAuthenticationInTx(
     return {
         token,
         accountId,
-        ...(team ? { teamId: team.id } : {}),
+        ...(team && !pendingSeat ? { teamId: team.id } : {}),
         ...(teamInvitationContinuation ? { teamInvitationContinuation } : {}),
     };
 }

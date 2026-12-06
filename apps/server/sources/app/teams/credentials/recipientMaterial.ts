@@ -730,7 +730,8 @@ export async function upsertTeamCredentialRecipientMaterialInTx(
         resourceId: input.resourceId,
         accountId: input.recipientAccountId,
     });
-    if (!entitlement.ok || !entitlement.mayReceiveDirect) return { ok: false, reason: "access_removed" };
+    if (!entitlement.ok || !entitlement.mayReceiveDirect) return { ok: false,
+        reason: !entitlement.ok && entitlement.reason === 'team_seat_required' ? entitlement.reason : 'access_removed' };
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },

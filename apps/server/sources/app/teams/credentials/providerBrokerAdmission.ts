@@ -544,6 +544,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         return bindingFailure(
             admitted.reason === 'connected_service_credential_reconnect_required'
                 ? brokerFailureForBindingRejection(admitted.reason)
+                : admitted.reason === 'team_seat_required' ? admitted.reason
                 : 'resource_forbidden',
             admitted.reason,
         );
@@ -800,7 +801,8 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
             accountId: input.actorAccountId,
         }));
         if (!entitlement.ok) {
-            return closedFailure('resource_forbidden', 'execution_run_resource_entitlement_unavailable');
+            return closedFailure(entitlement.reason === 'team_seat_required' ? entitlement.reason : 'resource_forbidden',
+                'execution_run_resource_entitlement_unavailable');
         }
         if (!entitlement.mayBroker) {
             return closedFailure('resource_forbidden', 'execution_run_broker_entitlement_missing');

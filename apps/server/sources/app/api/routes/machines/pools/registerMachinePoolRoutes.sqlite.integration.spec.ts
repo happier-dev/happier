@@ -239,6 +239,15 @@ describe("Machine Pool HTTP routes (SQLite integration)", () => {
             expect(JSON.stringify(memberRead.json())).not.toContain(machineId);
             const listed = await app.inject({ method: 'POST', url: '/v1/machines/pools/list', headers: otherHeaders, payload: {} });
             expect(listed.json()).toEqual({ pools: [memberRead.json()] });
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: otherAccountId }, data: { role: 'guest' } });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            const unseated = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(unseated.statusCode).toBe(403);
+            expect(unseated.json()).toEqual({ code: 'team_seat_required' });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 0 } });
+            const freeGuest = await app.inject({ method: 'POST', url: '/v1/machines/pools/get', headers: otherHeaders, payload: { poolId } });
+            expect(freeGuest.statusCode).toBe(200);
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: otherAccountId }, data: { role: 'member' } });
             const resolved = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', headers: otherHeaders,
                 payload: { poolId, requestKey: 'member-must-not-spawn' } });
             expect(resolved.statusCode).toBe(404);

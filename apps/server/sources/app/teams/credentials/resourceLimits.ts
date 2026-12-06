@@ -82,7 +82,8 @@ async function resolveReadableResourceInTx(
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId: actorAccountId });
     if (!entitlement.ok || !actor.membership) {
-        return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        return { ok: false as const, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
+            ? entitlement.reason : 'not_found_or_not_visible' as const };
     }
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
     if (!qualification.ok) return qualification;

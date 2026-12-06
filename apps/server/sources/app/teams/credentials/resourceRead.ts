@@ -205,7 +205,7 @@ async function retainResourcesWithCurrentExternalApiKeyInTx(
             },
         },
     } as const;
-    const [audiences, keys, custodianMembershipRows] = await Promise.all([
+    const [audiences, keys, custodianMembershipRows, teams] = await Promise.all([
         readAudiencesInTx(tx, resourceIds),
         tx.teamCredentialExternalApiKey.findMany({
             where: {
@@ -218,7 +218,10 @@ async function retainResourcesWithCurrentExternalApiKeyInTx(
             where: { OR: custodianPairs },
             select: membershipSelect,
         }),
+        tx.team.findMany({ where: { id: { in: [...new Set(rows.map(row => row.teamId))] } },
+            select: { id: true, paidSeats: true, planEndsAt: true } }),
     ]);
+    const teamPlans = new Map(teams.map(team => [team.id, team]));
     const custodianMemberships = new Map(custodianMembershipRows.map((row) => [
         `${row.teamId}\u0000${row.accountId}`,
         projectExternalKeyMembership(row),
@@ -238,6 +241,7 @@ async function retainResourcesWithCurrentExternalApiKeyInTx(
                 const entitlement = projectTeamCredentialEntitlement({
                     resource: {
                         ...row,
+                        team: teamPlans.get(row.teamId)!,
                         groupGrants: audience.groupGrants,
                         memberGrants: audience.memberGrants,
                     },
@@ -1099,7 +1103,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             accounts.add(row.custodianAccountId);
             membershipAccountsByTeam.set(row.teamId, accounts);
         }
-        const [membershipRows, materialRows, recipientRow, deliveryActivityRows] = await Promise.all([tx.teamMembership.findMany({
+        const [membershipRows, materialRows, recipientRow, deliveryActivityRows, teams] = await Promise.all([tx.teamMembership.findMany({
             // At most one Team and actor bind per candidate, plus its custodian:
             // the existing 100-candidate page keeps this below the portable ceiling.
             where: { OR: [...membershipAccountsByTeam].map(([teamId, accountIds]) => ({
@@ -1122,7 +1126,11 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },
+        }), tx.team.findMany({
+            where: { id: { in: [...new Set(candidates.map(row => row.teamId))] } },
+            select: { id: true, paidSeats: true, planEndsAt: true },
         })]);
+        const teamPlans = new Map(teams.map(team => [team.id, team]));
         const membershipByTeamAndAccount = new Map(membershipRows.map(row => [JSON.stringify([row.teamId, row.accountId]), row]));
         const recipientBinding = recipientRow === null ? null : deriveAccountEncryptionCurrentnessFromRow(recipientRow);
         const deliveredResourceIds = new Set(deliveryActivityRows.map(row => row.resourceId));
@@ -1139,7 +1147,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             const actorGroups = actorMembershipRow ? projectExternalKeyGroupMemberships(actorMembershipRow) : [];
             const custodianRow = membershipByTeamAndAccount.get(JSON.stringify([row.teamId, row.custodianAccountId]));
             const entitlement = projectTeamCredentialEntitlement({
-                resource: { ...row, groupGrants: audience.groupGrants, memberGrants: audience.memberGrants },
+                resource: { ...row, team: teamPlans.get(row.teamId)!,
+                    groupGrants: audience.groupGrants, memberGrants: audience.memberGrants },
                 membership: actorMembership,
                 custodianMembership: custodianRow ? projectExternalKeyMembership(custodianRow) : null,
                 groupMemberships: actorGroups,

@@ -667,7 +667,7 @@ export const IrohProviderBrokerQuotaHandshakeV4Schema = lazyZodSchema(() => z.st
 const ProviderBrokerQuotaFailureV4Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(false),
-    reasonCode: z.enum(['access_removed', 'disabled', 'quota_hidden', 'broker_unavailable',
+    reasonCode: z.enum(['access_removed', 'team_seat_required', 'disabled', 'quota_hidden', 'broker_unavailable',
       'resource_forbidden', 'invalid_request', 'update_required']),
   }),
   z.strictObject({

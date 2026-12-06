@@ -52,6 +52,7 @@ async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: str
     });
     if (!entitlement.ok) {
         const reasonCode = entitlement.reason === 'access_removed' || entitlement.reason === 'disabled'
+            || entitlement.reason === 'team_seat_required'
             ? entitlement.reason : 'quota_unavailable';
         return { ok: false, reasonCode } as const;
     }

@@ -5,9 +5,10 @@ import { AccountStatus } from '@/storage/enums.generated';
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from '@/app/home/governance/homeCapabilities';
 import { readsWholeTeamCredentialUsage } from '@/app/usage/teamCredentialUsageInvalidation';
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from '../actorContext';
+import { isEffectiveTeamMembership } from '../memberships/effectiveMembership';
 import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { qualifyTeamCredentialOperationInTx } from './resourceRead';
-import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
+import { requiresTeamCredentialSeat, resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { hasTeamCredentialNonBrokeredRoute, readTeamCredentialAllowedRoutes } from './resourceDeliveryRead';
 import { hasTeamCredentialDirectDeliveryActivityInTx, hasTeamCredentialResourceDirectDeliveryActivityInTx } from './resourceActivity';
 
@@ -84,6 +85,11 @@ async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId:
     const caps = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
     if (readsWholeTeamCredentialUsage({ viewerAccountId: accountId,
         custodianAccountId: resource.custodianAccountId, manageCredentials: caps.manageCredentials })) {
+        if (actor.membership && isEffectiveTeamMembership({ accountStatus: actor.accountStatus,
+            membershipStatus: actor.membership.status, teamArchivedAt: actor.team.archivedAt })
+            && requiresTeamCredentialSeat(actor.team, actor.membership.role)) {
+            return { ok: false as const, error: 'team_seat_required' as const };
+        }
         const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
         if (!qualification.ok) return qualification;
         return { ok: true as const, resource, manager: true as const,
@@ -91,7 +97,8 @@ async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId:
                 || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { resourceId }) };
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId });
-    if (!entitlement.ok) return { ok: false as const, error: 'not_found_or_not_visible' as const };
+    if (!entitlement.ok) return { ok: false as const,
+        error: entitlement.reason === 'team_seat_required' ? entitlement.reason : 'not_found_or_not_visible' as const };
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
     if (!qualification.ok) return qualification;
     return { ok: true as const, resource, manager: false as const,

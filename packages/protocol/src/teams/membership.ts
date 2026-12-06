@@ -199,6 +199,13 @@ export const TeamMembershipV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamMembershipV1 = z.infer<typeof TeamMembershipV1Schema>;
 
+/** A mutation either publishes the membership or returns its queued paid seat. */
+export const TeamMemberMutationResultV1Schema = lazyZodSchema(() => z.union([
+  TeamMembershipV1Schema,
+  z.strictObject({ outcome: z.literal('seat_pending'), requestId: z.string().check(z.minLength(1)) }),
+]));
+export type TeamMemberMutationResultV1 = z.infer<typeof TeamMemberMutationResultV1Schema>;
+
 /**
  * The compact, current-purpose roster filters from the Members screen. This is
  * deliberately a closed enum rather than a query language: a filter DSL is

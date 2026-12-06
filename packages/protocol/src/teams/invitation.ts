@@ -425,6 +425,8 @@ export type TeamInvitationReissueResultV1 = z.infer<typeof TeamInvitationReissue
 
 export const TeamInvitationAcceptResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('joined'), teamId: TeamIdSchema }),
+  z.strictObject({ outcome: z.literal('seat_pending'), teamId: TeamIdSchema, requestId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ outcome: z.literal('seat_request_conflict') }),
   z.strictObject({ outcome: z.literal('already_member'), teamId: TeamIdSchema }),
   z.strictObject({ outcome: z.literal('not_found') }),
   z.strictObject({ outcome: z.literal('expired') }),

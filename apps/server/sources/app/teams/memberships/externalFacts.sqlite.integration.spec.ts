@@ -103,6 +103,31 @@ describe("Team external-fact seam (SQLite integration)", () => {
         });
     }
 
+    it("keeps a source-managed paid member suspended while reactivation awaits a seat", async () => {
+        const person = await account();
+        const acme = await db.team.create({ data: { name: "Paid source reactivation", paidSeats: 1 } });
+        const { directorySource } = await source(acme.id, "Okta");
+        const manager = await identity({
+            directorySourceId: directorySource.id, accountId: person.id, externalUserId: "paid-person",
+        });
+        const membership = await db.teamMembership.create({
+            data: { teamId: acme.id, accountId: person.id, role: "member", status: "suspended" },
+        });
+        await db.teamProvisionedIdentity.update({
+            where: { id: manager.id },
+            data: { teamMembershipId: membership.id, teamMembershipTeamId: acme.id },
+        });
+
+        const result = await inTx(tx => applyExternalTeamMembershipInTx(tx, {
+            teamId: acme.id, accountId: person.id,
+            source: { kind: "directory_source", directorySourceId: directorySource.id, externalUserId: "paid-person" },
+            desired: "active", historyAccess: "from_membership",
+        }));
+        expect(result).toMatchObject({ status: "seat_pending", requestId: expect.any(String) });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } }))
+            .toMatchObject({ status: "suspended" });
+    });
+
     it("activates, replays, suspends, reactivates, and removes one source-owned lifetime", async () => {
         const person = await account();
         const acme = await team("Directory lifecycle");
@@ -579,7 +604,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         const projectedIdentity = await identity({
             directorySourceId: directorySource.id,
             accountId: person.id,
@@ -649,7 +674,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         const teamMembershipId = admitted.membership.teamMembershipId;
         for (const externalGroupBindingId of [oldBinding.id, independentBinding.id]) {
             await inTx((tx) => applyTeamGroupContributionInTx(tx, {
@@ -706,7 +731,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         await inTx(async (tx) => {
             for (const externalGroupBindingId of [oktaBinding.id, entraBinding.id]) {
                 await applyTeamGroupContributionInTx(tx, {
@@ -1019,7 +1044,7 @@ describe("Team external-fact seam (SQLite integration)", () => {
             role: "member",
             historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("expected admission");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("expected admission");
         await db.teamProvisionedIdentity.create({
             data: {
                 directorySourceId: directorySource.id,

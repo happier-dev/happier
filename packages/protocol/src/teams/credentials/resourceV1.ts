@@ -716,7 +716,7 @@ export const TeamCredentialResourceActivityPageV1Schema = lazyZodSchema(() => z.
 export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
   'invalid_resource_input', 'not_found_or_not_visible', 'forbidden', 'resource_changed',
-  'team_authentication_required', 'team_authentication_policy_unavailable',
+  'team_authentication_required', 'team_seat_required', 'team_authentication_policy_unavailable',
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
   'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'update_required', 'resource_corrupt',
@@ -758,6 +758,7 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
     case 'model_not_allowed':
     case 'member_not_eligible':
     case 'team_authentication_required':
+    case 'team_seat_required':
       return 403;
     case 'not_found_or_not_visible':
     case 'resource_not_found':

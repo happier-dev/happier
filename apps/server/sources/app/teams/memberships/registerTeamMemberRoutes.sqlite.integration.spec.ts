@@ -1,9 +1,10 @@
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64 } from "privacy-kit";
 import {
     NO_TEAM_CAPABILITIES_V1,
+    TeamMemberMutationResultV1Schema,
     TeamSummaryV1Schema,
     TeamsPageV1Schema,
     openEncryptedDataKeyEnvelopeV1,
@@ -137,7 +138,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const { teamId, ownerAccountId } = await teamWithOwner("Leave route");
         const person = await account();
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, { teamId, accountId: person.id, role: "member", historyAccess: "from_membership" }));
-        if (!admitted.ok) throw new Error("member admission failed");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("member admission failed");
         const before = await inTx((tx) => listTeamsForActorInTx(tx, { v: 1, actorAccountId: person.id, scope: "member", archived: "active" }));
         expect(before.ok && before.page.items.find((item) => item.id === teamId)?.capabilities.leave).toBe(true);
         const badInput = await post("/v1/teams/members/leave", person.id, { v: 1, teamId, membershipId: "other" });
@@ -248,7 +249,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, {
             teamId, accountId: person.id, role: "member", historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("member admission failed");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("member admission failed");
         expect((await post("/v1/teams/members/suspend", ownerAccountId, {
             v: 1, teamId, membershipId: admitted.membership.teamMembershipId,
         })).statusCode).toBe(200);
@@ -318,6 +319,28 @@ describe("Team member and Group routes (SQLite integration)", () => {
         });
         expect(removed.statusCode).toBe(200);
         expect(removed.json()).toEqual({ status: "removed", membershipId });
+    });
+
+    it("returns a schema-valid pending seat instead of a paid membership", async () => {
+        const { teamId, ownerAccountId } = await teamWithOwner("Paid pending route");
+        await db.team.update({ where: { id: teamId }, data: { paidSeats: 1 } });
+        const target = await account();
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        try {
+            const response = await post("/v1/teams/members/add", ownerAccountId, {
+                v: 1, teamId, accountId: target.id, role: "member", historyAccess: "from_membership",
+            });
+            expect(response.statusCode).toBe(200);
+            expect(TeamMemberMutationResultV1Schema.parse(response.json()))
+                .toMatchObject({ outcome: "seat_pending", requestId: expect.any(String) });
+            expect(await db.teamMembership.findUnique({
+                where: { teamId_accountId: { teamId, accountId: target.id } },
+            })).toBeNull();
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("maps each domain refusal to its one wire status", async () => {

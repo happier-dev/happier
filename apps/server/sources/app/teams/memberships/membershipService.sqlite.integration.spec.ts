@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { admitTeamMemberInTx } from "./membershipService";
+import { admitTeamMemberInTx, finalizeConfirmedTeamSeatRequestInTx, queueTeamSeatRequestInTx } from "./membershipService";
 
 describe("Team member admission (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -25,7 +25,7 @@ describe("Team member admission (SQLite integration)", () => {
         }));
 
         expect(result.ok).toBe(true);
-        if (!result.ok) return;
+        if (!result.ok || result.outcome === "seat_pending") return;
         expect(result.outcome).toBe("added");
         expect(result.membership.historyAccess).toBe("from_membership");
         expect(result.membership.sessionAccessStartsAt).not.toBeNull();
@@ -61,8 +61,101 @@ describe("Team member admission (SQLite integration)", () => {
             outcome: "added",
             membership: { role: "guest", historyAccess: "from_membership" },
         });
-        if (!result.ok) return;
+        if (!result.ok || result.outcome === "seat_pending") return;
         expect(result.membership.sessionAccessStartsAt).not.toBeNull();
+    });
+
+    it("counts guests in the three-person Team Free total", async () => {
+        const team = await db.team.create({ data: { name: "Free guest total" } });
+        const env = { ...process.env, HAPPIER_FEATURE_PLANS__ENABLED: "true", HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: "test-token" };
+        for (const role of ["owner", "guest", "guest"] as const) {
+            const person = await account();
+            const admitted = await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: person.id, role, historyAccess: "from_membership", env,
+            }));
+            expect(admitted.ok).toBe(true);
+        }
+        const fourth = await account();
+        const refused = await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: fourth.id, role: "guest", historyAccess: "from_membership", env,
+        }));
+        expect(refused).toMatchObject({ ok: false, error: "team_seats_required" });
+        expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(3);
+    });
+
+    it("allows five paid guests per seated role and refuses the sixth", async () => {
+        const team = await db.team.create({ data: { name: "Paid guest cap", paidSeats: 1 } });
+        const env = { ...process.env, HAPPIER_FEATURE_PLANS__ENABLED: "true", HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: "test-token" };
+        const owner = await account();
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        for (let index = 0; index < 5; index++) {
+            const guest = await account();
+            const admitted = await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: guest.id, role: "guest", historyAccess: "from_membership", env,
+            }));
+            expect(admitted.ok).toBe(true);
+        }
+        const sixth = await account();
+        const refused = await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: sixth.id, role: "guest", historyAccess: "from_membership", env,
+        }));
+        expect(refused.ok).toBe(false);
+        expect(await db.teamMembership.count({ where: { teamId: team.id, role: "guest" } })).toBe(5);
+    });
+
+    it("keeps a new paid seated role pending until the provider confirms quantity", async () => {
+        const team = await db.team.create({ data: { name: "Paid seat request", paidSeats: 1 } });
+        const owner = await account();
+        const newcomer = await account();
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const env = { ...process.env, HAPPIER_FEATURE_PLANS__ENABLED: "true", HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: "test-token" };
+
+        const result = await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: newcomer.id, role: "member", historyAccess: "from_membership", env,
+        }));
+
+        expect(result).toMatchObject({ ok: true, outcome: "seat_pending", requestId: expect.any(String) });
+        expect(await db.teamMembership.findUnique({
+            where: { teamId_accountId: { teamId: team.id, accountId: newcomer.id } },
+        })).toBeNull();
+        if (result.outcome !== "seat_pending") return;
+        await db.teamSeatRequest.update({
+            where: { id: result.requestId }, data: { status: "pending_confirmation" },
+        });
+        const confirmed = await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
+            requestId: result.requestId, teamId: team.id, accountId: newcomer.id, requestedRole: "member",
+        }));
+        expect(confirmed.outcome).toBe("confirmed");
+        expect(await db.teamMembership.findUnique({
+            where: { teamId_accountId: { teamId: team.id, accountId: newcomer.id } },
+        })).toMatchObject({ role: "member", status: "active" });
+        expect(await db.teamSeatRequest.findUniqueOrThrow({ where: { id: result.requestId } }))
+            .toMatchObject({ status: "confirmed" });
+    });
+
+    it("promotes an existing paid guest only at seat confirmation", async () => {
+        const owner = await account();
+        const guest = await account();
+        const team = await db.team.create({ data: { name: "Paid guest confirmation", paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const membership = await db.teamMembership.create({
+            data: { teamId: team.id, accountId: guest.id, role: "guest" },
+        });
+        const queued = await inTx(tx => queueTeamSeatRequestInTx(tx, {
+            teamId: team.id, accountId: guest.id, requestedRole: "member",
+            historyAccess: "from_membership", autoApproveSeats: false,
+        }));
+        expect(queued.ok).toBe(true);
+        if (!queued.ok) return;
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } }))
+            .toMatchObject({ role: "guest" });
+        await db.teamSeatRequest.update({ where: { id: queued.requestId }, data: { status: "pending_confirmation" } });
+        const confirmed = await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
+            requestId: queued.requestId, teamId: team.id, accountId: guest.id, requestedRole: "member",
+        }));
+        expect(confirmed).toMatchObject({ outcome: "confirmed", membershipId: membership.id });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } }))
+            .toMatchObject({ role: "member", status: "active" });
     });
 
     it("never resets an existing member's role, status, or horizon on replay", async () => {
@@ -72,7 +165,7 @@ describe("Team member admission (SQLite integration)", () => {
             teamId: team.id, accountId: member.id, role: "member", historyAccess: "from_membership",
         }));
         expect(first.ok).toBe(true);
-        if (!first.ok) return;
+        if (!first.ok || first.outcome === "seat_pending") return;
 
         await db.teamMembership.update({
             where: { id: first.membership.teamMembershipId },
@@ -86,7 +179,7 @@ describe("Team member admission (SQLite integration)", () => {
         }));
 
         expect(replay.ok).toBe(true);
-        if (!replay.ok) return;
+        if (!replay.ok || replay.outcome === "seat_pending") return;
         expect(replay.outcome).toBe("already_member");
         expect(replay.membership.teamMembershipId).toBe(first.membership.teamMembershipId);
         expect(replay.membership.role).toBe("admin");
@@ -103,7 +196,7 @@ describe("Team member admission (SQLite integration)", () => {
             teamId: team.id, accountId: member.id, role: "member", historyAccess: "from_membership",
         }));
         expect(first.ok).toBe(true);
-        if (!first.ok) return;
+        if (!first.ok || first.outcome === "seat_pending") return;
         await db.teamMembership.delete({ where: { id: first.membership.teamMembershipId } });
 
         const rejoined = await inTx(tx => admitTeamMemberInTx(tx, {
@@ -111,7 +204,7 @@ describe("Team member admission (SQLite integration)", () => {
         }));
 
         expect(rejoined.ok).toBe(true);
-        if (!rejoined.ok) return;
+        if (!rejoined.ok || rejoined.outcome === "seat_pending") return;
         expect(rejoined.outcome).toBe("added");
         expect(rejoined.membership.teamMembershipId).not.toBe(first.membership.teamMembershipId);
     });
@@ -179,7 +272,7 @@ describe("Team member admission (SQLite integration)", () => {
         ]);
 
         expect(a.ok && b.ok).toBe(true);
-        if (!a.ok || !b.ok) return;
+        if (!a.ok || !b.ok || a.outcome === "seat_pending" || b.outcome === "seat_pending") return;
         expect(a.membership.teamMembershipId).toBe(b.membership.teamMembershipId);
         expect([a.outcome, b.outcome].filter(outcome => outcome === "added")).toHaveLength(1);
         expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: member.id } })).toBe(1);

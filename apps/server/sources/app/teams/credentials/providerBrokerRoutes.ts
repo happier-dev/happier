@@ -247,7 +247,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         attachValidation: true,
         schema: {
             body: brokerOpenSchema,
-            response: { 200: brokerOpenResponseSchema, 400: brokerOpenResponseSchema },
+            response: { 200: brokerOpenResponseSchema, 400: brokerOpenResponseSchema, 403: brokerOpenResponseSchema },
         },
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
@@ -298,7 +298,8 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             if (response.ok && freshness && request.headers[PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER] === '1') {
                 reply.header(PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER, formatBrokerQuotaFreshnessHeader(freshness));
             }
-            return reply.send(admitResponse(ProviderBrokerQuotaOpenResponseV4Schema, response));
+            return reply.code(!response.ok && response.reasonCode === 'team_seat_required' ? 403 : 200)
+                .send(admitResponse(ProviderBrokerQuotaOpenResponseV4Schema, response));
         }
         if (!signing.ok) return reply.send(reportBrokerAdmissionFailure('open',
             { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
@@ -392,7 +393,8 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 principal: request.sessionRuntimePrincipal!,
             })
             : openTeamCredentialProviderBroker(openInput));
-        return reply.send(admitResponse(ProviderBrokerOpenResponseV1Schema, result));
+        return reply.code(!result.ok && result.reasonCode === 'team_seat_required' ? 403 : 200)
+            .send(admitResponse(ProviderBrokerOpenResponseV1Schema, result));
         } finally {
             request.raw.off('aborted', abortEligibility);
             reply.raw.off('close', abortEligibility);

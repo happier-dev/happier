@@ -42,8 +42,12 @@ import {
 } from "./capabilities";
 import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
-import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, setTeamMembershipStatusInTx } from "./membershipService";
-import type { TeamGrowthRefusal } from "./teamGrowth";
+import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
+import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
+import { isSeatedTeamRole } from "./effectiveMembership";
+import { sessionHistoryAccessOf } from "./sessionHistory";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { withdrawIneligibleDirectoryGroupContributionsInTx } from "./externalFacts";
 import {
@@ -86,11 +90,14 @@ export type TeamMemberServiceError = Extract<TeamErrorCodeV1,
     | "team_owner_transfer_required"
     | "account_not_found"
     | "account_ineligible"
+    | "team_seat_request_conflict"
 >;
 
 export type TeamMemberServiceResult<T> =
     | Readonly<{ ok: true; value: T }>
     | Readonly<{ ok: false; error: TeamMemberServiceError }>;
+
+export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }>;
 
 function denied(error: TeamMemberServiceError): Readonly<{ ok: false; error: TeamMemberServiceError }> {
     return { ok: false, error };
@@ -501,7 +508,7 @@ export async function addTeamMemberForActorInTx(
         historyAccess: SessionHistoryAccess;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
     await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId, input.accountId], membershipIds: [], membershipChange: { kind: "teamMembership", teamId: input.teamId }, intent: "exclusive" });
     const authorized = await resolveTeamViewerContextInTx(tx, input);
     if (!authorized.ok) return authorized;
@@ -519,6 +526,7 @@ export async function addTeamMemberForActorInTx(
         historyAccess: input.historyAccess,
     });
     if (!admitted.ok) return admitted;
+    if (admitted.outcome === "seat_pending") return admitted;
 
     if (admitted.outcome === "added") {
         await publishTeamChangedInTx(tx, {
@@ -557,7 +565,7 @@ export async function setTeamMemberRoleForActorInTx(
         role: TeamRole;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamRole", teamId: input.teamId } });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
@@ -615,12 +623,40 @@ export async function setTeamMemberRoleForActorInTx(
     }
 
     if (target.role !== input.role) {
+        if (target.role === TeamRole.guest && target.status === TeamMembershipStatus.active
+            && isSeatedTeamRole(input.role)
+            && hasActiveTeamPlan(context.team, await readTransactionDatabaseTime(tx))) {
+            return await queueTeamSeatRequestInTx(tx, {
+                teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
+                historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
+                autoApproveSeats: context.team.autoApproveSeats,
+            });
+        }
+        if (target.status === TeamMembershipStatus.active && isSeatedTeamRole(target.role)
+            && input.role === TeamRole.guest) {
+            const now = await readTransactionDatabaseTime(tx);
+            const refusal = hasActiveTeamPlan(context.team, now) && await assertTeamCanGrowInTx(tx, {
+                teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }),
+                now, countPending: false,
+                role: TeamRole.guest, teamPlan: context.team,
+                checkRetainedLimit: false, seatDelta: -1,
+            });
+            if (refusal) return refusal;
+        }
         await withTeamSessionAccessEffectsInTx(tx, {
             teamId: input.teamId, accountIds: [target.accountId],
             change: { kind: "teamRole", teamId: input.teamId },
         }, async () => {
+            if (target.status === TeamMembershipStatus.active && isSeatedTeamRole(target.role)
+                && input.role === TeamRole.guest) {
+                await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
+            }
             await tx.teamMembership.update({ where: { id: target.id }, data: { role: input.role } });
         });
+        if (target.status === TeamMembershipStatus.active
+            && isSeatedTeamRole(target.role) !== isSeatedTeamRole(input.role)) {
+            scheduleTeamSeatSyncInTx(tx, input.teamId);
+        }
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
     }
 
@@ -638,7 +674,7 @@ async function setTeamMemberStatusForActorInTx(
         status: TeamMembershipStatus;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: [input.membershipId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
@@ -659,6 +695,27 @@ async function setTeamMemberStatusForActorInTx(
     if (!qualified.ok) return qualified;
 
     if (target.status !== input.status) {
+        if (input.status === TeamMembershipStatus.active) {
+            const now = await readTransactionDatabaseTime(tx);
+            const paid = hasActiveTeamPlan(context.team, now);
+            if (paid) {
+                if (isSeatedTeamRole(target.role)) {
+                    return await queueTeamSeatRequestInTx(tx, {
+                        teamId: input.teamId, accountId: target.accountId, requestedRole: target.role,
+                        historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
+                        autoApproveSeats: context.team.autoApproveSeats,
+                    });
+                }
+            }
+            if (target.role === TeamRole.guest || !paid) {
+                const refusal = await assertTeamCanGrowInTx(tx, {
+                    teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }), now,
+                    countPending: false, role: target.role, teamPlan: context.team,
+                    checkRetainedLimit: false,
+                });
+                if (refusal) return refusal;
+            }
+        }
         // Ordinary administration may not revoke the final owner's access. This
         // is the routine path only: security offboarding revokes through the
         // Account lifecycle owner and deliberately leaves `ownerRequired` behind
@@ -697,7 +754,7 @@ export function suspendTeamMemberForActorInTx(
 export function reactivateTeamMemberForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamMemberSeatPending | TeamGrowthRefusal> {
     return setTeamMemberStatusForActorInTx(tx, { ...input, status: TeamMembershipStatus.active });
 }
 
@@ -769,7 +826,7 @@ export async function removeTeamMemberForActorInTx(
         });
         await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
         await tx.teamMembership.delete({ where: { id: target.id } });
-        if (target.status === "active") scheduleTeamSeatSyncInTx(tx, input.teamId);
+        if (target.status === "active" && isSeatedTeamRole(target.role)) scheduleTeamSeatSyncInTx(tx, input.teamId);
         await recordHomeAdministrationEventInTx(tx, {
             actor: { kind: "account", accountId: input.actorAccountId },
             target: { kind: "account", id: target.accountId },

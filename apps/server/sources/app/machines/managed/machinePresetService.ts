@@ -21,6 +21,8 @@ import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveEffectiveMachineRoleInTx } from "@/app/machines/machineAccess";
 import { canViewActiveMachinePoolTeam } from '@/app/machines/pools/machinePoolAccess';
+import { isSeatedTeamRole } from '@/app/teams/memberships/effectiveMembership';
+import { hasActiveTeamPlan } from '@/app/teams/memberships/teamGrowth';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { log } from '@/utils/logging/log';
 import {
@@ -133,8 +135,14 @@ function permitsTeamPresetOperation(actor: TeamActorContext, operation: PresetAc
     return actor.teamCapabilities.manageSettings;
 }
 
+function isPaidTeamPresetGuest(actor: TeamActorContext): boolean {
+    return actor.team.archivedAt === null && actor.accountStatus === AccountStatus.active
+        && actor.membership?.status === TeamMembershipStatus.active && !isSeatedTeamRole(actor.membership.role)
+        && hasActiveTeamPlan(actor.team, new Date());
+}
+
 type PresetAccess = Readonly<{ teamArchivedAt: Date | null }>;
-type TeamPresetAuthenticationRefusal = Extract<Awaited<ReturnType<typeof qualifyTeamOperationAuthenticationInTx>>, { ok: false }>['error'];
+type TeamPresetAuthenticationRefusal = Extract<Awaited<ReturnType<typeof qualifyTeamOperationAuthenticationInTx>>, { ok: false }>['error'] | 'team_seat_required';
 
 async function resolveAccountPresetAccessInTx(tx: Tx, accountId: string): Promise<PresetAccess | null> {
     return (await tx.account.findUnique({ where: { id: accountId }, select: { status: true } }))?.status === AccountStatus.active
@@ -144,6 +152,7 @@ async function resolveAccountPresetAccessInTx(tx: Tx, accountId: string): Promis
 async function resolveTeamPresetAccessInTx(tx: Tx, context: PresetContext, teamId: string,
     operation: PresetAccessOperation, admittedTeamActor?: TeamActorContext): Promise<(PresetAccess & Readonly<{ error?: TeamPresetAuthenticationRefusal }>) | null> {
     const actor = admittedTeamActor ?? await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: context.accountId });
+    if (actor && isPaidTeamPresetGuest(actor)) return { teamArchivedAt: actor.team.archivedAt, error: 'team_seat_required' };
     if (!actor || !permitsTeamPresetOperation(actor, operation)) return null;
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, { ...context.authentication, context: actor });
     if (qualification.ok) return { teamArchivedAt: actor.team.archivedAt };
@@ -1065,8 +1074,12 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
 export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
+    const owner = row ? ownerOf(row) : null;
+    const teamAccess = owner?.kind === 'team' && !params.presetPreparationAdmission
+        ? await resolveTeamPresetAccessInTx(tx, params, owner.teamId, 'read') : null;
+    if (teamAccess?.error) return { kind: 'refused', code: teamAccess.error };
     const access = row ? params.presetPreparationAdmission ? { teamArchivedAt: null }
-        : await resolvePresetAccessInTx(tx, params, ownerOf(row), 'read') : null;
+        : owner?.kind === 'team' ? teamAccess : await resolvePresetAccessInTx(tx, params, owner!, 'read') : null;
     if (!row || !access) return { kind: "refused", code: "preset_not_found" };
     const lastUsedAt = params.presetPreparationAdmission ? undefined
         : (await readPresetLastUsedTimesInTx(tx, row.homeId, [row.id])).get(row.id);
@@ -1147,7 +1160,7 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
             ...(input.owner?.kind === "team" ? { teamId: input.owner.teamId } : {}) }, select: { teamId: true } });
         const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: params.accountId, teamIds: memberships.map(member => member.teamId) });
         const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: [...contexts.values()] });
-        const teamIds = [...contexts.values()].filter(context => context.teamCapabilities.viewTeam
+        const teamIds = [...contexts.values()].filter(context => context.teamCapabilities.viewTeam && !isPaidTeamPresetGuest(context)
             && (input.includeArchived || context.team.archivedAt === null)
             && qualifications.get(context.team.id)?.ok === true).map(context => context.team.id);
         // Home, custodian, archive/cursor and Prisma pagination are fixed;

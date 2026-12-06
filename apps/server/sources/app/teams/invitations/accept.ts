@@ -21,11 +21,12 @@ export type AcceptTeamInvitationInput = Readonly<{
 }>;
 
 export type JoinedTeamInvitation = Extract<TeamInvitationAcceptResultV1, { outcome: "joined" }>;
+export type AcceptedTeamInvitation = Extract<TeamInvitationAcceptResultV1, { outcome: "joined" | "seat_pending" }>;
 
 export class TeamInvitationAcceptanceAbort extends Error {
-    readonly result: Exclude<TeamInvitationAcceptResultV1, JoinedTeamInvitation>;
+    readonly result: Exclude<TeamInvitationAcceptResultV1, AcceptedTeamInvitation>;
 
-    constructor(result: Exclude<TeamInvitationAcceptResultV1, JoinedTeamInvitation>) {
+    constructor(result: Exclude<TeamInvitationAcceptResultV1, AcceptedTeamInvitation>) {
         super(`Team invitation acceptance aborted: ${result.outcome}`);
         this.name = "TeamInvitationAcceptanceAbort";
         this.result = result;
@@ -36,9 +37,9 @@ export class TeamInvitationAcceptanceAbort extends Error {
 export async function requireAcceptedTeamInvitationInTx(
     tx: Tx,
     input: AcceptTeamInvitationInput,
-): Promise<JoinedTeamInvitation> {
+): Promise<AcceptedTeamInvitation> {
     const result = await acceptTeamInvitationInTx(tx, input);
-    if (result.outcome === "joined") return result;
+    if (result.outcome === "joined" || result.outcome === "seat_pending") return result;
     throw new TeamInvitationAcceptanceAbort(result);
 }
 
@@ -181,6 +182,7 @@ async function acceptResolvedTeamInvitationInTx(
         accountId: input.accountId,
         role: invitation.role,
         historyAccess: invitation.role === "guest" ? "from_membership" : invitation.historyAccess,
+        seatRequestContext: { invitationId: invitation.id },
     });
     if (!admitted.ok) {
         if (admitted.error === "team_member_limit_reached") {
@@ -188,6 +190,9 @@ async function acceptResolvedTeamInvitationInTx(
         }
         if (admitted.error === "team_seats_required") {
             throw new TeamInvitationAcceptanceAbort({ outcome: admitted.error, details: admitted.details });
+        }
+        if (admitted.error === "team_seat_request_conflict") {
+            throw new TeamInvitationAcceptanceAbort({ outcome: "seat_request_conflict" });
         }
         if (admitted.error === "teams_unavailable") {
             // Feature withdrawal is intentionally opaque at this bearer boundary.
@@ -199,6 +204,9 @@ async function acceptResolvedTeamInvitationInTx(
         // here would leave a burnt invitation and no membership, which is the one state
         // this transaction exists to make impossible.
         throw new Error(`Team invitation admission failed: ${admitted.error}`);
+    }
+    if (admitted.outcome === "seat_pending") {
+        return { outcome: "seat_pending", teamId: invitation.teamId, requestId: admitted.requestId };
     }
 
     // The joiner's Team list and every existing member's roster just changed. The

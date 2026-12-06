@@ -101,6 +101,7 @@ export const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum(
   'source_changed',
   'recipient_binding_changed',
   'access_removed',
+  'team_seat_required',
   'disabled',
   'temporarily_unavailable',
   'unsupported_direct_source',

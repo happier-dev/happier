@@ -103,6 +103,12 @@ describe("Team credential transactional entitlement", () => {
             matchedGrants: [{ kind: "team_member", teamMembershipId: firstMembership.id }],
         });
 
+        // A named grant remains usable on Team Free, but cannot confer paid Team
+        // credential access without a seated role.
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        await expect(resolve()).resolves.toEqual({ ok: false, reason: "team_seat_required" });
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 0 } });
+
         await db.teamMembership.delete({ where: { id: firstMembership.id } });
         const rejoinedMembership = await db.teamMembership.create({ data: {
             teamId: team.id,

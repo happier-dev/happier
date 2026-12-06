@@ -99,6 +99,7 @@ describe("Team member administration (SQLite integration)", () => {
             teamId, accountId, role, historyAccess,
         }));
         if (!admitted.ok) throw new Error(`admission failed: ${admitted.error}`);
+        if (admitted.outcome === "seat_pending") throw new Error("unexpected paid seat request");
         return admitted.membership;
     }
 
@@ -107,9 +108,10 @@ describe("Team member administration (SQLite integration)", () => {
         async (withdraw) => {
             const owner = await account();
             const target = await account();
-            const acme = await db.team.create({ data: { name: "Paid Team", paidSeats: 3 } });
+            const acme = await db.team.create({ data: { name: "Paid Team" } });
             await member(acme.id, owner.id, "owner");
             const membership = await member(acme.id, target.id, "member");
+            await db.team.update({ where: { id: acme.id }, data: { paidSeats: 3 } });
             const previousConfig = process.env.HAPPIER_PLANS__CONFIG;
             process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
                 v: 1, graceDays: 7, supporter: null, teams: { freeSeats: 3, limitsFromPlanId: "plus", seatPrices: [] },
@@ -360,6 +362,96 @@ describe("Team member administration (SQLite integration)", () => {
         if (!demoted.ok) return;
         expect(demoted.value.role).toBe("member");
         expect(demoted.value.id).toBe(firstMembership.teamMembershipId);
+    });
+
+    it("keeps paid guest promotion pending until its seat is confirmed", async () => {
+        const owner = await account();
+        const guest = await account();
+        const acme = await db.team.create({ data: { name: "Paid guest promotion", paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: acme.id, accountId: owner.id, role: "owner" } });
+        const guestMembership = await member(acme.id, guest.id, "guest");
+
+        const result = await inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id,
+            membershipId: guestMembership.teamMembershipId, role: "member",
+        }));
+
+        expect(result).toMatchObject({ ok: true, outcome: "seat_pending", requestId: expect.any(String) });
+        const unchanged = await db.teamMembership.findUniqueOrThrow({ where: { id: guestMembership.teamMembershipId } });
+        expect(unchanged.role).toBe("guest");
+    });
+
+    it("refuses a paid seat demotion that would exceed the guest ratio", async () => {
+        const owner = await account();
+        const seated = await account();
+        const guests = await Promise.all(Array.from({ length: 5 }, () => account()));
+        const acme = await db.team.create({ data: { name: "Paid guest demotion", paidSeats: 2 } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            { teamId: acme.id, accountId: seated.id, role: "member" },
+            ...guests.map(guest => ({ teamId: acme.id, accountId: guest.id, role: "guest" as const })),
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: seated.id } },
+        });
+        const result = await inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, membershipId: target.id, role: "guest",
+        }));
+        expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+            .toMatchObject({ role: "member" });
+    });
+
+    it("does not reactivate a fourth person into a full Team Free", async () => {
+        const owner = await account();
+        const first = await account();
+        const second = await account();
+        const suspended = await account();
+        const acme = await team("Full free reactivation");
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            { teamId: acme.id, accountId: first.id, role: "guest" },
+            { teamId: acme.id, accountId: second.id, role: "guest" },
+            { teamId: acme.id, accountId: suspended.id, role: "guest", status: "suspended" },
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: suspended.id } },
+        });
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        try {
+            const result = await inTx(tx => reactivateTeamMemberForActorInTx(tx, {
+                teamId: acme.id, actorAccountId: owner.id, membershipId: target.id,
+            }));
+            expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+            expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+                .toMatchObject({ status: "suspended" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("does not reactivate a paid guest beyond five guests per seated member", async () => {
+        const owner = await account();
+        const guests = await Promise.all(Array.from({ length: 6 }, () => account()));
+        const acme = await db.team.create({ data: { name: "Paid guest reactivation", paidSeats: 1 } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            ...guests.map((guest, index) => ({
+                teamId: acme.id, accountId: guest.id, role: "guest" as const,
+                status: index === 5 ? "suspended" as const : "active" as const,
+            })),
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: guests[5]!.id } },
+        });
+        const result = await inTx(tx => reactivateTeamMemberForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, membershipId: target.id,
+        }));
+        expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+            .toMatchObject({ status: "suspended" });
     });
 
     it("serializes competing owner removals so one active owner always survives", async () => {

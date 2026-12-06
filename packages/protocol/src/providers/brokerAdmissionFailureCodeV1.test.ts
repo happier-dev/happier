@@ -9,6 +9,7 @@ it('preserves the Provider Broker wire denial codes', () => {
     'connected_service_credential_reconnect_required',
     'invalid_request',
     'resource_forbidden',
+    'team_seat_required',
     'access_removed',
     'disabled',
     'resource_unavailable',

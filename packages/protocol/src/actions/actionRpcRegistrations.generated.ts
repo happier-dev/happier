@@ -264,6 +264,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["registries.items.read",{"rpcMethod":"registries.items.read","mcpToolName":"registries_items_read"}],
     ["secrets.list",{"rpcMethod":"secrets.list","mcpToolName":"secrets_list"}],
     ["secrets.usedBy",{"rpcMethod":"secrets.usedBy","mcpToolName":"secrets_usedBy"}],
+    ["secrets.sources.verify",{"rpcMethod":"secrets.sources.verify","mcpToolName":"secrets_sources_verify"}],
     ["secrets.create",{"rpcMethod":"secrets.create","mcpToolName":"secrets_create"}],
     ["secrets.update",{"rpcMethod":"secrets.update","mcpToolName":"secrets_update"}],
     ["secrets.delete",{"rpcMethod":"secrets.delete","mcpToolName":"secrets_delete"}],

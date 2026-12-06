@@ -450,11 +450,15 @@ describe('Team error contract', () => {
     expect(teamErrorHttpStatusV1('invalid_team_cursor')).toBe(400);
     expect(teamErrorHttpStatusV1('invalid_team_authentication_policy')).toBe(400);
     expect(teamErrorHttpStatusV1('team_forbidden')).toBe(403);
+    expect(teamErrorHttpStatusV1('team_seat_required')).toBe(403);
     expect(teamErrorHttpStatusV1('team_authentication_required')).toBe(403);
     expect(teamErrorHttpStatusV1('team_authentication_unavailable')).toBe(503);
     expect(teamErrorHttpStatusV1('team_not_found')).toBe(404);
     expect(teamErrorHttpStatusV1('teams_unavailable')).toBe(404);
     expect(teamErrorHttpStatusV1('team_archived')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seats_required')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seat_request_conflict')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seat_admission_unavailable')).toBe(409);
     expect(teamErrorHttpStatusV1('team_authentication_policy_conflict')).toBe(409);
     expect(TeamErrorCodeV1Schema.safeParse('provider_test_required').success).toBe(false);
     expect(teamErrorHttpStatusV1('team_authentication_policy_unavailable')).toBe(409);
@@ -475,6 +479,11 @@ describe('Team error contract', () => {
   });
 
   it('rejects an unknown code in the shared error body', () => {
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_required' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_request_conflict' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_admission_unavailable' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seats_required', details: { current: 3, free: 3 } }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_required', details: { current: 3, free: 3 } }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'team_forbidden' }).success).toBe(true);
     expect(TeamErrorV1Schema.safeParse({
       error: 'team_authentication_policy_unavailable',

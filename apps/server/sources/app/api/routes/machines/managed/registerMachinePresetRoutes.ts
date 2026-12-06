@@ -42,7 +42,7 @@ function register<Id extends MachinePresetHttpActionIdV1>(
             : result.code === "preset_not_found" ? 404
             : result.code === "team_authentication_required" || result.code === "team_authentication_unavailable"
                 ? teamErrorHttpStatusV1(result.code)
-                : result.code === "permission_denied" ? 403 : 400;
+                : result.code === "permission_denied" || result.code === 'team_seat_required' ? 403 : 400;
         return await reply.code(status).send(result);
     });
 }

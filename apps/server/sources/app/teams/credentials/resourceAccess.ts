@@ -1,6 +1,8 @@
-import { resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
+import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE, resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
+import { hasActiveTeamPlan } from '../memberships/teamGrowth';
 import { resolveTeamGroupMembershipsForAccountsInTx, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
 import type { Tx } from "@/storage/inTx";
+import type { TeamRole } from '@/storage/enums.generated';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1, type TeamCredentialDeliveryPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -8,6 +10,13 @@ import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguratio
 import { resourceGrantMembershipSqlPredicate, resolveTeamResourceGrantMatchedContributionsFromFacts, type ResourceGrantTeamPrincipal } from '../resourceGrantAccess';
 
 export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal;
+
+/** One credential-resource seat decision shared by audience and custodian reads. */
+export function requiresTeamCredentialSeat(
+    team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>, role: TeamRole,
+): boolean {
+    return !isSeatedTeamRole(role) && hasActiveTeamPlan(team, new Date());
+}
 
 /**
  * A caller who is neither in the resource's Team nor its custodian cannot tell
@@ -33,6 +42,7 @@ export type TeamCredentialEntitlementInput = Readonly<{
         allMembersDeliveryMode: string | null;
         groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string }>[];
         memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string }>[];
+        team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
     }>;
     membership: TeamMembershipLifetimeContext | null;
     custodianMembership: TeamMembershipLifetimeContext | null;
@@ -50,7 +60,7 @@ export type TeamCredentialEntitlementDecision =
         mayBroker: boolean;
         mayReceiveDirect: boolean;
     }>
-    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "resource_corrupt" | "source_owner_required" }>;
+    | Readonly<{ ok: false; reason: "access_removed" | "disabled" | "resource_corrupt" | "source_owner_required" | "team_seat_required" }>;
 
 /** Matched audiences retain unavailable source/configuration rows in their catalog. */
 export function isTeamCredentialEntitlementCatalogVisible(entitlement: TeamCredentialEntitlementDecision): boolean {
@@ -82,6 +92,10 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
         membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'team' });
     const custodian = resourceGrantMembershipSqlPredicate({ actorAccountId: column('a', 'custodianAccountId'),
         membershipAlias: 'cm', accountAlias: 'cc', teamAlias: 'ct', principal: 'member' });
+    const now = new Date();
+    const seatedOrFree = sql`(${column('t', 'paidSeats')} <= 0
+        OR (${column('t', 'planEndsAt')} IS NOT NULL AND ${column('t', 'planEndsAt')} <= ${now})
+        OR ${column('m', 'role')} <> ${SEATED_TEAM_ROLE_WHERE.role.not})`;
     return sql`${column('a', 'teamId')} IN (${prismaRuntime.join([...input.teamIds])})
         AND ${column('a', 'custodianAccountId')} <> ${input.accountId}
         ${input.resourceId === undefined ? sql`` : sql`AND ${column('a', 'id')} = ${input.resourceId}`}
@@ -96,7 +110,7 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
             JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
             JOIN ${resources} r ON ${column('r', 'teamId')} = ${column('m', 'teamId')}
-            WHERE ${teamMember} AND ${column('r', 'allMembersDeliveryMode')} IS NOT NULL
+            WHERE ${teamMember} AND ${seatedOrFree} AND ${column('r', 'allMembersDeliveryMode')} IS NOT NULL
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -108,7 +122,7 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${identifier('TeamCredentialGroupGrant')} g ON ${column('g', 'teamGroupId')} = ${column('gr', 'id')}
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
-            WHERE ${member} AND ${column('gr', 'archivedAt')} IS NULL
+            WHERE ${member} AND ${seatedOrFree} AND ${column('gr', 'archivedAt')} IS NULL
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -116,13 +130,14 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${identifier('TeamCredentialMemberGrant')} g ON ${column('g', 'teamMembershipId')} = ${column('m', 'id')}
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
-            WHERE ${member}
+            WHERE ${member} AND ${seatedOrFree}
         )`;
 }
 
 export const TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT = {
     id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
     disclosureCeiling: true, allMembersDeliveryMode: true,
+    team: { select: { paidSeats: true, planEndsAt: true } },
     groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
     memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
 } as const;
@@ -228,6 +243,9 @@ export function projectTeamCredentialEntitlement(
     // that they have no access, exactly as the catalog read already decides.
     if (matched.size === 0) {
         return { ok: false, reason: "access_removed" };
+    }
+    if (input.membership?.effective && requiresTeamCredentialSeat(resource.team, input.membership.role)) {
+        return { ok: false, reason: 'team_seat_required' };
     }
     if (!custodianMembership?.effective || custodianMembership.teamId !== resource.teamId
         || custodianMembership.accountId !== resource.custodianAccountId) {

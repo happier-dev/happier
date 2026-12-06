@@ -18,7 +18,8 @@ import { getMachinePoolMemberEligibility } from '@/app/machines/pools/machinePoo
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { resolveManagedPresetPool } from '@/app/machines/managed/machinePresetPool';
 
-function statusForError(code: string): 400 | 404 | 409 {
+function statusForError(code: string): 400 | 403 | 404 | 409 {
+    if (code === 'team_seat_required') return 403;
     if (code === "pool_not_found") return 404;
     if (code === "pool_changed") return 409;
     return 400;
@@ -31,6 +32,7 @@ export function registerMachinePoolRoutes(
     const preHandler = [app.authenticate, createServerFeatureGatePreHandler("machines.pools")];
     const errors = {
         400: MachinePoolErrorV1Schema,
+        403: MachinePoolErrorV1Schema,
         404: z.union([MachinePoolErrorV1Schema, z.strictObject({ error: z.literal("not_found") })]),
         409: MachinePoolErrorV1Schema,
     };
@@ -52,6 +54,7 @@ export function registerMachinePoolRoutes(
                 ...(sharedWithTeamId ? { sharedWithTeamId } : {}) }),
             eligibility,
         ]);
+        if (listed.teamUnavailable === 'team_seat_required') return await reply.code(403).send({ code: 'team_seat_required' });
         return await reply.send({ ...listed, ...(memberEligibility === undefined ? {} : { memberEligibility: [...memberEligibility] }) });
     });
 

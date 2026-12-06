@@ -665,6 +665,7 @@ describe('team credential resource errors', () => {
       forbidden: 403,
       resource_changed: 409,
       team_authentication_required: 403,
+      team_seat_required: 403,
       team_authentication_policy_unavailable: 503,
       feature_disabled: 503,
       source_owner_required: 400,

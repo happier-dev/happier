@@ -9,6 +9,7 @@ const membership = {
 const input: TeamCredentialEntitlementInput = {
     resource: {
         id: "resource", teamId: "team", custodianAccountId: "custodian", revision: 3, enabled: true,
+        team: { paidSeats: 0, planEndsAt: null },
         disclosureCeiling: "direct_allowed", allMembersDeliveryMode: "brokered",
         groupGrants: [{ teamGroupId: "group", deliveryMode: "direct" }],
         memberGrants: [{ teamMembershipId: membership.teamMembershipId, deliveryMode: "brokered" }],

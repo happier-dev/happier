@@ -56,7 +56,7 @@ describe("Team Groups (SQLite integration)", () => {
         const admitted = await inTx((tx) => admitTeamMemberInTx(tx, {
             teamId, accountId: person.id, role, historyAccess: "from_membership",
         }));
-        if (!admitted.ok) throw new Error("admission failed");
+        if (!admitted.ok || admitted.outcome === "seat_pending") throw new Error("admission failed");
         return { accountId: person.id, membershipId: admitted.membership.teamMembershipId };
     }
 

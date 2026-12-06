@@ -70,6 +70,13 @@ export const TeamErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   /** The target Account is not active and cannot hold Team membership. */
   'account_ineligible',
   'team_member_limit_reached',
+  /** A paid-Team guest needs a seated role to use this resource. */
+  'team_seat_required',
+  /** A retry targets an existing pending seat request with different admission facts. */
+  'team_seat_request_conflict',
+  /** Polar confirmed a seat but current membership admission cannot complete. */
+  'team_seat_admission_unavailable',
+  /** Team Free membership or paid-Team guest capacity is exhausted. */
   'team_seats_required',
 ]));
 export type TeamErrorCodeV1 = z.infer<typeof TeamErrorCodeV1Schema>;
@@ -172,6 +179,7 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'invalid_team_authentication_policy':
       return 400;
     case 'team_forbidden':
+    case 'team_seat_required':
     case 'team_authentication_required':
     // Not being a member is a permission answer, not a hidden resource: the
     // caller already reached a Team it may address, so 404 would be a lie.
@@ -200,6 +208,8 @@ export function teamErrorHttpStatusV1(code: TeamErrorCodeV1): 400 | 403 | 404 | 
     case 'team_owner_transfer_required':
     case 'account_ineligible':
     case 'team_member_limit_reached':
+    case 'team_seat_request_conflict':
+    case 'team_seat_admission_unavailable':
     case 'team_seats_required':
       return 409;
   }

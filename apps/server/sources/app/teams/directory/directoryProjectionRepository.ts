@@ -681,13 +681,14 @@ function assertWorkosNativeTargetsAdmitted(before: WorkosNativeTargets, after: W
     }
 }
 
-/** Reports whether the delta it applied already woke the Team's readers. */
+/** Reports publication and any pending seat for the account-scoped admission caller. */
 async function applyNativeDirectoryFactsInTx(
     tx: Tx,
     current: NativeDirectoryProjectionContext,
     sourceId: string,
     scope?: NativeDirectoryProjectionScope | WorkosNativeTargets,
-): Promise<boolean> {
+): Promise<Readonly<{ published: boolean; pendingSeatRequestId: string | null }>> {
+    let pendingSeatRequestId: string | null = null;
     const event = scope && "userIds" in scope ? scope : undefined;
     const userBatches = event
         ? portableQueryChunks({ values: [...event.userIds], bindingsPerValue: 1, fixedBindings: 2 })
@@ -763,9 +764,10 @@ async function applyNativeDirectoryFactsInTx(
             // An archived Team deliberately suppresses new admission while
             // retained removals in the same complete observation still apply.
             if (applied.status === "team_archived") continue;
-            if (applied.status === "applied") {
+            if (applied.status === "applied" || applied.status === "seat_pending") {
                 teamChanged = true;
                 changedAccountIds.add(applied.accountId);
+                if (applied.status === "seat_pending") pendingSeatRequestId = applied.requestId;
             }
         }
 
@@ -898,12 +900,12 @@ async function applyNativeDirectoryFactsInTx(
             }
         }
     });
-    if (!teamChanged) return false;
+    if (!teamChanged) return { published: false, pendingSeatRequestId };
     await publishTeamChangedInTx(tx, {
         teamId: current.teamId,
         additionalAccountIds: [...changedAccountIds],
     });
-    return true;
+    return { published: true, pendingSeatRequestId };
 }
 
 /**
@@ -918,7 +920,7 @@ async function applyNativeDirectoryFactsInTx(
 export async function applyReadyDirectorySourceFactsForAccountInTx(
     tx: Tx,
     params: Readonly<{ sourceId: string; teamId: string; accountId: string }>,
-): Promise<boolean> {
+): Promise<Readonly<{ applied: boolean; pendingSeatRequestId: string | null }>> {
     await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: params.teamId, accountIds: [params.accountId], affectedAccountIds: [params.accountId], membershipChange: { kind: "teamMembership", teamId: params.teamId } });
     const current = await tx.teamDirectorySource.findFirst({
         where: {
@@ -934,10 +936,10 @@ export async function applyReadyDirectorySourceFactsForAccountInTx(
             team: { select: { defaultSessionHistoryAccess: true } },
         },
     });
-    if (!current) return false;
-    if (!await isDirectorySourceCompletedEvidenceAllowedInTx(tx, current)) return false;
-    await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, { accountIds: [params.accountId] });
-    return true;
+    if (!current) return { applied: false, pendingSeatRequestId: null };
+    if (!await isDirectorySourceCompletedEvidenceAllowedInTx(tx, current)) return { applied: false, pendingSeatRequestId: null };
+    const result = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, { accountIds: [params.accountId] });
+    return { applied: true, pendingSeatRequestId: result.pendingSeatRequestId };
 }
 
 export async function commitActiveWorkosProjectionEvent(
@@ -991,7 +993,7 @@ export async function commitActiveWorkosProjectionEvent(
         const targets = await readWorkosNativeTargetsInTx(tx, current.teamId, event);
         assertWorkosNativeTargetsAdmitted(targetsBeforeLock, targets);
         await applyWorkosProjectionEventInTx(tx, event, eventId);
-        const published = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, targets);
+        const { published } = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId, targets);
         const advanced = await tx.teamDirectorySource.updateMany({
             where: sourceWhere,
             data: {
@@ -1148,7 +1150,7 @@ export async function completeDirectoryProjection(params: Readonly<{
             data: { state: "deleted" },
         });
 
-        const published = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId);
+        const { published } = await applyNativeDirectoryFactsInTx(tx, current, params.sourceId);
 
         const clearObservedManualRequest = params.observedManualSyncRequestedAt !== null
             && current.manualSyncRequestedAt !== null

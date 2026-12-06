@@ -373,6 +373,24 @@ exclusion; downstream access and entitlement owners consume it rather than respe
 The admission history-horizon choice is hidden for `guest` for the same reason — offering it
 would promise access the role does not carry.
 
+For Hosted paid Teams, an active `owner`, `admin`, or `member` occupies one paid seat;
+`guest` occupies none. The membership role and status are the seat record. A paid Team
+can have at most five active guests per active seated member. Guests cannot inherit
+the Team's paid plan or use its shared Machines, pools, credentials, or managed
+execution; those admissions return `team_seat_required`. A direct grant can still
+authorize the guest's limited Team content access. Team Free admits at most three
+active people in total, including guests. Self-hosted Teams keep their configured
+membership limit without Hosted seat billing.
+
+A request to add or promote a paid member creates `TeamSeatRequest`. With
+`autoApproveSeats` off by default, the billing owner approves it; approval keeps
+the person pending until the existing Polar subscription confirms the increased
+quantity. A failed provider update leaves the requested role ungranted. Removal,
+leave, suspension, or demotion releases the seat through the existing post-commit
+quantity reconciliation. `teamSeats.ts` owns the billable count, and
+`effectiveMembership.ts` supplies the seated-role predicate consumed by access and
+plan entitlement readers.
+
 ### Member-created containers
 
 A container a member creates from a Team preset stays in the preset custodian's custody: the

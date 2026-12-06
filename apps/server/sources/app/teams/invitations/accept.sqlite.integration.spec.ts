@@ -70,6 +70,42 @@ describe("Team invitation acceptance (SQLite integration)", () => {
         expect(consumed.acceptedAt).not.toBeNull();
     });
 
+    it("consumes a paid invitation into one pending request without granting membership", async () => {
+        const f = await invitedTeam();
+        const joiner = await account();
+        await db.team.update({ where: { id: f.team.id }, data: { paidSeats: 1 } });
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        try {
+            const result = await accept(f.token, joiner.id);
+            expect(result).toMatchObject({ outcome: "seat_pending", teamId: f.team.id, requestId: expect.any(String) });
+            expect(await db.teamMembership.findUnique({
+                where: { teamId_accountId: { teamId: f.team.id, accountId: joiner.id } },
+            })).toBeNull();
+            const consumed = await db.teamInvitation.findUniqueOrThrow({ where: { id: f.invitation.id } });
+            expect(consumed.acceptedByAccountId).toBe(joiner.id);
+            expect(consumed.acceptedAt).not.toBeNull();
+            expect(await db.teamSeatRequest.findUniqueOrThrow({ where: { id: result.outcome === "seat_pending" ? result.requestId : "" } }))
+                .toMatchObject({ teamId: f.team.id, accountId: joiner.id, invitationId: f.invitation.id,
+                    status: "pending_approval" });
+            const second = await inTx(tx => createTeamInvitationForActorInTx(tx, {
+                teamId: f.team.id, actorAccountId: f.owner.id, role: "admin",
+                historyAccess: "from_membership", recipientEmailNormalized: null,
+                emailDeliveryAvailable: true, requestKey: crypto.randomUUID(),
+            }));
+            expect(second.ok).toBe(true);
+            if (!second.ok) return;
+            await expect(accept(second.value.token, joiner.id)).rejects.toMatchObject({
+                result: { outcome: "seat_request_conflict" },
+            });
+            expect(await db.teamInvitation.findUniqueOrThrow({ where: { id: second.value.invitation.id } }))
+                .toMatchObject({ acceptedAt: null });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("refuses an outstanding invitation at the Home cap and keeps it available for a retry", async () => {
         const f = await invitedTeam();
         const joiner = await account();

@@ -92,6 +92,14 @@ describe('Machine preset owed recipient delivery', () => {
             { id: 'page-c', content: { t: 'plain' } }] });
         expect(second.json()).not.toHaveProperty('cursor');
 
+        await db.teamMembership.updateMany({ where: { teamId: sharedWithTeamId, accountId: viewer }, data: { role: 'guest' } });
+        await db.team.update({ where: { id: sharedWithTeamId }, data: { paidSeats: 1 } });
+        const unseated = await post('list', input);
+        expect(unseated.statusCode).toBe(403);
+        expect(unseated.json()).toEqual({ kind: 'refused', code: 'team_seat_required' });
+        await db.team.update({ where: { id: sharedWithTeamId }, data: { paidSeats: 0 } });
+        expect((await post('list', input)).statusCode).toBe(200);
+
         await db.team.update({ where: { id: sharedWithTeamId }, data: { archivedAt } });
         expect((await post('list', { ...input, cursor: id })).json()).toEqual({ kind: 'listed', presets: [] });
     });

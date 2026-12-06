@@ -6,6 +6,7 @@ export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
   'invalid_request',
   'resource_forbidden',
+  'team_seat_required',
   'access_removed',
   'disabled',
   'resource_unavailable',

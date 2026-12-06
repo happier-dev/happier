@@ -70,6 +70,7 @@ export function registerSessionAgentTransitionRoute(
             response: {
                 200: z.strictObject({ ok: z.literal(true) }),
                 404: z.strictObject({ error: z.literal("not_found") }),
+                403: SessionTeamCredentialBindingMutationRejectionV1Schema,
                 409: SessionTeamCredentialBindingMutationRejectionV1Schema,
             },
         },
@@ -84,7 +85,8 @@ export function registerSessionAgentTransitionRoute(
         if (admitted.reason === "session_missing" || admitted.reason === "session_owner_mismatch") {
             return reply.code(404).send({ error: "not_found" });
         }
-        return reply.code(409).send({ code: "session_team_credential_binding_rejected", reason: admitted.reason });
+        return reply.code(admitted.reason === 'team_seat_required' ? 403 : 409)
+            .send({ code: "session_team_credential_binding_rejected", reason: admitted.reason });
     });
 
     app.post("/v2/sessions/:sessionId/agent-transition/cutover", {

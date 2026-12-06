@@ -86,6 +86,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                 ]),
                 400: z.object({ error: z.literal("Invalid parameters") }),
                 403: z.union([
+                    SessionTeamCredentialBindingMutationRejectionV1Schema,
                     AccountRouteAuthenticationForbiddenResponseSchema,
                     z.object({ error: z.literal("Forbidden") }),
                     z.object({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
@@ -192,7 +193,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                     if (!tupleResult.reason) {
                         return reply.code(500).send({ error: "Failed to update session" });
                     }
-                    return reply.code(409).send({
+                    return reply.code(tupleResult.reason === 'team_seat_required' ? 403 : 409).send({
                         code: "session_team_credential_binding_rejected" as const,
                         reason: tupleResult.reason,
                     });

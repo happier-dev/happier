@@ -8,6 +8,21 @@ export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.url().check(z.startsWith('https://')),
 }));
 
+export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamId: z.string().check(z.minLength(1)),
+  requestId: z.string().check(z.minLength(1)),
+  decision: z.enum(['approve', 'reject']),
+}));
+
+export const TeamSeatRequestDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  status: z.enum(['pending_confirmation', 'confirmed', 'cancelled']),
+}));
+
+export type TeamSeatRequestDecisionInputV1 = z.infer<typeof TeamSeatRequestDecisionInputV1Schema>;
+export type TeamSeatRequestDecisionResultV1 = z.infer<typeof TeamSeatRequestDecisionResultV1Schema>;
+
 export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   freeSeats: z.int().check(z.minimum(0)),
   paidSeats: z.int().check(z.minimum(0)),

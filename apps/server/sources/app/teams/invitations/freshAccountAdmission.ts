@@ -5,7 +5,7 @@ import { tryDigestTeamInvitationToken } from "./token";
 import {
     requireAcceptedTeamInvitationInTx,
     acceptTeamInvitationAdmissionReferenceInTx,
-    type JoinedTeamInvitation,
+    type AcceptedTeamInvitation,
 } from "./accept";
 
 export type TeamInvitationMailboxVerificationAdmission = Readonly<{
@@ -63,7 +63,7 @@ export async function requireTeamInvitationFreshAccountAdmissionInTx(
         token: string;
         accountId: string;
     }>,
-): Promise<JoinedTeamInvitation> {
+): Promise<AcceptedTeamInvitation> {
     return await requireAcceptedTeamInvitationInTx(tx, {
         token: input.token,
         accountId: input.accountId,
@@ -79,7 +79,7 @@ export async function requireTeamInvitationFreshAccountAdmissionReferenceInTx(
         teamId: string;
         accountId: string;
     }>,
-): Promise<JoinedTeamInvitation> {
+): Promise<AcceptedTeamInvitation> {
     const invitation = await readTeamInvitationByIdInTx(tx, input.invitationId);
     if (!invitation
         || invitation.teamId !== input.teamId
@@ -92,7 +92,9 @@ export async function requireTeamInvitationFreshAccountAdmissionReferenceInTx(
         tokenHash: input.tokenHash,
         accountId: input.accountId,
     });
-    if (result.outcome !== "joined") throw new TeamInvitationFreshAccountAdmissionAbort();
+    if (result.outcome !== "joined" && result.outcome !== "seat_pending") {
+        throw new TeamInvitationFreshAccountAdmissionAbort();
+    }
     return result;
 }
 

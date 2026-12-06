@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Paid Team guest resource refusal (unreleased 0.3)
+
+An effective guest of a paid Team receives `team_seat_required` (HTTP 403) when
+opening paid Team credentials, Machine Pools or managed Machine presets. The
+closed Protocol refusal unions and their server, SDK and client readers must
+load together under the unpublished 0.3 direct cut; older development readers
+do not recognize this refusal. Team Free guest collaboration and existing
+cross-person not-found responses retain their behavior. No stored format,
+migration, wire epoch or compatibility adapter changes.
+
 ## Review start and replay (unreleased 0.3)
 
 Person-only Review creation and new rounds write `completed` start metadata with

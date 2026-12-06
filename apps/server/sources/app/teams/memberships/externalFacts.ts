@@ -3,6 +3,10 @@ import { validateTeamGroupNameV1 } from "@happier-dev/protocol/teams";
 import type { Tx } from "@/storage/inTx";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { isSeatedTeamRole } from "./effectiveMembership";
+import { hasActiveTeamPlan } from "./teamGrowth";
+import { sessionHistoryAccessOf } from "./sessionHistory";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
@@ -16,7 +20,7 @@ import {
     type TeamGroupContributionOutcome,
 } from "../groups/groupContributions";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { admitTeamMemberInTx, setTeamMembershipStatusInTx } from "./membershipService";
+import { admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
 import { revokeTeamCredentialExternalApiKeysForMembershipInTx } from "../credentials/externalApiKey";
 import { revokeTeamCredentialAudienceForMembershipInTx } from "../credentials/resourceAudience";
 import { prepareTeamGroupNameForAutomatedWriteInTx } from "../groups/privateLabels";
@@ -74,6 +78,7 @@ export type ExternalMembershipResult =
      * valid Group evidence for that membership.
      */
     | Readonly<{ status: "managed_elsewhere"; teamMembershipId: string }>
+    | Readonly<{ status: "seat_pending"; requestId: string; accountId: string }>
     /** The source's own binding is corrupt — it names somebody else's row. */
     | Readonly<{ status: "management_conflict" }>
     | Readonly<{ status: "team_archived" }>
@@ -136,7 +141,7 @@ export async function applyExternalTeamMembershipInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: input.teamId },
-        select: { defaultSessionHistoryAccess: true },
+        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
     });
     if (!team) return { status: "source_not_found" };
 
@@ -159,6 +164,8 @@ export async function applyExternalTeamMembershipInTx(
         select: {
             id: true,
             status: true,
+            role: true,
+            sessionAccessStartsAt: true,
             provisionedIdentity: { select: { id: true } },
             identityConnectionManagement: { select: { teamIdentityConnectionId: true } },
         },
@@ -213,7 +220,7 @@ export async function applyExternalTeamMembershipInTx(
             });
             await endTeamPlanForMemberInTx(tx, input.accountId, input.teamId);
             await tx.teamMembership.delete({ where: { id: existing.id } });
-            if (existing.status === "active") scheduleTeamSeatSyncInTx(tx, input.teamId);
+            if (existing.status === "active" && isSeatedTeamRole(existing.role)) scheduleTeamSeatSyncInTx(tx, input.teamId);
             if (input.publishChange !== false) {
                 await publishTeamChangedInTx(tx, {
                     teamId: input.teamId,
@@ -239,11 +246,18 @@ export async function applyExternalTeamMembershipInTx(
                 role: TeamRole.member,
                 historyAccess: team.defaultSessionHistoryAccess,
                 sessionAccessImpacts,
+                seatRequestContext: input.source.kind === "directory_source"
+                    ? { provisionedIdentityId: identity!.id }
+                    : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
+                publishSeatRequestChange: input.publishChange,
             });
             if (!admitted.ok) {
                 return admitted.error === "team_archived"
                     ? { status: "team_archived" }
                     : { status: "management_conflict" };
+            }
+            if (admitted.outcome === "seat_pending") {
+                return { status: "seat_pending", requestId: admitted.requestId, accountId: input.accountId };
             }
             if (admitted.outcome !== "added") return { status: "management_conflict" };
             if (input.source.kind === "directory_source") {
@@ -280,6 +294,21 @@ export async function applyExternalTeamMembershipInTx(
             // A replay changes nothing — not the lifetime, not the role, and above
             // all not the retained history horizon.
             return { status: "unchanged", teamMembershipId: existing.id, accountId: input.accountId };
+        }
+        if (desiredStatus === TeamMembershipStatus.active && isSeatedTeamRole(existing.role)
+            && hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx))) {
+            const queued = await queueTeamSeatRequestInTx(tx, {
+                teamId: input.teamId, accountId: input.accountId, requestedRole: existing.role,
+                historyAccess: sessionHistoryAccessOf(existing.sessionAccessStartsAt),
+                autoApproveSeats: team.autoApproveSeats,
+                context: input.source.kind === "directory_source"
+                    ? { provisionedIdentityId: identity!.id }
+                    : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },
+                publishChange: input.publishChange,
+            });
+            return queued.ok
+                ? { status: "seat_pending", requestId: queued.requestId, accountId: input.accountId }
+                : { status: "management_conflict" };
         }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
@@ -753,7 +782,7 @@ export async function revokeExternalSourceFactsInTx(
         where: { directorySourceId: input.owner.directorySourceId, teamMembershipId: { not: null } },
         select: {
             boundAccountId: true,
-            teamMembership: { select: { id: true, teamId: true, accountId: true } },
+            teamMembership: { select: { id: true, teamId: true, accountId: true, status: true, role: true } },
         },
     }) : [];
     for (const identity of identities) {
@@ -768,7 +797,7 @@ export async function revokeExternalSourceFactsInTx(
                 teamIdentityConnectionId: input.owner.teamIdentityConnectionId,
             },
             select: {
-                membership: { select: { id: true, teamId: true, accountId: true } },
+                membership: { select: { id: true, teamId: true, accountId: true, status: true, role: true } },
             },
         })
         : [];
@@ -816,7 +845,9 @@ export async function revokeExternalSourceFactsInTx(
             membershipsRemoved += 1;
             affected.add(membership.accountId);
         }
-        if (membershipsRemoved > 0) scheduleTeamSeatSyncInTx(tx, input.teamId);
+        if (memberships.some(member => member.status === "active" && isSeatedTeamRole(member.role))) {
+            scheduleTeamSeatSyncInTx(tx, input.teamId);
+        }
 
         if (contributionsRemoved > 0 || membershipsRemoved > 0 || bindings.length > 0) {
             await publishTeamChangedInTx(tx, {

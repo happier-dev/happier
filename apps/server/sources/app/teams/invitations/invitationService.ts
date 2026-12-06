@@ -249,7 +249,7 @@ export async function createTeamInvitationForActorInTx(
     }
 
     const refusal = await assertTeamCanGrowInTx(tx, {
-        teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }), now, countPending: true,
+        teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }), now, countPending: true, role: input.role,
     });
     if (refusal) return refusal;
 

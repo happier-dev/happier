@@ -8,6 +8,8 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { billingRoutes } from "./registerBillingRoutes";
+import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
+import { countActiveTeamSeats } from "./teamSeats";
 
 const productId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
 const signingKey = Buffer.from("team-polar-webhook-signing-key");
@@ -18,6 +20,89 @@ describe("Team seats and checkout (SQLite integration)", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-team-billing-", initAuth: false });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it("counts active seated roles without charging for guests or suspended members", async () => {
+        const team = await db.team.create({ data: { name: "Seated roles" } });
+        const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [owner, member, guest, suspended] = await Promise.all([account(), account(), account(), account()]);
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: member.id, role: "member" },
+            { teamId: team.id, accountId: guest.id, role: "guest" },
+            { teamId: team.id, accountId: suspended.id, role: "admin", status: "suspended" },
+        ] });
+
+        expect(await countActiveTeamSeats(db, team.id)).toBe(2);
+    });
+
+    it("admits a paid seat only after Polar confirms its quantity, and retries a failed confirmation", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Pending paid seat", paidSeats: 1, planEndsAt: periodEnd } });
+        const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        })));
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: guest.id, role: "guest" },
+        ] });
+        const request = await db.teamSeatRequest.create({ data: {
+            teamId: team.id, accountId: guest.id, requestedRole: "member",
+            historyAccess: "from_membership", status: "pending_confirmation",
+        } });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+            }),
+        };
+        let providerUnits = 1;
+        let failPatch = true;
+        let losePatchResponse = true;
+        const polar = {
+            listSubscriptionsForTeam: vi.fn(async () => [{
+                id: "pending-seat-subscription", product_id: productId, status: "active", units: providerUnits,
+                current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                product: { metadata: { happier_kind: "team" } },
+            }]),
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number) => {
+                if (failPatch) throw new Error("Polar unavailable");
+                providerUnits = units;
+                if (losePatchResponse) throw new Error("Polar response lost");
+                return { units };
+            }),
+            createTeamCheckout: vi.fn(),
+        };
+        const confirm = () => confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar });
+
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
+        expect(await countActiveTeamSeats(db, team.id)).toBe(1);
+
+        failPatch = false;
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
+        expect(providerUnits).toBe(2);
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
+        const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
+        await reconcileTeamBilling(team.id, { env, polar });
+        expect(providerUnits).toBe(2);
+
+        losePatchResponse = false;
+        const guestMembership = await db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
+        await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "suspended" } });
+        await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
+        await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "active" } });
+        await expect(confirm()).resolves.toEqual({ ok: true, outcome: "confirmed" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "confirmed" });
+        await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "member" });
+        expect(await countActiveTeamSeats(db, team.id)).toBe(2);
+        expect(providerUnits).toBe(2);
+        await expect(confirm()).resolves.toEqual({ ok: true, outcome: "already_confirmed" });
+        expect(polar.changeTeamSubscriptionUnits).toHaveBeenCalledTimes(2);
+    });
 
     it("keeps Team billing closed when Plans is off or signed activation is unavailable", async () => {
         const team = await db.team.create({ data: { name: "Unavailable billing" } });
@@ -81,7 +166,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         expect(fetchImpl).not.toHaveBeenCalled();
     });
 
-    it("reconciles the committed census once after a multi-member transaction", async () => {
+    it("queues multiple paid seats without provider work or membership before approval", async () => {
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Seat census", paidSeats: 4, planEndsAt: periodEnd } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -116,14 +201,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
             admitTeamMemberInTx(tx, { teamId: team.id, accountId, role: "member", historyAccess: "from_membership" });
         try {
             await inTx(async tx => {
-                expect(await admit(tx, third.id)).toMatchObject({ outcome: "added" });
-                expect(await admit(tx, fourth.id)).toMatchObject({ outcome: "added" });
+                expect(await admit(tx, third.id)).toMatchObject({ outcome: "seat_pending" });
+                expect(await admit(tx, fourth.id)).toMatchObject({ outcome: "seat_pending" });
                 expect(listOrPatch).not.toHaveBeenCalled();
             });
-            await vi.waitFor(async () => {
-                await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 5 });
-            });
-            expect(listOrPatch).toHaveBeenCalledTimes(3);
+            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 4 });
+            expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(3);
+            expect(await db.teamSeatRequest.count({ where: { teamId: team.id, status: "pending_approval" } })).toBe(2);
+            expect(listOrPatch).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
