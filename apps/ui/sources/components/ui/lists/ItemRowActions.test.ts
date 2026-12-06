@@ -143,6 +143,31 @@ describe('ItemRowActions', () => {
         expect(named(screen.getTextContent())).toBe(0);
     });
 
+    it.each([
+        { ready: false, busy: false },
+        { ready: true, busy: true },
+        { ready: true, busy: false },
+    ])('opens the disabled profile row menu for readiness $ready and busy $busy', async state => {
+        const { Item } = await import('./Item');
+        const remove = vi.fn();
+        const select = vi.fn();
+        const screen = await renderScreen(React.createElement(Item, {
+            title: 'Saved profile', disabled: true, onPress: select,
+            rightElementOutsidePressable: true, showChevron: false,
+            rightElement: React.createElement(CurrentItemRowActions, {
+                title: 'Saved profile', overflowOnly: true, overflowTriggerTestID: 'readiness-more',
+                actions: [{ id: 'readiness-delete', title: 'Delete profile', icon: 'trash',
+                    destructive: true, disabled: state.busy || !state.ready, onPress: remove }],
+            }),
+        }));
+        await screen.pressByTestIdAsync('readiness-more');
+        expect(screen.findByTestId('readiness-more')!.props.accessibilityState.expanded).toBe(true);
+        expect(screen.findByTestId('readiness-delete')).not.toBeNull();
+        expect(screen.findByTestId('readiness-delete')!.props.disabled).toBe(state.busy || !state.ready);
+        expect(select).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+    });
+
     it.each(['Enter', ' '])('opens overflow from %s without a synthesized click', async key => {
         const screen = await renderScreen(React.createElement(CurrentItemRowActions, {
             title: 'Widget', overflowOnly: true, overflowTriggerTestID: 'keyboard-menu',
@@ -526,6 +551,8 @@ describe('ItemRowActions', () => {
 
     it('renders the vendor overflow SVG without raw text under Pressable on web', async () => {
         const { getIconFamily, setIconFamily } = await import('@/components/ui/icons/iconFamily');
+        const { preloadPhosphorIconRegistry } = await import('@/components/ui/icons/resolvePhosphorIconGlyph');
+        await preloadPhosphorIconRegistry();
         const previousFamily = getIconFamily();
         act(() => setIconFamily('phosphor'));
         const { ItemRowActions } = await import('./ItemRowActions');
@@ -555,6 +582,8 @@ describe('ItemRowActions', () => {
 
     it('renders the vendor inline SVG without raw text on web', async () => {
         const { getIconFamily, setIconFamily } = await import('@/components/ui/icons/iconFamily');
+        const { preloadPhosphorIconRegistry } = await import('@/components/ui/icons/resolvePhosphorIconGlyph');
+        await preloadPhosphorIconRegistry();
         const previousFamily = getIconFamily();
         act(() => setIconFamily('phosphor'));
         const { ItemRowActions } = await import('./ItemRowActions');

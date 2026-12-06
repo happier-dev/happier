@@ -1,23 +1,15 @@
 import type { IconName, IconWeight } from './Icon';
-import * as React from 'react';
-import type { HugeIconName } from './iconRegistryHuge.generated';
+import { HUGE_ICON_REGISTRY, type HugeIconName } from './iconRegistryHuge.generated';
 
-type HugeIconRegistry = typeof import('./iconRegistryHuge.generated').HUGE_ICON_REGISTRY;
+type HugeIconRegistry = typeof HUGE_ICON_REGISTRY;
 let registry: HugeIconRegistry | undefined;
-let pending: Promise<HugeIconRegistry> | undefined;
-const listeners = new Set<() => void>();
+
+function getPreparedHugeIconRegistry(): HugeIconRegistry {
+    return registry ??= withAdjustedGlyphs(withDrawableElements(HUGE_ICON_REGISTRY));
+}
 
 export function preloadHugeIconRegistry(): Promise<HugeIconRegistry> {
-    if (registry) return Promise.resolve(registry);
-    return pending ??= import('./iconRegistryHuge.generated').then(({ HUGE_ICON_REGISTRY }) => {
-        registry = withAdjustedGlyphs(withDrawableElements(HUGE_ICON_REGISTRY));
-        for (const listener of listeners) listener();
-        return registry;
-    }).catch((error: unknown) => {
-        pending = undefined;
-        console.warn('[Icon] Unable to load HugeIcons registry', error);
-        throw error;
-    });
+    return Promise.resolve(getPreparedHugeIconRegistry());
 }
 
 type HugeGlyphElement = readonly [string, Readonly<Record<string, string>>];
@@ -65,19 +57,9 @@ function withAdjustedGlyphs(source: HugeIconRegistry): HugeIconRegistry {
     return adjusted as HugeIconRegistry;
 }
 
-const readRegistry = () => registry;
-const subscribe = (listener: () => void) => {
-    listeners.add(listener);
-    return () => { listeners.delete(listener); };
-};
-
-/** Icon and CSS-mask consumers share the same demand, readiness and retry owner. */
-export function useHugeIconRegistry(enabled: boolean) {
-    const loaded = React.useSyncExternalStore(subscribe, readRegistry, readRegistry);
-    React.useEffect(() => {
-        if (enabled && !loaded) void preloadHugeIconRegistry().catch(() => { /* The loader reports the failure. */ });
-    }, [enabled, loaded]);
-    return loaded;
+/** HugeIcons is the default family and is synchronously available without a cold-boot chunk waterfall. */
+export function useHugeIconRegistry(enabled: boolean): HugeIconRegistry | undefined {
+    return enabled ? getPreparedHugeIconRegistry() : undefined;
 }
 
 /**
@@ -104,5 +86,5 @@ const PHOSPHOR_PINNED = new Set<IconName>([
  */
 export function resolveHugeIconGlyph(name: IconName, weight: IconWeight | undefined, family: string) {
     if (family !== 'hugeicons' || weight === 'fill' || PHOSPHOR_PINNED.has(name)) return undefined;
-    return registry?.[name as HugeIconName];
+    return getPreparedHugeIconRegistry()[name as HugeIconName];
 }

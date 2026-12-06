@@ -1,11 +1,8 @@
 import { expect, it } from 'vitest';
 import { preloadHugeIconRegistry, resolveHugeIconGlyph } from './resolveHugeIconGlyph';
 
-it('loads the real selected glyphs on demand, shares pending work and keeps family rules', async () => {
-    expect(resolveHugeIconGlyph('file', 'regular', 'hugeicons')).toBeUndefined();
-    const first = preloadHugeIconRegistry();
-    expect(preloadHugeIconRegistry()).toBe(first);
-    const registry = await first;
+it('serves the default HugeIcons glyphs synchronously and keeps family rules', async () => {
+    const registry = await preloadHugeIconRegistry();
     expect(resolveHugeIconGlyph('file', 'regular', 'hugeicons')).toBe(registry.file);
     expect(resolveHugeIconGlyph('file', 'regular', 'hugeicons')).toBeDefined();
     expect(resolveHugeIconGlyph('file', 'fill', 'hugeicons')).toBeUndefined();

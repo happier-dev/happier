@@ -5,9 +5,11 @@ import type { StyleProp, ViewStyle } from 'react-native';
 
 import { HugeiconsIcon } from '@hugeicons/react-native';
 
-import { ICON_REGISTRY, type IconName } from './iconRegistry.generated';
-import { resolveHugeIconGlyph, useHugeIconRegistry } from './resolveHugeIconGlyph';
+import type { IconName } from './iconRegistry.generated';
+import { isKnownIconName } from './iconNames';
+import { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
 export { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
+import { resolvePhosphorIconGlyph, usePhosphorIconRegistry } from './resolvePhosphorIconGlyph';
 import { useIconFamily, useIconStrokeWidth } from './iconFamily';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { resolveHappierIconSize } from '@happier-dev/plugin-ui/presentation';
@@ -133,12 +135,15 @@ function hugeStrokeUnitsForSize(units: number, size: number): number {
 export const Icon = React.memo((props: IconProps) => {
     const { theme } = useUnistyles();
     const family = useIconFamily();
-    useHugeIconRegistry(family === 'hugeicons');
     const strokeWidth = useIconStrokeWidth();
     // Faint glyphs take the containing material's stronger step on glass with a picture behind it.
     const color = useGlassBackedInk()(props.color ?? theme.colors.text.secondary);
 
-    const Glyph = ICON_REGISTRY[props.name];
+    const hugeGlyph = resolveHugeIconGlyph(props.name, props.weight, family);
+    const known = hugeGlyph !== undefined || isKnownIconName(props.name);
+    const needsPhosphor = hugeGlyph === undefined && known;
+    const phosphorRegistry = usePhosphorIconRegistry(needsPhosphor);
+    const Glyph = needsPhosphor ? (phosphorRegistry?.[props.name] ?? resolvePhosphorIconGlyph(props.name)) : undefined;
     const nominal = props.size ?? DEFAULT_SIZE_PX;
     const scale = ICON_INK_SCALE[props.name] ?? 1;
     const accessibilityProps = props.accessibilityLabel
@@ -152,7 +157,6 @@ export const Icon = React.memo((props: IconProps) => {
                 importantForAccessibility: 'no-hide-descendants' as const,
             };
 
-    const hugeGlyph = resolveHugeIconGlyph(props.name, props.weight, family);
     if (hugeGlyph) {
         return (
             // `HugeiconsIcon` destructures `style` out of its props and never forwards it to the
@@ -177,10 +181,14 @@ export const Icon = React.memo((props: IconProps) => {
     // Rendering an undefined component throws inside React's reconciler and takes down the whole
     // surrounding pane — an entire panel going blank is a far worse outcome than one absent glyph, so
     // an unknown name reserves its layout box instead and says which name was missing.
-    if (!Glyph) {
+    if (!known) {
         if (__DEV__) {
             console.warn(`[Icon] "${props.name}" is not in the icon registry — add it to scripts/icons/mapping.json and regenerate.`);
         }
+        return <View style={[{ width: nominal, height: nominal }, props.style]} testID={props.testID} />;
+    }
+
+    if (!Glyph) {
         return <View style={[{ width: nominal, height: nominal }, props.style]} testID={props.testID} />;
     }
 

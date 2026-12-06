@@ -1,5 +1,5 @@
 import type { IconName } from '@/components/ui/icons/Icon';
-import { ICON_REGISTRY } from '@/components/ui/icons/iconRegistry.generated';
+import { asIconName } from '@/components/ui/icons/asIconName';
 import { PLUGIN_UI_ICON_FALLBACK } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import type { PluginContributedActionDescriptor } from './pluginContributedActionController';
 
@@ -25,7 +25,5 @@ export function comparePluginContributedActionDescriptors(
 export function resolvePluginContributedActionIconName(
     icon: string | null | undefined,
 ): IconName {
-    return typeof icon === 'string' && Object.hasOwn(ICON_REGISTRY, icon)
-        ? icon as IconName
-        : PLUGIN_UI_ICON_FALLBACK;
+    return asIconName(icon) ?? PLUGIN_UI_ICON_FALLBACK;
 }

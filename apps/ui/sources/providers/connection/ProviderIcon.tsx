@@ -5,7 +5,7 @@ import { HappierBrandMark } from '@happier-dev/plugin-ui/presentation';
 import { HappierBrandMark as HostBrandMark } from '@/components/ui/media/HappierBrandMark';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { ICON_REGISTRY } from '@/components/ui/icons/iconRegistry.generated';
+import { asIconName } from '@/components/ui/icons/asIconName';
 
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -14,8 +14,7 @@ import { readAccountProviderDeclaration } from '@/providers/catalog/accountProvi
 const ACCOUNT_DECLARATIONS = { kind: 'account' } as const;
 
 function contributedIconName(value: string | null | undefined): IconName | null {
-    if (!value) return null;
-    return Object.hasOwn(ICON_REGISTRY, value) ? value as IconName : null;
+    return asIconName(value) ?? null;
 }
 
 /**

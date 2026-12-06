@@ -3,9 +3,11 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { PLUGIN_UI_ICON_TOKENS_V1 } from '@happier-dev/protocol/plugins/ui';
+import { PHOSPHOR_ONLY_ICON_NAMES } from './iconNames';
 
 const SOURCES_DIR = join(__dirname, '..', '..', '..');
 const REGISTRY_FILE = join(__dirname, 'iconRegistry.generated.ts');
+const HUGE_REGISTRY_FILE = join(__dirname, 'iconRegistryHuge.generated.ts');
 
 /**
  * The registry is an allowlist, so a name it does not know renders as `undefined` — which React
@@ -67,5 +69,17 @@ describe('icon registry coverage', () => {
         }
 
         expect([...unregistered].sort()).toEqual([]);
+    });
+
+    it('keeps the synchronous HugeIcons + Phosphor-only allowlist aligned with ICON_REGISTRY', () => {
+        const phosphorNames = new Set(
+            [...readFileSync(REGISTRY_FILE, 'utf8').matchAll(/^\s+(?:get )?'([a-z0-9-]+)'/gm)].map((m) => m[1]),
+        );
+        const hugeNames = new Set(
+            [...readFileSync(HUGE_REGISTRY_FILE, 'utf8').matchAll(/^\s+'([a-z0-9-]+)':/gm)].map((m) => m[1]),
+        );
+        const allowlist = new Set([...hugeNames, ...PHOSPHOR_ONLY_ICON_NAMES]);
+        expect([...phosphorNames].filter((name) => !allowlist.has(name)).sort()).toEqual([]);
+        expect([...PHOSPHOR_ONLY_ICON_NAMES].filter((name) => hugeNames.has(name) || !phosphorNames.has(name)).sort()).toEqual([]);
     });
 });

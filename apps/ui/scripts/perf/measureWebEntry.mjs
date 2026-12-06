@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { applyExpoExportMaxWorkersArgs, prepareExpoCommandEnv, resolveExpoBin } from '../../../stack/scripts/utils/expo/command.mjs';
@@ -24,11 +24,15 @@ const metroRequire = createRequire(require.resolve('metro/package.json'));
 const Consumer = metroRequire('metro-source-map/private/Consumer/index').default;
 const fromExport = process.argv.find(argument => argument.startsWith('--from-export='))?.slice('--from-export='.length);
 const exportWorkerDir = process.argv.find(argument => argument.startsWith('--export-worker='))?.slice('--export-worker='.length);
+const verifyNoSyncEngine = process.argv.includes('--verify-no-sync-engine');
+const verifyNoDemo = process.argv.includes('--verify-no-demo');
+const nativeExport = process.argv.find(argument => argument.startsWith('--native-from-export='))?.slice('--native-from-export='.length);
+const nativeOnly = Boolean(nativeExport && !fromExport && !exportWorkerDir);
 const outputDir = fromExport ? dirname(resolve(fromExport)) : exportWorkerDir ? resolve(exportWorkerDir)
-    : await mkdtemp(join(tmpdir(), 'happier-web-entry-size-'));
-const webOutputDir = fromExport ? resolve(fromExport) : join(outputDir, 'web');
+    : nativeOnly ? null : await mkdtemp(join(tmpdir(), 'happier-web-entry-size-'));
+const webOutputDir = fromExport ? resolve(fromExport) : outputDir ? join(outputDir, 'web') : null;
 let inventoryPath;
-if (!fromExport && !exportWorkerDir) {
+if (!fromExport && !exportWorkerDir && !nativeOnly) {
     // One admitted finite producer contains capture, preparation and Metro;
     // dependency custody is never held by the parent across admission waits.
     await runSourceBuildCommand({ repoDir: repoRoot, scriptPath: fileURLToPath(import.meta.url),
@@ -61,6 +65,74 @@ if (!fromExport && !exportWorkerDir) {
     process.exit(0);
 }
 
+const mapSources = map => [...(map.sources ?? []),
+    ...(map.sections ?? []).flatMap(section => mapSources(section.map))];
+const demoLeakPatterns = {
+    demoRuntime: /(?:^|[\\/])demoMode[\\/]/,
+    demoStory: /(?:^|[\\/])demo[\\/]story\.[cm]?[jt]s$/,
+};
+
+async function verifyExcludedChunks(directory, {
+    web = false, patterns = demoLeakPatterns, label = 'Normal bundles must exclude the demo runtime and story',
+} = {}) {
+    const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+    const files = entries.filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
+    const bundles = files.filter(file => /\.(?:[cm]?js|hbc|bundle)$/.test(file));
+    const sourceMaps = new Set(files.filter(file => file.endsWith('.map')));
+    let checked = 0;
+    for (const bundle of bundles) {
+        if (sourceMaps.has(`${bundle}.map`)) {
+            checked++;
+            continue;
+        }
+        if (web) {
+            const bundlePath = relative(directory, bundle);
+            // Expo copies packaged plugin and locale payloads as hashed assets.
+            // These .bundle files are inputs to Metro's asset loader.
+            if (/^assets[\\/].*\.[a-f0-9]{32}\.bundle$/.test(bundlePath)) continue;
+            // Expo also copies authored public workers and vendor scripts into
+            // the export. Only byte-identical copies can omit bundle attribution.
+            const publicAsset = await readFile(join(uiRoot, 'public', bundlePath)).catch(error => {
+                if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+                throw error;
+            });
+            if (publicAsset?.equals(await readFile(bundle))) continue;
+        }
+        assert.fail(`Missing source map for ${bundle}`);
+    }
+    assert.ok(checked > 0, `No mapped bundles found in ${directory}`);
+    const leaks = [];
+    for (const file of sourceMaps) {
+        const sources = mapSources(JSON.parse(await readFile(file, 'utf8')));
+        assert.ok(sources.length > 0, `No source modules found in ${file}`);
+        for (const source of sources) {
+            if (Object.values(patterns).some(pattern => pattern.test(source))) leaks.push(`${file}: ${source}`);
+        }
+    }
+    assert.deepEqual(leaks, [], `${label} from every chunk`);
+    return checked;
+}
+
+if (verifyNoSyncEngine) {
+    assert.ok(fromExport, '--verify-no-sync-engine requires --from-export');
+    const demoBuildChunks = await verifyExcludedChunks(webOutputDir, {
+        web: true,
+        patterns: { syncEngine: /(?:^|[\\/])sync[\\/]syncEngine\.ts$/ },
+        label: 'Demo bundles must exclude the concrete Sync engine',
+    });
+    console.log(JSON.stringify({ demoBuildChunks, syncEngineBytes: 0 }));
+    process.exit(0);
+}
+
+if (verifyNoDemo || nativeExport) {
+    const chunks = { ...(webOutputDir ? { web: await verifyExcludedChunks(webOutputDir, { web: true }) } : {}),
+        ...(nativeExport ? { native: await verifyExcludedChunks(resolve(nativeExport)) } : {}) };
+    if (verifyNoDemo || nativeOnly) {
+        console.log(JSON.stringify({ normalBuildChunks: chunks, demoRuntimeBytes: 0, demoStoryBytes: 0 }));
+        process.exit(0);
+    }
+}
+
 const { files: bootFiles, entrySources, routeChunks } = await readWebBootFiles(webOutputDir);
 const required = [];
 const unselectedLocaleModules = new Set();
@@ -70,8 +142,9 @@ const eagerSessionImplementations = new Set();
 // Attribute the suspected entry leaks from Metro's emitted map, rather than
 // inferring delivery from source imports (or from a retained export).
 const entryLeakPatterns = {
+    ...demoLeakPatterns,
     hugeIconsBarrel: /\/@hugeicons\/core-free-icons\/(?:dist\/[^/]+\/)?index\.js$/,
-    hugeIconRegistry: /\/components\/ui\/icons\/iconRegistryHuge\.generated\.ts$/,
+    phosphorIconRegistry: /\/components\/ui\/icons\/iconRegistry\.generated\.ts$/,
     nonEnglishHostLocales: /\/text\/translations\/(?:ca|de|es|fr|it|ja|pl|pt|ru|zh-Hans|zh-HantOverrides)\.ts$/,
     nonEnglishPluginLocales: /\/text\/bundledPluginTranslations\/(?!en\.)[^/]+\.generated\.ts$/,
     protocolRoot: /\/packages\/protocol\/src\/index\.ts$/,
@@ -130,8 +203,6 @@ for (const [filename, source] of entrySources) {
 // Attribute the additional JavaScript needed to render Home. The entry-demand
 // assertions above describe the JavaScript listed in index.html.
 const homeRouteChunks = [];
-const mapSources = map => [...(map.sources ?? []),
-    ...(map.sections ?? []).flatMap(section => mapSources(section.map))];
 for (const { file, kind } of bootFiles) {
     if (kind !== 'route' && kind !== 'shared') continue;
     const routeSuffixes = [...routeChunks].filter(([, chunks]) => chunks.files.includes(file))

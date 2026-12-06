@@ -6,7 +6,8 @@ import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url));
 for (const [name, entry, body] of [
-    ['icons', 'components/ui/icons/resolveHugeIconGlyph.ts', '/iconRegistryHuge.generated.ts'],
+    ['icons', 'components/ui/icons/resolvePhosphorIconGlyph.ts', '/iconRegistry.generated.ts'],
+    ['icon component', 'components/ui/icons/Icon.tsx', '/iconRegistry.generated.ts'],
     ['plugin evaluator', 'components/plugins/reactNative/commonJsLoaderBackend.ts', '/commonJsEvaluator.ts'],
     ['billing engine', 'sync/engine/purchases/syncPurchases.ts', '/revenueCat.web.ts'],
 ]) test(`${name} loads its body only on feature demand`, async () => {
