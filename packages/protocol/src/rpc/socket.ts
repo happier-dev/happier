@@ -238,7 +238,17 @@ export const SessionTransferRoutingV1Schema = lazyZodSchema(() => z.strictObject
 
 export type SessionTransferRoutingV1 = Readonly<z.infer<typeof SessionTransferRoutingV1Schema>>;
 
-export const WorkspaceSyncSourceRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncSourceRoutingV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    phase: z.ZodMiniEnum<{ "prepare": "prepare"; "finalize": "finalize"; "commit": "commit"; "abort": "abort" }>;
+    operationId: z.ZodMiniString<string>;
+    accountServerId: z.ZodMiniString<string>;
+    sourceMachineId: z.ZodMiniString<string>;
+    sourceRootPath: z.ZodMiniString<string>;
+    sourceSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    sourceContext: z.ZodMiniOptional<typeof WorkspaceSyncSourceContextV1Schema>;
+    originalActionEnvelope: z.ZodMiniOptional<z.ZodMiniLazy<typeof ExternalActionRequestEnvelopeSchema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   phase: z.enum(['prepare', 'finalize', 'commit', 'abort']),
   operationId: z.string().check(z.trim(), z.minLength(1)),
@@ -252,7 +262,13 @@ export const WorkspaceSyncSourceRoutingV1Schema = lazyZodSchema(() => z.strictOb
 export type WorkspaceSyncSourceRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncSourceRoutingV1Schema>>;
 
 /** Original installed target packet, retained beside routing rather than inside its signed snapshot. */
-export const WorkspaceSyncSourceExecutionV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncSourceExecutionV1Schema: z.ZodMiniObject<{
+    method: z.ZodMiniString<string>;
+    requestId: typeof SocketRpcRequestIdSchema;
+    params: zMini.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    externalActionExecution: z.ZodMiniLazy<typeof ExternalActionMachineRpcExecutionV1Schema>;
+    originalActionEnvelope: z.ZodMiniOptional<z.ZodMiniLazy<typeof ExternalActionRequestEnvelopeSchema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   method: z.string().check(z.minLength(1)),
   requestId: SocketRpcRequestIdSchema,
   params: zMini.optional(StrictJsonValueSchema),
@@ -327,7 +343,14 @@ export function isSignedWorkspaceSyncHandoffReleaseV1(
 }
 
 /** The installed physical source writer retains the original child root for exact target custody phases. */
-export const WorkspaceSyncSourceWriterTargetRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncSourceWriterTargetRoutingV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    source: ReturnType<typeof z.extend<typeof WorkspaceSyncSourceRoutingV1Schema, {
+        sourceContext: typeof WorkspaceSyncSourceContextV1Schema;
+    }>>;
+    target: ReturnType<typeof z.omit<typeof WorkspaceSyncTargetRoutingV1Schema, { targetContext: true }>>;
+    sourceWriter: ReturnType<typeof zMini.pick<typeof SocketRpcMachineAdmissionContextV1Schema, { machineId: true; installationId: true }>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   source: z.extend(WorkspaceSyncSourceRoutingV1Schema, { sourceContext: WorkspaceSyncSourceContextV1Schema }),
   target: z.omit(WorkspaceSyncTargetRoutingV1Schema, { targetContext: true }),
@@ -343,7 +366,12 @@ export const WorkspaceSyncSourceWriterTargetRoutingV1Schema = lazyZodSchema(() =
 export type WorkspaceSyncSourceWriterTargetRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema>>;
 
 /** Installed P2 may request only the seed of its already admitted Target prepare. */
-export const WorkspaceSyncSeedRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncSeedRoutingV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    sourceWriterTarget: typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema;
+    target: typeof WorkspaceSyncTargetRoutingV1Schema;
+    carrierPublicKey: z.ZodMiniOptional<typeof PeerRouteEphemeralPublicKeyV2Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sourceWriterTarget: WorkspaceSyncSourceWriterTargetRoutingV1Schema,
   target: WorkspaceSyncTargetRoutingV1Schema,
@@ -364,12 +392,15 @@ export const WorkspaceSyncSeedRoutingV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkspaceSyncSeedRoutingV1 = Readonly<z.infer<typeof WorkspaceSyncSeedRoutingV1Schema>>;
 
-export const AdmittedFiniteTransferCarrierV1Schema = lazyZodSchema(() => z.strictObject({
+export const AdmittedFiniteTransferCarrierV1Schema: z.ZodMiniObject<{
+    endpoint: typeof IrohEndpointDescriptorV1Schema;
+    grant: typeof SignedDirectRouteGrantV2Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   endpoint: IrohEndpointDescriptorV1Schema,
   grant: SignedDirectRouteGrantV2Schema,
 }));
 export type AdmittedFiniteTransferCarrierV1 = Readonly<z.infer<typeof AdmittedFiniteTransferCarrierV1Schema>>;
-export const WorkspaceSyncSeedCarrierV1Schema = AdmittedFiniteTransferCarrierV1Schema;
+export const WorkspaceSyncSeedCarrierV1Schema: typeof AdmittedFiniteTransferCarrierV1Schema = AdmittedFiniteTransferCarrierV1Schema;
 export type WorkspaceSyncSeedCarrierV1 = AdmittedFiniteTransferCarrierV1;
 
 const handoffCarrierId = () => z.string().check(z.minLength(1));

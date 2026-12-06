@@ -12,7 +12,13 @@ import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
 
 /** The first workflow stage consumes initial admission or prepares the next pass. */
-export const ReviewPrepareRoundInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReviewPrepareRoundInputV1Schema: z.ZodMiniObject<{
+    reviewRound: typeof ReviewRoundBindingV1Schema;
+    reviewInput: typeof ReviewStartInputSchema;
+    comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
+    comparisonCapture: z.ZodMiniOptional<typeof ScmComparisonCaptureInputSchema>;
+    previousRoundContext: z.ZodMiniOptional<typeof StrictJsonValueSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
   reviewInput: ReviewStartInputSchema,
   comparison: z.optional(ScmComparisonSchema),
@@ -22,7 +28,15 @@ export const ReviewPrepareRoundInputV1Schema = lazyZodSchema(() => z.strictObjec
 export type ReviewPrepareRoundInputV1 = z.infer<typeof ReviewPrepareRoundInputV1Schema>;
 
 /** Actual admitted binding and captured evidence, shared by every leaf in this pass. */
-export const ReviewPreparedRoundV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
+    reviewRound: typeof ReviewRoundBindingV1Schema;
+    newRoundCostConsent: z.ZodMiniOptional<z.ZodMiniNullable<z.ZodMiniBoolean<boolean>>>;
+    inlineThreshold: z.ZodMiniOptional<typeof ReviewFindingSeveritySchema>;
+    comparisonId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
+    scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
+    skippedReviewers: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniLiteral<true>>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
   newRoundCostConsent: z.optional(z.nullable(z.boolean())),
   inlineThreshold: z.optional(ReviewFindingSeveritySchema),
@@ -98,7 +112,11 @@ export const ReviewNativeNewRoundResultV1Schema = lazyZodSchema(() => z.looseObj
   narration: z.optional(ExecutionRunActionResponseSchema),
 }));
 
-export const ReviewNewRoundResultV1Schema = lazyZodSchema(() => z.union([
+export const ReviewNewRoundResultV1Schema: z.ZodMiniUnion<readonly [
+    typeof ReviewPreparedRoundV1Schema,
+    typeof WorkflowRunStartResultV1Schema,
+    typeof ReviewNativeNewRoundResultV1Schema,
+]> = lazyZodSchema(() => z.union([
   ReviewPreparedRoundV1Schema,
   WorkflowRunStartResultV1Schema,
   ReviewNativeNewRoundResultV1Schema,

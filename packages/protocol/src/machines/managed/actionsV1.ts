@@ -172,7 +172,11 @@ export const MachineSetupApplyTargetV1Schema = lazyZodSchema(() => z.extend(Mach
   appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)),
 }));
 export type MachineSetupApplyTargetV1 = z.infer<typeof MachineSetupApplyTargetV1Schema>;
-export const MachineSetupApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineSetupApplyInputV1Schema: z.ZodMiniObject<{
+    homeId: ReturnType<typeof id>;
+    machineId: ReturnType<typeof id>;
+    targets: z.ZodMiniArray<typeof MachineSetupApplyTargetV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), targets: z.array(MachineSetupApplyTargetV1Schema).check(z.minLength(1)),
 }).check(z.refine(input => new Set(input.targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === input.targets.length,
   { message: 'Setup targets must be unique.' })));
@@ -381,7 +385,18 @@ export const MachineSetupPlanUnavailableTargetV1Schema = lazyZodSchema(() => z.s
   homeId: id(), machineId: id(), status: z.literal('unavailable'), reason: z.literal('offline'), errorCode: z.literal('machine_offline'),
 }));
 export type MachineSetupPlanUnavailableTargetV1 = z.infer<typeof MachineSetupPlanUnavailableTargetV1Schema>;
-export const MachineSetupCombinedPlanResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineSetupCombinedPlanResultV1Schema: z.ZodMiniObject<{
+    targets: z.ZodMiniArray<z.ZodMiniUnion<readonly [
+        z.ZodMiniObject<{
+            homeId: ReturnType<typeof id>;
+            machineId: ReturnType<typeof id>;
+            plan: typeof MachineSetupPlanResultV1Schema;
+            appChildren: z.ZodMiniOptional<z.ZodMiniArray<typeof MachineSetupAppChildV1Schema>>;
+        }, z.core.$strict>,
+        typeof MachineSetupPlanUnavailableTargetV1Schema,
+    ]>>;
+    review: typeof WorkflowCombinedActionHostReviewV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   targets: z.array(z.union([z.strictObject({ homeId: id(), machineId: id(), plan: MachineSetupPlanResultV1Schema,
     appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)) }), MachineSetupPlanUnavailableTargetV1Schema])).check(
       z.refine(targets => new Set(targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === targets.length,
@@ -427,7 +442,24 @@ export type MachineSetupReportInputV1 = z.infer<typeof MachineSetupReportInputV1
 
 // Classic roots are the actual public Action-spec consumer seam. Internal
 // fields remain one Mini tree; stored projections derive from these owners.
-export const ManagedAcquireInputV1Schema = lazyZodSchema(() => z.union([
+export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        selection: typeof ManagedOneOffSelectionV1Schema;
+        creationScopeRetention: z.ZodMiniOptional<typeof ManagedCreationScopeRetentionChoiceV1Schema>;
+        enrollmentIdentity: typeof ManagedMachineEnrollmentIdentityV1Schema;
+        agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
+        reviewedFacts: z.ZodMiniOptional<typeof ManagedConfigurationFactsV1Schema>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        selection: typeof ManagedPresetSelectionV1Schema;
+        creationScopeRetention: z.ZodMiniOptional<typeof ManagedCreationScopeRetentionChoiceV1Schema>;
+        controller: z.ZodMiniOptional<typeof ManagedControllerV1Schema>;
+        retention: z.ZodMiniOptional<typeof RetentionV1Schema>;
+        wakeOnAcceptedMessage: mini.ZodMiniOptional<mini.ZodMiniBoolean<boolean>>;
+        presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
+        agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
     reviewedFacts: z.optional(ManagedConfigurationFactsV1Schema) }),
   z.strictObject({ selection: ManagedPresetSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), controller: z.optional(ManagedControllerV1Schema),
@@ -766,7 +798,21 @@ export const ManagedAdmissionComputeInputV1Schema = lazyZodSchema(() => z.union(
   z.omit(ManagedAcquireInputV1Schema._zod.def.options[0], { agentStart: true }),
   z.omit(ManagedAcquireInputV1Schema._zod.def.options[1], { agentStart: true }),
 ]));
-export const ManagedAdmissionInputV1Schema = lazyZodSchema(() => z.strictObject({ input: ManagedAdmissionComputeInputV1Schema, requestId: id(), continuationPresent: mini.boolean(),
+export const ManagedAdmissionInputV1Schema: z.ZodMiniObject<{
+    input: typeof ManagedAdmissionComputeInputV1Schema;
+    requestId: ReturnType<typeof id>;
+    continuationPresent: mini.ZodMiniBoolean<boolean>;
+    guestCli: z.ZodMiniOptional<typeof GuestCliIdentityV1Schema>;
+    acquisitionMode: z.ZodMiniOptional<z.ZodMiniLiteral<"resource-bound">>;
+    reuseIdle: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    requestEnvelopeDigest: z.ZodMiniOptional<typeof ExternalActionManagedContinuationV1Schema.shape.acquireRequestEnvelopeDigest>;
+    presetPolicy: z.ZodMiniOptional<typeof MachineRetentionPolicyV1Schema>;
+    originalActionEnvelope: z.ZodMiniOptional<typeof ExternalActionRequestEnvelopeSchema>;
+    preparedAttachment: z.ZodMiniOptional<z.ZodMiniObject<{
+        resource: typeof ManagedResourceV1Schema;
+        platform: typeof ManagedGuestPlatformV1Schema;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({ input: ManagedAdmissionComputeInputV1Schema, requestId: id(), continuationPresent: mini.boolean(),
   /** Home populates this retained snapshot; requester copies have no authority. */
   guestCli: z.optional(GuestCliIdentityV1Schema),
   /** Installed controller attestation after its admitted local placement decision. */
@@ -790,7 +836,20 @@ export const ManagedAdmissionStructuralMachineV1Schema = lazyZodSchema(() => Man
 export type ManagedAdmissionStructuralMachineV1 = z.infer<typeof ManagedAdmissionStructuralMachineV1Schema>;
 export const ManagedAdmissionMachineV1Schema = lazyZodSchema(() => ManagedMachineV1Schema);
 export type ManagedAdmissionMachineV1 = z.infer<typeof ManagedAdmissionMachineV1Schema>;
-export const ManagedAdmissionOutputV1Schema = lazyZodSchema(() => z.union([
+export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        machine: typeof ManagedMachinePublicFullV1Schema;
+        replayed: mini.ZodMiniBoolean<boolean>;
+        resizeProvisioner: z.ZodMiniOptional<typeof MachineProvisionerContributionV1Schema>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        machine: typeof ManagedAdmissionStructuralMachineV1Schema;
+        presetContent: typeof ManagedAdmissionPresetContentV1Schema;
+        presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
+        replayed: mini.ZodMiniBoolean<boolean>;
+        resizeProvisioner: z.ZodMiniOptional<typeof MachineProvisionerContributionV1Schema>;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ machine: ManagedMachinePublicFullV1Schema, replayed: mini.boolean(), resizeProvisioner: z.optional(MachineProvisionerContributionV1Schema) }),
   z.strictObject({ machine: ManagedAdmissionStructuralMachineV1Schema, presetContent: ManagedAdmissionPresetContentV1Schema,
     /** Retained opaque launch-name replacement for the admitted allocation only. */
@@ -835,10 +894,19 @@ export const ManagedControllerContextOutputV1Schema = lazyZodSchema(() => z.unio
   /** Account Retry's Home-issued snapshot; the Machine's Create pin remains immutable. */
   guestCli: z.optional(GuestCliIdentityV1Schema),
 })));
-export const ManagedControllerCredentialDeliveryCorrelationOutputV1Schema = lazyZodSchema(() => z.union([
+export const ManagedControllerCredentialDeliveryCorrelationOutputV1Schema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        requestId: ReturnType<typeof id>;
+    }, z.core.$strict>,
+    typeof ManagedControllerContextOutputV1Schema,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ requestId: id() }), ManagedControllerContextOutputV1Schema,
 ]));
-export const ManagedControllerCredentialDeliverySubmitOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedControllerCredentialDeliverySubmitOutputV1Schema: z.ZodMiniObject<{
+    machine: typeof ManagedMachineV1Schema;
+    submitted: z.ZodMiniBoolean<boolean>;
+    qualifiedContext: z.ZodMiniOptional<typeof ManagedControllerContextOutputV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   machine: ManagedMachineV1Schema, submitted: z.boolean(),
   qualifiedContext: z.optional(ManagedControllerContextOutputV1Schema),
 }));
@@ -872,7 +940,34 @@ const ProvisionerCheckActionOutputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const ProvisionerOptionsInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), controller: z.optional(ManagedControllerV1Schema), contribution: asProtocolZod(PluginContributionIdentityV1Schema), credentials: mini.optional(ManagedCredentialSelectionsV1Schema), selectors: PluginJsonValueV2Schema }));
 
-export const ManagedMachineActionInputSchemasV1 = {
+export const ManagedMachineActionInputSchemasV1: Readonly<{
+    'machines.provisioners.list': typeof ProvisionersListInputV1Schema;
+    'machines.provisioners.check': typeof ProvisionerCheckActionInputV1Schema;
+    'machines.provisioners.options': typeof ProvisionerOptionsInputV1Schema;
+    'machines.managed.acquire': typeof ManagedAcquireInputV1Schema;
+    'machines.managed.credentials.install': typeof ManagedCredentialInstallInputV1Schema;
+    'machines.managed.list': typeof ManagedListInputV1Schema;
+    'machines.managed.get': typeof ManagedGetInputV1Schema;
+    'machines.managed.birth.get': typeof ManagedResourceTargetV1Schema;
+    'machines.managed.references.get': typeof ManagedResourceTargetV1Schema;
+    'machines.managed.inspect': typeof ManagedInspectInputV1Schema;
+    [MANAGED_EXEC_ACTION_ID_V1]: typeof ManagedExecInputV1Schema;
+    'machines.managed.bootstrap.retry': typeof ManagedBootstrapRetryInputV1Schema;
+    'machines.managed.setup.skip': typeof ManagedMutationInputV1Schema;
+    'machines.setup.plan': z.ZodMiniUnion<readonly [typeof MachineSetupPlanInputV1Schema, typeof MachineSetupCombinedPlanInputV1Schema]>;
+    'machines.setup.apply': typeof MachineSetupApplyInputV1Schema;
+    'machines.setup.remove': typeof MachineSetupRemoveInputV1Schema;
+    'machines.setup.updates.apply': typeof MachineSetupUpdatesApplyInputV1Schema;
+    'machines.setup.updates.rollout': typeof MachineSetupUpdatesRolloutInputV1Schema;
+    'machines.managed.cancel': typeof ManagedCancelInputV1Schema;
+    'machines.managed.power.set': typeof ManagedPowerInputV1Schema;
+    'machines.managed.rebuild': typeof ManagedRebuildInputV1Schema;
+    'machines.managed.resize': typeof ManagedResizeInputV1Schema;
+    'machines.managed.retention.update': typeof ManagedRetentionUpdateInputV1Schema;
+    'machines.managed.delete': typeof ManagedDeleteInputV1Schema;
+    'machines.managed.controller.update': typeof ManagedControllerUpdateInputV1Schema;
+    'machines.managed.retire': typeof ManagedRetireInputV1Schema;
+}> = {
 
   'machines.provisioners.list': ProvisionersListInputV1Schema,
   'machines.provisioners.check': ProvisionerCheckActionInputV1Schema,

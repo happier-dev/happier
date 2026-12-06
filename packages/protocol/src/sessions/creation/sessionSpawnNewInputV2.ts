@@ -41,7 +41,15 @@ export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '.
  * The creation key owns retry identity, so this shape carries content only;
  * callers cannot establish a second Message idempotency owner.
  */
-export const SessionSpawnNewInitialInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionSpawnNewInitialInputV1Schema: z.ZodMiniObject<{
+    text: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    attachments: zMini.ZodMiniOptional<typeof PluginSessionInputAttachmentsV1Schema>;
+    structuredInput: zMini.ZodMiniOptional<typeof RawIngressStructuredInputV1Schema>;
+    reviewComments: z.ZodMiniOptional<z.ZodMiniObject<{
+        comments: z.ZodMiniArray<typeof ReviewCommentDraftMessageV1Schema>;
+        displayText: z.ZodMiniString<string>;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   text: z.optional(z.string()),
   attachments: zMini.optional(PluginSessionInputAttachmentsV1Schema),
   /** Composer references and semantic attachments before a Session exists. */
@@ -164,7 +172,7 @@ function refineSessionPlacementSpawn(input: {
   }
 }
 
-export const SessionSpawnNewInputV2Schema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
+export const SessionSpawnNewInputV2Schema: typeof SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
 ));
 
@@ -192,7 +200,7 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
-export const SessionSpawnNewActionInputV2Schema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
+export const SessionSpawnNewActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
@@ -226,7 +234,7 @@ export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organiz
 };
 
 /** Voice preserves authoring omissions for the canonical creation preparation owner. */
-export const SessionSpawnNewActionVoiceInputV2Schema = SessionSpawnNewActionInputV2Schema;
+export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewActionInputV2Schema = SessionSpawnNewActionInputV2Schema;
 
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,

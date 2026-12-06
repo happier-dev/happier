@@ -251,7 +251,12 @@ export const ManagedAgentIsolationFailureDetailsV1Schema = lazyZodSchema(() => z
 })]));
 export type ManagedAgentIsolationFailureDetailsV1 = Readonly<z.infer<typeof ManagedAgentIsolationFailureDetailsV1Schema>>;
 /** Exact enrolled target needed by the existing Agent setup recovery. */
-export const ManagedAgentStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedAgentStartFailureDetailsV1Schema: z.ZodMiniObject<{
+    kind: z.ZodMiniLiteral<"managedAgentStart">;
+    machineId: z.ZodMiniString<string>;
+    agentId: z.ZodMiniString<string>;
+    failure: z.ZodMiniOptional<typeof SessionSpawnNewActionResultV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   kind: z.literal('managedAgentStart'),
   machineId: z.string().check(z.minLength(1)),
   agentId: z.string().check(z.minLength(1)),
@@ -263,7 +268,15 @@ export const ManagedGuestHomeFailureDetailsV1Schema = lazyZodSchema(() => z.stri
   reason: z.optional(ManagedGuestHomeNetworkHintV1Schema),
   carrierFailure: z.optional(HomeEnrollmentCarrierFailureV1Schema),
 }));
-export const ManagedMachineFailureDetailsV1Schema = lazyZodSchema(() => z.union([
+export const ManagedMachineFailureDetailsV1Schema: z.ZodMiniUnion<readonly [
+    typeof ManagedControllerRequestFailureDetailsV1Schema,
+    typeof ManagedNativeFailureDetailsV1Schema,
+    typeof ManagedBootstrapFailureDetailsV1Schema,
+    typeof ManagedServiceFailureDetailsV1Schema,
+    typeof ManagedAgentIsolationFailureDetailsV1Schema,
+    typeof ManagedAgentStartFailureDetailsV1Schema,
+    typeof ManagedGuestHomeFailureDetailsV1Schema,
+]> = lazyZodSchema(() => z.union([
   ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema,
   ManagedBootstrapFailureDetailsV1Schema, ManagedServiceFailureDetailsV1Schema, ManagedAgentIsolationFailureDetailsV1Schema,
   ManagedAgentStartFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema,
@@ -282,7 +295,36 @@ export const MachineSetupFailureDetailsV1Schema = lazyZodSchema(() => z.strictOb
   kind: z.literal('machineSetup'),
   failure: z.union([MachineElevationFailureV1Schema, MachineSetupTargetUnavailableFailureV1Schema]),
 }));
-export const ActionOperationFailureV1Schema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
+    errorCode: typeof ActionOperationErrorCodeV1Schema;
+    error: z.ZodMiniString<string>;
+    requestId: typeof ActionExecuteFailureSchema.shape.requestId;
+    effectAttempted: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+    setupRetry: typeof ActionExecuteFailureSchema.shape.setupRetry;
+    handoffRecovery: z.ZodMiniOptional<typeof SessionHandoffSourceStoppedV1Schema>;
+    details: z.ZodMiniOptional<z.ZodMiniUnion<readonly [
+        typeof LocalServiceStartFailureDetailsV1Schema,
+        typeof ProjectSetupConsentFailureDetailsV1Schema,
+        typeof ProjectScriptEffectChangedFailureDetailsV1Schema,
+        typeof ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
+        typeof ApprovalStaleFailureDetailsSchema,
+        typeof ManagedMachineFailureDetailsV1Schema,
+        typeof MachineSetupFailureDetailsV1Schema,
+        typeof FiniteCommandFailureDetailsV1Schema,
+        typeof HomeAuthorityMismatchFailureDetailsV1Schema,
+        typeof DeploymentTemplateInstantiationPartialV1Schema,
+        typeof OpenProjectRefusalV1Schema,
+        typeof DeploymentDomainFailureDetailsV1Schema,
+        typeof DeploymentFailureRecoveryV1Schema,
+        typeof DeploymentReceiptSettlementFailureDetailsV1Schema,
+        typeof MachineReachabilityNativeFailureDetailsV1Schema,
+        typeof DeploymentExecutionFailureDetailsV1Schema,
+        typeof DeploymentImageResolutionFailureV1Schema,
+        typeof MachineAvailabilityDiagnosticV1Schema,
+        typeof SessionSpawnNewActionResultV1Schema,
+    ]>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   errorCode: ActionOperationErrorCodeV1Schema,
   error: z.string().check(z.trim(), z.minLength(1), z.maxLength(ACTION_OPERATION_ERROR_MAX_LENGTH_V1)),
   requestId: ActionExecuteFailureSchema.shape.requestId,
@@ -601,7 +643,33 @@ export const ActionOperationObservationV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type ActionOperationObservationV1 = Readonly<z.infer<typeof ActionOperationObservationV1Schema>>;
 
-export const ActionOperationSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
+    version: z.ZodMiniLiteral<1>;
+    operationId: typeof ActionOperationIdentifierV1Schema;
+    revision: z.ZodMiniNumber<number>;
+    actionId: typeof ActionOperationIdentifierV1Schema;
+    actor: z.ZodMiniOptional<z.ZodMiniNullable<typeof ActionActorV1Schema>>;
+    originRunId: z.ZodMiniOptional<typeof ActionOperationIdentifierV1Schema>;
+    state: typeof ActionOperationStateV1Schema;
+    scope: z.ZodMiniObject<{
+        accountId: typeof ActionOperationIdentifierV1Schema;
+        machineId: typeof ActionOperationIdentifierV1Schema;
+        sessionId: z.ZodMiniOptional<typeof ActionOperationIdentifierV1Schema>;
+    }, z.core.$strict>;
+    title: z.ZodMiniString<string>;
+    requestId: z.ZodMiniOptional<typeof ActionOperationIdentifierV1Schema>;
+    createdAt: typeof ActionOperationTimestampV1Schema;
+    startedAt: z.ZodMiniOptional<typeof ActionOperationTimestampV1Schema>;
+    settledAt: z.ZodMiniOptional<typeof ActionOperationTimestampV1Schema>;
+    progress: z.ZodMiniOptional<typeof ActionOperationProgressV1Schema>;
+    result: z.ZodMiniOptional<z.ZodMiniUnknown>;
+    operationCredentialUses: z.ZodMiniOptional<z.ZodMiniArray<typeof ActionOperationCredentialUseV1Schema>>;
+    error: z.ZodMiniOptional<typeof ActionOperationFailureV1ReadSchema>;
+    domainRef: z.ZodMiniOptional<typeof ActionOperationDomainRefV1Schema>;
+    observation: z.ZodMiniOptional<typeof ActionOperationObservationV1Schema>;
+    setupReview: z.ZodMiniOptional<typeof ProjectSetupConsentFailureDetailsV1Schema>;
+    cancellation: typeof ActionOperationCancellationV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
   operationId: ActionOperationIdentifierV1Schema,
   revision: z.number().check(z.int(), z.positive()),
@@ -844,7 +912,20 @@ export const ActionOperationSnapshotEphemeralV1Schema = lazyZodSchema(() => z.st
 }));
 export type ActionOperationSnapshotEphemeralV1 = Readonly<z.infer<typeof ActionOperationSnapshotEphemeralV1Schema>>;
 
-export const ActionOperationRevisionEphemeralV1Schema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationRevisionEphemeralV1Schema: z.ZodMiniObject<{
+    type: z.ZodMiniLiteral<typeof ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1>;
+    machineId: typeof ActionOperationIdentifierV1Schema;
+    content: z.ZodMiniDiscriminatedUnion<[
+        z.ZodMiniObject<{
+            t: z.ZodMiniLiteral<"encrypted">;
+            c: z.ZodMiniString<string>;
+        }, z.core.$strict>,
+        z.ZodMiniObject<{
+            t: z.ZodMiniLiteral<"plain">;
+            v: typeof ActionOperationSnapshotV1Schema;
+        }, z.core.$strict>,
+    ], "t">;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   type: z.literal(ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1),
   machineId: ActionOperationIdentifierV1Schema,
   content: z.discriminatedUnion('t', [
@@ -880,7 +961,10 @@ export const ActionOperationListV2RequestSchema = lazyZodSchema(() => (<T extend
 })));
 export type ActionOperationListV2Request = z.infer<typeof ActionOperationListV2RequestSchema>;
 
-export const ActionOperationListV1ResponseSchema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationListV1ResponseSchema: z.ZodMiniObject<{
+    items: z.ZodMiniArray<typeof ActionOperationSnapshotV1Schema>;
+    nextCursor: z.ZodMiniNullable<typeof ActionOperationIdentifierV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   items: z.array(ActionOperationSnapshotV1Schema),
   nextCursor: z.nullable(ActionOperationIdentifierV1Schema),
 }));
@@ -914,7 +998,13 @@ export type ActionOperationGetV2Request = z.infer<typeof ActionOperationGetV2Req
 
 const ActionOperationNotFoundV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('not_found') }));
 
-export const ActionOperationGetV1ResponseSchema = lazyZodSchema(() => z.union([
+export const ActionOperationGetV1ResponseSchema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"found">;
+        operation: typeof ActionOperationSnapshotV1Schema;
+    }, z.core.$strict>,
+    typeof ActionOperationNotFoundV1Schema,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('found'), operation: ActionOperationSnapshotV1Schema }),
   ActionOperationNotFoundV1Schema,
 ]));

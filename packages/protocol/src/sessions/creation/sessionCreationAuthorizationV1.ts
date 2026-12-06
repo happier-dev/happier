@@ -30,7 +30,12 @@ export function deriveDeploymentPrepareSessionCreationIdentityV1(binding: Extern
 }
 
 /** The installed receiver binds its actual birth request to the original reviewed public child. */
-export const SessionActionChildCreationProofV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionActionChildCreationProofV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    machineAdmission: typeof SocketRpcMachineAdmissionContextV1Schema;
+    sourceExecution: typeof WorkspaceSyncSourceExecutionV1Schema;
+    proof: typeof MachineInstallationProofV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   machineAdmission: SocketRpcMachineAdmissionContextV1Schema,
   sourceExecution: WorkspaceSyncSourceExecutionV1Schema,
@@ -41,7 +46,7 @@ export const SessionActionChildCreationProofV1Schema = lazyZodSchema(() => z.str
   && value.sourceExecution.method === `${value.machineAdmission.machineId}:${RPC_METHODS.SESSION_SPAWN_NEW}`)));
 export type SessionActionChildCreationProofV1 = z.infer<typeof SessionActionChildCreationProofV1Schema>;
 
-export const DiscussionModelSessionCreationProofV1Schema = lazyZodSchema(() => SessionActionChildCreationProofV1Schema
+export const DiscussionModelSessionCreationProofV1Schema: typeof SessionActionChildCreationProofV1Schema = lazyZodSchema(() => SessionActionChildCreationProofV1Schema
   .check(z.refine(value => value.sourceExecution.externalActionExecution.authorization.binding.actionId === 'discussion.second_opinion.start')));
 export type DiscussionModelSessionCreationProofV1 = z.infer<typeof DiscussionModelSessionCreationProofV1Schema>;
 

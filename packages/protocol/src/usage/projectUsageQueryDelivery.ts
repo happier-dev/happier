@@ -109,7 +109,15 @@ export const UsageQuerySourceStateSchema = lazyZodSchema(() => z.strictObject({
 export type UsageQuerySourceState = z.infer<typeof UsageQuerySourceStateSchema>;
 
 /** Pool membership is an Account projection, separate from unique B account/window facts. */
-export const UsageQueryPoolSnapshotSchema = lazyZodSchema(() => z.strictObject({
+export const UsageQueryPoolSnapshotSchema: z.ZodMiniObject<{
+    group: typeof QualifiedConnectedAccountGroupRefSchema;
+    memberAccountIds: z.ZodMiniArray<z.ZodMiniString<string>>;
+    activeAccountId: z.ZodMiniNullable<z.ZodMiniString<string>>;
+    selection: z.ZodMiniObject<(ReturnType<typeof z.extend<ReturnType<typeof z.omit<typeof UsageQuerySourceStateSchema, { source: true }>>, {
+        machineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+        value: z.ZodMiniOptional<typeof ConnectedServicePoolSelectionGetResponseV1Schema>;
+    }>>)['shape'], z.core.$strict>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   group: QualifiedConnectedAccountGroupRefSchema,
   memberAccountIds: z.array(z.string().check(z.trim(), z.minLength(1))),
   activeAccountId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
@@ -321,7 +329,10 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
 })));
 export type UsageQueryResultSlice = z.infer<typeof UsageQueryResultSliceSchema>;
 
-export const UsageQueryBatchResultSchema = lazyZodSchema(() => z.strictObject({
+export const UsageQueryBatchResultSchema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    results: z.ZodMiniArray<typeof UsageQueryResultSliceSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   results: z.array(UsageQueryResultSliceSchema),
 }).check(z.superRefine((batch, context) => {

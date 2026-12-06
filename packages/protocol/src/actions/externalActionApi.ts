@@ -925,7 +925,23 @@ export function projectExternalActionWorkflowPreparationTargetV1(
     ? preparation.project : { ...authoredProject, machineId } };
 }
 
-export const ExternalActionRequestEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
+    idempotencyKey: z.ZodMiniOptional<typeof AutomationManualIdempotencyKeyV1Schema>;
+    target: z.ZodMiniOptional<typeof ExternalActionTargetV1Schema>;
+    input: typeof StrictJsonValueSchema;
+    workflowPreparation: z.ZodMiniOptional<typeof ExternalActionWorkflowPreparationV1Schema>;
+    resourceContinuation: z.ZodMiniOptional<typeof MachineServiceLogsResourceContinuationV1Schema>;
+    machineServiceLogsGeneration: z.ZodMiniOptional<typeof MachineServiceLogsGenerationV1Schema>;
+    registryThemeContent: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    selectedActionInputDigest: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    pluginInvocation: z.ZodMiniOptional<typeof DaemonPluginMountedInvocationV1Schema>;
+    managedAdmission: z.ZodMiniOptional<typeof ExternalActionManagedAdmissionV1Schema>;
+    managedCreationCodec: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    sessionSpawnAdmission: z.ZodMiniOptional<typeof ApiTokenSessionSpawnAdmissionV1Schema>;
+    handoffAdmission: z.ZodMiniOptional<typeof ExternalActionHandoffAdmissionV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
@@ -1075,7 +1091,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
-export const ExternalActionRequestEnvelopeSchema = lazyZodSchema(() => z.union([
+export const ExternalActionRequestEnvelopeSchema: z.ZodMiniUnion<readonly [typeof ExternalActionRequestEnvelopeV1Schema, typeof ExternalActionRequestEnvelopeV2Schema]> = lazyZodSchema(() => z.union([
   ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema,
 ]));
 export type ExternalActionRequestEnvelope = z.infer<typeof ExternalActionRequestEnvelopeSchema>;
@@ -1947,7 +1963,30 @@ export function isExternalActionManagedWakeRootV1(root: Pick<ExternalActionExecu
 }
 
 /** Authorization material: usable only together with the selected Machine's request signature. */
-export const ExternalActionExecutionAuthorizationV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    token: z.ZodMiniString<string>;
+    binding: typeof ExternalActionExecutionAuthorizationBindingV1Schema;
+    scmRefineSession: z.ZodMiniOptional<z.ZodMiniObject<{
+        sessionId: typeof ExternalActionTargetIdV1Schema;
+        signature: z.ZodMiniString<string>;
+    }, z.core.$strict>>;
+    requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    requesterOperationReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
+    sessionSpawnInstallation: z.ZodMiniOptional<z.ZodMiniObject<{
+        installationId: typeof ExternalActionTargetIdV1Schema;
+        installationPublicKey: typeof MachineInstallationPublicKeySchema;
+        installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
+    }, z.core.$strict>>;
+    telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
+    deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
+    managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
+        target: typeof ManagedWakeTargetV1Schema;
+        installationPublicKey: typeof MachineInstallationPublicKeySchema;
+        requesterCredentialDisclosure: z.ZodMiniOptional<typeof MachineCustodianV1Schema>;
+        requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   token: z.string().check(z.minLength(1)),
   binding: ExternalActionExecutionAuthorizationBindingV1Schema,
@@ -2092,7 +2131,17 @@ export function readExternalActionManagedRetryGuestCliV1(binding: ExternalAction
 }
 
 /** Optional authenticated auxiliary arm of the incumbent socket RPC request. */
-export const ExternalActionMachineRpcSourceExecutionV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionMachineRpcSourceExecutionV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    reviewedChild: z.ZodMiniOptional<typeof ReviewedActionChildHttpProofV1Schema>;
+    authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
+    effectActionId: typeof ExternalActionActionIdV1Schema;
+    target: typeof ExternalActionTargetV1Schema;
+    installationId: z.ZodMiniString<string>;
+    machineSignature: z.ZodMiniString<string>;
+    deploymentChildRouting: z.ZodMiniOptional<typeof DeploymentChildRoutingV1Schema>;
+    managedAdmission: z.ZodMiniOptional<typeof ExternalActionManagedCredentialInstallAdmissionV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   reviewedChild: z.optional(ReviewedActionChildHttpProofV1Schema),
   authorization: ExternalActionExecutionAuthorizationV1Schema,
@@ -2110,7 +2159,13 @@ export const ExternalActionMachineRpcExecutionV1Schema = lazyZodSchema(() => z.s
 export type ExternalActionMachineRpcExecutionV1 = z.infer<typeof ExternalActionMachineRpcExecutionV1Schema>;
 
 /** The existing installed RPC child packet, spent only by the native install issuer. */
-export const ExternalActionNativeCredentialSpawnChildV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionNativeCredentialSpawnChildV1Schema: z.ZodMiniObject<{
+    externalActionExecution: typeof ExternalActionMachineRpcExecutionV1Schema;
+    method: z.ZodMiniString<string>;
+    requestId: typeof ExternalActionRequestIdV1Schema;
+    params: z.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    originalActionEnvelope: typeof ExternalActionRequestEnvelopeSchema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   externalActionExecution: ExternalActionMachineRpcExecutionV1Schema,
   method: z.string().check(z.minLength(1)),
   requestId: ExternalActionRequestIdV1Schema,
@@ -2255,7 +2310,14 @@ export function externalActionExecutionAuthorizationRequestSchemaForActionV1(act
     ? SessionVisualExecutionAuthorizationRequestV1Schema : ExternalActionExecutionAuthorizationRequestV1Schema;
 }
 export type ExternalActionExecutionAuthorizationRequestV1 = z.infer<typeof ExternalActionExecutionAuthorizationRequestV1Schema>;
-export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMiniObject<{
+    v: z.ZodMiniLiteral<1>;
+    binding: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationBindingV1Schema>;
+    nativePurpose: z.ZodMiniOptional<z.ZodMiniLiteral<"machine_npm_profile_acquisition">>;
+    admittedMachineRole: z.ZodMiniOptional<typeof MachineAccessRoleV1Schema>;
+    managedFiniteWakeTarget: z.ZodMiniOptional<typeof ManagedWakeTargetV1Schema>;
+    retainedDiscussionSource: z.ZodMiniOptional<typeof SessionInputSourceSessionV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   /** Native consumers authenticate the supplied full binding against the token once. */
   binding: z.optional(ExternalActionExecutionAuthorizationBindingV1Schema),
@@ -2296,7 +2358,12 @@ export const ExternalActionDaemonPlacementV1Schema = lazyZodSchema(() => z.stric
 export type ExternalActionDaemonPlacementV1 = z.infer<typeof ExternalActionDaemonPlacementV1Schema>;
 
 /** Closed server-to-daemon Action dispatch framing. */
-export const ExternalActionDaemonDispatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExternalActionDaemonDispatchRequestV1Schema: z.ZodMiniObject<{
+    actionId: typeof ExternalActionActionIdV1Schema;
+    envelope: typeof ExternalActionRequestEnvelopeV1Schema;
+    principal: typeof ExternalActionServerPrincipalV1Schema;
+    placement: typeof ExternalActionDaemonPlacementV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   // The relay proves only closed framing, provenance, and placement. The
   // target daemon is the sole Action-id admission owner.
   actionId: ExternalActionActionIdV1Schema,
@@ -2308,7 +2375,11 @@ export type ExternalActionDaemonDispatchRequestV1 = z.infer<
   typeof ExternalActionDaemonDispatchRequestV1Schema
 >;
 
-export const ExternalActionDaemonDispatchRequestSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionDaemonDispatchRequestV1Schema, {
+export const ExternalActionDaemonDispatchRequestSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof ExternalActionDaemonDispatchRequestV1Schema, {
+    envelope: typeof ExternalActionRequestEnvelopeSchema;
+    executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
+    observeSessionBirth: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+}>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionDaemonDispatchRequestV1Schema, {
   envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   observeSessionBirth: z.optional(z.literal(true)),

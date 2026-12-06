@@ -237,11 +237,23 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
   triggers: z.array(AutomationTriggerCreateRequestSchema),
 }));
-export const AutomationExecutionDefinitionCreateRequestSchema = lazyZodSchema(() => z.extend(AutomationDefinitionCreateRequestBaseSchema, {
+export const AutomationExecutionDefinitionCreateRequestSchema: ReturnType<typeof z.extend<typeof AutomationDefinitionCreateRequestBaseSchema, {
+    executionRecipe: typeof AutomationDefinitionExecutionRecipeSchema;
+    observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
+}>> = lazyZodSchema(() => z.extend(AutomationDefinitionCreateRequestBaseSchema, {
     executionRecipe: AutomationDefinitionExecutionRecipeSchema,
     observationOnly: z.optional(z.never()),
 }));
-export const AutomationDefinitionCreateRequestSchema = lazyZodSchema(() => z.union([
+export const AutomationDefinitionCreateRequestSchema: z.ZodMiniUnion<readonly [
+    typeof AutomationExecutionDefinitionCreateRequestSchema,
+    ReturnType<typeof z.extend<typeof AutomationDefinitionCreateRequestBaseSchema, {
+        observationOnly: typeof AutomationObservationOnlyDefinitionV1Schema;
+        executionRecipe: z.ZodMiniOptional<z.ZodMiniNever>;
+        assignments: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationAssignmentInputSchema>>;
+        workflowDefinitionId: z.ZodMiniOptional<z.ZodMiniNull>;
+        scopeSessionId: z.ZodMiniOptional<z.ZodMiniNull>;
+    }>>,
+]> = lazyZodSchema(() => z.union([
   AutomationExecutionDefinitionCreateRequestSchema,
   z.extend(AutomationDefinitionCreateRequestBaseSchema, {
     observationOnly: AutomationObservationOnlyDefinitionV1Schema,
@@ -480,7 +492,13 @@ function requireExactlyOneDefinitionContent(
  * opaque display carrier so Account hosts can restore a private label without
  * a per-row detail fetch; released rows omit it and retain raw labels.
  */
-export const AutomationDefinitionListItemSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
+export const AutomationDefinitionListItemSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
+    triggers: z.ZodMiniArray<typeof AutomationTriggerListItemSchema>;
+    executionRecipe: z.ZodMiniOptional<z.ZodMiniUnion<readonly [
+        typeof AutomationStoredDefinitionExecutionRecipeV1ReadSchema,
+        typeof AutomationStoredWorkflowDefinitionRecipeV2ReadSchema,
+    ]>>;
+}>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
   triggers: z.array(AutomationTriggerListItemSchema),
   executionRecipe: z.optional(z.union([
     AutomationStoredDefinitionExecutionRecipeV1ReadSchema,
@@ -509,7 +527,28 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
  * Authenticated definition detail, also available through explicit private-page
  * demand. Ordinary summary/status/source projections omit its private envelopes.
  */
-export const AutomationDefinitionDetailSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
+export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
+    triggers: z.ZodMiniArray<typeof AutomationTriggerDetailSchema>;
+    managedGithubRepositoryHooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+        triggerId: typeof AutomationTriggerIdSchema;
+        result: typeof ManagedGithubRepositoryHookSaveResultV1Schema;
+    }, z.core.$strict>>>;
+    managedGithubRepositoryHookRemovalError: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    scheduleOccurrences: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+        triggerId: typeof AutomationTriggerIdSchema;
+        triggerRevision: typeof AutomationTriggerRevisionSchema;
+        scheduledFor: typeof TIMESTAMP_SCHEMA;
+        startedAt: z.ZodMiniNullable<typeof TIMESTAMP_SCHEMA>;
+        held: z.ZodMiniBoolean<boolean>;
+        runState: z.ZodMiniOptional<typeof AutomationRunStateV3Schema>;
+    }, z.core.$strict>>>;
+    scheduleHolds: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationScheduleHoldV1Schema>>;
+    templateCiphertext: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    executionRecipe: z.ZodMiniOptional<z.ZodMiniUnion<readonly [
+        typeof AutomationStoredDefinitionExecutionRecipeV1ReadSchema,
+        typeof AutomationStoredWorkflowDefinitionRecipeV2ReadSchema,
+    ]>>;
+}>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
   triggers: z.array(AutomationTriggerDetailSchema),
   /** Present only in the result of a Save that attempted managed hook registration. */
   managedGithubRepositoryHooks: z.optional(z.array(z.strictObject({
@@ -649,14 +688,25 @@ export const AutomationLegacySessionLifecycleSelectionsV1Schema = lazyZodSchema(
   selections: z.array(AutomationLegacySessionLifecycleSelectionV1Schema),
 }));
 
-export const AutomationDefinitionDetailsResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationDefinitionDetailsResponseSchema: z.ZodMiniObject<{
+    legacySessionLifecycleSelections: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationLegacySessionLifecycleSelectionsV1Schema>>;
+    automations: z.ZodMiniArray<typeof AutomationDefinitionDetailSchema>;
+    nextCursor: z.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   legacySessionLifecycleSelections: z.optional(z.array(AutomationLegacySessionLifecycleSelectionsV1Schema)),
   automations: z.array(AutomationDefinitionDetailSchema).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS)),
   nextCursor: z.nullable(OPAQUE_CURSOR_SCHEMA),
 }));
 export type AutomationDefinitionDetailsResponse = z.infer<typeof AutomationDefinitionDetailsResponseSchema>;
 
-export const AutomationDefinitionListResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AutomationDefinitionListResponseSchema: z.ZodMiniObject<{
+    automations: z.ZodMiniArray<typeof AutomationDefinitionListItemSchema>;
+    workflowSummaries: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowTriggerSummaryV1Schema>>;
+    sharedWorkflowSummaries: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowTriggerSummaryV1Schema>>;
+    attached: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.attached>;
+    skippedNotSharedCount: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount>;
+    nextCursor: zMini.ZodMiniNullable<typeof OPAQUE_CURSOR_SCHEMA>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   automations: z.array(AutomationDefinitionListItemSchema).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS)),
   /** Compact owned + shared Workflow trigger summaries when requested via `workflowSummaries: true`. */
   workflowSummaries: z.optional(z.array(WorkflowTriggerSummaryV1Schema)),
@@ -1064,7 +1114,23 @@ export const AutomationV3WorkerFailRequestSchema = lazyZodSchema(() => (<T exten
 })));
 export type AutomationV3WorkerFailRequest = z.infer<typeof AutomationV3WorkerFailRequestSchema>;
 
-export const AutomationV3WorkerExecutionDispatchOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const AutomationV3WorkerExecutionDispatchOutcomeSchema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"noRunCreated">;
+        errorCode: z.ZodMiniString<string>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"outcomeUnknown">;
+        errorCode: z.ZodMiniString<string>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"started">;
+        runId: typeof IDENTIFIER_SCHEMA;
+        callId: typeof IDENTIFIER_SCHEMA;
+        sidechainId: typeof IDENTIFIER_SCHEMA;
+        wait: zMini.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    }, z.core.$strict>,
+], "kind"> = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('noRunCreated'),
     errorCode: z.string().check(z.minLength(1), z.maxLength(128)),
@@ -1085,7 +1151,10 @@ export type AutomationV3WorkerExecutionDispatchOutcome = z.infer<
   typeof AutomationV3WorkerExecutionDispatchOutcomeSchema
 >;
 
-export const AutomationV3WorkerExecutionDispatchSettlementRequestSchema =
+export const AutomationV3WorkerExecutionDispatchSettlementRequestSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationV3WorkerMachineAttemptSchema, {
+    accountCurrentness: typeof AutomationAccountCurrentnessWitnessV1Schema;
+    outcome: typeof AutomationV3WorkerExecutionDispatchOutcomeSchema;
+}>>)['shape'], z.core.$strict> =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationV3WorkerMachineAttemptSchema, {
     accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
     outcome: AutomationV3WorkerExecutionDispatchOutcomeSchema,

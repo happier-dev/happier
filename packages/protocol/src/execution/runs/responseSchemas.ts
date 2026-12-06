@@ -109,7 +109,17 @@ const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(Ac
  * policy authorizes one; absent, malformed, or contradictory evidence must be
  * treated as `outcomeUnknown`.
  */
-export const ExecutionRunStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
+    executionRunStart: typeof ExecutionRunStartFailureEvidenceV1Schema;
+    agentStartRefusal: z.ZodMiniOptional<typeof AgentStartRefusalV1Schema>;
+    executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
+    updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
+    childChoice: z.ZodMiniOptional<typeof ExecutionRunChildChoiceV1Schema>;
+    providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
+    uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
+    issues: z.ZodMiniOptional<typeof ExecutionRunStartInputIssuesSchema>;
+    reason: z.ZodMiniOptional<typeof ExecutionRunRefusalReasonSchema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
@@ -180,7 +190,18 @@ export type ExecutionRunStatus = ExecutionRunStatusBase;
 export const ExecutionRunListRequestSchema = ExecutionRunListRequestSchemaBase;
 export type ExecutionRunListRequest = ExecutionRunListRequestBase;
 
-export const ExecutionRunErrorSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunErrorSchema: z.ZodMiniObject<{
+    code: z.ZodMiniString<string>;
+    message: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    inputDispatch: z.ZodMiniOptional<z.ZodMiniLiteral<"not_attempted">>;
+    details: z.ZodMiniOptional<z.ZodMiniObject<{
+        reason: typeof ExecutionRunRefusalReasonSchema;
+    }, z.core.$strict>>;
+    runtimeIssueV1: z.ZodMiniOptional<typeof SessionRuntimeIssueV1Schema>;
+    uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
+    providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
+    failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   code: z.string().check(z.minLength(1)),
   message: z.optional(z.string()),
   /** Present only when the Run owner knows it never dispatched the initial input. */
@@ -240,7 +261,41 @@ export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.stric
   && new Set(value.requestIds).size === value.requestIds.length
   && new Set(value.requests.map(request => request.requestId)).size === value.requests.length
   && value.requests.every(request => value.requestIds.includes(request.requestId)), { message: 'Permission occurrence identities must match request ids' })));
-export const ExecutionRunPublicStateSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
+    runId: z.ZodMiniString<string>;
+    originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    callId: z.ZodMiniString<string>;
+    sidechainId: z.ZodMiniString<string>;
+    intent: typeof ExecutionRunIntentSchema;
+    backendTarget: typeof BackendTargetRefSchema;
+    display: z.ZodMiniOptional<typeof ExecutionRunDisplaySchema>;
+    launchOrigin: z.ZodMiniOptional<typeof ExecutionRunLaunchOriginSchema>;
+    profileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
+    requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
+    permissionMode: z.ZodMiniString<string>;
+    approvalProfileId: z.ZodMiniOptional<z.ZodMiniNullable<typeof ApprovalProfileIdV1Schema>>;
+    retentionPolicy: typeof ExecutionRunRetentionPolicySchema;
+    promoted: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    sideQuestionContextMode: z.ZodMiniOptional<z.ZodMiniEnum<{ "native_fork": "native_fork"; "replay": "replay"; "none": "none" }>>;
+    sideQuestionEffectiveModelId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    runClass: typeof ExecutionRunClassSchema;
+    ioMode: typeof ExecutionRunIoModeSchema;
+    status: typeof ExecutionRunStatusSchema;
+    turnInFlight: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    inputTurns: z.ZodMiniOptional<typeof ExecutionRunInputTurnsV1Schema>;
+    interaction: z.ZodMiniOptional<typeof ExecutionRunInteractionV1Schema>;
+    attention: z.ZodMiniOptional<typeof ExecutionRunPermissionAttentionSchema>;
+    lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
+    availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
+    resumeHandle: z.ZodMiniOptional<typeof ExecutionRunResumeHandleSchema>;
+    transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptSchema>;
+    voicePolicy: typeof ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy;
+    startedAtMs: z.ZodMiniNumber<number>;
+    finishedAtMs: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+    error: z.ZodMiniOptional<typeof ExecutionRunErrorSchema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
@@ -319,7 +374,9 @@ export function isExecutionRunActive(run: Readonly<{
 }
 
 
-export const ExecutionRunListResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunListResponseSchema: z.ZodMiniObject<{
+    runs: z.ZodMiniArray<typeof ExecutionRunPublicStateSchema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runs: z.array(ExecutionRunPublicStateSchema),
 }));
 export type ExecutionRunListResponse = z.infer<typeof ExecutionRunListResponseSchema>;
@@ -335,7 +392,15 @@ export const ExecutionRunGetRequestSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type ExecutionRunGetRequest = z.infer<typeof ExecutionRunGetRequestSchema>;
 
-export const ExecutionRunGetResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
+    run: typeof ExecutionRunPublicStateSchema;
+    latestToolResult: z.ZodMiniOptional<z.ZodMiniUnknown>;
+    structuredMeta: z.ZodMiniOptional<z.ZodMiniObject<{
+        kind: z.ZodMiniString<string>;
+        payload: z.ZodMiniUnknown;
+    }, z.core.$loose>>;
+    reviewFindings: z.ZodMiniOptional<typeof ReviewFindingsV2Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
@@ -395,7 +460,34 @@ const ExecutionRunWaitObservationTimeoutSchema = lazyZodSchema(() => z.strictObj
   deadlineAtMs: z.number(),
 }));
 
-export const ExecutionRunWaitResultSchema = lazyZodSchema(() => z.union([
+export const ExecutionRunWaitResultSchema: z.ZodMiniUnion<readonly [
+    typeof ExecutionRunWaitCompletedResultSchema,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<true>;
+        status: z.ZodMiniLiteral<"running">;
+        disposition: z.ZodMiniLiteral<"needs_attention">;
+        result: typeof ExecutionRunGetResponseSchema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<true>;
+        status: typeof ExecutionRunStatusSchema;
+        disposition: z.ZodMiniLiteral<"snapshot">;
+        result: typeof ExecutionRunGetResponseSchema;
+    }, z.core.$strict>,
+    typeof ExecutionRunWaitObservationTimeoutSchema,
+    ReturnType<typeof z.extend<typeof ExecutionRunWaitObservationTimeoutSchema, {
+        status: typeof ExecutionRunTerminalStatusSchema;
+        result: typeof ExecutionRunGetResponseSchema;
+    }>>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<false>;
+        code: z.ZodMiniEnum<{ "cancelled": "cancelled"; "observation_timeout": "observation_timeout" }>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<false>;
+        code: typeof ExecutionRunTransportErrorCodeSchema;
+    }, z.core.$strict>,
+]> = lazyZodSchema(() => z.union([
   ExecutionRunWaitCompletedResultSchema,
   z.strictObject({ ok: z.literal(true), status: z.literal('running'), disposition: z.literal('needs_attention'),
     result: ExecutionRunGetResponseSchema }).check(z.superRefine((value, ctx) => {
@@ -421,7 +513,20 @@ export const ExecutionRunWaitResultSchema = lazyZodSchema(() => z.union([
 ]));
 export type ExecutionRunWaitResult = z.infer<typeof ExecutionRunWaitResultSchema>;
 
-export const ExecutionRunStartResponseSchema = lazyZodSchema(() => z.looseObject({
+export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
+    runId: z.ZodMiniString<string>;
+    callId: z.ZodMiniString<string>;
+    sidechainId: z.ZodMiniString<string>;
+    requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
+    wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
+    voiceReady: z.ZodMiniOptional<z.ZodMiniObject<{
+        resumeHandle: z.ZodMiniNullable<typeof ExecutionRunResumeHandleSchema>;
+        voicePolicy: typeof ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy;
+    }, z.core.$strict>>;
+    actionInvocation: z.ZodMiniOptional<typeof ExternalActionRequesterInvocationV1Schema>;
+}, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),

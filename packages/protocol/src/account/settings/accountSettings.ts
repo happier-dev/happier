@@ -2510,13 +2510,17 @@ const ACCOUNT_SETTING_CANDIDATES = {
 } as const;
 
 export const ACCOUNT_SETTING_ARTIFACTS: SettingArtifacts<typeof ACCOUNT_SETTING_CANDIDATES> = lazyDefinition(() => buildAccountSettingArtifacts(ACCOUNT_SETTING_CANDIDATES));
-export const ACCOUNT_SETTING_DEFINITIONS = lazyDefinition(() => ACCOUNT_SETTING_ARTIFACTS.definitions);
+export const ACCOUNT_SETTING_DEFINITIONS: typeof ACCOUNT_SETTING_ARTIFACTS.definitions =
+    lazyDefinition(() => ACCOUNT_SETTING_ARTIFACTS.definitions);
 export const ACCOUNT_SETTING_KEYS = Object.freeze(Object.keys(ACCOUNT_SETTING_CANDIDATES));
 export type AccountSettingKey = keyof typeof ACCOUNT_SETTING_DEFINITIONS;
 export type AccountSettingsDefaults = typeof ACCOUNT_SETTING_ARTIFACTS.defaults;
 // This is the canonical, forward-compatible schema for the server-synced account settings blob.
 // It MUST preserve unknown keys so newer clients can add fields without breaking older ones.
-export const AccountSettingsSchema = lazyZodSchema(() => classicZ.pipe(z.transform((raw): unknown => {
+export const AccountSettingsSchema: z.ZodMiniPipe<
+    z.ZodMiniTransform<unknown, unknown>,
+    ReturnType<typeof z.looseObject<typeof ACCOUNT_SETTING_ARTIFACTS.shape>>
+> = lazyZodSchema(() => classicZ.pipe(z.transform((raw): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return {};
     const source = migrateAccountSettingsFeaturePreferences(raw as Record<string, unknown>);

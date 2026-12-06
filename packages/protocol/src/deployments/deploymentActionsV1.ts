@@ -173,7 +173,11 @@ const home = { serverId: DeploymentIdentifierV1Schema };
 const environment = { ...home, environmentId: DeploymentIdentifierV1Schema, expectedRevision: DeploymentRevisionV1Schema };
 const intent = { requestKey: DeploymentIdentifierV1Schema };
 
-export const DeploymentEnvironmentCreateActionInputV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentCreateActionInputV1Schema: z.ZodMiniUnion<readonly [
+    typeof DeploymentEnvironmentCreateInputV1Schema,
+    typeof DeploymentEnvironmentCreateIntentInputV1Schema,
+    typeof DeploymentHostedEnvironmentCreateInputV1Schema,
+]> = lazyZodSchema(() => z.union([
   DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
 /** One owning patch shape serves authored inputs and the prepared storage projection. */
@@ -330,7 +334,14 @@ export const DeploymentTargetLinkCreateIntentInputV1Schema = lazyZodSchema(() =>
   },
 ));
 export type DeploymentTargetLinkCreateIntentInputV1 = z.infer<typeof DeploymentTargetLinkCreateIntentInputV1Schema>;
-export const DeploymentTargetLinkActionInputV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentTargetLinkActionInputV1Schema: z.ZodMiniUnion<readonly [
+    typeof DeploymentTargetLinkStorageInputV1Schema,
+    ReturnType<typeof z.safeExtend<typeof DeploymentTargetLinkIntentInputV1Schema, {
+        source: z.ZodMiniOptional<typeof deploymentHostTargetSourceV1Schema>;
+    }>>,
+    typeof DeploymentTargetLinkProviderIntentInputV1Schema,
+    typeof DeploymentTargetLinkCreateIntentInputV1Schema,
+]> = lazyZodSchema(() => z.union([
   DeploymentTargetLinkStorageInputV1Schema,
   z.safeExtend(DeploymentTargetLinkIntentInputV1Schema, { source: z.optional(deploymentHostTargetSourceV1Schema) }),
   DeploymentTargetLinkProviderIntentInputV1Schema,
@@ -789,7 +800,30 @@ export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictOb
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }));
 const deploymentProjectSourcePresentationV1Schema = lazyZodSchema(() => z.pick(ProjectSourceV1Schema, { id: true, name: true }));
-export const DeploymentEnvironmentListResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<{
+        ok: z.ZodMiniLiteral<true>;
+        items: z.ZodMiniArray<ReturnType<typeof z.extend<typeof DeploymentEnvironmentHeaderV1Schema, {
+            name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+        }>>>;
+        projectSources: z.ZodMiniOptional<z.ZodMiniArray<typeof deploymentProjectSourcePresentationV1Schema>>;
+        totalCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+        runtimeTargetLinks: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentTargetLinkHeaderV1Schema>>;
+        dataTargetLinks: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentTargetLinkHeaderV1Schema>>;
+        servingDeployments: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentReceiptHeaderV1Schema>>;
+        liveAddressDomains: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentDomainHeaderV1Schema>>;
+        currentDeployments: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentReceiptHeaderV1Schema>>;
+        nextCursor: z.ZodMiniNullable<typeof DeploymentIdentifierV1Schema>;
+        activity: z.ZodMiniOptional<z.ZodMiniObject<{
+            running: z.ZodMiniBoolean<boolean>;
+            failed: z.ZodMiniBoolean<boolean>;
+            attentionCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+            environmentCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+        }, z.core.$strict>>;
+        coverage: z.ZodMiniOptional<z.ZodMiniEnum<{ "complete": "complete"; "partial": "partial" }>>;
+    }, z.core.$strict>,
+    typeof DeploymentActionFailureV1Schema,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.extend(DeploymentEnvironmentHeaderV1Schema, {
     /** Private display title opened by the Action host; never plaintext Home metadata. */
     name: z.optional(z.string()),
@@ -847,7 +881,17 @@ export const DeploymentDomainPageInputV1Schema = lazyZodSchema(() => z.strictObj
 export const DeploymentDataPageInputV1Schema = lazyZodSchema(() => z.strictObject(deploymentAccountPageInputShape()));
 export type DeploymentDomainPageInputV1 = z.infer<typeof DeploymentDomainPageInputV1Schema>;
 export type DeploymentDataPageInputV1 = z.infer<typeof DeploymentDataPageInputV1Schema>;
-export const DeploymentDomainPageSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentDomainPageSuccessV1Schema: z.ZodMiniObject<{
+    ok: z.ZodMiniLiteral<true>;
+    items: z.ZodMiniArray<z.ZodMiniObject<{
+        domain: typeof DeploymentDomainHeaderV1Schema;
+        environment: typeof DeploymentEnvironmentHeaderV1Schema;
+    }, z.core.$strict>>;
+    artifacts: z.ZodMiniArray<typeof ArtifactHttpReadV1Schema>;
+    nextCursor: z.ZodMiniNullable<typeof DeploymentIdentifierV1Schema>;
+    projectSources: z.ZodMiniOptional<z.ZodMiniArray<typeof deploymentProjectSourcePresentationV1Schema>>;
+    coverage: z.ZodMiniOptional<z.ZodMiniEnum<{ "complete": "complete"; "partial": "partial" }>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), items: z.array(z.strictObject({
     domain: DeploymentDomainHeaderV1Schema, environment: DeploymentEnvironmentHeaderV1Schema,
   })), artifacts: z.array(ArtifactHttpReadV1Schema), nextCursor: z.nullable(DeploymentIdentifierV1Schema),
@@ -862,7 +906,7 @@ export const DeploymentDataPageSuccessV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type DeploymentDomainPageSuccessV1 = z.infer<typeof DeploymentDomainPageSuccessV1Schema>;
 export type DeploymentDataPageSuccessV1 = z.infer<typeof DeploymentDataPageSuccessV1Schema>;
-export const DeploymentDomainPageResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentDomainPageResultV1Schema: z.ZodMiniUnion<readonly [typeof DeploymentDomainPageSuccessV1Schema, typeof DeploymentActionFailureV1Schema]> = lazyZodSchema(() => z.union([
   DeploymentDomainPageSuccessV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDataPageResultV1Schema = lazyZodSchema(() => z.union([
@@ -888,7 +932,7 @@ export const DeploymentTargetLinksListResultV1Schema = lazyZodSchema(() => z.uni
   }), DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentTargetLinksListResultV1 = z.infer<typeof DeploymentTargetLinksListResultV1Schema>;
-export const DeploymentHealthCurrentResultV1Schema = lazyZodSchema(() => z.union([DeploymentHealthCurrentSuccessV1Schema, DeploymentActionFailureV1Schema]));
+export const DeploymentHealthCurrentResultV1Schema: z.ZodMiniUnion<readonly [typeof DeploymentHealthCurrentSuccessV1Schema, typeof DeploymentActionFailureV1Schema]> = lazyZodSchema(() => z.union([DeploymentHealthCurrentSuccessV1Schema, DeploymentActionFailureV1Schema]));
 export type DeploymentHealthCurrentResultV1 = z.infer<typeof DeploymentHealthCurrentResultV1Schema>;
 export const DeploymentHealthReadResultV1Schema = lazyZodSchema(() => z.union([DeploymentHealthReadSuccessV1Schema, DeploymentActionFailureV1Schema]));
 export const DeploymentDriftReadResultV1Schema = lazyZodSchema(() => z.union([DeploymentDriftReadSuccessV1Schema, DeploymentActionFailureV1Schema]));
@@ -962,11 +1006,18 @@ export const DeploymentEnvironmentCreationReviewV1Schema = lazyZodSchema(() => z
   })),
 }));
 export type DeploymentEnvironmentCreationReviewV1 = z.infer<typeof DeploymentEnvironmentCreationReviewV1Schema>;
-export const DeploymentEnvironmentCreatePreviewV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentEnvironmentCreatePreviewV1Schema: z.ZodMiniObject<{
+    kind: z.ZodMiniLiteral<"preview">;
+    input: z.ZodMiniUnion<readonly [
+        typeof DeploymentEnvironmentCreateInputV1Schema,
+        typeof DeploymentEnvironmentCreateIntentInputV1Schema,
+    ]>;
+    review: typeof DeploymentEnvironmentCreationReviewV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   kind: z.literal('preview'), input: z.union([DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema]), review: DeploymentEnvironmentCreationReviewV1Schema,
 }));
 export type DeploymentEnvironmentCreatePreviewV1 = z.infer<typeof DeploymentEnvironmentCreatePreviewV1Schema>;
-export const DeploymentEnvironmentCreateActionResultV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentEnvironmentCreateActionResultV1Schema: z.ZodMiniUnion<readonly [typeof DeploymentEnvironmentCreateResultV1Schema, typeof DeploymentEnvironmentCreatePreviewV1Schema]> = lazyZodSchema(() => z.union([
   DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreatePreviewV1Schema,
 ]));
 export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({

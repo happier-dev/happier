@@ -88,7 +88,11 @@ export const ProjectPrepareNoLaunchResultV1Schema = lazyZodSchema(() => z.union(
   z.strictObject({ kind: z.literal('success'), reviewedEffectDigest: nonempty }),
 ]));
 export type ProjectPrepareNoLaunchResultV1 = z.infer<typeof ProjectPrepareNoLaunchResultV1Schema>;
-export const ProjectPrepareResultV1Schema = lazyZodSchema(() => z.union([
+export const ProjectPrepareResultV1Schema: z.ZodMiniUnion<readonly [
+    typeof ProjectPrepareNoLaunchResultV1Schema,
+    typeof ProjectSetupConsentRequiredV1Schema,
+    typeof ProjectCommandActionOutputV1Schema,
+]> = lazyZodSchema(() => z.union([
   ProjectPrepareNoLaunchResultV1Schema,
   ProjectSetupConsentRequiredV1Schema,
   ProjectCommandActionOutputV1Schema,
@@ -274,7 +278,23 @@ function bindProjectComputeExecCliInput(raw: unknown): Record<string, unknown> {
 // they cannot masquerade as successful launch evidence for generic completion.
 const finiteResult = lazyZodSchema(() => z.union([ProjectCommandActionOutputV1Schema, ProjectSetupConsentRequiredV1Schema]));
 export const ProjectComputeExecResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(finiteResult));
-export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1 = {
+export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
+    'projects.pages.list': typeof ProjectPagesListOutputV1Schema;
+    'projects.trust.list': z.ZodMiniObject<{
+        trust: z.ZodMiniArray<z.ZodMiniObject<{
+            project: typeof QualifiedProjectTrustProjectV1Schema;
+            revision: z.ZodMiniNumber<number>;
+            value: typeof ProjectTrustValueV1Schema;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
+    'projects.trust.revoke': z.ZodMiniObject<{
+        project: typeof QualifiedProjectTrustProjectV1Schema;
+        status: z.ZodMiniEnum<{ "removed": "removed"; "notFound": "notFound"; "conflict": "conflict"; "refused": "refused" }>;
+    }, z.core.$strict>;
+    'projects.prepare': typeof ProjectPrepareResultV1Schema;
+    'projects.script.run': typeof finiteResult;
+    'projects.compute.exec': typeof finiteResult;
+}> = {
   'projects.pages.list': ProjectPagesListOutputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(z.strictObject({
     project: QualifiedProjectTrustProjectV1Schema, revision: z.number().check(z.int(), z.nonnegative()), value: ProjectTrustValueV1Schema,

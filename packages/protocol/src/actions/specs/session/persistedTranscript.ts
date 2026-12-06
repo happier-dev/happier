@@ -83,14 +83,31 @@ export const TranscriptOpenedAgentStateV1Schema = lazyZodSchema(() => z.strictOb
 export type TranscriptOpenedAgentStateV1 = z.infer<typeof TranscriptOpenedAgentStateV1Schema>;
 
 /** Only the canonical recipient-safe metadata envelope may cross this opened read. */
-export const TranscriptOpenedSharedMetadataV1Schema = lazyZodSchema(() => z.strictObject({
+export const TranscriptOpenedSharedMetadataV1Schema: z.ZodMiniObject<{
+    version: z.ZodMiniNumber<number>;
+    value: typeof SessionSharedMetadataV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   version: z.number().check(z.int(), z.minimum(0)),
   value: SessionSharedMetadataV1Schema,
 }));
 export type TranscriptOpenedSharedMetadataV1 = z.infer<typeof TranscriptOpenedSharedMetadataV1Schema>;
 
 // Reuse the canonical row projection. Only its stored-content arm changes for this daemon-opened read.
-export const TranscriptOpenedMessageV1Schema = lazyZodSchema(() => z.union([
+export const TranscriptOpenedMessageV1Schema: z.ZodMiniUnion<readonly [
+    ReturnType<typeof z.extend<typeof SessionMessageV1Schema, {
+        content: ReturnType<typeof z.extend<(typeof StrictSessionStoredMessageContentEnvelopeSchema._zod.def.options)[1], {
+            v: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
+        }>>;
+        openFailure: z.ZodMiniOptional<z.ZodMiniNever>;
+    }>>,
+    ReturnType<typeof z.extend<typeof SessionMessageV1Schema, {
+        content: z.ZodMiniObject<{
+            t: z.ZodMiniLiteral<"plain">;
+            v: z.ZodMiniNull;
+        }, z.core.$strict>;
+        openFailure: z.ZodMiniEnum<{ "mode_mismatch": "mode_mismatch"; "corrupt_or_unopenable": "corrupt_or_unopenable" }>;
+    }>>,
+]> = lazyZodSchema(() => z.union([
   z.extend(SessionMessageV1Schema, {
     content: z.extend(StrictSessionStoredMessageContentEnvelopeSchema._zod.def.options[1], {
       v: z.record(z.string(), StrictJsonValueSchema),
@@ -112,7 +129,17 @@ export const TranscriptFollowChangeV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export type TranscriptFollowChangeV1 = z.infer<typeof TranscriptFollowChangeV1Schema>;
 
-export const TranscriptOpenedFollowOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const TranscriptOpenedFollowOutputV1Schema: z.ZodMiniObject<{
+    ok: z.ZodMiniLiteral<true>;
+    leaseId: z.ZodMiniString<string>;
+    projection: z.ZodMiniLiteral<"openedMessagesV1">;
+    items: z.ZodMiniArray<typeof TranscriptOpenedMessageV1Schema>;
+    nextCursor: z.ZodMiniNullable<z.ZodMiniString<string>>;
+    truncated: z.ZodMiniBoolean<boolean>;
+    agentState: z.ZodMiniNullable<typeof TranscriptOpenedAgentStateV1Schema>;
+    sharedMetadata: z.ZodMiniNullable<typeof TranscriptOpenedSharedMetadataV1Schema>;
+    changes: z.ZodMiniOptional<z.ZodMiniArray<typeof TranscriptFollowChangeV1Schema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   leaseId: z.string().check(z.minLength(1)),
   projection: z.literal('openedMessagesV1'),
@@ -125,7 +152,14 @@ export const TranscriptOpenedFollowOutputV1Schema = lazyZodSchema(() => z.strict
 }));
 export type TranscriptOpenedFollowOutputV1 = z.infer<typeof TranscriptOpenedFollowOutputV1Schema>;
 
-export const TranscriptFollowOutputSchema = lazyZodSchema(() => z.union([(<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(TranscriptReadAfterOutputSchema, {
+export const TranscriptFollowOutputSchema: z.ZodMiniUnion<readonly [
+    z.ZodMiniObject<(ReturnType<typeof z.extend<typeof TranscriptReadAfterOutputSchema, {
+        changes: z.ZodMiniOptional<z.ZodMiniArray<typeof TranscriptFollowChangeV1Schema>>;
+        leaseId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+        projection: z.ZodMiniOptional<z.ZodMiniNever>;
+    }>>)['shape'], z.core.$loose>,
+    typeof TranscriptOpenedFollowOutputV1Schema,
+]> = lazyZodSchema(() => z.union([(<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(TranscriptReadAfterOutputSchema, {
   changes: z.optional(z.array(TranscriptFollowChangeV1Schema)),
   leaseId: z.optional(z.string().check(z.minLength(1))),
   projection: z.optional(z.never()),

@@ -64,12 +64,15 @@ type ProtocolComposableSchemaForZod<TInput, TOutput> = Readonly<{
 // Share their one adapter by definition identity, never by JSON document shape.
 const protocolZodFacades = new WeakMap<object, mini.ZodMiniType>();
 
+/** Keeps Zod's default internals parameter out of declarations for parent schemas. */
+export interface ProtocolZodSchema<TOutput, TInput> extends mini.ZodMiniType<TOutput, TInput> {}
+
 export function asProtocolZod<TInput, TOutput>(
   schema: ProtocolComposableSchemaForZod<TInput, TOutput>,
-): mini.ZodMiniType<TOutput, TInput> {
+): ProtocolZodSchema<TOutput, TInput> {
   const existing = protocolZodFacades.get(schema);
   // Each definition identity fixes the input/output projections of its adapter.
-  if (existing) return existing as mini.ZodMiniType<TOutput, TInput>;
+  if (existing) return existing as ProtocolZodSchema<TOutput, TInput>;
   const facade = mini.lazy(() => {
     const createAdapter = (safeParse: (value: unknown) => ProtocolSchemaSafeParseResult<TOutput>, projectJsonSchema: () => object) => {
       // A native transform alone advertises optional input. The custom input
