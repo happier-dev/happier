@@ -30,6 +30,16 @@ function machine(id: string, name: string): Machine {
 }
 
 describe('SessionPlacementChips', () => {
+  it('keeps a fixed flow Machine disabled with a themed chevron', async () => {
+    const { HappierFieldBoxChevron } = await import('@happier-dev/plugin-ui/presentation');
+    const screen = await renderScreen(<SessionMachineField presentation="flow" testID="flow-machine"
+      serverId="server-a" title="Machine" machineId="machine-1" machines={[machine('machine-1', 'Machine 1')]} />);
+    expect(screen.getTextContent()).toContain('Machine 1');
+    expect(screen.findHostByTestId('flow-machine.trigger')?.props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toEqual(expect.any(String));
+    await screen.unmount();
+  });
+
   it('commits the remote Where chip only when the controller presence changes', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     const controller = { ...machine('workspace-controller', 'Controller'), active: true, activeAt: Date.now(), presenceProtocolVersion: 1 as const };

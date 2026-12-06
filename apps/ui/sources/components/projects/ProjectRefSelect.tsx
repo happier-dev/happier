@@ -92,7 +92,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
     [onChange, placeholder, title, value],
   );
   if (props.presentation === 'flow') {
-    const fieldColors = resolveFieldBoxColors(theme, { focused: open, disabled: props.disabled === true });
+    const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
     const showSplitDefault = value === null && !props.defaultIsPrompt && Boolean(props.defaultBranchName);
     const displayValue = showSplitDefault ? props.defaultBranchName! : (value ?? props.defaultLabel);
     return (
@@ -129,7 +129,7 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
                         {t('common.default').toLocaleLowerCase()}
                       </Text>
                     ) : null}
-                    <HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />
+                    <HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />
                   </View>
                 }
                 span="row"

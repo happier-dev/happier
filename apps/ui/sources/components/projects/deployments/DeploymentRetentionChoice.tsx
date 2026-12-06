@@ -94,7 +94,7 @@ export const DeploymentRetentionChoice = React.memo(
     if (policy === null) return null;
     if (props.presentation === 'flow') {
       const selectedOption = options.find((option) => option.id === props.value) ?? options[0]!;
-      const fieldColors = resolveFieldBoxColors(theme, { focused: open });
+      const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
       const items: DropdownMenuItem[] = options.map((option) => ({
         id: option.id,
         title: option.label,
@@ -128,7 +128,7 @@ export const DeploymentRetentionChoice = React.memo(
               >
                 <HappierFieldBoxTrigger
                   colors={fieldColors}
-                  trailing={<HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />}
+                  trailing={<HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />}
                   span="row"
                 >
                   <Text

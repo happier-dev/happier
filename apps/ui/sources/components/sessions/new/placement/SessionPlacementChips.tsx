@@ -545,9 +545,9 @@ export function SessionMachineField(props: Readonly<{
     enrolledMachineId: props.presentation === 'flow' && props.machineId ? props.machineId : undefined,
   });
   const managedProviderPluginId =
-    managed?.machine && 'launch' in managed.machine ? managed.machine.launch.provider.pluginId : null;
+    managed?.machine?.launch?.provider.pluginId ?? null;
   if (props.presentation === 'flow') {
-    const fieldColors = resolveFieldBoxColors(theme, { focused: open, disabled: !choosable });
+    const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
     const online = presence.reachability === 'reachable';
     const leadingMark = value === null
       ? undefined
@@ -568,7 +568,7 @@ export function SessionMachineField(props: Readonly<{
             accessibilityLabel={props.title}
             expanded={open}
             disabled={!choosable}
-            onPress={choosable ? openPicker : undefined}
+            onPress={openPicker}
           >
             <HappierFieldBoxTrigger
               colors={fieldColors}
@@ -583,7 +583,7 @@ export function SessionMachineField(props: Readonly<{
                       </Text>
                     </>
                   ) : null}
-                  <HappierFieldBoxChevron open={open} color={fieldColors.chevronColor} />
+                  <HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />
                 </View>
               }
               span="row"

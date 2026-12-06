@@ -56,7 +56,22 @@ async function renderRefSelect(compact: boolean, needsBranch = false) {
   return { screen, hasFieldBox, menu };
 }
 
+const { ProjectRefSelect } = await import('./ProjectRefSelect');
+const { HappierFieldBoxChevron, HappierFieldBoxTrigger } = await import('@happier-dev/plugin-ui/presentation');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { lightTheme } = await import('@/theme');
+
 describe('ProjectRefSelect', () => {
+  it('gives the flow picker a themed chevron and the shared focus ring when open', async () => {
+    const { act } = await import('@/dev/testkit');
+    const screen = await renderScreen(<ProjectRefSelect testID="flow-ref" title="Branch" value={null}
+      defaultLabel="main" presentation="flow" onChange={() => {}} />);
+    expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toBe(lightTheme.colors.text.secondary);
+    await act(async () => screen.findAllByType(DropdownMenu)[0]!.props.onOpenChange(true));
+    expect(screen.findAllByType(HappierFieldBoxTrigger)[0]!.props.colors.focusRing).toBe(lightTheme.colors.border.focus);
+    await screen.unmount();
+  });
+
   it('is a bordered field select on a computer', async () => {
     const { hasFieldBox } = await renderRefSelect(false);
     expect(hasFieldBox()).toBe(true);
