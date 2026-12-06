@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
     createHostedWebAssetNativePolicyTableV1,
     type HostedWebAssetNativePolicyTableV1,
@@ -194,11 +195,11 @@ function sha256Hex(value: string): string {
 }
 
 function opaqueIdFromPlatformCrypto(): string | null {
-    const getRandomValues = globalThis.crypto?.getRandomValues;
-    if (typeof getRandomValues !== 'function') return null;
-    const bytes = new Uint8Array(32);
-    getRandomValues.call(globalThis.crypto, bytes);
-    return `hpat_${bytesToHex(bytes)}`;
+    try {
+        return `hpat_${bytesToHex(getRandomBytes(32))}`;
+    } catch {
+        return null;
+    }
 }
 
 function isOpaqueId(value: string | null | undefined): value is string {

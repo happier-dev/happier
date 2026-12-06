@@ -227,6 +227,29 @@ function createLifetime(lifetimeScope: ServerAccountScope = scope) {
 }
 
 describe('native Artifact resource bridge', () => {
+    it('registers a verified artifact with platform randomness when Web Crypto is absent', async () => {
+        const { lease } = await acquireFixtureLease();
+        const { lifetime } = createLifetime();
+        const register = vi.fn(async () => nativeRegistrationAccepted);
+        const registry = createPluginNativeArtifactResourceRegistry({
+            registrar: Object.freeze({ register, unregister: () => true }),
+        });
+        vi.stubGlobal('crypto', undefined);
+        try {
+            const result = await registry.materialize({
+                lease,
+                persistent: { scope, store: createPersistentStore([]), isCurrent: () => true },
+                accountLifetime: lifetime,
+                isCurrent: () => true,
+                hostedWebPolicy: hostedWebPolicyInput(),
+            });
+            expect(result).toMatchObject({ kind: 'available', handle: { token: expect.stringMatching(/^hpat_[a-f0-9]{64}$/u) } });
+            expect(register).toHaveBeenCalledWith(expect.objectContaining({ token: expect.stringMatching(/^hpat_[a-f0-9]{64}$/u) }));
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('refuses a non-hosted selected lease before it can reach the native Artifact registry', async () => {
         const { lease } = await acquireFixtureLease();
         const { lifetime } = createLifetime();
