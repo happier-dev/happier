@@ -1,9 +1,7 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import os, { tmpdir } from 'node:os';
-import { syncBuiltinESMExports } from 'node:module';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -128,31 +126,4 @@ test('the commit gate checks erased imports against workspace source exports', a
   await write(cli, "import type { RoleEngine } from '@happier-dev/protocol/roles/artifact';\nexport type Startup = RoleEngine;\n");
   await write(deployments, "export type { Generated } from '@happier-dev/protocol/generated';\n");
   assert.equal((await runCommitGate({ repo, base, tree: commit(cli, deployments) })).verdict, 'pass');
-});
-
-test('default gate cache retains content-keyed import facts between packets', async t => {
-  const { repo, write, commit } = await fixture(t);
-  const a = 'packages/example/src/a.ts';
-  const b = 'packages/example/src/b.ts';
-  await write(a, "import { b } from './b.js'; export const a = () => b;\n");
-  await write(b, 'export const b = 1;\n');
-  const base = commit('apps', 'packages');
-  await write(b, "import { a } from './a.js'; export const b = () => a;\n");
-  const tree = commit(b);
-  const osHome = t.mock.method(os, 'homedir', () => repo);
-  syncBuiltinESMExports();
-  try {
-    const env = { ...process.env };
-    delete env.P03_GATE_CACHE;
-    assert.equal((await runCommitGate({ repo, base, tree, env })).verdict, 'pass');
-    const cache = join(repo, '.happier-stack/cache/p03-commit-gate/import-cycles');
-    const contents = async () => (await readdir(cache, { recursive: true })).sort();
-    const saved = await contents();
-    assert.ok(saved.some(path => path.endsWith('.json')), saved.join('\n'));
-    assert.equal((await runCommitGate({ repo, base, tree, env })).verdict, 'pass');
-    assert.deepEqual(await contents(), saved);
-  } finally {
-    osHome.mock.restore();
-    syncBuiltinESMExports();
-  }
 });

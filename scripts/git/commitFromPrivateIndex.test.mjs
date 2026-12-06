@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -852,14 +851,10 @@ test('only a packet that clears a fleet preflight input drift takes repair prior
 });
 
 for (const scenario of ['all valid', 'missing producer']) {
-  test(`defers queued CLI packets and publishes each passing packet (${scenario})`, { skip: !hasFlock }, async t => {
+  test(`prepares CLI packets concurrently and publishes each passing packet (${scenario})`, { skip: !hasFlock }, async t => {
     const { f, base } = treeGraphReplayFixture(t);
-    const queue = path.join(f.cwd, '.git', 'p03-commit-partial.lock.writers');
-    const blockerDir = path.join(queue, '0000000000000001-blocker');
-    fs.mkdirSync(blockerDir, { recursive: true });
-    const ticket = path.join(blockerDir, 'writer');
-    fs.writeFileSync(ticket, JSON.stringify({ repo: f.cwd, ref: f.git('symbolic-ref', 'HEAD').trim() }));
-    const blocker = spawn('flock', ['-x', ticket, 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
+    const lock = path.join(f.cwd, '.git', 'p03-commit-partial.lock');
+    const blocker = spawn('flock', ['-x', lock, 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
       { stdio: ['pipe', 'pipe', 'inherit'] });
     const blockerDone = once(blocker, 'close');
     t.after(() => blocker.stdin.end());
@@ -878,7 +873,6 @@ for (const scenario of ['all valid', 'missing producer']) {
         fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)), '--message-file', path.join(f.cwd, message), '--', file,
       ], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'], env: {
         ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
-        HAPPIER_COMMIT_GATE_ARRIVED_AT: String(id + 1),
         TEST_PREPARATION_FINISHED: prepared,
       } });
       t.after(() => { if (child.exitCode === null) child.kill(); });
@@ -888,7 +882,7 @@ for (const scenario of ['all valid', 'missing producer']) {
     });
     try {
       const deadline = performance.now() + 15000;
-      while (fs.readdirSync(queue).filter(name => /^\d{16}-\w+$/u.test(name)).length !== writers.length + 1) {
+      while (!writers.every(writer => fs.existsSync(writer.prepared))) {
         assert.ok(performance.now() < deadline, writers.map(writer => writer.stderr()).join('\n'));
         await new Promise(resolve => setTimeout(resolve, 20));
       }

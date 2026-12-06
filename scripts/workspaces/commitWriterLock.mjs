@@ -116,13 +116,12 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
     let prepared;
     for (;;) {
+      if (plan && !prepared) prepared = await plan();
       const predecessor = pendingPredecessor();
       if (predecessor) {
         await pruneTicket(predecessor, true);
         continue;
       }
-      // Judge the packet when it reaches the front. Admission stays outside the ref lock.
-      if (plan && !prepared) prepared = await plan();
 
       lock = openSync(path, 'a');
       const waitingAt = performance.now();
