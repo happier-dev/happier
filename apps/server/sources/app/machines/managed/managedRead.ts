@@ -1,4 +1,4 @@
-import type { ManagedMachineRoles } from './managedRole';
+import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
 import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -230,6 +230,23 @@ async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMac
     return projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
 }
 
+const MANAGED_CONTROLLER_ACCESS_SELECT = {
+    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+} as const;
+type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
+
+function projectManagedMachineWithController(row: StoredManagedMachine, { roles, creator }: ManagedMachineActorFacts,
+    controller: ManagedControllerAccessRow, admittedRole?: 'manage'): ManagedMachineV1 {
+    const machine = projectManagedMachine(row);
+    const role = roles.guestActivityRole;
+    const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
+        ? machine : redactManagedMachineCredentialReferences(machine);
+    const projected = role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine;
+    if ((!creator && role !== 'manage') || !row.controllerMachineId || !row.controllerInstallationId) return projected;
+    const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
+    return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
+}
+
 export async function getManagedMachineBatch({ actorAccountId, input }: Readonly<{
     actorAccountId: string; input: ManagedGetBatchInputV1;
 }>): Promise<ManagedGetBatchOutputV1> {
@@ -241,17 +258,40 @@ export async function getManagedMachineBatch({ actorAccountId, input }: Readonly
             const rows = await tx.managedMachine.findMany({ where: { homeId: input.homeId, id: { in: [...ids] } } });
             for (const row of rows) rowsById.set(row.id, row);
         }
-        return { items: await Promise.all(managedIds.map(async managedId => {
-            try {
-                const read = await readExactManagedMachineForActorInTx(tx, rowsById.get(managedId), actorAccountId);
-                return { managedId, read };
-            } catch (error) {
-                if (error instanceof ManagedMachineError && (error.code === 'managed_not_found' || error.code === 'permission_denied')) {
-                    return { managedId, code: error.code };
-                }
-                throw error;
+        const loadedRows = [...rowsById.values()];
+        const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
+            machineIds: loadedRows.flatMap(row => row.custodianAccountId === actorAccountId ? []
+                : [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null)),
+            accountIds: [actorAccountId],
+        });
+        const factsById = new Map<string, ManagedMachineActorFacts>();
+        const controllerIds: string[] = [];
+        for (const row of loadedRows) {
+            const roles = resolveManagedMachineRoles(row, actorAccountId,
+                row.controllerMachineId ? access.get(row.controllerMachineId)?.get(actorAccountId) ?? null : null,
+                row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(actorAccountId) ?? null : null);
+            const facts: ManagedMachineActorFacts = { roles, creator: isManagedMachineCreator(row, actorAccountId) };
+            factsById.set(row.id, facts);
+            if (canReadManagedMachine(facts) && (facts.creator || roles.guestActivityRole === 'manage')
+                && row.controllerMachineId && row.controllerInstallationId) {
+                controllerIds.push(row.controllerMachineId);
             }
-        })) };
+        }
+        const controllersById = new Map<string, ManagedControllerAccessRow>();
+        for (const ids of portableQueryChunks({ values: [...new Set(controllerIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+            const controllers = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: {
+                id: true, ...MANAGED_CONTROLLER_ACCESS_SELECT,
+            } });
+            for (const controller of controllers) controllersById.set(controller.id, controller);
+        }
+        return { items: managedIds.map(managedId => {
+            const row = rowsById.get(managedId);
+            if (!row) return { managedId, code: 'managed_not_found' as const };
+            const facts = factsById.get(row.id)!;
+            if (!canReadManagedMachine(facts)) return { managedId, code: 'permission_denied' as const };
+            const controller = row.controllerMachineId ? controllersById.get(row.controllerMachineId) ?? null : null;
+            return { managedId, read: projectManagedMachineReadForActor(row, projectManagedMachineWithController(row, facts, controller), actorAccountId) };
+        }) };
     });
 }
 /** Private native custody and public creator results share one actor-aware projection. */
@@ -260,18 +300,13 @@ export async function projectManagedMachineForActorInTx(tx: Tx, row: StoredManag
 }
 
 async function projectManagedMachineWithActorFactsInTx(tx: Tx, row: StoredManagedMachine,
-    { roles, creator }: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
-    const machine = projectManagedMachine(row);
-    const role = roles.guestActivityRole;
-    const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
-        ? machine : redactManagedMachineCredentialReferences(machine);
-    const projected = role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine;
-    if ((!creator && role !== 'manage') || !row.controllerMachineId || !row.controllerInstallationId) return projected;
-    const controller = await tx.machine.findUnique({ where: { id: row.controllerMachineId }, select: {
-        kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
-    } });
-    const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
-    return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
+    facts: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
+    const { roles, creator } = facts;
+    const needsController = (creator || roles.guestActivityRole === 'manage') && row.controllerMachineId && row.controllerInstallationId;
+    const controller = needsController
+        ? await tx.machine.findUnique({ where: { id: row.controllerMachineId! }, select: MANAGED_CONTROLLER_ACCESS_SELECT })
+        : null;
+    return projectManagedMachineWithController(row, facts, controller, admittedRole);
 }
 /**
  * Account reads of an opaque preset never disclose the audience.  The stored
@@ -328,7 +363,8 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
         const rows = [...rowsById.values()].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime()
             || left.id.localeCompare(right.id));
         const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
-            machineIds: rows.flatMap(row => [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null)),
+            machineIds: rows.flatMap(row => row.custodianAccountId === params.actorAccountId ? []
+                : [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null)),
             accountIds: [params.actorAccountId],
         });
         const role = (row: StoredManagedMachine) => resolveManagedMachineRole(row, params.actorAccountId,
