@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createFiniteTransferRecipient, createTransferRecipientKeyPair, openFiniteTransfer } from '@happier-dev/transfers/node';
 import type { FiniteCarrierAdmission, FiniteTransferRecipient } from '@happier-dev/transfers';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
@@ -342,9 +343,10 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     | Readonly<{ success: false; error: string }>
   > => {
     cleanupExpiredImportSessions();
+    const requireFinite = finite || (filesystemScope !== undefined && pqcWriterActivationEnabled);
     if (filesystemScope?.nativeImport) {
       await assertCurrentFilesystemOwner(filesystemScope);
-      const opened = await filesystemScope.nativeImport.openTrustedImportSession(input, undefined, undefined, finite);
+      const opened = await filesystemScope.nativeImport.openTrustedImportSession(input, undefined, undefined, requireFinite);
       if (opened.success) {
         trackActiveImportSession(opened.response.uploadId, filesystemScope, opened.response.expiresAt);
         emitActivity();
@@ -404,11 +406,11 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
       return { success: false as const, error: resolvedTarget.error };
     }
 
-    const finiteRecipient = finite ? await createFiniteTransferRecipient() : undefined;
+    if (filesystemScope) await assertCurrentFilesystemOwner(filesystemScope);
+    const finiteRecipient = requireFinite ? await createFiniteTransferRecipient() : undefined;
     const legacyRecipient = finiteRecipient ? undefined : createTransferRecipientKeyPair();
     const recipientPublicKeyBase64 = finiteRecipient?.recipientPublicKeyBase64 ?? legacyRecipient?.recipientPublicKeyBase64;
     if (!recipientPublicKeyBase64) return { success: false as const, error: 'Upload recipient is unavailable' };
-    if (filesystemScope) await assertCurrentFilesystemOwner(filesystemScope);
     const session = await openUploadTransferSession<unknown>({
       lifecycle,
       target: filesystemScope ? { ...resolvedTarget.target, finalizeUpload: async input => {

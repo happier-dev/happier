@@ -5634,9 +5634,10 @@ With the protected writer profile active, the daemon serves prepared
 filesystem export manifests and chunks only through an admitted finite
 carrier. The filesystem publication remains releasable when admission fails.
 
-The filesystem Action upload writer still follows its currently admitted
-profile. Selecting the new profile there requires the prepare receipt to
-bind the peer's recipient to the admitted carrier before the first write.
+With the protected writer profile active, the prepared filesystem upload
+owner advertises a finite recipient for the Action's staged import, including
+native filesystem custody. An admitted carrier is required to send data and
+finalize the import, including empty uploads.
 Session handoff keeps its existing transfer profile until its own cutover.
 
 The headless filesystem client requires finite admission for downloads and
