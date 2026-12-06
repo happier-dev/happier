@@ -9,6 +9,8 @@ import { createPluginInvocationLogger } from '@/plugins/runtime/invocation/servi
 import { createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/engineRegistry';
+import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
@@ -140,6 +142,11 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
               permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} }, mcpServers: {},
           }, { signal: new AbortController().signal,
             services, session: { id: sessionId, services: {} },
+            workState: createNativeAgentSessionWorkStateService({
+              session, pluginId: lease.pluginId, contributionId: 'codex', agentId: 'codex',
+              occurrenceId: lease.occurrenceId, isCurrent: lease.isCurrent,
+              declarations: readAgentSessionCapabilities(resolution.agent.richDefinition?.definition)?.workStateSources ?? [],
+            }),
             ui: { title: { set: async () => undefined } },
           } as never);
           try {
