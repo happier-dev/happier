@@ -55,7 +55,7 @@ import {
     readMaterializedPluginCollectionContract,
 } from "@/app/plugins/data/collections/contracts";
 import { promotePluginCollectionCandidatePreparationInTx } from "@/app/plugins/data/collections/candidatePreparation";
-import { readCollectionSharingAudienceInTx } from "@/app/plugins/data/collections/sharingStorage";
+import { readCollectionSharingAudienceInTx, readCollectionSharingAudiencesInTx } from "@/app/plugins/data/collections/sharingStorage";
 import { readStagedCollectionPreparationPluginIdsTx, retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { requireManagedControllerInTx } from "@/app/machines/managed/managedRows";
@@ -65,7 +65,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { hasWebLatencyDriverStatements, recordWebLatencyPhase, timeWebLatencyPhase, withWebLatencyDriverStatements } from "@/utils/webLatencyTrace";
-import { storageSql } from "@/app/artifacts/artifactStorageService";
+import { storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
 
@@ -603,6 +603,7 @@ type SqliteClaimBatch = Readonly<{
     changedPluginIds: string[];
     fencedAccountIds: Set<string>;
     prepareContracts: ReturnType<typeof createSqliteCollectionWriterContractPreparer>;
+    readAudience(pluginId: string): Promise<readonly string[]>;
     readCleanupCandidates(): Promise<{
         staged: ReadonlySet<string>;
         archives: ReadonlySet<string>;
@@ -631,11 +632,23 @@ function createSqliteClaimBatch(tx: Tx, accountId: string, pluginIds: readonly s
         return { staged, archives };
     };
     let cleanup: ReturnType<typeof readCleanupCandidates> | undefined;
+    const readAudiences = async () => {
+        const audiences = new Map<string, string[]>();
+        for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await readCollectionSharingAudiencesInTx(tx, { accountId, pluginId: { in: [...values] } });
+            for (const [pluginId, audience] of rows) audiences.set(pluginId, audience);
+        }
+        return audiences;
+    };
+    let audiences: ReturnType<typeof readAudiences> | undefined;
     return {
         declarationWrites: [],
         changedPluginIds: [],
         fencedAccountIds: new Set(),
         prepareContracts: createSqliteCollectionWriterContractPreparer(tx, accountId),
+        async readAudience(pluginId) {
+            return (await (audiences ??= readAudiences())).get(pluginId) ?? [];
+        },
         readCleanupCandidates: () => cleanup ??= readCleanupCandidates(),
     };
 }
@@ -1589,7 +1602,7 @@ function isClaimableMachineRowV1(
     machine: ClaimableMachineRowV1 | null,
     requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1,
     retainedInstallation = false,
-): machine is ClaimableMachineRowV1 {
+): machine is ClaimableMachineRowV1 & { pluginMaterializationRevision: bigint } {
     return machine !== null
         && machine.pluginMaterializationRevision !== null
         && (retainedInstallation || classifyMachineAvailabilityState(machine) === "available")
@@ -1757,55 +1770,41 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
     requirePersistentMachine?: true;
     requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
 }>): Promise<CurrentClaimablePluginMachineMaterialization> {
-    const machine = await params.tx.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: params.machineId,
-            installationId: params.machineInstallationId ?? { not: null },
-            ...(params.requirePersistentMachine ? persistentMachineWhere : {}),
-        },
-        select: {
-            installationId: true,
-            pluginMaterializationRevision: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-        },
-    });
-    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability) || machine.installationId === null) {
-        return { kind: "notCurrent" };
-    }
-
-    const row = await params.tx.pluginMachineMaterialization.findFirst({
-        where: {
-            accountId: params.accountId,
-            serverIdentityId: params.serverIdentityId,
-            machineId: params.machineId,
-            materializationId: params.materializationId,
-            pluginId: params.pluginId,
-            ...(params.version === undefined ? {} : { version: params.version }),
-        },
-        select: {
-            serverIdentityId: true,
-            machineId: true,
-            materializationId: true,
-            pluginId: true,
-            version: true,
-            sourceClass: true,
-            portableRelease: true,
-            archiveDigestSha256: true,
-            uiArtifacts: true,
-                    enabled: true,
-            trustState: true,
-            observedAt: true,
-        },
-    });
+    const { sql, identifier } = storageSql();
+    const installation = params.machineInstallationId === undefined
+        ? sql.sql`m.${identifier("installationId")} IS NOT NULL`
+        : sql.sql`m.${identifier("installationId")} = ${params.machineInstallationId}`;
+    // Machine admission and its materialization must describe the same installation snapshot.
+    const [row] = await params.tx.$queryRaw<(Omit<StoredMaterializationRow, "enabled" | "portableRelease">
+        & Omit<ClaimableMachineRowV1, "pluginMaterializationRevision"> & {
+        installationId: string;
+        enabled: boolean | number | bigint;
+        portableRelease: boolean | number | bigint;
+        pluginMaterializationRevision: bigint | number | string | null;
+    })[]>(sql.sql`
+        SELECT ${sql.join(Object.keys(storedMaterializationRowSelect).map(name => sql.sql`p.${identifier(name)}`))},
+            m.${identifier("installationId")}, m.${identifier("pluginMaterializationRevision")},
+            m.${identifier("operationProtocolCapabilities")}, m.${identifier("operationProtocolCapabilitiesRevision")},
+            m.${identifier("revokedAt")}, m.${identifier("replacedByMachineId")}
+        FROM ${identifier("PluginMachineMaterialization")} p
+        JOIN ${identifier("Machine")} m ON m.id = p.${identifier("machineId")} AND m.${identifier("accountId")} = p.${identifier("accountId")}
+        WHERE p.${identifier("accountId")} = ${params.accountId} AND p.${identifier("machineId")} = ${params.machineId}
+            AND p.${identifier("serverIdentityId")} = ${params.serverIdentityId} AND p.${identifier("materializationId")} = ${params.materializationId}
+            AND p.${identifier("pluginId")} = ${params.pluginId} AND ${installation}
+            ${params.version === undefined ? sql.empty : sql.sql`AND p.version = ${params.version}`}
+            ${params.requirePersistentMachine ? sql.sql`AND m.kind = ${persistentMachineWhere.kind}` : sql.empty}
+    `);
     if (!row) return { kind: "notCurrent" };
+    const machine = {
+        ...row,
+        pluginMaterializationRevision: row.pluginMaterializationRevision === null ? null : BigInt(row.pluginMaterializationRevision),
+    };
+    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability)) return { kind: "notCurrent" };
+    const { pluginMaterializationRevision } = machine;
 
     let materialization: PluginMachineMaterializationV1;
     try {
-        materialization = materializationFromRow(row);
+        materialization = materializationFromRow({ ...row, enabled: Boolean(row.enabled), portableRelease: Boolean(row.portableRelease) });
     } catch {
         return { kind: "notCurrent" };
     }
@@ -1824,8 +1823,8 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
                 kind: "current",
                 materialization,
                 declarationDigestSha256,
-                machineInstallationId: machine.installationId,
-                pluginMaterializationRevision: machine.pluginMaterializationRevision,
+                machineInstallationId: row.installationId,
+                pluginMaterializationRevision,
                 ...(intent ? { declarationIntent: intent } : {}),
             };
     }
@@ -1841,8 +1840,8 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
             kind: "current",
             materialization,
             declarationDigestSha256: materialization.archiveDigestSha256,
-            machineInstallationId: machine.installationId,
-            pluginMaterializationRevision: machine.pluginMaterializationRevision,
+            machineInstallationId: row.installationId,
+            pluginMaterializationRevision,
         };
     }
     return { kind: "notCurrent" };
@@ -2754,7 +2753,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             const settle = async (claim: AdmittedCollectionWriterClaim): Promise<ClaimBatchResult> => {
                 try {
                     if (failedClaim?.claim === claim) throw failedClaim.error;
-                    await runCollectionWritersClaim(params, claim);
+                    await runCollectionWritersClaim(params, claim, sqlite ? undefined : { fromBatch: true });
                     return { pluginId: claim.pluginId };
                 } catch (error) {
                     return collectionWriterClaimFailure(claim.pluginId, error);
@@ -2827,9 +2826,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         }
     }
 
-    async function runCollectionWritersClaim(params: CollectionWriterClaimAccount, claim: AdmittedCollectionWriterClaim) {
+    async function runCollectionWritersClaim(
+        params: CollectionWriterClaimAccount,
+        claim: AdmittedCollectionWriterClaim,
+        options?: Readonly<{ fromBatch: true }>,
+    ) {
         try {
-            return await inTx(tx => claimCollectionWritersTx(tx, params, claim),
+            return await inTx(tx => claimCollectionWritersTx(tx, params, claim, options),
                 { isolationLevel: "ReadCommitted", transactionClass: "plugin-availability.collection-writers-claim" });
         } catch (error) {
             throw intentTransitionError(error);
@@ -2840,8 +2843,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         tx: Tx,
         params: CollectionWriterClaimAccount,
         { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
-        sqliteBatch?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch }>,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
     ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
+        const sqliteBatch = batchContext && "batch" in batchContext ? batchContext : undefined;
         const { prepare } = input;
         const carriesBody = "manifest" in input;
         // A grouped SQLite writer already holds the snapshot for all
@@ -2981,7 +2985,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         if (resolved.unchanged && resolved.currentIntent) {
             return { intent: resolved.currentIntent, ...(prepare ? { preparation: [] } : {}) };
         }
-        if ((!prepare || held) && (!sqliteBatch || current !== null)) {
+        // A cold batch claim has no declaration body to reload. Independent
+        // batch transactions still check for a first writer under the Account fence.
+        if ((!prepare || held) && (!batchContext || current !== null)) {
             current = await readCurrent();
             claimedDeclaration = await readClaimedBody(current);
             resolved = await resolveClaim(current);
@@ -2996,7 +3002,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         // Preparation only reads the incumbent. Actual intent/quota
         // promotion retains self-serializing admission; failed admission
         // still rolls materialization back atomically.
-        const collectionAudience = prepare ? [] : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
+        const collectionAudience = prepare ? []
+            : sqliteBatch ? await sqliteBatch.batch.readAudience(pluginId)
+                : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
         const audience = [params.accountId, ...collectionAudience];
         const unfenced = sqliteBatch ? audience.filter(id => !sqliteBatch.batch.fencedAccountIds.has(id)) : audience;
         if (unfenced.length > 0) {

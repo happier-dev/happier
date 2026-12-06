@@ -72,7 +72,15 @@ function sameReporterSourceCustody(stored: unknown, current: PluginSourceCustody
 async function markAutomationSourceStatusChangedTx(params: Readonly<{
     tx: Tx;
     accountId: string;
+    caller: AutomationEventSourceStatusCallerV1;
+    admittedMaterializationRevision: bigint | null;
 }>): Promise<void> {
+    // A replacement may retire the reporter between admission and publication.
+    beforeAccountChangePublication(params.tx, [params.accountId], async tx => {
+        if (await readPluginMaterializationRevision(tx, params.caller.machineId) !== params.admittedMaterializationRevision) {
+            throw new TransactionReplayRequiredError("automation-event-source-status-materialization-changed");
+        }
+    });
     const cursor = await markAccountChanged(params.tx, {
         accountId: params.accountId,
         kind: "automation",
@@ -194,6 +202,7 @@ type SourceStatusParams = Readonly<{
     accountId: string;
     caller: AutomationEventSourceStatusCallerV1;
     callerVersion: string;
+    admittedMaterializationRevision: bigint | null;
     input: Extract<AutomationEventSourceStatusReportV1, { kind: "source" }>;
     declaration: CurrentPluginDeclarationV1;
 }>;
@@ -357,10 +366,7 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             throw error;
         }
     }
-    await markAutomationSourceStatusChangedTx({
-        tx: params.tx,
-        accountId: params.accountId,
-    });
+    await markAutomationSourceStatusChangedTx(params);
 }
 
 type CatalogStatusParams = Readonly<{
@@ -368,6 +374,7 @@ type CatalogStatusParams = Readonly<{
     accountId: string;
     caller: AutomationEventSourceStatusCallerV1;
     callerVersion: string;
+    admittedMaterializationRevision: bigint | null;
     input: Extract<AutomationEventSourceStatusReportV1, { kind: "catalogReconciliation" }>;
     declaration: CurrentPluginDeclarationV1;
 }>;
@@ -467,10 +474,7 @@ async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
             throw error;
         }
     }
-    await markAutomationSourceStatusChangedTx({
-        tx: params.tx,
-        accountId: params.accountId,
-    });
+    await markAutomationSourceStatusChangedTx(params);
 }
 
 async function readPluginMaterializationRevision(tx: Tx, machineId: string): Promise<bigint | null> {
@@ -508,19 +512,13 @@ export async function reportAutomationEventSourceStatusV1(params: Readonly<{
                 : {}),
         });
         if (!declaration) fail("event_contribution_not_current");
-        // Caller, declaration and target admission settle before the Account fence.
-        // Compare only the revision that retires this reporter's persisted status.
-        beforeAccountChangePublication(tx, [params.accountId], async currentTx => {
-            if (await readPluginMaterializationRevision(currentTx, params.caller.machineId) !== admittedMaterializationRevision) {
-                throw new TransactionReplayRequiredError("automation-event-source-status-materialization-changed");
-            }
-        });
         if (input.kind === "source") {
             await reportSourceStatus({
                 tx,
                 accountId: params.accountId,
                 caller: params.caller,
                 callerVersion: caller.version,
+                admittedMaterializationRevision,
                 input,
                 declaration,
             });
@@ -531,6 +529,7 @@ export async function reportAutomationEventSourceStatusV1(params: Readonly<{
             accountId: params.accountId,
             caller: params.caller,
             callerVersion: caller.version,
+            admittedMaterializationRevision,
             input,
             declaration,
         });

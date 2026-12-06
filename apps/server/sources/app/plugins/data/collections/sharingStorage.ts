@@ -47,10 +47,22 @@ export async function resolveCollectionAudienceInTx(tx: Tx, rowDbId: string) {
 
 /** Entry admission reads only the sharing facts of rows this writer can change. */
 export async function readCollectionSharingAudienceInTx(tx: Tx, where: Prisma.PluginCollectionRowWhereInput) {
+    const audiences = await readCollectionSharingAudiencesInTx(tx, where);
+    return [...new Set([...audiences.values()].flat())];
+}
+
+/** Projects each plugin's own audience from a set read for independent writers. */
+export async function readCollectionSharingAudiencesInTx(tx: Tx, where: Prisma.PluginCollectionRowWhereInput) {
     const rows = await tx.pluginCollectionRow.findMany({ where: { AND: [where,
         { grants: { some: {} } }] },
-        select: collectionAccessFactsSelect() });
-    return [...new Set(rows.flatMap(row => resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row))))];
+        select: { ...collectionAccessFactsSelect(), pluginId: true } });
+    const audiences = new Map<string, Set<string>>();
+    for (const row of rows) {
+        const audience = audiences.get(row.pluginId) ?? new Set<string>();
+        for (const accountId of resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row))) audience.add(accountId);
+        audiences.set(row.pluginId, audience);
+    }
+    return new Map([...audiences].map(([pluginId, audience]) => [pluginId, [...audience]]));
 }
 
 /** Grant, body and recipient changes publish the same content-free row identity. */

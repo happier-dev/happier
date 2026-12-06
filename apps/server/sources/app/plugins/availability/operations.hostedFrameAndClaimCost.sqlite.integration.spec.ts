@@ -15,6 +15,7 @@ import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import * as prismaStorage from "@/storage/prisma";
 import * as inTxModule from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createPluginAvailabilityOperations } from "./operations";
 
 const PLUGIN_ID = "com.acme.hosted-perf";
@@ -87,6 +88,7 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             initAuth: false,
             initEncrypt: true,
             initFiles: false,
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 180_000);
 
@@ -390,8 +392,12 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         const wakes = vi.spyOn(eventRouter, "emitUpdate");
         const accountWakes = () => wakes.mock.calls.filter(([update]) => update.userId === account.id);
         try {
-            expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
-                .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
+            const captured = await captureSqlTelemetry(() => ops.claimCollectionWritersBatch({
+                accountId: account.id,
+                input: { claims },
+            }));
+            expect(captured.result).toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
+            expect(captured.summary?.sqlCount).toBe(59);
             expect(transactions).toHaveBeenCalledTimes(1);
 
             const readPublished = () => db.accountPluginIntent.findMany({

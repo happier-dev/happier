@@ -11,8 +11,21 @@ import { PluginManifestV2Schema } from "@happier-dev/protocol/plugins/manifest/v
 import historicalUiGraphPublication from "./historicalUiGraphPublication.fixture.json";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 
 const operations = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
+
+function writerClaimManifest(pluginId: string, collectionId: string, version = "1.0.0") {
+    return PluginManifestV2Schema.parse({
+        schemaVersion: 2, id: pluginId, version, displayName: "Startup",
+        engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {
+            accountCollections: [{ id: collectionId, schemaVersion: 1, rowIdField: "id",
+                schema: { type: "object", properties: { id: { type: "string", maxLength: 256 },
+                    status: { type: "string", enum: ["open", "closed"] } },
+                    required: ["id", "status"], additionalProperties: false }, serverReadable: ["status"], indexes: [], relations: [] }],
+        },
+    });
+}
 
 async function fixture(count: number) {
     const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -35,10 +48,42 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error("Run with the disposable PostgreSQL DB-contract harness");
         }
+        vi.stubEnv("HAPPIER_SQL_TELEMETRY", "1");
         initDbPostgres();
         await db.$connect();
     });
-    afterAll(async () => { await db.$disconnect(); });
+    afterAll(async () => {
+        vi.unstubAllEnvs();
+        await db.$disconnect();
+    });
+
+    it("publishes eight cold collection writer claims without reloading absent intents", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const claims = Array.from({ length: 8 }, (_, index) => ({
+            manifest: writerClaimManifest(`com.acme.startup-${index}`, "items"),
+        }));
+        const outcome = await captureSqlTelemetry(() => operations.claimCollectionWritersBatch({
+            accountId: account.id,
+            input: { claims },
+        }));
+        expect(outcome.result.results).toEqual(claims.map(({ manifest }) => ({ pluginId: manifest.id })));
+        expect(outcome.summary?.sqlCount).toBe(153);
+    });
+
+    it("keeps both writers when separate batches concurrently first-claim the same plugin", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pluginId = "com.acme.concurrent-first-batch";
+        const manifests = [writerClaimManifest(pluginId, "first"), writerClaimManifest(pluginId, "second", "2.0.0")];
+        const outcomes = await Promise.all(manifests.map(manifest => operations.claimCollectionWritersBatch({
+            accountId, input: { claims: [{ manifest }] },
+        })));
+        expect(outcomes).toEqual([{ results: [{ pluginId }] }, { results: [{ pluginId }] }]);
+        const intent = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
+        expect(intent.revision).toBe(1n);
+        expect(intent.writableCollections).toEqual(expect.arrayContaining([
+            expect.objectContaining({ collectionId: "first" }), expect.objectContaining({ collectionId: "second" }),
+        ]));
+    });
 
     it("transfers only one selected manifest per concurrent current-declaration reader while the connection is held", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

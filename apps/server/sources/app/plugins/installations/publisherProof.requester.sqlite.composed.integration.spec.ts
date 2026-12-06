@@ -46,11 +46,13 @@ import { verifyExternalActionMachinePublicationRequester } from '@/app/auth/exte
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
 import { reportAutomationEventSourceStatusV1 } from '@/app/automations/automationEventSourceStatusService';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 describe('admitted requester Event publisher', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-requester-event-', initAuth: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-requester-event-', initAuth: true,
+            env: { HAPPIER_SQL_TELEMETRY: '1' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -183,7 +185,8 @@ describe('admitted requester Event publisher', () => {
             // Socket Machine-update publication spends the same shared verifier without a settlement.
             const machineUpdateRequester = async () => await verifyExternalActionMachinePublicationRequester({
                 authorizationToken: authorization.token, custodianAccountId: custodian.id, machineId, installationId });
-            const result = await read();
+            const capturedRead = await captureSqlTelemetry(read);
+            const result = capturedRead.result;
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ kind: 'page', revision: '7', definitions: [] });
             expect((await read({ ...requesterOperation, requestId: randomUUID() })).statusCode).toBe(401);
@@ -194,6 +197,10 @@ describe('admitted requester Event publisher', () => {
                     sourceCustody: caller.sourceCustody },
                 input: { kind: 'catalogReconciliation', scope: { kind: 'checkpointedPull' }, observedRevision: '7',
                     adoptedRevision: '7', state: 'current', scanStartedAt: null, nextRetryAt: null } });
+            const capturedReport = await captureSqlTelemetry(reportStatus);
+            expect(capturedReport.result.statusCode, capturedReport.result.body).toBe(200);
+            expect.soft(capturedRead.summary?.sqlCount).toBe(20);
+            expect.soft(capturedReport.summary?.sqlCount).toBe(17);
             expect(await db.automationEventSourceCatalogStatus.findFirst({ where: { accountId: requester.id } }))
                 .toMatchObject({ accountId: requester.id, reporterMachineId: machineId,
                     reporterMachineInstallationId: installationId, reporterMaterializationId: materializationId });
