@@ -5,21 +5,6 @@ import openStoreMinimum from './open-store.minimum.json' with { type: 'json' };
 import openWorkflowsMinimum from './open-workflows.minimum.json' with { type: 'json' };
 import openCommandPaletteMinimum from './open-command-palette.minimum.json' with { type: 'json' };
 import { readFile } from 'node:fs/promises';
-import coldMinimum from './cold.minimum.json' with { type: 'json' };
-import switchMinimum from './switch.minimum.json' with { type: 'json' };
-import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { type: 'json' };
-import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
-import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
-import dbwConsoleRunMinimum from './dbw-console-run.minimum.json' with { type: 'json' };
-import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
-import deploymentsMinimum from './deployments.minimum.json' with { type: 'json' };
-import deploymentSettingsMinimum from './deploymentSettings.minimum.json' with { type: 'json' };
-import deploymentNewMinimum from './deploymentNew.minimum.json' with { type: 'json' };
-import deploymentProjectMinimum from './deploymentProject.minimum.json' with { type: 'json' };
-import deploymentEnvironmentMinimum from './deploymentEnvironment.minimum.json' with { type: 'json' };
-import deploymentCreateMinimum from './deploymentCreate.minimum.json' with { type: 'json' };
-import deploymentCloudCreateMinimum from './deploymentCloudCreate.minimum.json' with { type: 'json' };
-import deploymentLifecycleMinimum from './deploymentLifecycle.minimum.json' with { type: 'json' };
 import { buildUsageJourney, usageJourneys } from './usage.mjs';
 import providersMinimum from './providers.minimum.json' with { type: 'json' };
 import providersIdleMinimum from './providersIdle.minimum.json' with { type: 'json' };
@@ -30,13 +15,39 @@ import storeMinimum from './store.minimum.json' with { type: 'json' };
 import channelsSettingsMinimum from './channelsSettings.minimum.json' with { type: 'json' };
 import externalSessionsBrowseMinimum from './externalSessionsBrowse.minimum.json' with { type: 'json' };
 import externalSessionLinkMinimum from './externalSessionLink.minimum.json' with { type: 'json' };
+
+import coldMinimum from './cold.minimum.json' with { type: 'json' };
+import switchMinimum from './switch.minimum.json' with { type: 'json' };
+import sessionBirthSmallMinimum from './sessionBirthSmall.minimum.json' with { type: 'json' };
+import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' with { type: 'json' };
+import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
+import dbwConsoleRunMinimum from './dbw-console-run.minimum.json' with { type: 'json' };
+import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
 import machineMinimum from './machine.minimum.json' with { type: 'json' };
 import machineProcessesMinimum from './machineProcesses.minimum.json' with { type: 'json' };
 import machineServicesMinimum from './machineServices.minimum.json' with { type: 'json' };
 import machineActivityMinimum from './machineActivity.minimum.json' with { type: 'json' };
 import machineAddMinimum from './machineAdd.minimum.json' with { type: 'json' };
+import deploymentsMinimum from './deployments.minimum.json' with { type: 'json' };
+import deploymentSettingsMinimum from './deploymentSettings.minimum.json' with { type: 'json' };
+import deploymentNewMinimum from './deploymentNew.minimum.json' with { type: 'json' };
+import deploymentProjectMinimum from './deploymentProject.minimum.json' with { type: 'json' };
+import deploymentEnvironmentMinimum from './deploymentEnvironment.minimum.json' with { type: 'json' };
+import deploymentCreateMinimum from './deploymentCreate.minimum.json' with { type: 'json' };
+import deploymentCloudCreateMinimum from './deploymentCloudCreate.minimum.json' with { type: 'json' };
+import deploymentLifecycleMinimum from './deploymentLifecycle.minimum.json' with { type: 'json' };
+import triageMinimum from './triage.minimum.json' with { type: 'json' };
+import triageTasksMinimum from './triageTasks.minimum.json' with { type: 'json' };
+import triageSearchMinimum from './triageSearch.minimum.json' with { type: 'json' };
+import triageDetailMinimum from './triageDetail.minimum.json' with { type: 'json' };
 
 const phases = (start, end) => ({ start, end });
+const sessionBirth = (placement, fixture) => ({
+  ...(fixture ? { core: true, fixture, browser: { operation: 'sessionBirth', explicit: true } } : {}),
+  steps: [placement, 'submit the first input and join the accepted launch to the new Session',
+    'observe first provider dispatch and the first committed reply for that input'],
+  ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') },
+});
 export const controlledIdleWindowMs = 300_000;
 const route = (path, readiness) => ({ path, readiness });
 
@@ -55,9 +66,15 @@ const surfaceOpen = (metric, browser) => ({
 // process boundaries or needs a provisioned resource.
 export const journeys = Object.freeze({
   ...usageJourneys,
-  cold: { justification: coldMinimum, core: true, browser: { operation: 'cold' },
+  cliStartup: { cli: { command: '--version' } },
+  cliSessionStart: { cli: { command: '<agent> -- <agent arguments>' } },
+  cliAuth: { cli: { command: 'auth login' } },
+  cliDaemonStart: { cli: { command: 'daemon start' } },
+  cold: { justification: coldMinimum, core: true, browser: { operation: 'cold', capturesAde: true },
     ade: { metric: 'A1-web-cold', ...phases('navigationStartMs', 'firstSessionRowPaintMs') } },
-  revisit: { browser: { operation: 'revisit' } },
+  coldEmpty: { browser: { operation: 'coldEmpty', explicit: true } },
+  revisit: { browser: { operation: 'revisit', capturesAde: true },
+    ade: { metric: 'home-warm-reload', ...phases('navigationStartMs', 'firstSessionRowPaintMs') } },
   idle60: { browser: { operation: 'idle60' } },
   settings: { core: true, browser: { definition: true } },
   settingsCold: { browser: { definition: true } },
@@ -131,8 +148,8 @@ export const journeys = Object.freeze({
   },
   providerModelContextWindow: {
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
-    steps: ['open the fixture Kimi model catalog with a cold or warm owned daemon', 'select the exact fixture model',
-      'verify the selected model context window matches the catalog value'],
+    steps: ['open and refresh the fixture Provider catalog with a cold or warm owned daemon',
+      'verify the exact model and its catalog context window in the Agent model manager'],
     ade: { metric: 'provider-model-context-window-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   connectedAccounts: {
@@ -202,28 +219,10 @@ export const journeys = Object.freeze({
     ade: { metric: 'channels-conversation-hydrated', ...phases('navigationStartMs', 'messagesVisibleMs') },
   },
   channelsSettings: { justification: channelsSettingsMinimum, browser: route('/settings/plugins/happier.channels/connections') },
-  triage: { browser: route('/plugins/happier.triage/triage', '[data-testid="triage-shell-list-region"]') },
-  triageTasks: { browser: route('/plugins/happier.triage/triage/tasks%2Cmine', '[data-testid="triage-shell-list-region"]') },
-  triageSearch: { browser: route('/plugins/happier.triage/triage/q%2CQA33', '[data-testid="triage-shell-list-region"]') },
-  triageDetail: { browser: { path: '/plugins/happier.triage/triage/', option: 'triage-entry', readiness: '[data-testid="triage-shell-detail-region"]' } },
-  sessionShort: { browser: { operation: 'session', option: 'session-short' } },
-  session: { core: true, browser: { operation: 'session', option: 'session' } },
-  scrollBack: { browser: { operation: 'scrollBack', option: 'session' } },
-  transcriptScrollOlder: { browser: { definition: true, fixtureOverride: true } },
-  transcriptFindOlder: { browser: { definition: true, fixtureOverride: true } },
-  sessionForkFromHeader: { browser: { definition: true, fixtureOverride: true } },
-  switch: { justification: switchMinimum, core: true, browser: { operation: 'switch', option: 'session-2' },
-    ade: { metric: 'A11-warm-switch', ...phases('switchStartMs', 'sessionContentPaintedMs') } },
-  sessionBirthSmall: { justification: sessionBirthSmallMinimum, core: true, fixture: 'small', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
-    ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
-  sessionBirthPopulated: { justification: sessionBirthPopulatedMinimum, core: true, fixture: 'large', steps: ['send first input', 'join launch action to Session', 'observe first visible text'],
-    ade: { metric: 'A4-first-request', ...phases('startTapMs', 'firstProviderRequestMs') } },
-  workflowCreate: { justification: workflowCreateMinimum, core: true, steps: ['create Workflow', 'read back saved Workflow'] },
-  workflowExecute: { justification: workflowExecuteMinimum, core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
-  workflowApprovalControl: { steps: ['request approval or pause Workflow Run', 'approve or retry Workflow Run', 'observe durable terminal outcome'] },
-  botTemplates: { browser: route('/plugins/bots') },
-  automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },
-  channelInboundDelivery: { steps: ['deliver inbound Channel message', 'observe Session delivery receipt'] },
+  triage: { justification: triageMinimum, browser: route('/plugins/happier.triage/triage', '[data-testid="triage-shell-list-region"]') },
+  triageTasks: { justification: triageTasksMinimum, browser: route('/plugins/happier.triage/triage/tasks%2Cmine', '[data-testid="triage-shell-list-region"]') },
+  triageSearch: { justification: triageSearchMinimum, browser: route('/plugins/happier.triage/triage/q%2CQA33', '[data-testid="triage-shell-list-region"]') },
+  triageDetail: { justification: triageDetailMinimum, browser: { path: '/plugins/happier.triage/triage/', option: 'triage-entry', readiness: '[data-testid="triage-shell-detail-region"]' } },
   deployments: { justification: deploymentsMinimum, browser: route('/projects/deployments', '[data-testid="all-deployments"], [data-testid="all-deployments.empty"]') },
   deploymentSettings: { justification: deploymentSettingsMinimum, browser: route('/settings/deployments', '[data-testid="deployment-defaults.deploys"]') },
   deploymentNew: { justification: deploymentNewMinimum, browser: route('/deployments/new', '[data-testid="project-deployments.draft.header"]') },
@@ -233,6 +232,37 @@ export const journeys = Object.freeze({
   deploymentEnvironment: { justification: deploymentEnvironmentMinimum, browser: { path: '/deployments/', option: 'deployment-project',
     query: { serverId: 'deployment-server', deploymentEnvironment: 'deployment-environment' },
     readiness: '[data-testid="project-deployments.environment.header"]' } },
+  sessionShort: { browser: { operation: 'session', option: 'session-short', capturesAde: true },
+    ade: { metric: 'session-short-cold-open', ...phases('navigationStartMs', 'sessionContentPaintedMs') } },
+  session: { core: true, browser: { operation: 'session', option: 'session', capturesAde: true },
+    ade: { metric: 'session-long-cold-open', ...phases('navigationStartMs', 'sessionContentPaintedMs') } },
+  scrollBack: { browser: { operation: 'scrollBack', option: 'session' } },
+  transcriptScrollOlder: { browser: { definition: true, fixtureOverride: true } },
+  transcriptFindOlder: { browser: { definition: true, fixtureOverride: true } },
+  sessionForkFromHeader: { browser: { definition: true, fixtureOverride: true } },
+  switch: { justification: switchMinimum, core: true, browser: { operation: 'switch', option: 'session-2', capturesAde: true },
+    ade: { metric: 'A11-warm-switch', ...phases('switchStartMs', 'sessionContentPaintedMs'),
+      telemetry: 'ui.sessions.transcript.openToFirstPaint' } },
+  sessionBirthSmall: { ...sessionBirth('select the enrolled Machine', 'small'), justification: sessionBirthSmallMinimum },
+  sessionBirthPopulated: { ...sessionBirth('select the enrolled Machine', 'large'), justification: sessionBirthPopulatedMinimum },
+  sessionBirthSandbox: sessionBirth('select and provision a new Sandbox'),
+  sessionBirthCloudMachine: sessionBirth('select the enrolled cloud Machine'),
+  sessionBirthTeamRunner: sessionBirth('select a Team Runner as a non-owner requester'),
+  sessionBirthTemporaryComputer: sessionBirth('acquire a Temporary Computer'),
+  sessionBirthCli: sessionBirth('launch a Session through the shipped provider command'),
+  workflowCreate: { justification: workflowCreateMinimum, core: true, steps: ['create Workflow', 'read back saved Workflow'] },
+  workflowExecute: { justification: workflowExecuteMinimum, core: true, steps: ['run saved Workflow', 'observe terminal run state'] },
+  workflowApprovalControl: { steps: ['request approval or pause Workflow Run', 'approve or retry Workflow Run', 'observe durable terminal outcome'] },
+  botTemplates: { browser: route('/plugins/bots') },
+  automationEventTrigger: { steps: ['emit Automation Event trigger', 'observe Automation Run settlement'] },
+  channelInboundDelivery: { steps: ['deliver inbound Channel message', 'observe Session delivery receipt'] },
+  P02: {
+    steps: [
+      'open an editable Design fixture',
+      'edit a layer and observe the committed change in live preview',
+      'render the updated frame to PNG and observe the Artifact save receipt',
+    ],
+  },
   deploymentCreate: { justification: deploymentCreateMinimum, core: true,
     steps: ['create Deployment with enrolled Machine', 'build and install revision artifact with ingress', 'observe operational receipt and healthy HTTP from deployed revision'],
     ade: { metric: 'D02-deploy-own-server', ...phases('deployStartMs', 'servingHealthyMs') } },
@@ -255,6 +285,21 @@ export const journeys = Object.freeze({
   homeTeamsVisibilityPolicy: { browser: { definition: true, fixtureOverride: true } },
   publicPlansFixtureResponse: { browser: { definition: true, fixtureOverride: true } },
   sessionTerminalFirstOutput: { browser: { definition: true, fixtureOverride: true } },
+  publicPlans: { steps: ['GET /v1/plans', 'observe published catalog'] },
+  accountPlan: { steps: ['GET /v1/account/plan', 'observe current plan'] },
+  accountPlanQuota: { steps: ['GET /v1/account/plan?includeQuota=1', 'observe current meters'] },
+  accountPlanResetRedeem: { steps: ['POST /v1/account/plan/resets/redeem with a disposable reset token', 'observe updated meter'] },
+  homeEconomicsPeriod: { steps: ['POST /v1/home/economics/period as Home owner', 'observe aggregate period'] },
+  teamSeatAdmission: { steps: ['invite a member to a disposable Team', 'accept invitation', 'observe seated membership'] },
+  teamSeatRequest: { steps: ['attempt a seated role for a disposable guest when Team seats are full', 'read pending seat request as Team admin'] },
+  teamUsage: { steps: ['POST /v1/teams/usage with teamId as Team admin', 'observe aggregate usage'] },
+  providerOffers: { steps: ['GET /v1/provider-offers', 'observe available offers'] },
+  referralClaim: { steps: ['POST /v1/account/referral-attribution with a disposable referral code', 'observe attribution result'] },
+  homePlansPreview: { steps: ['read Home Plans Editor state', 'preview a change without applying it', 'observe account impact'] },
+  homeBillingPeople: { steps: ['list Home billing people as Home owner', 'open one person detail'] },
+  homeBillingQueue: { steps: ['list Home billing queue as Home owner', 'observe pending entries'] },
+  homePlansEditor: { steps: ['read Home Plans Editor state', 'preview a change', 'apply it to a disposable Home'] },
+  webhookAllowedSenders: { steps: ['open a disposable webhook endpoint Allowed senders panel', 'read routing policy', 'update allowed senders', 'observe saved policy'] },
   'open-discussion': { justification: openDiscussionMinimum, browser: { definition: true, fixtureOverride: true } },
   inboxApprovalReadback: { browser: { definition: true, fixtureOverride: true } },
   'discussion-thread-reply': { justification: discussionThreadReplyMinimum, browser: { definition: true, fixtureOverride: true } },
@@ -272,21 +317,6 @@ export const journeys = Object.freeze({
   sendAfterStop: { browser: { operation: 'sendAfterStop', option: 'session' } },
   idleVisible: { browser: { operation: 'idleVisible' }, budget: { idleMs: controlledIdleWindowMs } },
   idleHidden: { browser: { operation: 'idleHidden' } },
-  publicPlans: { steps: ['GET /v1/plans', 'observe published catalog'] },
-  accountPlan: { steps: ['GET /v1/account/plan', 'observe current plan'] },
-  accountPlanQuota: { steps: ['GET /v1/account/plan?includeQuota=1', 'observe current meters'] },
-  accountPlanResetRedeem: { steps: ['POST /v1/account/plan/resets/redeem with a disposable reset token', 'observe updated meter'] },
-  homeEconomicsPeriod: { steps: ['POST /v1/home/economics/period as Home owner', 'observe aggregate period'] },
-  teamSeatAdmission: { steps: ['invite a member to a disposable Team', 'accept invitation', 'observe seated membership'] },
-  teamSeatRequest: { steps: ['attempt a seated role for a disposable guest when Team seats are full', 'read pending seat request as Team admin'] },
-  teamUsage: { steps: ['POST /v1/teams/usage with teamId as Team admin', 'observe aggregate usage'] },
-  providerOffers: { steps: ['GET /v1/provider-offers', 'observe available offers'] },
-  referralClaim: { steps: ['POST /v1/account/referral-attribution with a disposable referral code', 'observe attribution result'] },
-  homePlansPreview: { steps: ['read Home Plans Editor state', 'preview a change without applying it', 'observe account impact'] },
-  homeBillingPeople: { steps: ['list Home billing people as Home owner', 'open one person detail'] },
-  homeBillingQueue: { steps: ['list Home billing queue as Home owner', 'observe pending entries'] },
-  homePlansEditor: { steps: ['read Home Plans Editor state', 'preview a change', 'apply it to a disposable Home'] },
-  webhookAllowedSenders: { steps: ['open a disposable webhook endpoint Allowed senders panel', 'read routing policy', 'update allowed senders', 'observe saved policy'] },
   resume: { browser: { operation: 'resume' } },
 });
 
