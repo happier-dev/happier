@@ -44,6 +44,17 @@ describe('Account-scoped ciphertext dispatch', () => {
     })).toThrow(expect.objectContaining({ code: 're_link_required' }));
   });
 
+  it('seals current Settings with C2-only custody and refuses predecessor writes', () => {
+    const currentOnly = { type: 'contentRoot', contentRoot: material.contentRoot } as const;
+    const input = { kind: 'account_settings' as const, material: currentOnly, payload, randomBytes };
+    expect(sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 })).toBe(settingsV2);
+    expect(openAccountScopedBlobCiphertext({ ...input, ciphertext: settingsV2 })).toMatchObject({ value: payload });
+    expect(() => sealAccountScopedBlobCiphertext(input)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    expect(openAccountScopedBlobCiphertext({
+      ...input, ciphertext: sealAccountScopedBlobCiphertext({ ...input, material: legacy }),
+    })).toBeNull();
+  });
+
   it('keeps the predecessor writer until the Account policy switches', () => {
     const input = { kind: 'account_settings' as const, material, payload, randomBytes };
     expect(sealAccountScopedBlobCiphertext(input)).not.toMatch(/^pqc2:/);

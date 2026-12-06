@@ -35,6 +35,9 @@ export type AccountScopedCryptoMaterial = Readonly<{ contentRoot?: Uint8Array }>
   | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>
 );
 
+export type AccountScopedContentCryptoMaterial = AccountScopedCryptoMaterial
+  | Readonly<{ type: 'contentRoot'; contentRoot: Uint8Array }>;
+
 export type AccountScopedCryptoMaterialSnapshotV1 = Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedCryptoMaterial;
@@ -62,7 +65,7 @@ export class AccountScopedContentRootRequiredError extends Error {
 }
 
 export function resolveAccountScopedCipherKeyV2(
-  material: AccountScopedCryptoMaterial,
+  material: AccountScopedContentCryptoMaterial,
   kind: AccountScopedCipherKindV2,
 ): Uint8Array {
   if (!material.contentRoot) throw new AccountScopedContentRootRequiredError();
@@ -436,7 +439,7 @@ function sealAccountScopedV1(params: {
 
 export function sealAccountScopedBlobCiphertext(params: {
   kind: AccountScopedBlobKind;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
 } & AccountScopedWritePolicy): string {
@@ -451,7 +454,8 @@ export function sealAccountScopedBlobCiphertext(params: {
       randomBytes: params.randomBytes,
     });
   }
-  return sealAccountScopedV1(params);
+  if (params.material.type === 'contentRoot') throw new AccountScopedContentRootRequiredError();
+  return sealAccountScopedV1({ ...params, material: params.material });
 }
 
 /**
@@ -474,7 +478,7 @@ export function sealLegacyQuotaSnapshotAccountScopedCiphertext(params: {
 
 export function openAccountScopedBlobCiphertext(params: {
   kind: AccountScopedBlobKind;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
   source?: 'trusted_stored_field';
 }): AccountScopedOpenResult {
@@ -492,14 +496,13 @@ export function openAccountScopedBlobCiphertext(params: {
  */
 export function createAccountScopedBlobOpener(params: {
   kind: AccountScopedBlobKind;
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   source?: 'trusted_stored_field';
 }): (ciphertext: string) => AccountScopedOpenResult {
   const kind = params.kind;
   const material = params.material;
   let v1Key: Uint8Array | undefined;
   let v2Key: Uint8Array | undefined;
-  const trustedMaterial = params.source === 'trusted_stored_field' ? material : undefined;
   return (ciphertext) => {
     if (typeof ciphertext !== 'string') return null;
     if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
@@ -507,10 +510,11 @@ export function createAccountScopedBlobOpener(params: {
         () => v2Key ??= resolveAccountScopedCipherKeyV2(material, kind));
       return parsed ? { format: 'account_scoped_v2', kindTag: 'canonical', value: parsed.value } : null;
     }
+    if (material.type === 'contentRoot') return null;
     return openWithKindKey(kind, ciphertext, () => v1Key ??= deriveAccountScopedSecretboxKey({
       machineKey: resolveSharedAccountContentSecretKey(material),
       kind,
-    }), trustedMaterial);
+    }), params.source === 'trusted_stored_field' ? material : undefined);
   };
 }
 

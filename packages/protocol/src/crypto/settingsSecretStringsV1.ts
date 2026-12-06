@@ -2,11 +2,13 @@ import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64 } from './base64.js';
 import {
+  AccountScopedContentRootRequiredError,
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
   usesAccountScopedV2Writes,
   type AccountScopedWritePolicy,
   type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
 } from './accountScopedCipher.js';
 import { deriveAccountScopedCipherKeyV2, deriveKey } from './keyDerivation.js';
 import {
@@ -323,7 +325,7 @@ export function resealSecretsDeepV1<T>(
 }
 
 type AccountSettingsSecretStringWrite = Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   randomBytes: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy;
 
@@ -333,6 +335,7 @@ export function encryptSecretStringForAccount(
   params: AccountSettingsSecretStringWrite,
 ): SealedSettingsSecretString {
   if (!usesAccountScopedV2Writes(params)) {
+    if (params.material.type === 'contentRoot') throw new AccountScopedContentRootRequiredError();
     return encryptSecretStringV1(value, deriveSettingsSecretsKeySetV1(params.material).writeKey, params.randomBytes);
   }
   const key = resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
@@ -342,7 +345,7 @@ export function encryptSecretStringForAccount(
 /** A sealed slot stays sealed on any framing or authentication failure. */
 export function decryptSecretValueForAccount(
   input: SecretStringV1,
-  material: AccountScopedCryptoMaterial,
+  material: AccountScopedContentCryptoMaterial,
 ): string | null {
   if (input.encryptedValue === undefined) return input.value ?? null;
   if (input.encryptedValue.t === 'enc-v2') {
@@ -351,19 +354,21 @@ export function decryptSecretValueForAccount(
     return openSecretString(parsed.data.c, resolveAccountScopedCipherKeyV2(material, 'settings_secret_string'));
   }
   const parsed = EncryptedStringV1Schema.safeParse(input.encryptedValue);
-  if (!parsed.success) return null;
+  if (!parsed.success || material.type === 'contentRoot') return null;
   return decryptSecretStringWithKeysV1(parsed.data, deriveSettingsSecretsKeySetV1(material).readKeys);
 }
 
 /** Prepares a selected Settings document for its owner's CAS, retaining unreadable rows intact. */
 export function resealAccountSettingsSecrets<T>(
   input: T,
-  params: AccountSettingsSecretStringWrite,
+  params: AccountSettingsSecretStringWrite & Readonly<{
+    localReadKeys?: readonly (Uint8Array | null | undefined)[];
+  }>,
 ): ResealSecretsDeepV1Result<T> & Readonly<{ complete: boolean }> {
   if (!usesAccountScopedV2Writes(params)) return { value: input, changed: false, complete: false };
 
   let currentKey: Uint8Array | undefined;
-  let previousKeys: SettingsSecretsKeySetV1 | undefined;
+  let previousKeys: readonly (Uint8Array | null | undefined)[] | undefined;
   let complete = true;
   const readCurrentKey = () => currentKey ??= resolveAccountScopedCipherKeyV2(params.material, 'settings_secret_string');
   const value = replaceSettingsSecretStrings(input, entry => {
@@ -378,10 +383,13 @@ export function resealAccountSettingsSecrets<T>(
       return entry;
     }
     const parsed = EncryptedStringV1Schema.safeParse(encryptedValue);
-    if (parsed.success) previousKeys ??= deriveSettingsSecretsKeySetV1(params.material);
-    const opened = parsed.success && previousKeys
-      ? decryptSecretStringWithKeysV1(parsed.data, previousKeys.readKeys)
-      : null;
+    if (parsed.success) {
+      previousKeys ??= [
+        ...(params.localReadKeys ?? []),
+        ...(params.material.type === 'contentRoot' ? [] : deriveSettingsSecretsKeySetV1(params.material).readKeys),
+      ];
+    }
+    const opened = parsed.success && previousKeys ? decryptSecretStringWithKeysV1(parsed.data, previousKeys) : null;
     if (opened === null) {
       complete = false;
       return entry;
