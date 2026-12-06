@@ -2,6 +2,8 @@ import type { AccountLimitsV1, AccountPlanQuotaV1 } from '@happier-dev/protocol'
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
+import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
+import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
@@ -44,7 +46,7 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
 
 /** Demand-only Account quota projection; ordinary plan reads never call it. */
 export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
-    accountId: string; env: NodeJS.ProcessEnv; now?: Date;
+    accountId: string; env: NodeJS.ProcessEnv; now?: Date; extraAlwaysOnServers?: number;
 }>): Promise<AccountPlanQuotaV1 | null> {
     const now = input.now ?? new Date();
     const entitlement = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
@@ -55,14 +57,31 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
-    const [meters, voice] = await Promise.all([
+    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault] = await Promise.all([
         readBucketMetersInTx(tx, { ownerKind, ownerId, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now),
+        tx.machine.count({ where: { accountId: input.accountId, kind: 'persistent', revokedAt: null,
+            replacedByMachineId: null } }),
+        tx.sessionTurn.count({ where: { status: 'in_progress', workDepth: 0,
+            session: { accountId: input.accountId } } }),
+        tx.automationRun.count({ where: { accountId: input.accountId,
+            state: { in: ['queued', 'claimed', 'running'] } } }),
+        tx.voiceSessionLease.count({ where: { accountId: input.accountId, expiresAt: { gt: now },
+            conversation: null } }),
+        readSandboxWalletInTx(tx, input.accountId),
+        tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
+            select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
     ]);
     if (!voice.ok) return null;
     const granted = voice.monthlyGrantSeconds;
     const limit = entitlement.selfHosted ? null : voice.balance.monthlyIncludedSeconds;
     return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
+        live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions,
+            ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
+            sandboxAvailableMillicredits: Math.max(0, wallet.availableIncluded + wallet.availablePurchased),
+            ...(vault && (vault.measuredMask & measuredVaultBytes) !== 0
+                && vault.vaultBytes <= BigInt(Number.MAX_SAFE_INTEGER)
+                && { backupVaultBytesEstimate: Number(vault.vaultBytes), backupVaultMeasuredDay: vault.dayKey }) },
         meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,
             baseLimit: limit === null ? null : Math.max(0, limit - granted), granted, limit,
             remaining: limit === null ? null : Math.max(0, limit - voice.monthlyUsedSeconds) }] };

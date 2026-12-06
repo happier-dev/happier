@@ -82,6 +82,35 @@ describe("Account plan state on a real database", () => {
         });
     });
 
+    it("projects live plan counts and available sandbox credits only on quota reads", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}' },
+            select: { id: true } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: randomUUID(),
+            status: 'in_progress', startedAt: BigInt(1), updatedAt: BigInt(1) } });
+        await db.automationRun.create({ data: { accountId: account.id, originKind: 'direct',
+            causeKind: null, workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending', state: 'running',
+            scheduledAt: new Date(), dueAt: new Date() } });
+        await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: '2026-12',
+            grantedBy: 'free', reservedSeconds: 60, expiresAt: new Date(Date.now() + DAY_MS) } });
+        await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: account.id,
+            kind: 'purchased', bucket: 'purchased', credits: 1500 } });
+        await db.hostedSandboxLease.create({ data: { accountId: account.id, managedMachineId: randomUUID(),
+            provider: 'fly', resourceTier: 'standard_2vcpu_4gb', reservedCredits: 1000,
+            includedReservedCredits: 0, fenceToken: randomUUID(), status: 'running',
+            expiresAt: new Date(Date.now() + DAY_MS) } });
+        await db.accountDailyCostRollup.create({ data: { accountId: account.id, dayKey: '2026-12-05',
+            measuredMask: 4, vaultBytes: BigInt(2048) } });
+
+        const lean = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+        expect(lean.quota).toBeUndefined();
+        const plan = AccountPlanResponseV1Schema.parse((await getPlan(account.id, '?includeQuota=1')).json());
+        expect(plan.quota?.live).toMatchObject({ connectedMachines: 1, concurrentAgents: 1,
+            workflowRuns: 1, activeVoiceSessions: 1, sandboxAvailableMillicredits: 500,
+            backupVaultBytesEstimate: 2048, backupVaultMeasuredDay: '2026-12-05' });
+    });
+
     it("makes zero quota meter reads on the default plan projection", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const statements: string[] = [];
@@ -212,6 +241,9 @@ describe("Account plan state on a real database", () => {
         expect(await read()).toMatchObject({
             limits: { managedServers: 4, serverMonitors: 50 },
             offers: { alwaysOn: { managedServers: { included: 3, addOnUnits: 1 }, serverMonitors: { included: 25, addOnUnits: 1 } } },
+        });
+        expect((await getPlan(account.id, '?includeQuota=1')).json()).toMatchObject({
+            quota: { live: { extraAlwaysOnServers: 1 } },
         });
         await db.account.update({ where: { id: account.id }, data: { plan: null } });
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...config, plans: [], alwaysOn: undefined });

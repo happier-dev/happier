@@ -68,7 +68,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const quota = params.includeQuota && params.bits.plans
-        ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now })
+        ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now,
+            ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.status === 'active'
+                ? alwaysOnCapacity.managedServers.addOnUnits : 0 }) })
         : null;
 
     return {

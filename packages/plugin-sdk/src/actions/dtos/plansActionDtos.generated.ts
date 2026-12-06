@@ -189,6 +189,16 @@ export type PlansActionResultById = {
                 limit: null | number;
                 remaining: null | number;
             }[];
+            live?: undefined | {
+                connectedMachines: number;
+                concurrentAgents: number;
+                workflowRuns: number;
+                activeVoiceSessions: number;
+                sandboxAvailableMillicredits: number;
+                extraAlwaysOnServers?: number | undefined;
+                backupVaultBytesEstimate?: number | undefined;
+                backupVaultMeasuredDay?: string | undefined;
+            };
         };
         nextSupporterNumber?: number | undefined;
         supporterKind?: 'github_sponsor' | 'plan' | 'supporter_monthly' | 'supporter_once' | null | undefined;

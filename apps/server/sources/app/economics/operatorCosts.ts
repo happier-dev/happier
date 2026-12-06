@@ -85,7 +85,7 @@ export function dayBounds(dayKey: string): { start: Date; end: Date } {
 
 const measuredVoice = 1;
 const measuredArtifactBytes = 2;
-const measuredVaultBytes = 4;
+export const measuredVaultBytes = 4;
 const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
 
 /** An hourly/background caller materializes the day's known costs; no request path writes a rollup. */

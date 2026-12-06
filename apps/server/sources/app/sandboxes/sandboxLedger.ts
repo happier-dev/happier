@@ -24,6 +24,20 @@ export class SandboxCreditError extends Error {
 const activeStatuses = ['reserved', 'running'] as const;
 const tierMultiplier = (tier: SandboxResourceTier) => tier === 'large_4vcpu_8gb' ? 2 : 1;
 
+/** Available balance is the ledger total less credits held by active leases. */
+export async function readSandboxWalletInTx(tx: Tx, accountId: string) {
+    const [entries, active] = await Promise.all([
+        tx.sandboxCreditEntry.groupBy({ by: ['bucket'], where: { accountId }, _sum: { credits: true } }),
+        tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses] } },
+            select: { reservedCredits: true, includedReservedCredits: true } }),
+    ]);
+    const included = entries.find(entry => entry.bucket === 'included')?._sum.credits ?? 0;
+    const purchased = entries.find(entry => entry.bucket === 'purchased')?._sum.credits ?? 0;
+    const availableIncluded = included - active.reduce((sum, lease) => sum + lease.includedReservedCredits, 0);
+    const availablePurchased = purchased - active.reduce((sum, lease) => sum + lease.reservedCredits - lease.includedReservedCredits, 0);
+    return { availableIncluded, availablePurchased };
+}
+
 /** One standard hour is 1,000 integer millicredits; elapsed seconds round up. */
 export function sandboxCreditsForAwakeSeconds(seconds: number, tier: SandboxResourceTier): number {
     if (!Number.isSafeInteger(seconds) || seconds < 0) throw new RangeError('Invalid awake seconds');
@@ -64,14 +78,7 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     return await inTx(async tx => {
         const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
         if (existing) throw new SandboxCreditError('lease_unavailable');
-        const entries = await tx.sandboxCreditEntry.groupBy({ by: ['bucket'], where: { accountId: input.accountId },
-            _sum: { credits: true } });
-        const included = entries.find(entry => entry.bucket === 'included')?._sum.credits ?? 0;
-        const purchased = entries.find(entry => entry.bucket === 'purchased')?._sum.credits ?? 0;
-        const active = await tx.hostedSandboxLease.findMany({ where: { accountId: input.accountId,
-            status: { in: [...activeStatuses] } }, select: { reservedCredits: true, includedReservedCredits: true } });
-        const availableIncluded = included - active.reduce((sum, lease) => sum + lease.includedReservedCredits, 0);
-        const availablePurchased = purchased - active.reduce((sum, lease) => sum + lease.reservedCredits - lease.includedReservedCredits, 0);
+        const { availableIncluded, availablePurchased } = await readSandboxWalletInTx(tx, input.accountId);
         if (availableIncluded + availablePurchased < reservedCredits) throw new SandboxCreditError('insufficient_credits');
         const globallyActive = await tx.hostedSandboxLease.aggregate({ where: { status: { in: [...activeStatuses] } },
             _sum: { reservedCredits: true } });

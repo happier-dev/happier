@@ -284,6 +284,18 @@ export const AccountPlanViaV1Schema = lazyZodSchema(() => z.enum(['account', 'te
 export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
   period: z.string(),
   expiresAt: z.iso.datetime(),
+  /** Current server-owned counts, read only for an explicit quota request. */
+  live: z.optional(z.object({
+    connectedMachines: z.int().check(z.minimum(0)),
+    concurrentAgents: z.int().check(z.minimum(0)),
+    workflowRuns: z.int().check(z.minimum(0)),
+    activeVoiceSessions: z.int().check(z.minimum(0)),
+    extraAlwaysOnServers: z.optional(z.int().check(z.minimum(0))),
+    sandboxAvailableMillicredits: z.int().check(z.minimum(0)),
+    /** Last measured B2 snapshot; display as an estimate, never as a live balance. */
+    backupVaultBytesEstimate: z.optional(z.int().check(z.minimum(0))),
+    backupVaultMeasuredDay: z.optional(z.string()),
+  })),
   meters: z.array(z.object({
     metric: z.enum(['hosted_ingress_events', 'growth_crawl_pages', 'growth_gsc_syncs', 'growth_social_jobs', 'analytics_events', 'voice_seconds']),
     used: z.int().check(z.minimum(0)),
