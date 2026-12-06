@@ -722,7 +722,8 @@ export function createAccountArtifactStore(params: Readonly<{
       }
     }
   };
-  const openStored = async (stored: Pick<StoredArtifactHeader, 'access' | 'encryptionMode' | 'dataEncryptionKey' | 'header'>,
+  const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>
+    & Partial<Pick<StoredArtifactHeader, 'header'>>,
     timing?: { accountModeMs: number; codecMs: number },
     options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; allowHostedDeploymentRead?: boolean }>,
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>) => {
