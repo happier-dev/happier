@@ -19,6 +19,7 @@ import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/m
 import { readMessageDisplayText, type Message } from '@happier-dev/session-core/messages';
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
 import { normalizeToolCallForRendering, resolveToolRowPresentation, type ToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+import type { ArtifactReadOnlyViewerInputV1, ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
 
 export type PublicSessionVisualResult = { status: 'ready'; item: SessionSurfaceItemV1; networkOff: boolean }
     | { status: 'unavailable' | 'invalid_content' | 'network_error' };
@@ -30,7 +31,7 @@ export type PublicSessionOpenedMessage = Readonly<{
 }>;
 
 export type PublicShareViewerResult =
-    | { status: "ready"; title: string; text: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; nextBeforeSeq: number | null; messagesAccessToken: string | null }
+    | { status: "ready"; title: string; text: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; encrypted?: boolean; nextBeforeSeq: number | null; messagesAccessToken: string | null }
     | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "metadata_privacy_upgrade_required" };
 
 interface ViewerInput {
@@ -128,8 +129,13 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 if (typeof body.body !== 'string') return { status: 'invalid_content' };
                 html = artifactHtmlBundleFromBodyV1(body.body, typeof header.mime === 'string' ? header.mime : 'text/html', 'stored');
             }
+            const text = typeof body.body === 'string' ? body.body : '';
             return { status: "ready", title: typeof header.title === "string" ? header.title : "Shared Artifact", networkOff: share.networkOff,
-                text: typeof body.body === 'string' ? body.body : '', ...(html ? { html } : {}), ...(binary ? { binary } : {}), nextBeforeSeq: null, messagesAccessToken: null };
+                encrypted: share.encryptionMode === 'e2ee',
+                text, ...(html ? { html } : {}), ...(binary ? { binary } : {}),
+                ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
+                    body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
+                nextBeforeSeq: null, messagesAccessToken: null };
         }
         const messages = await Promise.all(share.content.messages.map(async (message): Promise<PublicSessionOpenedMessage> => {
             if ((share.encryptionMode === 'plain') !== (message.content.t === 'plain')) throw new Error('Content mode mismatch');
@@ -176,6 +182,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
 }
 
 const binaryObjectUrls = new WeakMap<HTMLElement, string>();
+const artifactPresentations = new WeakMap<HTMLElement, { controller: AbortController; dispose?: () => void }>();
 const widgetPresentations = new WeakMap<HTMLElement, { active: boolean; dispose?: () => void }>();
 type SessionVisualRow = { body: HTMLElement; source: PublicSessionOpenedMessage; referenceIndex: number;
     loading: boolean; loaded: boolean; visible: boolean; result?: PublicSessionVisualResult;
@@ -207,6 +214,12 @@ async function mountPublicWidgetDefinition(root: HTMLElement, definition: Widget
 
 /** Release opened bytes when their DOM presentation is replaced or the link changes. */
 export function disposePublicShareViewerContent(root: HTMLElement): void {
+    const artifact = artifactPresentations.get(root);
+    if (artifact) {
+        artifactPresentations.delete(root);
+        artifact.controller.abort();
+        artifact.dispose?.();
+    }
     const widget = widgetPresentations.get(root);
     if (widget) {
         widget.active = false;
@@ -228,7 +241,7 @@ export function disposePublicShareViewerContent(root: HTMLElement): void {
 
 const toolStatusLabels: Readonly<Record<ToolStatusIndicatorKind, string>> = {
     permission_blocked: 'Permission denied', permission_pending: 'Waiting for permission',
-    running: 'Running', completed: 'Completed', error: 'Failed', none: 'Unavailable',
+    running: 'Running', completed: 'Completed', stopped: 'Stopped', error: 'Failed', none: 'Unavailable',
 };
 
 function renderTranscriptMessage(document: Document, message: Message): HTMLElement {
@@ -407,6 +420,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
 
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
+    loadArtifactViewer?: (kind: string) => Promise<ArtifactReadOnlyViewerV1> | undefined;
 }
 
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
@@ -434,6 +448,44 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             try { renderArtifactHtmlViewer(root, result.html, result.title, { networkOff: result.networkOff }); }
             catch { renderPublicShareViewer(root, { status: 'invalid_content' }); }
             return;
+        }
+        if (result.artifact) {
+            const { kind, header, body } = result.artifact;
+            const viewer = options.loadArtifactViewer?.(kind);
+            if (viewer) {
+                // A per-kind viewer fills the page under one calm header: product, title, and an
+                // encryption line only when this link really is end-to-end encrypted.
+                const head = document.createElement('header');
+                head.setAttribute('data-public-share-head', '');
+                const brand = document.createElement('span');
+                brand.setAttribute('data-public-share-brand', '');
+                brand.textContent = 'Happier';
+                head.append(brand, title);
+                if (result.encrypted) {
+                    const encryption = document.createElement('span');
+                    encryption.setAttribute('data-public-share-encryption', '');
+                    encryption.textContent = 'End-to-end encrypted';
+                    head.append(encryption);
+                }
+                const surface = document.createElement('div');
+                surface.setAttribute('data-artifact-viewer', '');
+                surface.textContent = 'Opening preview…';
+                root.replaceChildren(head, surface);
+                const controller = new AbortController();
+                const presentation: { controller: AbortController; dispose?: () => void } = { controller };
+                artifactPresentations.set(root, presentation);
+                const fallback = () => {
+                    if (!controller.signal.aborted) renderPublicShareViewer(root, result, action, { delivery: options.delivery });
+                };
+                void viewer.then(module => {
+                    if (controller.signal.aborted) return;
+                    const dispose = module.mount(surface, { title: result.title, header, body,
+                        networkOff: result.networkOff ?? false, signal: controller.signal });
+                    if (dispose) presentation.dispose = dispose;
+                    else fallback();
+                }).catch(fallback);
+                return;
+            }
         }
         if (result.binary) {
             // Only inert browser-native formats receive their MIME. SVG, HTML and

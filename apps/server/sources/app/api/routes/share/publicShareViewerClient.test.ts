@@ -6,16 +6,13 @@ import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1,
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protocol/sharing/public-viewer";
 import { createHash } from 'node:crypto';
 import { loadPublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
-import { readPublicShareViewerScript } from "./publicShareViewerBundle.generated";
+import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering, resolveToolRowPresentation } from '@happier-dev/session-core/tools';
 
-// The viewer clones JSON schema DTOs, not binary values. Its VM platform shim
-// must create VM-owned objects, as a browser's own structuredClone does.
-const PUBLIC_SHARE_VIEWER_SCRIPT = readPublicShareViewerScript();
-const viewerBrowserScript = `globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));\n${PUBLIC_SHARE_VIEWER_SCRIPT}`;
+const viewerBrowserScript = await bundlePublicShareViewerForVm();
 
 const secret = "A".repeat(43);
 const location = { origin: "https://share.preview.example.test", pathname: "/s/lookup", hash: `#k=${secret}` };
@@ -849,6 +846,28 @@ describe("isolated public viewer browser boundary", () => {
         const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(response)));
         expect(await loadPublicShareViewerContent({ location, fetch, beforeSeq: 5, messagesAccessToken: "grant" })).toMatchObject({ status: "ready", text: "Hello", nextBeforeSeq: 4, messagesAccessToken: "grant" });
         expect(fetch.mock.calls[0]).toEqual([`${location.origin}/v1/public-shares/lookup/content?beforeSeq=5`, expect.objectContaining({ headers: { "x-public-share-messages-access-token": "grant" }, credentials: "omit" })]);
+    });
+
+    it.each([['e2ee', true], ['plain', false]] as const)('heads a %s per-kind viewer with the title and a truthful encryption line', async (mode, encrypted) => {
+        const key = new Uint8Array(32).fill(7);
+        const seal = async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+        const header = { title: 'Pricing page refresh', kind: 'design_preview.v1' };
+        const payload = { ...plain, encryptionMode: mode, encryptedDataKey: mode === 'plain' ? null
+            : sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }),
+            content: { ...plain.content, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await seal(header),
+                body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'frames' }) : await seal({ body: 'frames' }) } };
+        const result = await loadPublicShareViewerContent({ location, fetch: vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload))) });
+        expect(result).toMatchObject({ status: 'ready', encrypted });
+        const { root, elements } = createBrowserBoundary('isolated-origin');
+        const mount = vi.fn(() => () => {});
+        renderPublicShareViewer(root as unknown as HTMLElement, result, undefined, { loadArtifactViewer: () => Promise.resolve({ mount }) });
+        const head = elements.find(element => element.attributes['data-public-share-head'] !== undefined);
+        expect(head).toBeDefined();
+        const inHead = attachedElements(head ? [head] : []);
+        expect(inHead.find(element => element.tag === 'h1')?.textContent).toBe('Pricing page refresh');
+        expect(inHead.some(element => element.textContent === 'End-to-end encrypted')).toBe(encrypted);
+        await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce());
+        expect(elements.some(element => element.attributes['data-artifact-viewer'] !== undefined)).toBe(true);
     });
 
     it("renders untrusted content only through text nodes", () => {

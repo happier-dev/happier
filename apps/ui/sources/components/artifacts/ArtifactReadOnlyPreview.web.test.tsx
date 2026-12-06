@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
+import { ArtifactReadOnlyPreview, readArtifactPreview } from './ArtifactReadOnlyPreview.web';
+
+vi.mock('react-native', async () => vi.importActual('react-native-web'));
+
+it('opens a declared Workflow viewer and falls back for unrecognized kinds and unreadable content', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const body = JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+        kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'release', name: 'Approve the release',
+            document: { text: 'Ready to release?', references: [], attachments: [] },
+        }] },
+    }));
+    const artifact: DecryptedArtifact = {
+        id: 'approval-flow', title: 'Release Flow', headerVersion: 1, bodyVersion: 1, seq: 1,
+        isDecrypted: true, createdAt: 0, updatedAt: 0, body,
+        rawHeader: { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 },
+    };
+    const render = (value: DecryptedArtifact) => act(async () => root.render(
+        <ArtifactReadOnlyPreview artifact={value}><p>Generic artifact preview</p></ArtifactReadOnlyPreview>,
+    ));
+
+    try {
+        const load = readArtifactPreview(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1);
+        expect(load).toBeDefined();
+        await expect(load!()).resolves.toHaveProperty('mount');
+        await render(artifact);
+        await vi.waitFor(() => expect(host.querySelector('[data-testid="workflow-preview"]')?.textContent ?? host.textContent).toContain('Approve the release'));
+        expect(host.textContent).not.toContain('Generic artifact preview');
+
+        await render({ ...artifact, id: 'ordinary', rawHeader: { kind: 'doc' } });
+        expect(host.textContent).toBe('Generic artifact preview');
+
+        await render({ ...artifact, body: 'broken payload', bodyVersion: 2 });
+        await vi.waitFor(() => expect(host.textContent).toBe('Generic artifact preview'));
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

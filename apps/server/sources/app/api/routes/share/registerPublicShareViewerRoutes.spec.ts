@@ -16,7 +16,10 @@ const { withAuthenticatedTestApp } = await import('../../testkit/sqliteFastify')
 const { registerPublicShareViewerRoutes } = await import('./registerPublicShareViewerRoutes');
 const { resolveStoredContentPublicShareSubjectOrigin } = await import('@/app/share/storedContentPublicShareOrigin');
 const { checkStoredContentPublicShareRateLimit } = await import('@/app/share/storedContentPublicShare');
-const PUBLIC_SHARE_VIEWER_SCRIPT = (await import('./publicShareViewerBundle.generated')).readPublicShareViewerScript();
+const assets = await import('./publicShareViewerBundle.generated');
+const PUBLIC_SHARE_VIEWER_SCRIPT = assets.readPublicShareViewerAsset(assets.publicShareViewerEntryId)!;
+const PUBLIC_SHARE_ENTRY_URL = `/s/_viewer/${assets.publicShareViewerEntryId}.js`;
+const LEGACY_SCRIPT = `void import(${JSON.stringify(PUBLIC_SHARE_ENTRY_URL)});`;
 const shareViewerOwner = await import('./registerPublicShareViewerRoutes');
 const profileViewerOwner = await import('../account/registerPublicProfileReadRoutes');
 const { createServerFeatureGatedRouteApp } = await import('@/app/features/catalog/serverFeatureGate');
@@ -31,7 +34,7 @@ describe('public share landing recovery through the HTTP owner', () => {
         mocks.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
         mocks.db.artifact.findFirst.mockResolvedValue({ id: 'artifact' });
         vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', 'https://home.example.test');
-        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.example.test');
+        vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN', 'preview.other.test');
         vi.stubEnv('HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER', '1');
     });
     afterEach(() => vi.unstubAllEnvs());
@@ -48,10 +51,10 @@ describe('public share landing recovery through the HTTP owner', () => {
             // A Home that never serves a public viewer keeps no viewer bundle resident.
             expect(listenJobs).toBe(0);
             await app.listen({ port: 0, host: '127.0.0.1' });
-            const load = kind === 'share' ? shareViewerOwner.loadPublicShareViewerScript : profileViewerOwner.loadPublicProfileHtml;
+            const load = kind === 'share' ? shareViewerOwner.loadPublicShareViewerAssets : profileViewerOwner.loadPublicProfileHtml;
             const first = load();
             expect(load()).toBe(first);
-            if (kind === 'share') expect(await first).toBe(PUBLIC_SHARE_VIEWER_SCRIPT);
+            if (kind === 'share') expect(await first).toBe(assets);
             else {
                 const html = (await profileViewerOwner.loadPublicProfileHtml()).renderPublicProfileHtml({ kind: 'unavailable' });
                 expect(html).toContain('Profile unavailable');
@@ -90,7 +93,7 @@ describe('public share landing recovery through the HTTP owner', () => {
                 const asset = await app.inject({ method: 'GET', url: `/s/${lookupId}/viewer.js`, headers });
                 expect(asset.statusCode).toBe(200);
                 expect(asset.headers['content-type']).toContain('application/javascript');
-                expect(asset.body).toBe(PUBLIC_SHARE_VIEWER_SCRIPT);
+                expect(asset.body).toBe(LEGACY_SCRIPT);
             }
             expect(mocks.db.publicSessionShare.findUnique).not.toHaveBeenCalled();
             expect(mocks.db.artifact.findFirst).not.toHaveBeenCalled();
@@ -106,13 +109,13 @@ describe('public share landing recovery through the HTTP owner', () => {
         if (!origin) throw new Error('Missing test origin');
         const headers = { host: new URL(origin).host };
         const digest = createHash('sha256').update(PUBLIC_SHARE_VIEWER_SCRIPT).digest('hex');
-        const assetUrl = '/s/_viewer/' + digest + '.js';
+        const assetUrl = PUBLIC_SHARE_ENTRY_URL;
         await withAuthenticatedTestApp(registerPublicShareViewerRoutes, async app => {
             for (const id of [lookupId, 'another-share']) {
                 const landing = await app.inject({ method: 'GET', url: '/s/' + id, headers });
                 expect(landing.statusCode).toBe(200);
                 expect(landing.headers['cache-control']).toBe('no-store');
-                expect(landing.body).toContain('<script src="' + assetUrl + '" defer>');
+                expect(landing.body).toContain('<script type="module" src="' + assetUrl + '">');
                 expect(landing.body).not.toContain(id);
                 expect(landing.body).not.toContain(PUBLIC_SHARE_VIEWER_SCRIPT);
             }
@@ -128,7 +131,12 @@ describe('public share landing recovery through the HTTP owner', () => {
             const legacy = await app.inject({ method: 'GET', url: '/s/' + lookupId + '/viewer.js', headers });
             expect(legacy.statusCode).toBe(200);
             expect(legacy.headers['cache-control']).toBe('no-store');
-            expect(legacy.body).toBe(asset.body);
+            expect(legacy.body).toBe(LEGACY_SCRIPT);
+            const chunkId = assets.publicShareViewerAssetIds.find(id => id !== assets.publicShareViewerEntryId)!;
+            const chunk = await app.inject({ method: 'GET', url: `/s/_viewer/${chunkId}.js`, headers });
+            expect(chunk.statusCode).toBe(200);
+            expect(chunk.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+            expect(chunk.body).toBe(assets.readPublicShareViewerAsset(chunkId));
             const wrongDigest = await app.inject({ method: 'GET', url: '/s/_viewer/' + '0'.repeat(64) + '.js', headers });
             expect(wrongDigest.statusCode).toBe(404);
             expect(wrongDigest.headers['cache-control']).toBe('no-store');

@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import { disposePublicShareViewerContent, loadPublicShareViewerContent, readPublicSessionTranscriptText, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
+import { loadArtifactViewer } from 'happier:public-artifact-viewers';
 
 const root = document.getElementById("public-share-viewer");
 if (root) {
@@ -8,6 +9,7 @@ if (root) {
     // or malformed delivery metadata keeps active files download-only.
     const renderOptions: PublicShareViewerRenderOptions = {
         delivery: root.getAttribute('data-public-share-delivery') === 'isolated-origin' ? 'isolated-origin' : 'main-origin',
+        loadArtifactViewer,
     };
     let consent = false;
     let text = "";

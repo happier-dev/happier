@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import type { StoredContentPublicShareReadResponseV1 } from '@happier-dev/protocol/sharing/public-viewer';
-import { loadPublicShareViewerScript } from './registerPublicShareViewerRoutes';
+import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 
 it('opens an anonymous text Artifact from the served bundle with code generation disabled', async () => {
     const origin = 'https://artifact.preview.example.net';
@@ -23,8 +23,7 @@ it('opens an anonymous text Artifact from the served bundle with code generation
     const document = { getElementById: () => root, createElement: (tag: string): Node => ({ tag }) };
     const root = { ownerDocument: document, getAttribute: () => 'isolated-origin',
         replaceChildren: (...nodes: Node[]) => { rendered = nodes; } };
-    // Keep cloned DTOs in the VM's realm, just as a browser does.
-    runInNewContext(`globalThis.structuredClone = value => JSON.parse(JSON.stringify(value));\n${await loadPublicShareViewerScript()}`, {
+    runInNewContext(await bundlePublicShareViewerForVm(), {
         document, location: { origin, pathname, hash: `#k=${'A'.repeat(43)}` }, fetch,
         URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, crypto: globalThis.crypto,
         atob, btoa, addEventListener() {},

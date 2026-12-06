@@ -5,7 +5,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL
     computeContentPublicKeyFingerprint, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1,
     sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactHeaderMetadataV1Schema, ArtifactSignedInLinkJoinReadV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -136,7 +136,12 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         });
     });
 
-    it.each(['plain', 'e2ee'] as const)('joins %s links only as self, isolates anonymous routes and separates link from grant revocation', async mode => {
+    it.each([
+        { mode: 'plain', kind: 'bot_template.v1' },
+        { mode: 'e2ee', kind: 'bot_template.v1' },
+        { mode: 'plain', kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+        { mode: 'e2ee', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
+    ] as const)('joins $mode $kind links only as self, isolates anonymous routes and separates link from grant revocation', async ({ mode, kind }) => {
         const account = (accountMode = mode) => db.account.create({ data: { encryptionMode: accountMode,
             ...(accountMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const owner = await account();
@@ -153,9 +158,11 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } } } };
         const encode = async (value: unknown) => mode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
             : new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey));
+        const header = kind === 'bot_template.v1' ? projectBotTemplateArtifactHeaderV1(released) : { kind, title: 'Garden' };
+        const body = JSON.stringify(kind === 'bot_template.v1' ? released : { v: 1, title: 'Garden' });
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }), headerVersion: 1, bodyVersion: 1,
-            header: await encode(projectBotTemplateArtifactHeaderV1(released)), body: await encode({ body: JSON.stringify(released) }),
+            kind: deriveArtifactStoredKindV1(header), headerVersion: 1, bodyVersion: 1,
+            header: await encode(header), body: await encode({ body }),
             dataEncryptionKey: privacyKit.decodeBase64(mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrap(owner.contentPublicKey!)),
         } });
         const lookupId = crypto.randomUUID();
@@ -191,8 +198,13 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
             expect((await app.inject({ method: 'GET', url: joinUrl })).statusCode).toBe(401);
             const prepared = await app.inject({ method: 'GET', url: joinUrl, headers: headers(recipient.id) });
             expect(prepared.statusCode, prepared.body).toBe(200);
-            expect(prepared.json()).toMatchObject({ artifactId: artifact.id, authorAccountId: owner.id, encryptionMode: mode });
-            if (mode === 'e2ee') expect(openPublicShareDataKeyV1({ encryptedDataKey: prepared.json().encryptedDataKey, secret: 'A'.repeat(43) })).toEqual(dataKey);
+            const opened = ArtifactSignedInLinkJoinReadV1Schema.parse(prepared.json());
+            if (kind !== 'bot_template.v1') expect(opened.documentInfo).toEqual({ seq: artifact.seq,
+                createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime() });
+            expect(opened).toMatchObject({ artifactId: artifact.id, authorAccountId: owner.id, encryptionMode: mode });
+            if (opened.content.kind !== 'artifact') throw new Error('Join returned non-Artifact content');
+            if (mode === 'e2ee') expect(openPublicShareDataKeyV1({ encryptedDataKey: opened.encryptedDataKey!, secret: 'A'.repeat(43) })).toEqual(dataKey);
+            else expect(decodePlainArtifactStoredContent(opened.content.body)).toEqual({ body });
             expect(prepared.body).not.toMatch(/provenance|revisions|grants|sourceSession/);
             if (mode === 'e2ee') {
                 const refused = await app.inject({ method: 'POST', url: joinUrl, headers: headers(plainRecipient.id), payload: {} });
@@ -205,8 +217,18 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
             expect(joined.statusCode, joined.body).toBe(200);
             expect(joined.json()).toEqual({ artifactId: artifact.id, ownerAccountId: owner.id, access: 'view' });
             await db.artifactGrant.update({ where: { principalKind: 'account', artifactId_accountId: { artifactId: artifact.id, accountId: recipient.id } }, data: { accessLevel: 'edit' } });
-            const rejoined = await app.inject({ method: 'POST', url: joinUrl, headers: headers(recipient.id), payload: mode === 'e2ee' ? { keyEnvelope } : {} });
+            const readCursors = () => db.account.findMany({ where: { id: { in: [owner.id, recipient.id] } },
+                orderBy: { id: 'asc' }, select: { id: true, seq: true } });
+            const readRecipientEnvelope = () => db.artifactKeyEnvelope.findUnique({
+                where: { artifactId_recipientAccountId: { artifactId: artifact.id, recipientAccountId: recipient.id } },
+            });
+            const cursors = await readCursors();
+            const envelope = await readRecipientEnvelope();
+            const rejoined = await app.inject({ method: 'POST', url: joinUrl, headers: headers(recipient.id),
+                payload: mode === 'e2ee' ? { keyEnvelope: { ...keyEnvelope, encryptedDataKey: wrap(recipient.contentPublicKey!) } } : {} });
             expect(rejoined.json()).toMatchObject({ access: 'edit' });
+            expect(await readCursors()).toEqual(cursors);
+            expect(await readRecipientEnvelope()).toEqual(envelope);
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: headers(recipient.id) })).statusCode).toBe(200);
             expect((await app.inject({ method: 'DELETE', url: `/v1/artifact-signed-in-links/${artifact.id}`, headers: headers(owner.id) })).statusCode).toBe(200);
             expect((await app.inject({ method: 'POST', url: joinUrl, headers: headers(peer.id), payload: {} })).statusCode).toBe(404);

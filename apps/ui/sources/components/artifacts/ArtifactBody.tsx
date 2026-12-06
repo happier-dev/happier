@@ -15,14 +15,23 @@ import { ArtifactWidgetBody } from './ArtifactWidgetBody';
 import { ArtifactPassageSelection, type ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { showArtifactPassageRefineSheet } from './ArtifactPassageRefineSheet';
 import { ArtifactProseBody } from './ArtifactProseBody';
+import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 
 /** Dispatch the opened body through its one kind-specific renderer. */
-export function ArtifactBody(props: Readonly<{
+type ArtifactBodyProps = Readonly<{
     artifact: DecryptedArtifact;
     prepared: ArtifactViewRead | null;
     onRetry: () => void;
     margin?: ArtifactPassageMargin;
-}>) {
+}>;
+
+export function ArtifactBody(props: ArtifactBodyProps) {
+    return <ArtifactReadOnlyPreview artifact={props.artifact} binaryBytes={props.prepared?.binaryBytes}>
+        <ArtifactBodyFallback {...props} />
+    </ArtifactReadOnlyPreview>;
+}
+
+function ArtifactBodyFallback(props: ArtifactBodyProps) {
     const artifact = props.artifact;
     if (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)) return <ArtifactHtmlBody
         artifactId={artifact.id} headerVersion={artifact.headerVersion} bodyVersion={artifact.bodyVersion}
