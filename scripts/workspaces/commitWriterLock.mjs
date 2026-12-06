@@ -93,7 +93,11 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
     const pendingPredecessor = () => tickets().sort().find(entry => {
       if (entry >= name) return false;
-      const record = readRecord(join(queue, entry, 'writer'));
+      let record;
+      // A live writer rewrites its ticket in place when it is promoted, so a concurrent reader
+      // can see a partial file. Only a live writer is ever mid-write: treat it as pending.
+      try { record = readRecord(join(queue, entry, 'writer')); }
+      catch (error) { if (error instanceof SyntaxError) return true; throw error; }
       return record?.repo === repo && record.ref === scopeRef &&
         (!entry.startsWith(priorityPrefix) || record.restoresHead);
     });
