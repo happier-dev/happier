@@ -34,8 +34,8 @@ test('registered minimums reject overlapping entries and distinguish SQL overage
   }
   for (const name of names) {
     const ledger = journeys[name].justification;
-    const { minimum } = compileJustification(ledger);
-    assert.ok(minimum.http + minimum.rpc + minimum.sql > 0);
+    compileJustification(ledger);
+    if (!ledger.operations.length) continue;
     assert.throws(() => compileJustification({ ...ledger, operations: [
       ...ledger.operations, { ...ledger.operations[0], id: 'overlapping-extra-allowance' },
     ] }), /overlapping/);
@@ -62,4 +62,25 @@ test('registered minimums reject overlapping entries and distinguish SQL overage
   assert.equal(verdict.failed, true);
   assert.equal(verdict.incomplete, false);
   assert.match(verdict.output, /UNJUSTIFIED workflowCreate sql .*INSERT Artifact .*app\/artifacts\/create.ts:42:4/);
+});
+
+test('a retained destination can declare a zero-network minimum', async () => {
+  const { checkJustifications } = await import('./justification.mjs');
+  const journeys = { picker: { justification: {
+    basis: 'The open picker reads the retained projection of the current selection.',
+    responseBytes: 'responseBodyWireBytes', operations: [],
+  } } };
+  const picker = { status: 'ok', requests: 0, requestDetails: [] };
+  const run = { flows: { picker } };
+  const idle = checkJustifications(run, journeys);
+  assert.equal(idle.failed, false);
+  assert.equal(idle.incomplete, false);
+  assert.deepEqual(picker.justification.totals.http, { minimum: 0, known: 0, observed: 0, excess: 0 });
+
+  picker.requests = 1;
+  picker.requestDetails = [{ order: 1, endpoint: 'GET /v1/features', callSite: 'featureApi.ts#refresh',
+    requestBytes: 0, responseBodyWireBytes: 13, sqlStatements: 0 }];
+  const opened = checkJustifications(run, journeys);
+  assert.equal(opened.failed, true);
+  assert.match(opened.output, /UNJUSTIFIED picker http GET \/v1\/features featureApi\.ts#refresh/);
 });

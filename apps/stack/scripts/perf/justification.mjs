@@ -13,7 +13,9 @@ export function readSqlStatementFingerprints(value) {
 }
 
 export function compileJustification(ledger) {
-  if (!ledger?.basis || !['decodedBytes', 'responseBodyWireBytes'].includes(ledger.responseBytes) || !Array.isArray(ledger.operations) || !ledger.operations.length) throw new Error('Ledger needs a fixture basis and operations');
+  if (!ledger?.basis || !['decodedBytes', 'responseBodyWireBytes'].includes(ledger.responseBytes) || !Array.isArray(ledger.operations)) {
+    throw new Error('Ledger needs a fixture basis, response byte metric, and operations array');
+  }
   const limits = new Map();
   const minimum = Object.fromEntries(metrics.map(metric => [metric, 0]));
   const operations = new Set();
