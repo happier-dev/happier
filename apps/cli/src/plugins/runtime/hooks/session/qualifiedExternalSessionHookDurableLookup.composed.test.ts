@@ -5,9 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+    AccountSettingsSchema,
+    deriveExternalSessionsAutoLinkSourcePolicyIdV1,
+    FeaturesResponseSchema,
     resolveExternalSessionsSourceKey,
     resolveExternalSessionsSourceKeysForPersistedTagLookup,
 } from '@happier-dev/protocol';
+import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
+import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { codexExternalSessionsContribution } from '@happier-dev/plugins-codex';
 import type {
     AgentExternalSessionsManagedEndpointRead,
@@ -18,12 +23,19 @@ import {
     resolveExternalSessionTagLookupCandidates,
 } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { configuration } from '@/configuration';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildExternalSessionMetadata, resolveExternalSessionIndexedTagLookup } from '@/api/session/external/linking/ensureExternalSessionLink';
 import { resolveExternalSessionSourceKeyOwner } from '@/session/actions/externalSessions/providerOpsResolution';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { createExternalSessionObservationProjection } from '@/api/session/external/leases/createExternalSessionObservationProjection';
+import { createExternalSessionObservationReconciler } from '@/api/session/external/leases/createExternalSessionObservationReconciler';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
 const {
     readCredentialsMock,
@@ -39,7 +51,21 @@ vi.mock('@/persistence', async (importOriginal) => ({
     readStoredCredentials: readStoredCredentialsMock,
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return {
+        ...actual,
+        // Keep module loading real even when the checkout's generated publication excludes Claude.
+        readFileSync: (...args: Parameters<typeof actual.readFileSync>) => (
+            String(args[0]).replaceAll('\\', '/').endsWith(`/${BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH}`)
+                ? '[]'
+                : actual.readFileSync(...args)
+        ),
+    };
+});
+
 import {
+    createQualifiedExternalSessionHookDaemonIngress,
     resolveDurableCurrentLink,
 } from './qualifiedExternalSessionHookDaemonIngress';
 
@@ -90,16 +116,17 @@ describe('qualified External Session hook durable lookup composition', () => {
         );
         priorCodexHome = process.env.CODEX_HOME;
         process.env.CODEX_HOME = codexHome;
+        const pluginIds = ['happier.agent.claude', 'happier.agent.codex'];
         runtimeFixture = await createAdmittedPluginRuntimeFixture({
             happyHomeDir: configuration.happyHomeDir,
             controller: pluginReloadController,
             runtimeOptions: {
-                pluginIds: [
-                    'happier.agent.claude',
-                    'happier.agent.codex',
-                    'happier.agent.ohmypi',
-                    'happier.agent.opencode',
-                ],
+                contributes: createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds })),
+                pluginIds,
+                scopedActionRuntime: {
+                    credentials: { token: 'installer-account-token', encryption: null },
+                    actionsSettingsProvider: createActionSettingsProvider({ scopeKey: 'installer-account' }),
+                },
             },
         });
     });
@@ -118,11 +145,171 @@ describe('qualified External Session hook durable lookup composition', () => {
 
     beforeEach(() => {
         vi.restoreAllMocks();
-        readCredentialsMock.mockResolvedValue(null);
-        readStoredCredentialsMock.mockResolvedValue({
+        readCredentialsMock.mockReset().mockResolvedValue(null);
+        readStoredCredentialsMock.mockReset().mockResolvedValue({
             token: 'token-1',
             encryption: null,
         });
+    });
+
+    it('auto-links a Claude Stop under Browse source consent even when the linked identity adds a project', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-hook-claude-'));
+        const machineId = 'machine-1';
+        const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const claudeIdentity = {
+            v: 1 as const,
+            agent,
+            source: { kind: 'claudeConfig', contractVersion: 1 as const },
+        };
+        const projectId = 'project-one';
+        const remoteSessionId = 'claude-native-session';
+        const transcript = join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`);
+        vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+        vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', '');
+
+        const projection = createExternalSessionObservationProjection({
+            reconciler: createExternalSessionObservationReconciler({
+                acquireObserver: async () => { throw new Error('No observer demand in this fixture'); },
+                requestTranscriptRefresh: async () => { throw new Error('No transcript demand in this fixture'); },
+            }),
+            publishField: async () => {},
+        });
+        const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+        try {
+            await mkdir(join(configDir, 'projects', projectId), { recursive: true });
+            await writeFile(transcript, JSON.stringify({
+                type: 'user',
+                sessionId: remoteSessionId,
+                uuid: 'message-1',
+                cwd: configDir,
+                timestamp: new Date().toISOString(),
+                message: { role: 'user', content: 'fixture' },
+            }) + '\n');
+            const browseSource = { kind: 'claudeConfig', configDir };
+            const browseOwner = await resolveExternalSessionSourceKeyOwner('claude', browseSource);
+            if (!browseOwner) throw new Error('Claude Browse source is unavailable');
+            const sourcePolicyId = deriveExternalSessionsAutoLinkSourcePolicyIdV1({
+                machineId, qualifiedIdentity: claudeIdentity, canonicalResolvedSourceKey: browseOwner.sourceKey,
+            });
+            const selectAccount = (scopeKey: string, allow: boolean) => {
+                readStoredCredentialsMock.mockResolvedValue({ token: `${scopeKey}-token`, encryption: null });
+                setActiveAccountSettingsSnapshot({
+                    scopeKey,
+                    source: 'network',
+                    settings: AccountSettingsSchema.parse({
+                        externalSessionsSettingsV1: {
+                            v: 1,
+                            keepPassivelyFollowingAfterRestart: false,
+                            autoLinkSourcePolicies: allow ? [{
+                                machineId, qualifiedIdentity: claudeIdentity, sourcePolicyId, enabledAtMs: 1,
+                            }] : [],
+                        },
+                    }),
+                    loadedAtMs: Date.now(),
+                    settingsVersion: 1,
+                    settingsSecretsReadKeys: [],
+                });
+            };
+            const home: { session?: ReturnType<typeof createSessionRecordFixture> } = {};
+            vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+                if (url.endsWith('/v1/account/encryption/currentness')) {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+                }
+                if (home.session && new URL(url).pathname === '/v2/sessions/happier-session-1') {
+                    return { status: 200, data: { session: home.session } };
+                }
+                if (new URL(url).pathname.startsWith('/v1/kv/external-session-identity-backfill')) {
+                    return { status: 404, data: { error: 'Key not found' } };
+                }
+                throw new Error('Unexpected Home GET');
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, options) => {
+                if (url.endsWith('/v2/sessions/lookup-by-tags')) {
+                    return { status: 200, data: { sessions: [], externalIdentities: [] } };
+                }
+                if (url.endsWith('/v1/sessions')) {
+                    expect(options?.headers?.Authorization).toBe('Bearer requester-account-token');
+                    expect(body).toMatchObject({ currentStorageState: 'machine_only', encryptionMode: 'plain' });
+                    const create = body as { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown };
+                    home.session = createSessionRecordFixture({
+                        id: 'happier-session-1', encryptionMode: 'plain',
+                        metadata: create.sharedMetadata.ciphertext, metadataLayoutVersion: 1,
+                        ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.parse(create.ownerMetadata),
+                        currentStorageState: 'machine_only', share: null,
+                    });
+                    return { status: 200, data: { created: true, session: home.session } };
+                }
+                throw new Error('Unexpected Home POST');
+            });
+            vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { externalIdentity: 'claimed' } });
+            vi.stubGlobal('fetch', async (url: string) => {
+                if (!url.endsWith('/v1/features')) throw new Error('Unexpected Home request');
+                return Response.json(FeaturesResponseSchema.parse({
+                    features: {},
+                    capabilities: { encryption: {
+                        storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true,
+                    } },
+                }));
+            });
+            const runtime = lease.registry.agentRuntimesByAgentId.get('claude');
+            const variant = runtime?.externalSessionHooks?.installationVariants[0];
+            const stop = variant?.events.find((event) => event.nativeEventName === 'Stop');
+            if (!runtime?.retirementSignal || !variant || !stop) throw new Error('Claude Stop is unavailable');
+            const ingress = createQualifiedExternalSessionHookDaemonIngress({
+                machineId, projection, isFeatureEnabled: () => true,
+            });
+            const principal = ingress.createPrincipal({
+                installationIdentity: 'claude-installation-1',
+                machineId,
+                agentId: 'claude',
+                qualifiedContributionId: agent,
+                variantId: variant.variantId,
+                eventId: stop.eventId,
+                pluginOccurrenceId: runtime.occurrenceId,
+                retirementSignal: runtime.retirementSignal,
+            });
+            ingress.enable(principal.principalRef);
+            const deliverStop = () => {
+                const now = Date.now();
+                return ingress.handleAuthenticatedEvent({
+                    token: principal.token,
+                    eventId: stop.eventId,
+                    forwardingStartedAtMs: now,
+                    observedAtMs: now,
+                    nativePayload: {
+                        hook_event_name: 'Stop',
+                        session_id: remoteSessionId,
+                        stop_hook_active: false,
+                        transcript_path: transcript,
+                    },
+                    signal: new AbortController().signal,
+                });
+            };
+            // Exercise the hook against an idle clock and deterministic HTTP replies. Vitest's
+            // cold source imports can otherwise consume the native callback's deadline.
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            selectAccount('foreign-account', false);
+            await expect(deliverStop()).resolves.toEqual({ state: 'ignored' });
+            expect(home.session).toBeUndefined();
+
+            selectAccount('requester-account', true);
+            const outcome = await deliverStop();
+            expect(home.session, JSON.stringify(outcome)).toMatchObject({
+                currentStorageState: 'machine_only',
+                ownerMetadata: { t: 'plain', v: { nativeSession: {
+                    externalSessionV1: { remoteSessionId, source: { ...browseSource, projectId } },
+                } } },
+            });
+            expect(outcome).toEqual({ state: 'admitted', facts: 1 });
+        } finally {
+            vi.useRealTimers();
+            await lease.release();
+            await projection.dispose();
+            resetActiveAccountSettingsSnapshotForTests();
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+            await rm(configDir, { recursive: true, force: true });
+        }
     });
 
     it('uses the real tag, plaintext metadata, current Agent identity, and observation owners', async () => {

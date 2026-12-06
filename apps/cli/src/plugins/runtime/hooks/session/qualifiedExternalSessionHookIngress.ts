@@ -129,6 +129,7 @@ type QualifiedExternalSessionHookIngressParams = Readonly<{
         agentId: string;
         qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1;
         source: AgentExternalSessionSource;
+        admittedSource: AgentExternalSessionSource;
     }>): Promise<Readonly<{
         accountScopeKey: string;
         canonicalResolvedSourceKey: string;
@@ -819,6 +820,7 @@ export function createQualifiedExternalSessionHookIngress(
                         agentId: principal.agentId,
                         qualifiedIdentity,
                         source: resolvedIdentity.source,
+                        admittedSource: resolvedSource,
                     }),
                     composed.terminal,
                 );
