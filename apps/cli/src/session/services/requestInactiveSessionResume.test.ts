@@ -278,6 +278,26 @@ describe('requestInactiveSessionResume', () => {
     expect(accepted[0]).not.toHaveProperty('executionAuthorization');
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
+  it.each(['machine-2', 'machine-1'] as const)('asks the Session Machine %s to resume when the caller holds a transport installed on machine-1', async hostMachineId => {
+    callMachineRpc.mockClear();
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    const installed = vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId: 'session-1' }));
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'cross-machine-send',
+      rawSession: rawSession({ machineId: hostMachineId }), metadata: { ...metadata, machineId: hostMachineId },
+      executionAuthority: 'account_automation',
+      machineRpcTransport: installed, machineRpcTransportMachineId: 'machine-1',
+    })).resolves.toEqual({ ok: true });
+    if (hostMachineId === 'machine-1') {
+      expect(installed).toHaveBeenCalledOnce();
+      expect(callMachineRpc).not.toHaveBeenCalled();
+    } else {
+      // A launch on the sender's Machine would start another Machine's Session there.
+      expect(installed).not.toHaveBeenCalled();
+      expect(callMachineRpc).toHaveBeenCalledOnce();
+      expect(callMachineRpc.mock.calls[0]?.[0]).toMatchObject({ machineId: 'machine-2',
+        request: { type: 'resume-session', sessionId: 'session-1' } });
+    }
+  });
   it('delivers the invocation initial goal in the existing resume request without changing saved launch controls', async () => {
     callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'goal-request',

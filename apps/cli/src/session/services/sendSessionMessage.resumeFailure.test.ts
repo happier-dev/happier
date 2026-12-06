@@ -395,6 +395,39 @@ describe('a message send after Stop', () => {
     }
   });
 
+  it('sends an agent wake for an inactive Session on another Machine to that Machine, never to a local launch', async () => {
+    receiverMetadata = { machineId: 'machine-2' };
+    // The receiving Machine cannot be reached: its refusal is the outcome, not a launch here.
+    sockets.refuseMachineRpc = true;
+    const localId = 'agent-cross-machine-send';
+    const incumbentPost = http.post.getMockImplementation()!;
+    http.post.mockImplementation(async (url: string, ...rest: unknown[]) => url.endsWith(`/pending/${localId}/delivery/block`)
+      ? { status: 200, data: { ok: true } } : incumbentPost(url, ...rest));
+    const credentials = { token: 'account-token', encryption: null };
+    const machineAdmissionTransport = vi.fn(async () => ({ status: 'accepted', localId } as const));
+    const localLaunch = vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId }));
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: senderSessionId,
+      mode: 'plain', ctx: null, getCurrentTurnWorkDepth: () => 0, getCurrentSessionWorkDepth: () => 0,
+      sessionMessageReplyPublisher: { sessionId: senderSessionId,
+        mutateSessionMessageReply: vi.fn(), publishSessionMessageReply: vi.fn() },
+      machineAdmissionTransport,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: localLaunch },
+    });
+    const actionCaller = { kind: 'session', sessionId: senderSessionId, starterDepth: 0, turnDepth: 0 } as const;
+    const result = await deps.sessionSendMessage({ context: { authority: 'account_automation', actionCaller },
+      actionCaller, sessionId, localId, message: 'new instruction', reply: 'none',
+      requestedAction: { v: 1, kind: 'send_now' },
+      sessionInputSource: { ...protectedSender.request.sourceSession,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } },
+    });
+    expect(machineAdmissionTransport).toHaveBeenCalledOnce();
+    expect(localLaunch).not.toHaveBeenCalled();
+    // The other Machine's refusal settles the accepted input; the admission receipt stands.
+    expect(http.post.mock.calls.filter(([url]) => String(url).endsWith('/delivery/block')).map(([, body]) => body))
+      .toEqual([{ reason: 'session_input_target_unavailable' }]);
+    expect(result).toMatchObject({ status: 'accepted', localId });
+  });
+
   it.each(['confirmed', 'autonomous'] as const)('settles %s plugin Send after person Stop', async intent => {
     heldStop();
     const credentials = { token: 'account-token', encryption: null };

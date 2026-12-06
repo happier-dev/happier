@@ -290,6 +290,8 @@ type SendSessionMessageParams = Readonly<{
     request: unknown,
     options?: Readonly<{ signal?: AbortSignal }>,
   ) => Promise<unknown>;
+  /** Set when `machineResumeTransport` reaches only the Machine it is installed on. */
+  machineResumeTransportMachineId?: string;
   /** Hosting daemon only; automatic delivery still passes the common resume admission. */
   spawnSession?: Parameters<typeof requestInactiveSessionResume>[0]['spawnSession'];
   /**
@@ -2108,7 +2110,8 @@ export async function sendSessionMessage(
         timeoutMs: params.timeoutMs,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.machineResumeTransport
-          ? { machineRpcTransport: params.machineResumeTransport }
+          ? { machineRpcTransport: params.machineResumeTransport,
+            ...(params.machineResumeTransportMachineId ? { machineRpcTransportMachineId: params.machineResumeTransportMachineId } : {}) }
           : {}),
         ...(params.spawnSession ? { spawnSession: params.spawnSession } : {}),
       });

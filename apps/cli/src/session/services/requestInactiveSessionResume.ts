@@ -232,6 +232,11 @@ export async function requestInactiveSessionResume(params: Readonly<{
     request: unknown,
     options?: Readonly<Pick<Parameters<typeof callMachineRpc>[0], 'signal' | 'timeoutMs' | 'reattachOnReconnect' | 'requestId' | 'authorityCeiling'>>,
   ) => Promise<unknown>;
+  /**
+   * The Machine `machineRpcTransport` is installed on, when it can only reach that
+   * Machine. A Session hosted elsewhere is resumed through its own Machine's RPC.
+   */
+  machineRpcTransportMachineId?: string;
 }> & (Readonly<{ localId: string; requestId?: never }> | Readonly<{ requestId: string; localId?: never }>)): Promise<InactiveSessionResumeResult> {
   const requestId = params.requestId ?? params.localId;
   const resumeIntent = resolveSessionResumeControlIntent(params);
@@ -298,6 +303,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
   }
   if (params.initialGoal) options.initialGoal = params.initialGoal;
 
+  // The Session's Machine owns its launch; an installed transport serves only its own Machine.
+  const machineRpcTransport = params.machineRpcTransportMachineId === undefined
+    || params.machineRpcTransportMachineId === machineId ? params.machineRpcTransport : undefined;
   const startedAtMs = Date.now();
   const readinessSpawnNonce = params.waitForReady === true
     ? createStableSpawnNonce('inactive-session.resume', {
@@ -317,7 +325,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       ...(failure.runtimeFailureReason ? { runtimeReason: failure.runtimeFailureReason } : {}),
       outcomeCode: failure.code, elapsedMs: Date.now() - startedAtMs,
       cancelled: params.signal?.aborted === true,
-      transport: params.machineRpcTransport && !params.externalAction ? 'direct' : 'machine_rpc',
+      transport: machineRpcTransport && !params.externalAction ? 'direct' : 'machine_rpc',
     });
     if (failure.code !== 'timeout') return failure;
     const requestDisposition = readRpcRequestDisposition(error);
@@ -345,8 +353,8 @@ export async function requestInactiveSessionResume(params: Readonly<{
     const request = buildMachineResumeRequest(options, params.sessionId, spawnNonce);
     const response = params.spawnSession && !params.externalAction
       ? await params.spawnSession({ ...options, ...(spawnNonce ? { spawnNonce } : {}) })
-      : params.machineRpcTransport && !params.externalAction
-      ? await params.machineRpcTransport(
+      : machineRpcTransport && !params.externalAction
+      ? await machineRpcTransport(
           method,
           request,
           { requestId: spawnRpcRequestId, timeoutMs: resolveSessionStartupTimeoutMs(params.timeoutMs),
@@ -421,8 +429,8 @@ export async function requestInactiveSessionResume(params: Readonly<{
           },
           ...(observation ? { signal: observation.signal } : {}),
         };
-        return normalizeSpawnSessionNonceResolution(params.machineRpcTransport && !params.externalAction
-          ? await params.machineRpcTransport(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, options)
+        return normalizeSpawnSessionNonceResolution(machineRpcTransport && !params.externalAction
+          ? await machineRpcTransport(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, options)
           : await callMachineRpc({ credentials: params.credentials, machineId,
             method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, ...options }));
       },

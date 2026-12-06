@@ -766,7 +766,7 @@ export function createCliMessageActionDeps(
             ? { machineAdmissionTransport: params.machineAdmissionTransport }
             : {}),
           ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-          ...(machineResumeTransport ? { machineResumeTransport } : {}),
+          ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
           ...sendModelSelection,
           ...(signal ? { signal } : {}),
         });
@@ -862,7 +862,7 @@ export function createCliMessageActionDeps(
         ...(params.machineAdmissionTransport
           ? { machineAdmissionTransport: params.machineAdmissionTransport }
           : {}),
-        ...(machineResumeTransport ? { machineResumeTransport } : {}),
+        ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
         ...(signal ? { signal } : {}),
       });
       if (!result.ok && result.code === 'machine_admission_transport_unavailable'
