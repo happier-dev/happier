@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import Fastify from 'fastify';
 
+import { redactSentryEvent, redactSentryLog } from '../../app/monitoring/sentryLogRedaction';
 import { log, logger, serializeHttpRequestForLog } from './log';
 
 describe('log', () => {
@@ -83,6 +84,74 @@ describe('log', () => {
     expect(rendered).not.toContain('cookie-secret');
     expect(rendered).not.toContain('sk-live-secret');
     expect(rendered).not.toContain('pw-secret');
+  });
+
+  it.each([
+    {
+      name: 'credential aliases in fields, nested objects and arrays',
+      fields: {
+        botToken: 'synthetic-bot-credential',
+        nested: { deeper: { privateKey: 'synthetic-private-credential' } },
+        entries: [{ clientSecret: 'synthetic-client-credential' }],
+      },
+      message: 'Provider request failed',
+      secrets: ['synthetic-bot-credential', 'synthetic-private-credential', 'synthetic-client-credential'],
+    },
+    {
+      name: 'error cause fields and copies of their values in error text',
+      fields: {
+        error: new Error('Provider rejected synthetic-cause-credential', {
+          cause: Object.assign(new Error('Upstream refused the request'), {
+            clientSecret: 'synthetic-cause-credential',
+            code: 'UPSTREAM_REFUSED',
+          }),
+        }),
+      },
+      message: 'Provider request failed',
+      secrets: ['synthetic-cause-credential'],
+      diagnostics: ['Provider rejected', 'Upstream refused the request', 'UPSTREAM_REFUSED'],
+    },
+    {
+      name: 'capability URLs in diagnostic text and structure',
+      fields: { url: 'https://example.test/v1/public-share/synthetic-share-capability/messages' },
+      message: 'Fetch failed at /v1/plugins/webhooks/synthetic-hook-capability',
+      secrets: ['synthetic-share-capability', 'synthetic-hook-capability'],
+      diagnostics: ['/v1/public-share/:token/messages', '/v1/plugins/webhooks/:token'],
+    },
+  ])('redacts $name across the server sinks', ({ fields, message, secrets, diagnostics = [] }) => {
+    logger.level = 'info';
+    const records = captureOutput();
+    const attributes = { ...fields, requestId: 'support-request-42', sessionId: 'support-session-42' };
+
+    log(attributes, message);
+    const originalException = 'error' in fields ? fields.error : undefined;
+    if (originalException instanceof Error) {
+      logger.error(originalException);
+      logger.error({ err: originalException });
+      logger.error('Provider result: %o', { error: originalException });
+      const implicit = records.slice(1, 3);
+      expect(implicit).toHaveLength(2);
+      for (const record of implicit) expect(record.msg).toContain('Provider rejected');
+    }
+    const outputs = {
+      Pino: records,
+      'Sentry log': redactSentryLog({ level: 'error', message, attributes }),
+      'Sentry event': redactSentryEvent({
+        message,
+        extra: attributes,
+        ...(originalException instanceof Error ? {
+          exception: { values: [{ value: originalException.message }] },
+        } : {}),
+      }, { originalException }),
+    };
+
+    for (const [sink, output] of Object.entries(outputs)) {
+      const rendered = JSON.stringify(output);
+      for (const value of secrets) expect.soft(rendered, sink).not.toContain(value);
+      for (const value of ['support-request-42', 'support-session-42', ...diagnostics]) {
+        expect.soft(rendered, sink).toContain(value);
+      }
+    }
   });
 
   it('attributes the existing completion line from late authenticated context without extra log lines or content', async () => {

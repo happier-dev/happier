@@ -6,7 +6,6 @@ import { parseOptionalBooleanEnv } from "@/config/env";
 import { warn } from "@/utils/logging/log";
 import { isBunRuntime } from "@/utils/runtime/isBunRuntime";
 import { redactSentryEvent, redactSentryLog } from "./sentryLogRedaction";
-import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import { resolveSentryEnvironment } from './sentryEnvironment';
 
@@ -195,20 +194,6 @@ export function captureFastifyExceptionForSentry(error: unknown, request: {
     const path = redactHttpRequestUrlForLog(url);
     const ip = typeof request.ip === "string" ? request.ip : undefined;
     const userAgent = typeof request.headers?.["user-agent"] === "string" ? (request.headers["user-agent"] as string) : undefined;
-    const safeError = error instanceof Error
-        ? (() => {
-            const message = redactPublicShareCapabilityUrl(error.message);
-            const stack = typeof error.stack === "string"
-                ? redactPublicShareCapabilityUrl(error.stack)
-                : error.stack;
-            if (message === error.message && stack === error.stack) return error;
-            const redacted = new Error(message);
-            redacted.name = error.name;
-            redacted.stack = stack;
-            return redacted;
-        })()
-        : error;
-
     Sentry.withScope((scope) => {
         scope.setTag("runtime", "server");
         scope.setTag("http.method", method);
@@ -223,6 +208,6 @@ export function captureFastifyExceptionForSentry(error: unknown, request: {
             }
         }
 
-        Sentry.captureException(safeError);
+        Sentry.captureException(error);
     });
 }

@@ -6,6 +6,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { mkdirSync } from 'fs';
 import { join } from 'path';
 import { redactHttpRequestUrlForLog } from './redactHttpRequestUrlForLog';
+import { redactServerLogText, redactServerLogValue } from './redactServerLogValue';
 import { isBunRuntime } from '../runtime/isBunRuntime';
 
 // Single log file name created once at startup
@@ -31,7 +32,7 @@ function prepareConsolidatedLogFile(env: NodeJS.ProcessEnv): void {
       `[PINO] Remote debugging logs enabled - writing to ${consolidatedLogFile}`,
     );
   } catch (error) {
-    console.error('Failed to create logs directory:', error);
+    console.error('Failed to create logs directory:', redactServerLogValue(error));
   }
 }
 
@@ -240,36 +241,18 @@ function createServerLogger(
 ): pino.Logger {
   return pino({
     level: resolveServerLogLevelFromEnv(env),
-    redact: {
-      paths: [
-        'authorization',
-        '*.authorization',
-        'req.headers.authorization',
-        'headers.authorization',
-        'cookie',
-        '*.cookie',
-        'req.headers.cookie',
-        'headers.cookie',
-        'set-cookie',
-        '*.set-cookie',
-        'password',
-        '*.password',
-        'passwd',
-        '*.passwd',
-        'token',
-        '*.token',
-        'accessToken',
-        '*.accessToken',
-        'refreshToken',
-        '*.refreshToken',
-        'secret',
-        '*.secret',
-        'apiKey',
-        '*.apiKey',
-        'api_key',
-        '*.api_key',
-      ],
-      censor: '[REDACTED]',
+    hooks: {
+      logMethod(args, method) {
+        // Pino derives an implicit message from a leading Error or `err` before
+        // running serializers. Project Error arguments before that extraction
+        // and objects before interpolation can turn their fields into text.
+        const safeArgs = args.map((value, index) => {
+          if (typeof value !== 'object' || value === null) return value;
+          const safe = redactServerLogValue(value);
+          return index === 0 && value instanceof Error ? { err: safe } : safe;
+        }) as Parameters<typeof method>;
+        method.apply(this, safeArgs);
+      },
     },
     ...(transportTargets.length ? { transport: { targets: transportTargets } } : {}),
     formatters: {
@@ -278,7 +261,11 @@ function createServerLogger(
         localTime: formatLocalTime(typeof object.time === 'number' ? object.time : undefined),
       }),
     },
-    serializers: { req: serializeHttpRequestForLog, res: serializeHttpResponseForLog, error: pino.stdSerializers.err },
+    serializers: {
+      req: serializeHttpRequestForLog,
+      res: serializeHttpResponseForLog,
+      msg: (message: unknown) => typeof message === 'string' ? redactServerLogText(message) : message,
+    },
     timestamp: () => `,"time":${Date.now()},"localTime":"${formatLocalTime()}"`,
   });
 }

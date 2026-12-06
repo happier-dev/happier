@@ -1,60 +1,16 @@
 import type { Log } from "@sentry/node";
-import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
-
-const REDACTED_VALUE = "[redacted]";
-
-const SENSITIVE_KEY_PATTERN =
-    /^(authorization|cookie|set-cookie|password|passwd|token|secret|api[_-]?key|x-public-share-messages-access-token)$/i;
-
-function redactValueForKey(key: string): string | null {
-    return SENSITIVE_KEY_PATTERN.test(key) ? REDACTED_VALUE : null;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-    if (!value || typeof value !== "object") return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-}
-
-function redactRecursive(value: unknown, seen: WeakMap<object, unknown>): unknown {
-    if (typeof value === "string") return redactPublicShareCapabilityUrl(value);
-    if (!value || typeof value !== "object") return value;
-    if (seen.has(value)) return seen.get(value);
-
-    if (Array.isArray(value)) {
-        const out: unknown[] = [];
-        seen.set(value, out);
-        for (const item of value) {
-            out.push(redactRecursive(item, seen));
-        }
-        return out;
-    }
-
-    if (isPlainObject(value)) {
-        /** @type {Record<string, unknown>} */
-        const out: Record<string, unknown> = {};
-        seen.set(value, out);
-        for (const [key, v] of Object.entries(value)) {
-            const redacted = redactValueForKey(key);
-            out[key] = redacted ?? redactRecursive(v, seen);
-        }
-        return out;
-    }
-
-    return value;
-}
+import { isPlainLogRecord, redactServerLogText, redactServerLogValue } from "@/utils/logging/redactServerLogValue";
 
 export function redactSentryLogAttributes(attributes: Log["attributes"] | undefined): Log["attributes"] | undefined {
     if (!attributes) return attributes;
-    const redacted = redactRecursive(attributes, new WeakMap());
-    return (redacted && typeof redacted === "object" ? (redacted as Log["attributes"]) : attributes);
+    return redactServerLogValue(attributes) as Log["attributes"];
 }
 
 export function redactSentryLog(log: Log): Log {
     return {
         ...log,
-        message: redactPublicShareCapabilityUrl(String(log.message)),
+        message: redactServerLogText(String(log.message)),
         attributes: redactSentryLogAttributes(log.attributes),
     };
 }
@@ -66,22 +22,21 @@ export function redactSentryLog(log: Log): Log {
  * capability-only redaction so sentence-like text is not mangled.
  */
 function redactSentryBreadcrumbUrl(breadcrumb: unknown): unknown {
-    if (!isPlainObject(breadcrumb)) return breadcrumb;
+    if (!isPlainLogRecord(breadcrumb)) return breadcrumb;
     const { data } = breadcrumb;
-    if (!isPlainObject(data) || typeof data.url !== "string") return breadcrumb;
+    if (!isPlainLogRecord(data) || typeof data.url !== "string") return breadcrumb;
     return { ...breadcrumb, data: { ...data, url: redactHttpRequestUrlForLog(data.url) } };
 }
 
-export function redactSentryEvent<T>(event: T): T {
-    const redacted = redactRecursive(event, new WeakMap());
-    if (!isPlainObject(redacted)) return redacted as T;
-    const next: Record<string, unknown> = { ...redacted };
-    const request = next.request;
-    if (isPlainObject(request) && typeof request.url === "string") {
-        next.request = { ...request, url: redactHttpRequestUrlForLog(request.url) };
+export function redactSentryEvent<T>(event: T, hint?: { originalException?: unknown }): T {
+    const redacted = redactServerLogValue(event, hint?.originalException);
+    if (!isPlainLogRecord(redacted)) return redacted as T;
+    const request = redacted.request;
+    if (isPlainLogRecord(request) && typeof request.url === "string") {
+        redacted.request = { ...request, url: redactHttpRequestUrlForLog(request.url) };
     }
-    if (Array.isArray(next.breadcrumbs)) {
-        next.breadcrumbs = next.breadcrumbs.map(redactSentryBreadcrumbUrl);
+    if (Array.isArray(redacted.breadcrumbs)) {
+        redacted.breadcrumbs = redacted.breadcrumbs.map(redactSentryBreadcrumbUrl);
     }
-    return next as T;
+    return redacted as T;
 }
