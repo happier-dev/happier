@@ -72,9 +72,7 @@ describe('BrowserShell takes a lending Details group\'s controls on a phone (DES
             expect(items.map((item) => item.id)).not.toContain('close-tab');
             items.find((item) => item.id === 'details-tab-close')!.onPress();
             expect(close).toHaveBeenCalled();
-            // Close means the page closes with its tab: a launchpad tab's page lives in the launchpad's own Browser
-            // session, so leaving it open showed it again, tab-less, on the empty phone Browser (DESIGN-ACCEPT-142 3).
-            if (mode === 'page') expect(onCommand).toHaveBeenCalledWith(expect.objectContaining({ kind: 'closeView', viewId: 'view_1' }));
+            expect(onCommand).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
         }

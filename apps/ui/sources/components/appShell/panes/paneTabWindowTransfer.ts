@@ -6,7 +6,7 @@ import { mergePaneScopePresentationState, normalizePersistedPaneScopes } from '.
 import { PersistedPaneScopeSchema } from './model/paneScopePersistenceSchema';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { readPaneScopeInstanceKey } from './paneScopeIdentity';
-import { detailsTabNavigationKey } from './details/workspace/detailsTabLifetime';
+import { closeMountedDetailsTabs, detailsTabNavigationKey } from './details/workspace/detailsTabLifetime';
 import { prepareMountedTabClose, prepareMountedTabPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
@@ -175,8 +175,10 @@ export async function closePaneDetailsWindowGroup(context: Pick<AppPaneContextVa
 export async function preparePaneTabWindowClose(context: AppPaneContextValue, address: PaneTabAddress): Promise<boolean> {
     const pane = context.getReadState().scopes[address.scopeId];
     const tabKey = pane ? resolveDetailsPresentationTabKey(pane.details, address.tabKey) : address.tabKey;
-    if (!await prepareMountedTabClose(detailsTabNavigationKey(address.scopeId, tabKey))) return false;
-    return context.flushPersistence?.() ?? !context.persistenceFailed;
+    const key = detailsTabNavigationKey(address.scopeId, tabKey);
+    if (!await prepareMountedTabClose(key)) return false;
+    if (!await (context.flushPersistence?.() ?? !context.persistenceFailed)) return false;
+    return (await closeMountedDetailsTabs([key], () => true)) === true;
 }
 
 export async function movePaneWindowTab(context: AppPaneContextValue, address: PaneTabAddress, targetGroupId: string,

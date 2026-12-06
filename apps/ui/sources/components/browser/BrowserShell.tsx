@@ -4,6 +4,7 @@ import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environmen
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
     BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
+import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type {
     BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
 import type {
@@ -20,6 +21,7 @@ import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v
 import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 
 import { BrowserLaunchpad } from '@/components/browser/launchpad';
+import { useMountedDetailsTabCloser } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { useClaimedStackHeaderActions, useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { resolveAgentBrowserPrerequisite } from '@/components/browser/launchpad/BrowserLaunchpad';
 import { useBrowserStreamedChrome } from '@/components/browser/streamed/BrowserStreamedSurfaceScope';
@@ -604,9 +606,15 @@ export function BrowserShell(props: Readonly<{
     const openDiagnostics = React.useMemo(() => (activeDiagnostics || props.supplementalDiagnostics
         ? () => diagnosticsDrawerRef.current?.open()
         : null), [activeDiagnostics, props.supplementalDiagnostics]);
-    const closeView = React.useCallback(() => dispatchViewCommand('closeView'), [dispatchViewCommand]);
-    // Without a tab strip, Close tab closes the tab itself (its view goes with it, as with the strip's ×).
-    const closePage = props.onCloseTab ?? closeView;
+    const closeView = React.useCallback(async () => {
+        const result = await dispatchViewCommand('closeView');
+        if (!result?.ok) return false;
+        const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+        return dispatch.success && dispatch.data.status === 'dispatched';
+    }, [dispatchViewCommand]);
+    useMountedDetailsTabCloser(activeView ? closeView : null);
+    // The host removes the tab on the view-closed receipt. An empty launchpad can close directly.
+    const closePage = activeView ? closeView : props.onCloseTab ?? closeView;
     // A Session viewer docked here floats again from the page menu (the Computer pane's same entry).
     const inViewer = useSessionViewerBodyPresentation() === 'viewer';
     // N4: under a pane header (the Session side pane) the page's tools fold into that header's one ⋯,
@@ -683,13 +691,11 @@ export function BrowserShell(props: Readonly<{
         if (!rows || rows.length === 0) return pageMenuItems;
         // A lending group always lends a close (its own row, or the pane's close among its controls), and that
         // close also ends the pane with its last page: it stands in for the page's own Close tab.
-        // Close means the page goes with its tab: a launchpad tab's page lives in the launchpad's own Browser session,
-        // so a page left open there came back tab-less (no pin, no close) the next time the Browser opened.
         return [...pageMenuItems.filter(item => item.id !== 'close-tab'), ...rows.map((row): BrowserToolbarOverflowItem => ({
             id: row.id, iconName: row.iconName, label: row.title, disabled: row.disabled,
-            onPress: row.role === 'close' && activeView ? () => { void closeView(); row.onSelect(); } : row.onSelect,
+            onPress: row.onSelect,
         }))];
-    }, [activeView, closeView, lentRows, pageMenuItems, phoneChrome]);
+    }, [lentRows, pageMenuItems, phoneChrome]);
     // While the agent drives its own (daemon) browser the page is moving under it: the page tools
     // step out of the chrome until the person has the page (lab `browser` A/H). The controller is the
     // daemon's, already in the view state.

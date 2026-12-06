@@ -14,7 +14,7 @@ import {
     useModalPaneBoundary,
 } from '@/components/ui/panels/ModalPaneBoundary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { DetailsTabLifetimeScope } from './detailsTabLifetime';
+import { closeMountedDetailsTabs, detailsTabNavigationKey, DetailsTabLifetimeScope } from './detailsTabLifetime';
 import { selectedPaneDestinationTabKey } from '../../model/selectedPaneDestination';
 import { Text } from '@/components/ui/text/Text';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
@@ -43,7 +43,6 @@ import type {
 import { DetailsTabGroupPanel, type DetailsTabGroupPanelProps } from './DetailsTabGroupPanel';
 import type { DetailsTabPresentation } from './DetailsTabStrip';
 import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { detailsTabNavigationKey } from './detailsTabLifetime';
 import { CurrentUiContextWorkspaceBoundary } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -336,13 +335,12 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                     props.pane.focusDetailsGroup?.(action.leafId);
                 }
                 return;
-            case 'closeLeaf':
-                void runGuardedTabNavigation(
-                    (getOwnDetailsWorkspaceRecordEntry(groupsById, action.leafId)?.tabKeys ?? [])
-                        .map(key => detailsTabNavigationKey(props.pane.scopeId, key)),
-                    () => props.pane.closeDetailsGroup?.(action.leafId),
-                );
+            case 'closeLeaf': {
+                const keys = (getOwnDetailsWorkspaceRecordEntry(groupsById, action.leafId)?.tabKeys ?? [])
+                    .map(key => detailsTabNavigationKey(props.pane.scopeId, key));
+                void runGuardedTabNavigation(keys, () => closeMountedDetailsTabs(keys, () => props.pane.closeDetailsGroup?.(action.leafId)));
                 return;
+            }
             case 'toggleMaximizeLeaf':
                 props.pane.setMaximizedDetailsGroup?.(
                     details.maximizedGroupId === action.leafId ? null : action.leafId,

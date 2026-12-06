@@ -1,12 +1,10 @@
-import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { VoiceProviderIdSchema, VoiceProviderSettingsJsonValueV1Schema, type VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
+import type { VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
 import type { VoiceProviderContribution } from '../../plugins/contributions/voiceProviders.js';
-import { VoiceProviderSettingsPresentationPathSchema } from '../../plugins/contributions/voiceProviders.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../plugins/actions/jsonSchemaValidation.js';
 import { BUILT_IN_VOICE_SETTINGS_REGISTRY_ENTRIES } from '../../voice/settings/builtInRegistry.js';
+import { SessionVoicePreferenceV1Schema, StoredSessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from './sessionVoicePreferenceV1Schema.js';
 
+export { SessionVoicePreferenceV1Schema, StoredSessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from './sessionVoicePreferenceV1Schema.js';
 export { BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION, BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '../../voice/settings/builtInRegistry.js';
 /** Voice-field admission is shared by plugin declarations and trusted host engines.
  * Host engines are not plugins and do not declare plugin HTTP request/format fields. */
@@ -21,19 +19,9 @@ export function readBuiltInSessionVoiceDeclarationV1(providerContributionId: str
     entry.sessionVoice?.providerContributionId === providerContributionId)?.sessionVoice?.declaration ?? null;
 }
 
-/** One provider-declared voice setting. Declaration/value admission belongs to the current provider. */
-export const SessionVoicePreferenceV1Schema = lazyZodSchema(() => z.strictObject({
-  providerContributionId: VoiceProviderIdSchema,
-  settingFieldPath: VoiceProviderSettingsPresentationPathSchema,
-  value: VoiceProviderSettingsJsonValueV1Schema,
-  /** Last selected catalog label; presentation only, never provider config or voice admission. */
-  displayName: z.optional(z.string().check(z.trim(), z.minLength(1))),
-}));
-export type SessionVoicePreferenceV1 = Readonly<z.infer<typeof SessionVoicePreferenceV1Schema>>;
 function isVoiceSettingsRecord(value: VoiceProviderSettingsJsonValueV1 | undefined): value is Readonly<{ [key: string]: VoiceProviderSettingsJsonValueV1 }> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-export const StoredSessionVoicePreferenceV1Schema = lazyZodSchema(() => createStoredReadSchema(SessionVoicePreferenceV1Schema));
 
 export function readSessionVoicePreferenceV1(value: unknown): SessionVoicePreferenceV1 | null {
   const parsed = StoredSessionVoicePreferenceV1Schema.safeParse(value);

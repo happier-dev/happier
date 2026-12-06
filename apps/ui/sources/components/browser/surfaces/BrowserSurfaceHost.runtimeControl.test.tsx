@@ -23,6 +23,10 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { initializeTerminalRouteRuntimeForTests, installTerminalRouteCommonModuleMocks } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
 import type { BrowserDaemonControlCommandSender } from '@/sync/domains/browser/control/machineRpc';
 import { BrowserShell } from '@/components/browser/BrowserShell';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
+import { createBrowserViewDetailsTab } from './browserSurfaceDetailsTabModel';
 import type { BrowserToolbarOverflowItem } from '@/components/browser/toolbar/BrowserToolbarOverflowMenu';
 import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -687,7 +691,7 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(screen.findByType('iframe').props.src).toBe('https://preview.happier.test/surface');
     });
 
-    it('routes daemon navigation and retains Close when unrelated Browser catalogs fail', async () => {
+    it('closes the managed view from the Details tab even when unrelated Browser catalogs fail', async () => {
         const browserSessionId = 'browser_session_sidecar';
         const viewId = 'view_sidecar';
         const externalTarget = {
@@ -737,10 +741,11 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         }]);
 
         const daemonReply = createDeferred<void>();
+        const closeReply = createDeferred<void>();
         const sendDaemonCommand = vi.fn<BrowserDaemonControlCommandSender>(async (command, onEvents) => {
             // The real sender awaits its daemon RPC before publishing response
             // events; hold that external reply until local dispatch has settled.
-            await daemonReply.promise;
+            await (command.kind === 'closeView' ? closeReply : daemonReply).promise;
             const events = [BrowserEventV1Schema.parse(command.kind === 'closeView'
                 ? { kind: 'viewClosed', eventId: 'event_closed', browserSessionId, viewId, occurredAt: 1_004 }
                 : { kind: 'navigationCommitted', eventId: 'event_committed', browserSessionId, viewId,
@@ -748,8 +753,14 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             onEvents?.(events);
             return { ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events } };
         });
-        const renderHost = (catalogFailed: boolean) => (
-            <BrowserSurfaceHost
+        const tab = createBrowserViewDetailsTab({ browserSessionId, viewId, target: externalTarget });
+        const paneRef: { current?: AppPaneScopeApi } = {};
+        function Workspace({ catalogFailed }: { catalogFailed: boolean }) {
+            const pane = useAppPaneScope('session:managed-browser-close');
+            paneRef.current = pane;
+            return <DetailsSplitWorkspace pane={pane}
+                testIds={{ tabClose: () => 'managed-browser-close-tab' }}
+                renderTabContent={() => <BrowserSurfaceHost
                 browserSessionId={browserSessionId}
                 platform="desktop"
                 initialBrowserState={initialBrowserState}
@@ -766,9 +777,12 @@ describe('BrowserSurfaceHost runtime control registration', () => {
                     recordingEnabled: false,
                 }}
                 testID="browser-surface"
-            />
-        );
+                onCloseTab={() => pane.closeDetailsTab(tab.key)}
+            />} />;
+        }
+        const renderHost = (catalogFailed: boolean) => <AppPaneProvider><Workspace catalogFailed={catalogFailed} /></AppPaneProvider>;
         const screen = await renderScreen(renderHost(false));
+        await act(async () => { paneRef.current!.openDetailsTab(tab, { intent: 'pinned' }); });
         await flushHookEffects();
 
         const execute = createDefaultRuntimeActionExecutor();
@@ -810,11 +824,25 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(screen.findByType(BrowserShell).props.state.viewsById[viewId]).toMatchObject({
             currentUrl: 'https://browser.example.test/next',
         });
-        const close = { kind: 'closeView', commandId: 'command_sidecar_close', browserSessionId, viewId } satisfies BrowserCommandV1;
-        let closed: unknown;
-        await act(async () => { closed = await execute({ actionId: 'browser.view.close', input: close, context: {} }); });
-        await flushHookEffects();
-        expect(closed).toMatchObject({ status: 'dispatched', events: [expect.objectContaining({ kind: 'viewClosed' })] });
-        expect(screen.findByType(BrowserShell).props.state.viewsById[viewId]).toBeUndefined();
+        await act(async () => { paneRef.current!.closeDetails(); });
+        expect(paneRef.current!.scopeState?.details.tabs.map(item => item.key)).toContain(tab.key);
+        expect(sendDaemonCommand).toHaveBeenCalledTimes(1);
+        await act(async () => { paneRef.current!.openDetailsTab(tab, { intent: 'pinned' }); });
+        await act(async () => { screen.findByTestId('managed-browser-close-tab')!.props.onPress({}); });
+        try {
+            await vi.waitFor(() => {
+                expect(sendDaemonCommand).toHaveBeenLastCalledWith(
+                    expect.objectContaining({ kind: 'closeView', browserSessionId, viewId }), expect.any(Function),
+                );
+            });
+            expect(sendDaemonCommand).toHaveBeenCalledTimes(2);
+            expect(paneRef.current!.scopeState?.details.tabs.map(item => item.key)).toContain(tab.key);
+        } finally {
+            await act(async () => {
+                closeReply.resolve();
+                await sendDaemonCommand.mock.results[1]?.value;
+            });
+        }
+        expect(paneRef.current!.scopeState?.details.tabs).toEqual([]);
     });
 });

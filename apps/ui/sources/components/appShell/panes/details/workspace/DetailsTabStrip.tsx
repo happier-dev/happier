@@ -14,7 +14,7 @@ import { WorkspaceDestinationRow } from '@/components/appShell/workspace/Workspa
 import { buildActiveDetailsRouteParams } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import { detailsTabNavigationKey } from './detailsTabLifetime';
+import { closeMountedDetailsTabs, detailsTabNavigationKey } from './detailsTabLifetime';
 import { normalizePluginDetailsDestinationResource } from './pluginDetailsDestinationResource';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginSurfaceDestinationIcon } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
@@ -78,9 +78,10 @@ export function resolveDetailsTabGlyph(tab: DetailsTabState, resolveTabIconName?
 }
 
 /** A Details tab's close, as its strip offers it: an unsaved tab asks first. */
-export function useGuardedDetailsTabClose(closeDetailsTab: AppPaneScopeApi['closeDetailsTab'], scopeId?: string): (tabKey: string) => true | Promise<boolean> {
-    return React.useCallback((tabKey: string) => {
-        return runGuardedTabNavigation([scopeId ? detailsTabNavigationKey(scopeId, tabKey) : tabKey], () => closeDetailsTab(tabKey));
+export function useGuardedDetailsTabClose(closeDetailsTab: AppPaneScopeApi['closeDetailsTab'], scopeId?: string): (tabKey: string, finish?: () => void) => true | Promise<boolean> {
+    return React.useCallback((tabKey: string, finish = () => closeDetailsTab(tabKey)) => {
+        const keys = [scopeId ? detailsTabNavigationKey(scopeId, tabKey) : tabKey];
+        return runGuardedTabNavigation(keys, () => closeMountedDetailsTabs(keys, finish));
     }, [closeDetailsTab, scopeId]);
 }
 
@@ -127,8 +128,11 @@ export const DetailsTabStrip = React.memo((props: DetailsTabStripProps) => {
             layoutId: scope.layoutId, scopeId: props.paneScopeId, tabKey: tab.key,
         } : undefined;
         return <WorkspaceDestinationRow href={href} middleClickBehavior="passthrough" openOptions={windowTarget ? { windowTarget } : undefined}
-            onOpened={() => closeTab(tab.key)}>{content}</WorkspaceDestinationRow>;
-    }, [closeTab, props.paneScopeId, resolveTabHref, serverId, sessionId, workspace]);
+            onOpened={() => runGuardedTabNavigation(
+                [props.paneScopeId ? detailsTabNavigationKey(props.paneScopeId, tab.key) : tab.key],
+                () => props.pane.closeDetailsTab(tab.key),
+            )}>{content}</WorkspaceDestinationRow>;
+    }, [props.pane.closeDetailsTab, props.paneScopeId, resolveTabHref, serverId, sessionId, workspace]);
     return <DocumentTabStrip
         tabs={tabs}
         activeTabKey={props.group.activeTabKey}

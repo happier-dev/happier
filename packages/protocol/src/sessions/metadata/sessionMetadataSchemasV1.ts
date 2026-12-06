@@ -71,7 +71,7 @@ import { readRuntimeDescriptorV1 } from './runtimeDescriptorV1.js';
 import { SessionDirectoryV1Schema } from './sessionDirectoryV1.js';
 import { SessionBotPausedAtV1Schema, SessionBotV1Schema, readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
-import { SessionVoicePreferenceV1Schema } from '../instructions/sessionVoicePreferenceV1.js';
+import { SessionVoicePreferenceV1Schema } from '../instructions/sessionVoicePreferenceV1Schema.js';
 import { SessionPromptStackV1Schema, SessionDisabledInheritedEntryIdsV1Schema, migrateRetainedSessionWorkContextV1, migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import { SessionRunnerRuntimeStateV1Schema } from '../control/sessionRunnerRuntimeV1.js';
 import {

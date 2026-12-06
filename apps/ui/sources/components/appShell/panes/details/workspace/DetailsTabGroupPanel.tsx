@@ -35,8 +35,7 @@ import { DetailsTabChromeProvider, useDetailsTabUnsavedKeys } from './detailsTab
 import { HeaderActionsScope, useStackHeaderActionsClaimed, useStackHeaderActionsPublisher, type LentHeaderMenuRow } from '@/components/navigation/stackHeaderActions';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { PopoverScope } from '@/components/ui/popover';
-import { DetailsTabLifetimeScope, detailsTabNavigationKey } from './detailsTabLifetime';
-import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { DetailsTabLifetimeScope } from './detailsTabLifetime';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 
 type ScrollPropagationEvent = Readonly<{ stopPropagation?: () => void }>;
@@ -291,8 +290,8 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
-        ? runGuardedTabNavigation([detailsTabNavigationKey(props.pane.scopeId, tabKey)], closeLastTab)
-        : closeTab(tabKey), [closeLastTab, closeTab, foldedTabKey, groupTabs.length, props.pane.scopeId]);
+        ? closeTab(tabKey, closeLastTab)
+        : closeTab(tabKey), [closeLastTab, closeTab, foldedTabKey, groupTabs.length]);
     useCurrentUiContextLocalCommands(props.presented === false ? [] : groupTabs.flatMap(tab => [
         { key: `details.close:${tab.key}`,
             title: `${t('session.detailsPanel.closeTabA11y')}: ${presentedTitles.get(tab.key) ?? tab.title}`,

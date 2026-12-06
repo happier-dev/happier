@@ -497,7 +497,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     onRefreshLaunchpad={options.onRefreshLaunchpad}
                     onOpenTarget={options.onOpenTarget}
                     onOpenNewTab={options.onOpenNewTab}
-                    // The page's Close tab is the strip's ×: the Details host closes this tab, view and all.
+                    // A view-closed receipt removes the Details tab through its workspace owner.
                     onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}

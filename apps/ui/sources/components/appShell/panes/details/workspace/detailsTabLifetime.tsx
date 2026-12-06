@@ -13,9 +13,32 @@ type DetailsTabBinding = Readonly<{
 
 const DetailsTabLifetimeContext = React.createContext<DetailsTabBinding | null>(null);
 const subscribeToNothing = () => () => {};
+const mountedTabClosers = new Map<string, () => Promise<boolean>>();
 
 export function detailsTabNavigationKey(scopeId: string, tabKey: string): string {
     return JSON.stringify(['details', scopeId, tabKey]);
+}
+
+/** A mounted resource can settle an explicit close before Details removes its presentation. */
+export function useMountedDetailsTabCloser(close: (() => Promise<boolean>) | null): void {
+    const binding = React.useContext(DetailsTabLifetimeContext);
+    const key = binding?.tabKey ? detailsTabNavigationKey(binding.scopeId, binding.tabKey) : null;
+    React.useLayoutEffect(() => {
+        if (!key || !close) return;
+        mountedTabClosers.set(key, close);
+        return () => {
+            if (mountedTabClosers.get(key) === close) mountedTabClosers.delete(key);
+        };
+    }, [close, key]);
+}
+
+export function closeMountedDetailsTabs(keys: readonly string[], finish: () => void | boolean | Promise<void | boolean>): void | boolean | Promise<void | boolean> {
+    const closers = keys.flatMap(key => {
+        const close = mountedTabClosers.get(key);
+        return close ? [close] : [];
+    });
+    if (closers.length === 0) return finish();
+    return Promise.all(closers.map(close => close())).then(closed => closed.every(Boolean) && finish());
 }
 
 /** The mounted tab supplies the exact pane identity to its existing departure guard. */
