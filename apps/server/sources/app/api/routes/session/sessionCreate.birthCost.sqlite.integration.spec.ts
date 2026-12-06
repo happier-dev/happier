@@ -87,6 +87,40 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
         });
     }
 
+    it.each([null, "project-anchor"])("inserts the E2EE Project classification %s and preserves it on rejoin", async projectKey => {
+        const account = await createE2eeAccount();
+        await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+            const birth = (classification: string) => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "x-test-user-id": account.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                    "x-happier-session-birth-project": classification,
+                    [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: "1",
+                },
+                payload: {
+                    tag: "birth-project-placement",
+                    metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: "encrypted-shared-meta" },
+                    ownerMetadata: ENCRYPTED_OWNER_METADATA,
+                    agentState: null,
+                    dataEncryptionKey: createSessionDataKeyEnvelope(),
+                    encryptionMode: "e2ee",
+                },
+            });
+            const fresh = await birth(JSON.stringify(projectKey));
+            expect(fresh.statusCode, fresh.body).toBe(200);
+            const { session } = V2SessionByIdResponseSchema.parse(fresh.json());
+            const storedPlacement = { projectKey, projectKeyNone: projectKey === null, metadataVersion: 0 };
+            expect(await db.session.findUnique({ where: { id: session.id } })).toMatchObject(storedPlacement);
+            const rejoined = await birth(JSON.stringify("other-project"));
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toMatchObject({ created: false, session: { id: session.id } });
+            expect(await db.session.findUnique({ where: { id: session.id } })).toMatchObject(storedPlacement);
+        });
+    });
+
     it("skips post-insert findUniqueOrThrow and empty-birth inReadSnapshot queries on fresh E2EE birth, while preserving rejoin reads", async () => {
         const account = await createE2eeAccount();
         const ownerEnvelope = createSessionDataKeyEnvelope();

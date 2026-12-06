@@ -1,11 +1,13 @@
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { projectWorkspaceRefV1, resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveSessionProjectKeyV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { readProjectAccountRows, type ProjectAccountRowsReadInput, type ProjectAccountRowsSelection } from './projectAccountRows';
+import { readProjectAccountRows, readProjectAccountRowsObservation, type ProjectAccountRowsObservation, type ProjectAccountRowsReadInput, type ProjectAccountRowsSelection } from './projectAccountRows';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocationInspection';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 
 export type SessionProjectPromptStackInput = Readonly<{
@@ -80,4 +82,67 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
     || (admittedProjectKey !== undefined && resolved.projectKey.projectKey !== admittedProjectKey)) return pending;
   const project = resolved.projectKey;
   return { kind: 'resolved', projectKey: project.projectKey, workspaceRef: resolved.ref };
+}
+
+export type SessionBirthProjectPlacement =
+  | Readonly<{ projectKey: null }>
+  | Readonly<{ projectKey: string; workspaceId: string }>;
+
+/** Plugin admission and birth consume the same exact checkout observation per launch path. */
+export function createSessionBirthProjectLookup(input: Pick<SessionProjectPromptStackInput,
+  'credentials' | 'operationContext' | 'serverId' | 'signal' | 'machineId'>) {
+  let retained: Readonly<{ directory: string; read: Promise<Readonly<{
+    association: SessionProjectKeyResolution;
+    observation?: ProjectAccountRowsObservation;
+  }>> }> | undefined;
+  const read = (directory: string) => {
+    if (retained?.directory === directory) return retained.read;
+    const pending = (async () => {
+      let observation: ProjectAccountRowsObservation | undefined;
+      const association = await resolveSessionProjectKey({ ...input, directory, metadata: { path: directory } }, async selection => {
+        observation = await readProjectAccountRowsObservation(selection);
+        return observation.snapshot;
+      });
+      return { association, observation };
+    })();
+    retained = { directory, read: pending };
+    return pending;
+  };
+  return {
+    async readAssociation(directory: string) {
+      const result = await read(directory);
+      if (result.observation && !await result.observation.isCurrent()) {
+        if (retained?.directory === directory) retained = undefined;
+        return { kind: 'pending', reason: 'project_association_unavailable' } as const;
+      }
+      return result.association;
+    },
+    async readPlacement(directory: string, inspect = inspectWorkspaceLocationOutcome): Promise<SessionBirthProjectPlacement | undefined> {
+      const { operationContext, credentials, signal, machineId } = input;
+      const scope = credentials.requesterSessionCredentialScope;
+      const observed = retained?.directory === directory ? retained.read : undefined;
+      if (!observed || !operationContext || !scope || operationContext.credentials.token !== credentials.token
+        || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)
+        || input.serverId && !await isServerProfileHomeIdentity(scope.serverId, input.serverId)
+        || !await operationContext.isCurrent(signal)) return undefined;
+      const { association, observation } = await observed;
+      if (!observation || association.kind === 'pending') return undefined;
+      const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
+      if (scm.kind === 'undetermined' || !await observation.isCurrent()) return undefined;
+      if (association.kind === 'none') return scm.kind === 'not_a_repository' ? { projectKey: null } : undefined;
+      const { projectKey, workspaceRef } = association;
+      if (scm.kind === 'inspected') {
+        const { inspection, repositoryIdentity } = scm.location;
+        if (resolveWorkspaceRefV1([workspaceRef], {
+          serverId: workspaceRef.serverId, machineId, rootPath: inspection.rootPath,
+        }).kind !== 'resolved') return undefined;
+        // The accepted checkout writer may still enrich this row. If that would
+        // change its Project, let registration publish the resulting tuple.
+        if (enrichWorkspaceRefV1(workspaceRef, { repositoryIdentity }, observation.snapshot.workspaceRefs).projectKey !== projectKey) {
+          return undefined;
+        }
+      }
+      return { projectKey, workspaceId: workspaceRef.id };
+    },
+  };
 }

@@ -7,6 +7,7 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
+import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -103,6 +104,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   agentModeUpdatedAt?: number;
   accountSettings?: Readonly<Record<string, unknown>>;
   localBirthMachineId?: string;
+  readProjectPlacement?: () => Promise<SessionBirthProjectPlacement | undefined>;
   prepareNativeTeamCredentialBinding?: (input: Readonly<{
     sessionId: string;
     created: boolean;
@@ -120,6 +122,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const accountSettings = input.accountSettings ?? await resolveAvailableAccountSettings({
     credentials: input.credentials, publication: 'invocation', signal: options.projectSetupOperation?.signal,
   });
+  const project = await input.readProjectPlacement?.();
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
     created = await input.api.getOrCreateSession({
@@ -129,16 +132,20 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       requestLaunchWitness: true,
       ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
       ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
-      metadata: buildCommittedLaunchMetadata({
-        options,
-        directory: input.directory,
-        ...(input.agentModeId ? { agentModeId: input.agentModeId } : {}),
-        ...(typeof input.agentModeUpdatedAt === 'number'
-          ? { agentModeUpdatedAt: input.agentModeUpdatedAt }
-          : {}),
-        materializationIdentity: mintedIdentity,
-        ...(accountSettings ? { accountSettings } : {}),
-      }),
+      ...(project ? { initialProjectKey: project.projectKey } : {}),
+      metadata: {
+        ...buildCommittedLaunchMetadata({
+          options,
+          directory: input.directory,
+          ...(input.agentModeId ? { agentModeId: input.agentModeId } : {}),
+          ...(typeof input.agentModeUpdatedAt === 'number'
+            ? { agentModeUpdatedAt: input.agentModeUpdatedAt }
+            : {}),
+          materializationIdentity: mintedIdentity,
+          ...(accountSettings ? { accountSettings } : {}),
+        }),
+        ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
+      },
       state: { controlledByUser: false },
       ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
       ...(options.initialTriggers !== undefined ? { initialTriggers: options.initialTriggers } : {}),

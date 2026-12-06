@@ -7070,7 +7070,11 @@ coverage remains unavailable rather than becoming a guessed Project.
 
 The accepted-workspace registration publishes the key through the existing
 owner metadata tuple patch, including an already accepted exact checkout without
-SCM. Native links use that same publisher after affirmative current creation or
+SCM. A daemon with an exact pre-birth observation can send the Project
+classification as an optional layout-1 request header. The Home applies it
+only when inserting the Session row. An older Home can ignore it and use the
+existing post-birth publisher. A rejoin keeps the stored association.
+Native links use that same publisher after affirmative current creation or
 as part of a real metadata update. An unchanged historical revisit does not
 discover or publish identity, and a legacy response that omits `created` is not
 affirmative creation evidence. Omission preserves the stored key; shared-editor

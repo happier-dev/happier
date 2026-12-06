@@ -564,6 +564,7 @@ function heldSessionReadSlot(input: ReadInput, serverId: string, selection: unkn
   const generation = held.generation;
   return {
     read: () => held.reads.get(key) ?? null,
+    isGenerationCurrent: () => held.generation === generation,
     store(snapshot: ActiveProjectAccountRowsSnapshot) { if (held.generation === generation) held.reads.set(key, snapshot); },
     invalidate() { invalidateHeldSessionProjectRows(held); },
     current: (snapshot: ActiveProjectAccountRowsSnapshot) => held.reads.get(key) === snapshot,
@@ -650,9 +651,10 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
   }));
   // Retirement is not an authentication/content failure: preserve any newer
   // admitted projection instead of withdrawing it through the failure policy.
-  if (!observation) throw rowError('project_account_rows_changed');
+  if (!observation || heldSlot && !heldSlot.isGenerationCurrent()) throw rowError('project_account_rows_changed');
   heldSlot?.store(observation.snapshot);
-  return observation;
+  return heldSlot ? { snapshot: observation.snapshot,
+    isCurrent: async () => await observation.isCurrent() && heldSlot.current(observation.snapshot) } : observation;
 }
 
 export async function readProjectAccountRows(input: ProjectAccountRowsReadInput): Promise<ActiveProjectAccountRowsSnapshot> {

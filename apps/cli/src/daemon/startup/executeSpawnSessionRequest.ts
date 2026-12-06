@@ -102,7 +102,7 @@ import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourc
 import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
-import { resolveSessionProjectKey } from '@/workspaces/resolveSessionProjectKey';
+import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import {
@@ -613,8 +613,13 @@ export async function executeSpawnSessionRequest(
         launchResourceScope.register(
             providerDiagnosticRedactionLease.close,
         );
+        const operationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
+        const projectLookupMachineId = requesterRuntime?.bootstrap.attribution.machineId ?? options.machineId ?? params.machineId;
+        const launchProject = projectLookupMachineId ? createSessionBirthProjectLookup({
+            credentials: params.credentials, operationContext, machineId: projectLookupMachineId,
+            serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
+        }) : undefined;
         const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
-            const operationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
             const scopesByPluginId = requesterRuntime
                 ? [...await (await import('@/plugins/runtime/accountPluginActivationSource')).readCurrentAccountPluginEnablementIntents({
                     credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
@@ -623,11 +628,9 @@ export async function executeSpawnSessionRequest(
                 : Object.entries(registry.contributes.pluginEnablementById ?? {}).flatMap(([pluginId, fact]) =>
                     fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
             return await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
-                const machineId = options.machineId ?? params.machineId;
-                if (!machineId || prepared.directoryKind === 'managed') return null;
+                if (!launchProject || prepared.directoryKind === 'managed') return null;
                 try {
-                    const project = await resolveSessionProjectKey({ credentials: params.credentials, operationContext,
-                        machineId, metadata: { path: directory }, directory, signal: params.signal });
+                    const project = await launchProject.readAssociation(directory);
                     return project.kind === 'resolved' ? project.projectKey : null;
                 } catch (error) {
                     if (error instanceof PromptStackPreparationError) return null;
@@ -1174,6 +1177,17 @@ export async function executeSpawnSessionRequest(
                     credentials: params.credentials,
                     options: optionsWithProviderIsolation,
                     directory,
+                    readProjectPlacement: async () => {
+                        if (!requesterRuntime || !await requesterRuntime.isCurrent(params.signal)) return undefined;
+                        if (prepared.directoryKind === 'managed') return { projectKey: null };
+                        try {
+                            return await launchProject?.readPlacement(directory);
+                        } catch (error) {
+                            if (!(error instanceof PromptStackPreparationError)) throw error;
+                            logger.debug('[DAEMON RUN] Project placement unavailable before Session birth', { code: error.code });
+                            return undefined;
+                        }
+                    },
                     ...(agentModeId ? { agentModeId } : {}),
                     ...(typeof agentModeUpdatedAt === 'number' ? { agentModeUpdatedAt } : {}),
                 });

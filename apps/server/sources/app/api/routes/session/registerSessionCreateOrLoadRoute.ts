@@ -43,6 +43,8 @@ import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessio
 import {
     SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1,
     SessionBirthLaunchWitnessV1Schema,
+    SESSION_BIRTH_PROJECT_HEADER_V1,
+    readSessionBirthProjectHeaderV1,
 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { encodeBase64 } from "privacy-kit";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from '@/app/teams/credentials/sessionBinding';
@@ -279,6 +281,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 tag,
                 metadata,
                 ownerMetadata: layoutOneRequest.ownerMetadata,
+                initialProjectKey: readSessionBirthProjectHeaderV1(request.headers[SESSION_BIRTH_PROJECT_HEADER_V1]),
                 displayProjectionV1: layoutOneRequest.displayProjectionV1,
                 agentState: agentState ?? null,
                 usageTimingV1,

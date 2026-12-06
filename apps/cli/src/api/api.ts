@@ -566,6 +566,7 @@ export class ApiClient {
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1,
     /** A daemon launch can consume the authenticated fresh-only attach projection. */
     requestLaunchWitness?: boolean,
+    initialProjectKey?: string | null,
     /** The admitted Action's creation token and, for Action-child births, its body-proof signer. */
     creationAuthorization?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1,
     /** Machine chosen by admitted requester custody for the daemon's installation proof. */
@@ -771,6 +772,8 @@ export class ApiClient {
             ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
           },
           ...(opts.requestLaunchWitness ? { requestLaunchWitness: true } : {}),
+          ...('sharedMetadata' in metadataEnvelopeFields && opts.initialProjectKey !== undefined
+            ? { initialProjectKey: opts.initialProjectKey } : {}),
           ...(opts.creationAuthorization ? { creationAuthorizationToken: opts.creationAuthorization.token } : {}),
           ...(opts.creationAuthorization?.prepareRequestProof
             ? { prepareCreationAuthorizationProof: opts.creationAuthorization.prepareRequestProof } : {}),

@@ -80,6 +80,7 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
     /** Shared metadata as stored: canonical JSON for plain, ciphertext for E2EE. */
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
+    initialProjectKey?: string | null;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
     agentState: string | null;
     usageTimingV1?: UsageSessionTimingV1;
@@ -108,6 +109,7 @@ export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 
     tag: string;
     metadata: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
+    initialProjectKey?: string | null;
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
     agentState: string | null;
     usageTimingV1?: UsageSessionTimingV1;
@@ -284,6 +286,7 @@ export function prepareLayout1SessionCreate(
             tag: request.tag,
             metadata: request.metadata,
             ownerMetadata: request.ownerMetadata,
+            initialProjectKey: request.initialProjectKey,
             displayProjectionV1: request.displayProjectionV1,
             agentState: request.agentState ?? null,
             dataEncryptionKey: request.dataEncryptionKey

@@ -3,6 +3,7 @@ import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/read
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { attachCreatedSessionManagerInTx, type SessionManagerSetResult } from "@/app/session/follow/sessionManagerService";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -230,6 +231,9 @@ export async function insertLayout1SessionRowInTx(
             machineId: prepared.launch.machineId, requiredRole: 'use' });
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
     }
+    const plainManagedDirectory = effectiveEncryptionMode === 'plain' && prepared.ownerMetadata.t === 'plain'
+        && readSessionDirectoryKind(prepared.ownerMetadata.v.workspace) === 'managed';
+    const projectKey = plainManagedDirectory ? null : prepared.initialProjectKey;
     const session = await tx.session.create({
         data: encodeSessionStoredContent({
             ...(params.sessionId ? { id: params.sessionId } : {}),
@@ -247,6 +251,8 @@ export async function insertLayout1SessionRowInTx(
             tag: prepared.tag,
             encryptionMode: effectiveEncryptionMode,
             metadata: prepared.metadata,
+            projectKey,
+            projectKeyNone: projectKey === null,
             metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
             ownerMetadata: JSON.stringify(prepared.ownerMetadata),
             displayProjectionV1: display?.ok ? JSON.stringify(display.projection) : null,

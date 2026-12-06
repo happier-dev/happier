@@ -5,6 +5,20 @@ import { z } from '../../zodRuntimePolicy.js';
 
 export const SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 = 'x-happier-session-launch-witness';
 
+// Older Homes ignore this optional header and the accepted Workspace publisher
+// will classify the Session after birth as usual.
+export const SESSION_BIRTH_PROJECT_HEADER_V1 = 'x-happier-session-birth-project';
+
+export function readSessionBirthProjectHeaderV1(value: unknown): string | null | undefined {
+    if (typeof value !== 'string') return undefined;
+    try {
+        const key: unknown = JSON.parse(decodeURIComponent(value));
+        return key === null || typeof key === 'string' && key.trim() ? key : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export const SessionBirthLaunchWitnessV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     accountEncryptionMode: AccountEncryptionModeSchema,
