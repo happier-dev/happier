@@ -12,7 +12,7 @@ export function useWorkbenchMountLifetime(
 ) {
   const host = useHostDatabaseWorkbench();
   const useWorktreeTargetChanges = host?.useWorktreeTargetChanges ?? useNoWorktreeTargetChanges;
-  useWorktreeTargetChanges(discoveryScope, invalidate);
+  useWorktreeTargetChanges(discoveryScope, invalidate, { replayHeldMembership: false });
 
   const attached = React.useRef<typeof mounted>(null);
   React.useEffect(() => {

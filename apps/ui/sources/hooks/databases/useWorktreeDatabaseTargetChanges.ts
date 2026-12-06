@@ -9,13 +9,15 @@ import {
 } from '@/sync/domains/local/services/launch/sharedStore';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench['useWorktreeTargetChanges']> = (scope, onChanged) => {
+export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench['useWorktreeTargetChanges']> = (
+    scope, onChanged, { replayHeldMembership = true } = {},
+) => {
     const presented = useLayoutPresentationActive();
     const { binding } = useServerCredentialAccountScopeBinding(scope?.workspace.serverId);
     const accountId = scope?.accountId;
     const { machineId, rootPath, workspaceId } = scope?.workspace ?? {};
     // Remember the last observed membership across presentation changes.
-    const observation = React.useMemo(() => ({ signature: '' }), [accountId, binding, machineId, rootPath, workspaceId]);
+    const observation = React.useMemo(() => ({ signature: null as string | null }), [accountId, binding, machineId, rootPath, workspaceId]);
     React.useEffect(() => {
         if (!presented || typeof machineId !== 'string' || !machineId || !rootPath || !workspaceId || !binding?.credentialKey
             || binding.accountId !== accountId || !binding.isCurrent()) return;
@@ -23,7 +25,7 @@ export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench
             serverId: binding.serverId, machineId, accountId, credentialKey: binding.credentialKey,
             scope: 'workspace', workspaceRoot: rootPath, projection: 'managed_bindings',
         };
-        const observe = () => {
+        const observe = (held: boolean) => {
             const state = getLocalServiceLauncherState(key);
             if (state.updatedAt === null || state.refreshStatus === 'error') return;
             const members: string[] = [];
@@ -34,16 +36,18 @@ export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench
                 }
             }
             const signature = members.length ? JSON.stringify(members.sort()) : '';
-            if (signature === observation.signature) return;
+            const previous = observation.signature;
+            if (signature === previous) return;
             observation.signature = signature;
-            onChanged();
+            if (signature !== (previous ?? '') && (previous !== null || !held || replayHeldMembership)) onChanged();
         };
-        const release = subscribeLocalServiceLauncherStore(key, observe);
+        // Discovery itself reads current membership on mount. Recovery can replay a running service immediately.
+        observe(true);
+        const release = subscribeLocalServiceLauncherStore(key, () => observe(false));
         const retirement = binding.onRetire(release);
-        observe();
         return () => {
             retirement.dispose();
             release();
         };
-    }, [accountId, binding, machineId, observation, onChanged, presented, rootPath, workspaceId]);
+    }, [accountId, binding, machineId, observation, onChanged, presented, replayHeldMembership, rootPath, workspaceId]);
 };

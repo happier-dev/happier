@@ -26,10 +26,11 @@ export type HostDatabaseWorkbench = Readonly<{
    * calls). The database page shows it when the database refuses with `database_service_stopped`.
    */
   renderWorktreeServiceStart?(target: WorktreeServiceDatabaseTarget): ReactNode;
-  /** Native service membership changes for the presented checkout's discovery list. */
+  /** Native service membership changes. A discovery read already in flight can skip replay of held membership. */
   useWorktreeTargetChanges?(
     scope: Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' }> | null,
     onChanged: () => void,
+    options?: Readonly<{ replayHeldMembership?: boolean }>,
   ): void;
   /** Cadence for presented Activity. Null means the Account preference is loading. */
   useActivityRefreshIntervalMs?(presented: boolean): number | null;
