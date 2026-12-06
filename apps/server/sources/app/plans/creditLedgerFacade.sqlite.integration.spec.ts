@@ -12,9 +12,14 @@ afterAll(async () => { await harness.close(); });
 it('adjusts and reverses only the paid voice and sandbox balances with idempotent billing keys', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const key = randomUUID();
-    await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 }));
-    await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox`, amount: 1000 }));
-    await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 }));
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 })))
+        .toEqual({ created: true });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox`, amount: 1000 })))
+        .toEqual({ created: true });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice`, amount: 120 })))
+        .toEqual({ created: false });
+    expect(await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox`, amount: 1000 })))
+        .toEqual({ created: false });
     await inTx(tx => reversePrepaidCreditsInTx(tx, { meter: 'voice_seconds', accountId: account.id, key: `${key}:voice-refund`, amount: 20 }));
     await inTx(tx => reversePrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox-refund`, amount: 250 }));
     await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId: account.id, key: `${key}:sandbox-adjust`, amount: -50 }));
