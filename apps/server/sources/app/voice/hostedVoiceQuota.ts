@@ -1,11 +1,9 @@
 import type { HostedVoiceBalance } from "@happier-dev/protocol/voice/hostedVoice";
-import type { Prisma } from "@prisma/client";
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
-import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
-import { splitHostedVoiceCharge } from "./hostedVoiceBillingSeconds";
+import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
 import { readVoicePackCreditSecondsInTx } from "./voicePackLedger";
 import { readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
@@ -54,54 +52,30 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             ? included + monthlyGrantSeconds : 0;
     const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
-    const monthlyWhere: Prisma.VoiceConversationWhereInput = { accountId, OR: [
-        { grantPeriodKey: periodKey },
-        { grantPeriodKey: null, lease: { periodKey } },
-    ] };
-    const withMonthlyBilling = { providerId: hostedRealtimeBridgeProviderId, billedUnits: { not: null } };
-    const [monthly, legacy, unsettled, packCreditSeconds] = await Promise.all([
-        monthlyIncludedSeconds > 0 && !selfHostedDefault ? tx.voiceConversation.groupBy({
-            by: ["grantedBy"], where: { ...monthlyWhere, ...withMonthlyBilling },
-            _sum: { billedUnits: true }, _count: { _all: true },
-        }) : [],
-        monthlyIncludedSeconds > 0 && !selfHostedDefault ? tx.voiceConversation.groupBy({
-            by: ["grantedBy"], where: { ...monthlyWhere, NOT: withMonthlyBilling },
-            _sum: { durationSeconds: true }, _count: { _all: true },
-        }) : [],
+    const [conversation, unsettled, packCreditSeconds] = await Promise.all([
+        monthlyIncludedSeconds > 0 && !selfHostedDefault
+            ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey)
+            : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 },
         // Include pack exposure from prior months and active leases straddling a UTC boundary.
-        tx.voiceSessionLease.findMany({
-            where: { accountId, conversation: null, OR: [
-                { expiresAt: { gt: now } },
-                { periodKey, attestedDurationSeconds: { gt: 0 } },
-                { packReservedSeconds: { gt: 0 }, attestedDurationSeconds: { gt: 0 } },
-            ] },
-            select: { expiresAt: true, grantedBy: true, periodKey: true, purpose: true,
-                reservedSeconds: true, packReservedSeconds: true, attestedDurationSeconds: true },
-        }),
+        readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now),
         readVoicePackCreditSecondsInTx(tx, accountId),
     ]);
     let activeSessions = 0;
     let outstandingPackSeconds = 0;
-    let monthlyUsedSeconds = monthly.reduce((sum, row) => sum + (row._sum.billedUnits ?? 0), 0)
-        + legacy.reduce((sum, row) => sum + (row._sum.durationSeconds ?? 0), 0);
-    let freeSessions = (monthly.find(row => row.grantedBy === "free")?._count._all ?? 0)
-        + (legacy.find(row => row.grantedBy === "free")?._count._all ?? 0);
+    let monthlyUsedSeconds = conversation.used;
+    let freeSessions = conversation.free;
 
     for (const lease of unsettled) {
-        const active = lease.expiresAt > now;
+        const active = lease.expiresAt > now.getTime();
         if (active) activeSessions++;
-        const rawSeconds = active ? lease.reservedSeconds : lease.attestedDurationSeconds ?? 0;
-        const { monthlySeconds, packSeconds } = splitHostedVoiceCharge(lease, rawSeconds);
-        outstandingPackSeconds += packSeconds;
+        outstandingPackSeconds += lease.packSeconds;
         if (lease.periodKey === periodKey) {
-            monthlyUsedSeconds += monthlySeconds;
+            monthlyUsedSeconds += lease.monthlySeconds;
             if (lease.grantedBy === "free") freeSessions++;
         }
     }
-    if (freeSessionsPerMonth > 0 && legacy.some(row => row.grantedBy === null)) {
-        freeSessions += await tx.voiceConversation.count({ where: {
-            accountId, grantedBy: null, grantPeriodKey: null, lease: { grantedBy: "free", periodKey },
-        } });
+    if (freeSessionsPerMonth > 0 && conversation.legacyUnknown > 0) {
+        freeSessions += conversation.linkedFree;
     }
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = selfHostedDefault ? maxSessionSeconds

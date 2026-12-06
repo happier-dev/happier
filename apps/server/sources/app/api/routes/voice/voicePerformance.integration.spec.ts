@@ -18,6 +18,10 @@ function observeTransactions() {
         if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
         return Reflect.apply(target, receiver, [(tx: Tx) => callback(new Proxy(tx, { get(inner, name, txReceiver) {
             const value = Reflect.get(inner, name, txReceiver);
+            if (name === "$queryRaw") return (...input: unknown[]) => {
+                calls.push({ model: "raw", method: "queryRaw", args: input[0] });
+                return Reflect.apply(value, inner, input);
+            };
             if (name !== "voiceSessionLease" && name !== "voiceConversation" && name !== "voicePackCreditEntry") return value;
             return new Proxy(value, { get(delegate, method, delegateReceiver) {
                 const operation = Reflect.get(delegate, method, delegateReceiver);
@@ -112,9 +116,7 @@ describe("Voice database cost contracts", () => {
             expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
             const admission = observed.calls.filter(call => call.method !== "findMany");
             expect(admission.length).toBeLessThanOrEqual(5);
-            expect(observed.calls.filter(call => call.model === "voiceSessionLease" && call.method === "findMany"
-                && (call.args as { select?: { packReservedSeconds?: boolean } }).select?.packReservedSeconds)).toHaveLength(1);
-            expect(admission.filter(call => call.model === "voiceConversation" && call.method === "groupBy")).toHaveLength(2);
+            expect(admission.filter(call => call.model === "raw" && call.method === "queryRaw")).toHaveLength(2);
             expect(admission.filter(call => call.model === "voicePackCreditEntry" && call.method === "aggregate")).toHaveLength(1);
         } finally { observed.restore(); await app.close(); }
     });

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
-import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { createDbMaintenanceClient, getActivePrismaRuntime, onDbClientQuery } from '@/storage/prisma';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -17,8 +17,10 @@ import { writeAccountPlanStateInTx } from "./accountPlanState";
 import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
 import { readAccountPlanInTx } from './readAccountPlan';
 import { redeemUsageResetTokenInTx } from './usageGrants';
-
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
+import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
+import { readVoiceUnsettledRowsInTx, voiceMonthlyUsedSql } from "@/app/voice/voiceMonthlyUsageSql";
 
 const DAY_MS = 86_400_000;
 const LITE = {
@@ -396,5 +398,57 @@ describe("Account plan state on a real database", () => {
         const january = await inTx(tx => readHostedVoiceQuota(tx, account.id, process.env, new Date("2027-01-01T00:00:00.000Z")));
         expect(december).toMatchObject({ ok: true, balance: { monthlyIncludedSeconds: 120, packRemainingSeconds: 30 } });
         expect(january).toMatchObject({ ok: true, balance: { monthlyIncludedSeconds: 0, packRemainingSeconds: 30 } });
+    });
+
+    it("reads settled and unsettled Voice exposure with one bounded monthly calculation", async () => {
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
+            plan: "pro", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } });
+        await db.voiceConversation.createMany({ data: [
+            { accountId: account.id, providerId: hostedRealtimeBridgeProviderId,
+                providerConversationId: `hosted-${randomUUID()}`, durationSeconds: 30, billedUnits: 11,
+                grantedBy: "subscription", grantPeriodKey: "2026-12" },
+            { accountId: account.id, providerId: "legacy_voice",
+                providerConversationId: `legacy-${randomUUID()}`, durationSeconds: 7,
+                grantedBy: "subscription", grantPeriodKey: "2026-12" },
+        ] });
+        await db.voiceSessionLease.createMany({ data: [
+            { accountId: account.id, periodKey: "2026-12", grantedBy: "subscription",
+                purpose: "dictation", reservedSeconds: 9, packReservedSeconds: 2,
+                expiresAt: new Date("2026-12-06T12:01:00.000Z") },
+            { accountId: account.id, periodKey: "2026-12", grantedBy: "subscription",
+                purpose: "dictation", reservedSeconds: 10, packReservedSeconds: 1,
+                attestedDurationSeconds: 5, expiresAt: new Date("2026-12-06T11:59:00.000Z") },
+        ] });
+        await db.voicePackCreditEntry.create({ data: { key: `voice-sql:${account.id}`,
+            accountId: account.id, seconds: 10 } });
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        try {
+            statements.length = 0;
+            const quota = await client.$transaction(tx => readHostedVoiceQuota(tx, account.id, process.env, now));
+            expect(quota).toMatchObject({ ok: true, monthlyUsedSeconds: 24,
+                balance: { packRemainingSeconds: 8 } });
+            expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement)).length).toBeLessThanOrEqual(5);
+            const prisma = getActivePrismaRuntime();
+            const [projection] = await client.$queryRaw<Array<{ used: number | bigint }>>(prisma.sql`
+                SELECT ${voiceMonthlyUsedSql(prisma.sql`${account.id}`, "2026-12", now)} AS ${prisma.raw('"used"')}
+            `);
+            expect(Number(projection?.used)).toBe(24);
+            const [leases, sqlLeases] = await Promise.all([
+                db.voiceSessionLease.findMany({ where: { accountId: account.id },
+                    select: { id: true, expiresAt: true, purpose: true, reservedSeconds: true,
+                        packReservedSeconds: true, attestedDurationSeconds: true } }),
+                client.$transaction(tx => readVoiceUnsettledRowsInTx(tx, account.id, "2026-12", now)),
+            ]);
+            for (const lease of leases) {
+                const rawSeconds = lease.expiresAt > now ? lease.reservedSeconds : lease.attestedDurationSeconds ?? 0;
+                const expected = splitHostedVoiceCharge(lease, rawSeconds);
+                expect(sqlLeases.find(row => row.id === lease.id)).toMatchObject(expected);
+            }
+        } finally { await client.$disconnect(); }
     });
 });
