@@ -101,7 +101,7 @@ export function createReleaseCliDryRunEnv(baseEnv = process.env, options = {}) {
       '  exit 0',
       'fi',
       'if [ "${1:-}" = "cat-file" ] && [ "${2:-}" = "-e" ]; then exit 0; fi',
-      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:apps/ui/package.json ]]; then',
+      'if [ "${1:-}" = "show" ] && [[ "${2:-}" == *:*/package.json ]]; then',
       `  printf '%s\\n' ${JSON.stringify(JSON.stringify({version: uiWebVersion}))}`,
       '  exit 0',
       'fi',

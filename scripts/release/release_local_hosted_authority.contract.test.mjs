@@ -44,9 +44,9 @@ exit 0
     const output = execFileSync(process.execPath, [
       'scripts/pipeline/run.mjs',
       'release',
-      '--confirm', 'release dev to preview',
+      '--confirm', 'release dev to main',
       '--repository', 'happier-dev/happier',
-      '--deploy-environment', 'preview',
+      '--deploy-environment', 'production',
       '--deploy-targets', 'server,server_runner',
       '--source-sha', DEV_SOURCE_SHA,
       '--workflow-control-sha', WORKFLOW_CONTROL_SHA,
@@ -75,9 +75,9 @@ exit 0
     });
     const commands = readFileSync(log, 'utf8');
     assert.match(commands, /gh workflow run release\.yml/);
-    assert.match(commands, /-f environment=preview/);
+    assert.match(commands, /-f environment=production/);
     assert.match(commands, /-f deploy_targets=server,server_runner/);
-    assert.match(commands, /-f validation_profile=integrated/);
+    assert.match(commands, /-f validation_profile=stable/);
     assert.doesNotMatch(commands, /-f checks_profile=/, 'the public validation profile must own check depth');
     assert.doesNotMatch(commands, /git ls-remote origin refs\/heads\/(?:dev|v0\.3)/, 'resume must revalidate the approved candidate SHA rather than substitute the advanced branch tip');
     assert.match(commands, new RegExp(`^git fetch .*\\borigin ${DEV_SOURCE_SHA}$`, 'm'));
@@ -121,9 +121,9 @@ echo "unexpected git call: $*" >&2; exit 2
   const releaseArgs = [
     'scripts/pipeline/run.mjs',
     'release',
-    '--confirm', 'release dev to preview',
+    '--confirm', 'release dev to main',
     '--repository', 'happier-dev/happier',
-    '--deploy-environment', 'preview',
+    '--deploy-environment', 'production',
     '--deploy-targets', 'server',
     '--source-sha', DEV_SOURCE_SHA,
     '--operation-id', 'rel_dirty_control_01',
@@ -211,9 +211,9 @@ test('the local release command rejects malformed resume run identities before e
         : ['--resume-run-id', resumeRunId];
       const result = spawnSync(process.execPath, [
         'scripts/pipeline/run.mjs', 'release',
-        '--confirm', 'release dev to preview',
+        '--confirm', 'release dev to main',
         '--repository', 'happier-dev/happier',
-        '--deploy-environment', 'preview',
+        '--deploy-environment', 'production',
         '--deploy-targets', 'server',
         ...resumeArgs,
         '--allow-dirty', 'true',
@@ -304,9 +304,9 @@ exit 0
     const result = spawnSync(process.execPath, [
       'scripts/pipeline/run.mjs',
       'release',
-      '--confirm', 'release dev to preview',
+      '--confirm', 'release dev to main',
       '--repository', 'happier-dev/happier',
-      '--deploy-environment', 'preview',
+      '--deploy-environment', 'production',
       '--deploy-targets', 'server',
       '--source-sha', DEV_SOURCE_SHA,
       '--workflow-control-sha', 'not-a-sha',
@@ -344,9 +344,9 @@ exit 0
     const result = spawnSync(process.execPath, [
       'scripts/pipeline/run.mjs',
       'release',
-      '--confirm', 'release dev to preview',
+      '--confirm', 'release dev to main',
       '--repository', 'happier-dev/happier',
-      '--deploy-environment', 'preview',
+      '--deploy-environment', 'production',
       '--deploy-targets', 'server',
       '--release-profile', 'deep',
       '--allow-dirty', 'true',
@@ -399,9 +399,9 @@ exit 0
       const result = spawnSync(process.execPath, [
         'scripts/pipeline/run.mjs',
         'release',
-        '--confirm', 'release dev to preview',
+        '--confirm', 'release dev to main',
         '--repository', 'happier-dev/happier',
-        '--deploy-environment', 'preview',
+        '--deploy-environment', 'production',
         '--deploy-targets', 'server',
         '--allow-dirty', 'true',
         option, value,
@@ -448,12 +448,10 @@ fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, HAPPIER_TEST_SOURCE_SHA: DEV_SOURCE_SHA };
   try {
     for (const [environment, confirm, sourceBranch] of [
-      ['preview', 'release dev to preview', 'v0.3'],
       ['production', 'release preview to main', 'preview'],
       ['production', 'reset main from preview', 'preview'],
       ['production', 'release dev to main', 'v0.3'],
       ['production', 'reset main from dev', 'v0.3'],
-      ['preview-and-production', 'release dev to preview and main', 'v0.3'],
     ]) {
       const args = ['scripts/pipeline/run.mjs', 'release', '--confirm', confirm,
         '--repository', 'happier-dev/happier', '--deploy-environment', environment,
@@ -562,8 +560,8 @@ fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2
       ]);
     }
     const changed = spawnSync(process.execPath, ['scripts/pipeline/run.mjs', 'release',
-      '--confirm', 'release dev to preview', '--repository', 'happier-dev/happier',
-      '--deploy-environment', 'preview', '--source-sha', DEV_SOURCE_SHA,
+      '--confirm', 'release dev to main', '--repository', 'happier-dev/happier',
+      '--deploy-environment', 'production', '--source-sha', DEV_SOURCE_SHA,
       '--release-notes-id', '2026-11-01.1', '--allow-dirty', 'true'], {
       cwd: repoRoot, env: { ...env, HAPPIER_TEST_SOURCE_SHA: PREVIEW_SOURCE_SHA }, encoding: 'utf8',
     });

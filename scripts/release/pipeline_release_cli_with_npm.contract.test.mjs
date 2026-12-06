@@ -45,9 +45,9 @@ test('pipeline CLI release dry-run reports hosted inputs and release refinements
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'cli',
         '--force-deploy',
@@ -86,7 +86,7 @@ test('pipeline CLI release dry-run reports hosted inputs and release refinements
       },
     );
 
-    assert.match(out, /\[pipeline\] release: environment=preview confirm=release dev to preview/);
+    assert.match(out, /\[pipeline\] release: environment=production confirm=release dev to main/);
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- workflow: release\.yml/);
     assert.match(out, /- deploy_targets: cli/);
@@ -113,9 +113,9 @@ test('pipeline CLI release dry-run carries public package targets through the ma
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'plugin_sdk,sdk',
         '--repository',

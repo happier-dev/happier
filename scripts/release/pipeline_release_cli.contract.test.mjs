@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
@@ -18,9 +19,9 @@ test('pipeline CLI release dry-run reports hosted deploy inputs without predicti
         resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'),
         'release',
         '--confirm',
-        'release dev to preview',
+        'release dev to main',
         '--deploy-environment',
-        'preview',
+        'production',
         '--deploy-targets',
         'server',
         '--force-deploy',
@@ -50,11 +51,11 @@ test('pipeline CLI release dry-run reports hosted deploy inputs without predicti
       },
     );
 
-    assert.match(out, /\[pipeline\] release: environment=preview confirm=release dev to preview/);
+    assert.match(out, /\[pipeline\] release: environment=production confirm=release dev to main/);
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- deploy_targets: server/);
-    assert.match(out, /- release_profile: integrated/);
-    assert.match(out, /- checks_profile: fast/);
+    assert.match(out, /- release_profile: stable/);
+    assert.match(out, /- checks_profile: full/);
     assert.match(out, /- force_deploy: true/);
     assert.doesNotMatch(out, /runDeployServer|runPublish/);
   } finally {
@@ -65,7 +66,7 @@ test('pipeline CLI release dry-run reports hosted deploy inputs without predicti
 test('release planning rejects unknown validation suites before emitting transport', () => {
   const stub = createReleaseCliDryRunEnv();
   const plan = (suite) => spawnSync(process.execPath, [resolve(repoRoot, 'scripts', 'pipeline', 'run.mjs'), 'release',
-    '--confirm', 'release dev to preview', '--repository', 'happier-dev/happier', '--deploy-environment', 'preview',
+    '--confirm', 'release dev to main', '--repository', 'happier-dev/happier', '--deploy-environment', 'production',
     '--release-notes-id', 'test-release', '--operation-id', 'rel_suite_validation', '--attempt-id', 'attempt_1',
     '--include-validation-suites', suite, '--dry-run', '--json'], {
     cwd: repoRoot, env: stub.env, encoding: 'utf8', timeout: RELEASE_CLI_DRY_RUN_TIMEOUT_MS,
@@ -78,4 +79,26 @@ test('release planning rejects unknown validation suites before emitting transpo
   } finally {
     stub.cleanup?.();
   }
+});
+
+// Owner decision (2026-12-06): preview plumbing remains, but receives no updates.
+test('retired preview targets refuse publication without emitting a plan or dispatching', () => {
+  const stub = createReleaseCliDryRunEnv(process.env, { captureWorkflowDispatch: true });
+  try {
+    for (const [environment, confirm] of [
+      ['preview', 'release dev to preview'],
+      ['preview-and-production', 'release dev to preview and main'],
+    ]) {
+      for (const dryRun of [false, true]) {
+        const result = spawnSync(process.execPath, [resolve(repoRoot, 'scripts/pipeline/run.mjs'), 'release',
+          '--confirm', confirm, '--repository', 'happier-dev/happier', '--deploy-environment', environment,
+          '--release-notes-id', 'retired-preview', ...(dryRun ? ['--dry-run', '--json'] : [])], {
+          cwd: repoRoot, env: stub.env, encoding: 'utf8',
+        });
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
+        assert.equal(existsSync(stub.workflowDispatchArgsPath), false);
+      }
+    }
+  } finally { stub.cleanup(); }
 });
