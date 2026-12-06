@@ -16,7 +16,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
+import { readAccountScopedWritePolicyRejectionInTx, type AccountScopedWritePolicyChanged } from '../../../../encryption/accountScopedWritePolicy';
 import { acquireAccountCredentialSourceTeamAdmissionInTx, type AccountCredentialSourceChange } from '@/app/teams/teamChanges';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
