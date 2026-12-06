@@ -22,7 +22,7 @@ it.each(['catch-up-pending', 'socket'] as const)('reads attention only for Discu
     let response: typeof unread = empty;
     const requests: string[] = [];
     const repository = createDiscussionRepository({ scope, address, client: attentionClient((input, signal) =>
-        readDiscussionAttentionPage({ scope, encryption: null, availability: 'available', request: async path => {
+        readDiscussionAttentionPage({ scope, encryption: null, availability: 'available', request: async (path: string) => {
             requests.push(path);
             return Response.json(response);
         } }, input, signal)) });
@@ -66,7 +66,7 @@ it.each(['catch-up-pending', 'socket'] as const)('reads attention only for Discu
         expect(requests.splice(0)).toHaveLength(1);
 
         response = empty;
-        publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: source === 'catch-up-pending' });
+        publishHomeAccountChange(scope.serverId, undefined, source === 'catch-up-pending' ? { source: 'connected', changesCatchUp: true } : { source: 'connected' });
         if (source === 'catch-up-pending') {
             publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 9, kind: 'discussion', entityId: discussion.id, changedAt: 9 }] });
         }
