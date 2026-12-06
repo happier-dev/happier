@@ -205,7 +205,7 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                         if (projection && !await publish(projection)) return false;
                         if (hasPendingCleanup) return false;
                         await whenLaunchUsable();
-                        throwIfAborted(signal);
+                        signal?.throwIfAborted();
                         context.assertCurrent();
                         return true;
                     } } : {}),
