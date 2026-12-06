@@ -838,6 +838,7 @@ function projectOpenableContentViewers(
         const definition = contribution.definition;
         if (
             !pluginId
+            || !('destination' in definition)
             || contribution.identity.pluginId !== pluginId
             || contribution.identity.localId !== definition.id
         ) {
@@ -847,20 +848,21 @@ function projectOpenableContentViewers(
         if (!isProjectedOpenableContentDestination(destinationEntry, pluginId, definition.destination)) {
             continue;
         }
+        const { id, destination, ...selector } = definition;
         addEntry(entriesById, {
-            id: `openableContentViewer:${pluginId}:${definition.id}`,
+            id: `openableContentViewer:${pluginId}:${id}`,
             pluginId,
             pluginVersion: contribution.pluginVersion ?? '0.0.0',
             contributionKind: 'openableContentViewer',
-            descriptorId: definition.id,
+            descriptorId: id,
             identity: Object.freeze({ ...contribution.identity }),
             viewer: Object.freeze({
-                contentClasses: Object.freeze([...definition.contentClasses]),
-                ...(definition.mimeTypes === undefined ? {} : { mimeTypes: Object.freeze([...definition.mimeTypes]) }),
-                ...(definition.extensions === undefined ? {} : { extensions: Object.freeze([...definition.extensions]) }),
-                ...(definition.defaultForExtensions ? { defaultForExtensions: definition.defaultForExtensions } : {}),
+                ...selector,
+                contentClasses: Object.freeze([...selector.contentClasses]),
+                ...(selector.mimeTypes === undefined ? {} : { mimeTypes: Object.freeze([...selector.mimeTypes]) }),
+                ...(selector.extensions === undefined ? {} : { extensions: Object.freeze([...selector.extensions]) }),
             }),
-            destination: Object.freeze({ pluginId, localId: definition.destination }),
+            destination: Object.freeze({ pluginId, localId: destination }),
         });
     }
 }

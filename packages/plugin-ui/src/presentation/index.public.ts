@@ -104,6 +104,7 @@ export {
   frameRectsOverlap,
   resolveFloatingFrameRect,
   resolveFloatingFrameResizeRect,
+  resolveFloatingWindowRect,
   type FrameRect,
   type FloatingFrameMode,
   type FloatingFrameGeometry,

@@ -781,6 +781,7 @@ function readOpenableContentViewerDestinationDiagnostics(
   const viewsById = new Map(manifest.contributes.ui.views.map((view) => [view.id, view]));
   const diagnostics: PluginManifestIngestionDiagnostic[] = [];
   manifest.contributes.openableContentViewers.forEach((viewer, viewerIndex) => {
+    if (!('destination' in viewer)) return;
     const destination = viewsById.get(viewer.destination);
     // Generic reference diagnostics own absent and wrong-family destinations.
     if (!destination) return;

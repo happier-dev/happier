@@ -215,6 +215,29 @@ test('server capture treats locally built viewer bytes as derived once the captu
   assert.notEqual(await fingerprint(), before);
 });
 
+test('server capture includes a declared viewer outside the package dependency closure', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-viewer-inventory-' });
+  const manifest = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const viewer = 'packages/plugins/design/src/render/designPreviewBrowser.ts';
+  const entries = {
+    'package.json': '{}',
+    'apps/server/package.json': '{"name":"@happier-dev/server"}',
+    'apps/server/scripts/buildPublicShareViewer.mjs': 'export {};',
+    [manifest]: await readFile(new URL('../../../../cli/assets/bundled-plugin-manifests/design.json', import.meta.url), 'utf8'),
+    [viewer]: 'export { default } from "./implementation.js";',
+    'packages/plugins/design/src/render/implementation.ts': 'export default null;',
+  };
+  for (const [path, content] of Object.entries(entries)) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), content);
+  }
+
+  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
+  assert.ok(files.includes(viewer));
+  assert.ok(files.includes('packages/plugins/design/src/render/implementation.ts'));
+  assert.ok(watchPaths.includes(fixture.path(viewer)));
+});
+
 test('component inventory follows undeclared source imports without admitting unrelated packages', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-import-membership-' });
   await writeFile(fixture.path('package.json'), '{}');
@@ -460,4 +483,39 @@ test('expo capture keeps the widget assets app.config reads at export time', asy
   const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'expo' });
   assert.ok(files.includes('apps/ui/widgets/native/assets/happier-mark.svg'),
     'the expo capture must include the widget assets read by app.config.js');
+});
+
+test('server capture follows transitive relative imports from captured scripts across component boundaries', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-server-relative-imports-' });
+  for (const [path, contents] of Object.entries({
+    'package.json': '{}',
+    'apps/server/package.json': '{"name":"@happier-dev/server"}',
+    'apps/server/scripts/preparePublicRendererAssets.mjs': 'import "../../../scripts/workspaces/helper.mjs";\n',
+    'scripts/workspaces/helper.mjs': 'import "../../apps/cli/src/shared/format.mjs";\n',
+    'apps/cli/src/shared/format.mjs': 'import "./leaf.mjs";\n',
+    'apps/cli/src/shared/leaf.mjs': 'export const ok = true;\n',
+    'apps/cli/src/unrelated.mjs': 'export const unused = true;\n',
+  })) {
+    await mkdir(dirname(fixture.path(path)), { recursive: true });
+    await writeFile(fixture.path(path), contents);
+  }
+  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
+  assert.ok(files.includes('apps/cli/src/shared/format.mjs'), 'direct relative import must be captured');
+  assert.ok(files.includes('apps/cli/src/shared/leaf.mjs'), 'transitive relative import must be captured');
+  assert.equal(files.includes('apps/cli/src/unrelated.mjs'), false, 'unrelated sibling must not be pulled in');
+  assert.ok(watchPaths.includes(fixture.path('apps/cli/src/shared/format.mjs')));
+});
+
+test('server capture includes every transitive import and manifest needed by buildPublicShareViewer', async () => {
+  const repoDir = new URL('../../../../../', import.meta.url).pathname;
+  const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
+  for (const required of [
+    'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+    'apps/cli/assets/bundled-plugin-manifests/design.json',
+    'apps/ui/sources/components/workflows/flow/WorkflowReadOnlyViewer.ts',
+    'apps/ui/sources/components/workflows/flow/readOnlyWorkflowMapBrowser.ts',
+    'apps/ui/sources/components/artifacts/publicViewerTheme.ts',
+  ]) {
+    assert.ok(files.includes(required), `server capture must include ${required}`);
+  }
 });

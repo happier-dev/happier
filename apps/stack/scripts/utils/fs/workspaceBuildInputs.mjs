@@ -7,6 +7,7 @@ import { resolveBundledPluginUiProjectionInputPaths } from '../../../../cli/scri
 import { readSourcePluginUiGraph } from '../../../../ui/scripts/sourcePluginUiGraph.mjs';
 import { isPierreWorkerAssetFile, SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME, UI_BROWSER_BUNDLE_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 import { readBuildInputIdentity } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { collectBundledArtifactViewers } from '../../../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
 import { readWorkspaceExportSourceInputs } from '../../../../../scripts/workspaces/workspaceExportSourceInputs.mjs';
 import { readSourceRuntimeDependencyIdentity } from '../../build/source_author_inputs.mjs';
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT } from '../../../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs';
@@ -196,9 +197,33 @@ function readCargoWorkspaceMembers(cargoDir) {
   return [...members.matchAll(/"([^"]+)"/gu)].map(match => match[1]);
 }
 
+function resolveRelativeSourceFile(repoDir, fromRelPath, specifier) {
+  const base = resolve(repoDir, dirname(fromRelPath), specifier);
+  const tsMapped = /\.[cm]?js$/.test(base)
+    ? [base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base.replace(/\.mjs$/, '.mts'), base.replace(/\.cjs$/, '.cts')]
+    : [];
+  const candidates = [
+    base,
+    ...tsMapped,
+    `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.mjs`, `${base}.js`, `${base}.cjs`,
+    join(base, 'index.ts'), join(base, 'index.tsx'), join(base, 'index.mjs'), join(base, 'index.js'),
+  ];
+  for (const candidate of candidates) {
+    if (!lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) continue;
+    const rel = relative(repoDir, candidate).split(sep).join('/');
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+    if (rel.split('/').some(part => part === 'node_modules' || part === 'dist' || part === 'package-dist' || TEST_DIRECTORY_NAMES.has(part))) return null;
+    if (isWorkspaceBuildInputIgnoredPath(rel)) return null;
+    return rel;
+  }
+  return null;
+}
+
 export async function readSourceComponentBuildInputs({ repoDir, component }) {
   const packages = await readWorkspacePackages(repoDir);
   const project = component === 'expo' ? 'ui' : component === 'daemon' ? 'cli' : 'server';
+  const viewerInventory = component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/buildPublicShareViewer.mjs'))
+    ? await collectBundledArtifactViewers(repoDir) : null;
   const derivedBrowserBundles = new Set();
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/scripts/preparePublicRendererAssets.mjs'))) {
     const { PUBLIC_RENDERER_ASSET_PATHS } = await import('../../../../server/scripts/publicRendererAssetPaths.mjs');
@@ -251,6 +276,9 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.
         'apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs',
+        ...(viewerInventory
+          ? [viewerInventory.manifestDir, ...new Set(viewerInventory.viewers.values())].map(input => relative(repoDir, input))
+          : []),
         ...(component === 'expo' || component === 'daemon'
           ? ['apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'] : [])]
         // Expo preparation imports the authored tools tree, including nested
@@ -298,6 +326,26 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
     for (const input of resolveWorkspaceBuildInputWatchPaths(root, { ...options, inputPaths: inputs })) watchPaths.add(input);
   }
   if (component === 'server') {
+    // Follow transitive relative imports that cross out of the server's workspace
+    // package closure (e.g. buildPublicShareViewer -> collectBundledArtifactViewers
+    // -> declarationAssetFormat.mjs, and core browser viewer entries in apps/ui).
+    const scannedRelative = new Set();
+    const pendingRelative = [...files].filter(file => /\.[cm]?[jt]sx?$/.test(file));
+    while (pendingRelative.length > 0) {
+      const current = pendingRelative.pop();
+      if (scannedRelative.has(current)) continue;
+      scannedRelative.add(current);
+      const absolute = join(repoDir, current);
+      if (!lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) continue;
+      for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(readFileSync(absolute, 'utf8'))) {
+        if (!specifier.startsWith('.')) continue;
+        const resolved = resolveRelativeSourceFile(repoDir, current, specifier);
+        if (!resolved || files.has(resolved) || derivedBrowserBundles.has(resolved)) continue;
+        files.add(resolved);
+        watchPaths.add(join(repoDir, resolved));
+        if (/\.[cm]?[jt]sx?$/.test(resolved)) pendingRelative.push(resolved);
+      }
+    }
     // These generated clients and their Prisma runtime are mutable build
     // outputs, not shareable installed tools. Capture their physical files
     // alongside the server source and schemas that consume them.

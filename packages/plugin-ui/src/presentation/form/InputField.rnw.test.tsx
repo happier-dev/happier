@@ -96,6 +96,19 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       expect(button()).toBeUndefined();
     } finally { view.unmount(); }
   });
+  it('keeps a field with a footer action openable while it has nothing to choose yet', async () => {
+    const create = vi.fn();
+    const view = mountThroughReactNativeWeb(<HappierInputField field={metric} value={undefined} options={[]}
+      optionsStatus="ready" choiceFooterAction={{ label: 'New folder…', onPress: create }}
+      onChange={vi.fn()} frame="none" theme={theme} testID="metric" />);
+    try {
+      const box = view.container.querySelector<HTMLElement>('[data-testid="metric.trigger"]')!;
+      expect(box.getAttribute('aria-disabled')).not.toBe('true');
+      await act(async () => box.click());
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="metric.footer"]')!.click());
+      expect(create).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
   it('explains pending and empty choices and withdraws the notice when choices arrive', async () => {
     const props = { field: { path: 'session', title: 'Session', widget: 'select' as const }, value: undefined,
       options: [], onChange: () => {}, frame: 'none' as const, theme, testID: 'session' };

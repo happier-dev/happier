@@ -99,4 +99,24 @@ describe('choice field', () => {
     expect(fact.textContent).toBe('default');
     expect(fact.querySelector('[data-testid="branch.fact.state"]')).toBeNull();
   });
+
+  it('ends its choices with one footer action that closes the choices and never selects a value', async () => {
+    let created = 0;
+    const changes: unknown[] = [];
+    const view = mountThroughReactNativeWeb(<HappierChoiceField label="Folder"
+      options={[{ value: 'drafts', label: 'Drafts' }]} value={undefined}
+      footerAction={{ label: 'New folder…', onPress: () => { created++; } }}
+      onChange={(value) => changes.push(value)} theme={theme} testID="folder" />);
+    onTestFinished(() => view.unmount());
+    const trigger = () => view.container.querySelector<HTMLElement>('[data-testid="folder.trigger"]')!;
+    await act(async () => trigger().click());
+    const footer = view.container.querySelector<HTMLElement>('[data-testid="folder.footer"]')!;
+    expect(footer.textContent).toBe('New folder…');
+    // The action is not one of the choices: it stands after them, outside the radio group.
+    expect(view.container.querySelector('[data-testid="folder"]')!.contains(footer)).toBe(false);
+    await act(async () => footer.click());
+    expect(created).toBe(1);
+    expect(changes).toEqual([]);
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  });
 });

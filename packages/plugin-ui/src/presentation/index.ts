@@ -2,6 +2,7 @@
 // Exported before the public barrel so its leaf module evaluates first: host modules reached through the
 // public barrel's import cycle read this binding during evaluation (Systemic 2026-11-10 16:42Z).
 export { orderWidgetGroupCellsForStack } from './layout/widgetGroupLayout.js';
+export { resolveHappierWorkflowMapNodePresentation } from './work/workflowMapPresentation.js';
 export { HappierThemeSurfaceScope, useHappierThemeSurfaceOverridesEnabled, useThemeSurfaceBinder, useThemeSurfaceBinding, useThemeSurfaceInspectionBinding, resolveThemeSurfaceState, resolveThemeSurfaceAddress, type ThemeSurfaceStateFacts } from './themeSurfaceBinding.js';
 export { resolveHappierThemeSurfaceStyle } from './themeSurface.js';
 // Host-only active semantic inspection; no portable registry or plugin ABI changes.

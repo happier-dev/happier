@@ -17,6 +17,22 @@ const DecisionResultSchema = lazyZodSchema(() => z.union([
   z.strictObject({ decision: z.string(), reason: z.optional(z.string()) }),
 ]));
 
+export type ParsedDecisionResult = Readonly<{
+  decision: string;
+  reason: string | null;
+}>;
+
+/** Parses a Decision result in either admitted form (bare string or `{ decision, reason? }`). */
+export function parseDecisionResult(value: unknown): ParsedDecisionResult | null {
+  const parsed = DecisionResultSchema.safeParse(value);
+  if (!parsed.success) return null;
+  if (typeof parsed.data === 'string') return { decision: parsed.data, reason: null };
+  const reason = parsed.data.reason !== undefined && parsed.data.reason.trim().length > 0
+    ? parsed.data.reason
+    : null;
+  return { decision: parsed.data.decision, reason };
+}
+
 export type ExecutionRunProfileResultContract =
   | ExecutionRunResultContractV1
   | Readonly<{ kind: 'json'; schema: PluginJsonSchemaV2 }>;
@@ -78,8 +94,8 @@ export function validateExecutionRunProfileResult(
   const strictJson = StrictJsonValueSchema.safeParse(value);
   if (!strictJson.success) return { ok: false, reason: 'not_strict_json' };
   if (contract.kind === 'decision') {
-    const decision = DecisionResultSchema.safeParse(strictJson.data);
-    return decision.success && contract.decisions.includes(typeof decision.data === 'string' ? decision.data : decision.data.decision)
+    const decision = parseDecisionResult(strictJson.data);
+    return decision !== null && contract.decisions.includes(decision.decision)
       ? { ok: true, value: strictJson.data }
       : { ok: false, reason: 'decision_not_permitted' };
   }

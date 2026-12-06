@@ -94,6 +94,11 @@ export function HappierChoiceField<Value = string>(
     fact?: HappierFieldFact;
     /** Each new positive value shows the rows now; a host's repair or keyboard hand-off. */
     openRequest?: number;
+    /**
+     * One action after the choices, under a divider ("New folder…"): it makes a choice rather than being one, so it
+     * closes the rows and never changes the value itself. The host selects what it made.
+     */
+    footerAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
     /** Bind the field's own visibility and search controls to a host's presentation commands. */
     renderControls?: (controls: Readonly<{
       open: boolean;
@@ -243,6 +248,41 @@ export function HappierChoiceField<Value = string>(
       ) : null}
     </HappierPressable>
   ));
+  const footerAction = props.footerAction;
+  const footer = (style: 'floating' | 'inline', onOpenChange: (open: boolean) => void): ReactNode => footerAction ? (
+    <View style={style === 'floating'
+      ? { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        paddingTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx }
+      : { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 2 }}>
+      <HappierPressable
+        testID={footerAction.testID ?? (props.testID === undefined ? undefined : `${props.testID}.footer`)}
+        accessibilityRole="button"
+        accessibilityLabel={footerAction.label}
+        disabled={disabled}
+        onPress={() => {
+          onOpenChange(false);
+          footerAction.onPress();
+        }}
+        style={(state) => ({
+          flexDirection: 'row',
+          alignItems: 'center',
+          ...(style === 'floating'
+            ? { minHeight: HAPPIER_MENU_ROW_METRICS.minHeightPx, ...HAPPIER_MENU_ROW_SHAPE,
+              paddingVertical: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx }
+            : { paddingHorizontal: CHOICE_ROW_PADDING.horizontal, paddingVertical: CHOICE_ROW_PADDING.vertical,
+              borderRadius: theme.radii.control }),
+          backgroundColor: state.hovered || state.focused ? palette.fieldBackground : 'transparent',
+        })}
+      >
+        {host ? (
+          <View aria-hidden style={{ width: HAPPIER_MENU_ROW_METRICS.iconBoxSizePx, marginRight: HAPPIER_MENU_ROW_METRICS.iconMarginRightPx }}>
+            {host.renderIcon({ name: 'add', size: HAPPIER_MENU_ROW_METRICS.iconGlyphSizePx, color: theme.colors.secondaryText })}
+          </View>
+        ) : null}
+        <HappierText numberOfLines={1} style={{ ...labelStyle, color: theme.colors.secondaryText }}>{footerAction.label}</HappierText>
+      </HappierPressable>
+    </View>
+  ) : null;
   const noMatches = localization?.translate('happier.plugin-ui.select.noMatches', 'No matches') ?? 'No matches';
   const searchLabel = localization?.translate('happier.plugin-ui.select.search', 'Search') ?? 'Search';
   // A typed answer stands where the search would: a drawn field that says it takes a new value.
@@ -394,6 +434,7 @@ export function HappierChoiceField<Value = string>(
                     ) : rows('floating', onOpenChange)}
                   </HappierScrollArea>
                 </View>
+                {footer('floating', onOpenChange)}
               </HappierSurface>
               </View>
             ),
@@ -412,6 +453,7 @@ export function HappierChoiceField<Value = string>(
               {rows('inline', onOpenChange)}
             </HappierScrollArea>
           </View>
+          {footer('inline', onOpenChange)}
         </View>
       ) : null}
     </View>

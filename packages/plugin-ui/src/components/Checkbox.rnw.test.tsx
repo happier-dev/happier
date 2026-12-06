@@ -185,6 +185,23 @@ describe('Checkbox', () => {
     } finally { mount.unmount(); }
   });
 
+  it('wraps a long label onto further lines beside the box instead of cutting it off', () => {
+    const label = 'I understand this publishes it publicly as Ada Lovelace, and that people can copy it.';
+    const mount = mountInHost(
+      <Checkbox testID="consent" checked={false} label={label} onChange={() => {}} />,
+    );
+    try {
+      const body = byTestId(mount.container, 'consent')!.firstElementChild as HTMLElement;
+      const labelItem = body.children[1] as HTMLElement;
+      // The label is the row item that gives way to a narrow footer, and its words wrap rather than ellipsize.
+      expect(getComputedStyle(labelItem).flexShrink).toBe('1');
+      const words = [...labelItem.querySelectorAll<HTMLElement>('*'), labelItem]
+        .find(node => node.textContent === label && ![...node.children].some(child => child.textContent === label))!;
+      expect(getComputedStyle(words).whiteSpace).not.toBe('nowrap');
+      expect(getComputedStyle(words).textOverflow).not.toBe('ellipsis');
+    } finally { mount.unmount(); }
+  });
+
   it('draws its own box without a host mark', () => {
     const mount = mountInHost(
       <Checkbox testID="plain" checked label="Viewed" onChange={() => {}} />,

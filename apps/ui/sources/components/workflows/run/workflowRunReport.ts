@@ -1,3 +1,4 @@
+import { parseDecisionResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -12,6 +13,24 @@ export type WorkflowRunReport = Readonly<{
   /** Absent when the reported path lands below the producer's declared fields; the value then reads by shape. */
   contract: WorkflowResultContract | undefined;
 }>;
+
+/** A Decision as the result contract admits it: the chosen value and, when the step gave one, why. */
+export type WorkflowRunReportDecision = Readonly<{
+  value: string;
+  reason: string | null;
+}>;
+
+/**
+ * Reads a Decision result through the canonical protocol `parseDecisionResult` owner.
+ * Anything else is not a Decision reading and returns `null`.
+ */
+export function readWorkflowRunReportDecision(
+  report: WorkflowRunReport,
+): WorkflowRunReportDecision | null {
+  if (report.contract?.kind !== 'decision') return null;
+  const parsed = parseDecisionResult(report.value);
+  return parsed === null ? null : { value: parsed.decision, reason: parsed.reason };
+}
 
 function contractAtPath(
   contract: WorkflowResultContract | undefined,

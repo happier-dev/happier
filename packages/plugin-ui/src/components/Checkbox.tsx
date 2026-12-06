@@ -125,7 +125,8 @@ export function Checkbox(props: CheckboxProps): ReactElement {
     }}>
       <View style={{ width: box, height: box, marginHorizontal: -inkInset, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
       {/* The label reads as the choice it names (lab machine-pick-1204 o-2 "Also save as a preset"): body, in primary ink. */}
-      {props.label === undefined ? null : <Text variant="body" numberOfLines={1} value={props.label} />}
+      {/* It wraps beside the box rather than cutting off: a consent label must be read whole at phone width. */}
+      {props.label === undefined ? null : <View style={{ flexShrink: 1 }}><Text variant="body" value={props.label} /></View>}
     </View>
   );
   if (props.checked === null) {

@@ -2,9 +2,12 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "lib": ["es2022", "esnext.asynciterable", "dom"],
+    "jsx": "react-jsx",
     "tsBuildInfoFile": "node_modules/.cache/tsc/server.publicViewer.typecheck.tsbuildinfo"
   },
   "include": [
+    "../ui/sources/components/workflows/flow/WorkflowReadOnlyViewer.ts",
+    "sources/app/api/routes/share/publicArtifactViewers.d.ts",
     "sources/app/api/routes/share/publicShareViewerBrowser.ts",
     "sources/app/api/routes/share/publicShareViewerClient.test.ts"
   ],

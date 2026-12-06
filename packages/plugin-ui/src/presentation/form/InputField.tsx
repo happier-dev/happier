@@ -49,6 +49,8 @@ export type HappierInputFieldProps<Value> = Readonly<{
   optionsNotice?: ReactNode;
   /** Host-bound navigation offered alongside a settled empty options inventory. */
   optionsEmptyAction?: ReactNode;
+  /** The host's "New …" step after a choice field's rows; it makes a choice, so an empty list still opens to it. */
+  choiceFooterAction?: ComponentProps<typeof HappierChoiceField<Value>>['footerAction'];
   /** Host-owned binding affordance; typed value controls and picker behavior remain field-owned. */
   leading?: ReactNode;
   /** Receives the next value for `field.path`: parsed text, a boolean, a selection or a picked value. */
@@ -111,7 +113,8 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   const pickerOnly = presentation.kind === 'select' && !allowsCustomValue && (props.options ?? []).length === 0 && picker.affordance !== null;
   // Nothing to choose from: the field box stays and reads its value; there is no blank list to open. When the host
   // offers a next step beside the empty line, that line and its step replace the box (below).
-  const noChoices = presentation.kind === 'select' && !allowsCustomValue && optionsSettled && props.options?.length === 0 && !pickerOnly;
+  const noChoices = presentation.kind === 'select' && !allowsCustomValue && optionsSettled && props.options?.length === 0 && !pickerOnly
+    && props.choiceFooterAction === undefined;
   // With a next step to offer, the empty line and its action are the whole answer: a disabled box above them
   // would draw a control that has nothing to choose (DESIGN-REVIEW-DEPLOY-3 P2).
   const emptyAction = noChoices && !disabled && props.optionsStatus === 'ready' && props.optionsEmptyAction != null
@@ -237,6 +240,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         triggerTestID={allowsCustomValue ? undefined : props.controlTestID}
         {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest })}
         {...(props.renderChoiceControls === undefined ? {} : { renderControls: props.renderChoiceControls })}
+        {...(props.choiceFooterAction === undefined ? {} : { footerAction: props.choiceFooterAction })}
         disabled={disabled || !allowsCustomValue && (!optionsSettled || noChoices)}
         theme={theme}
         {...(props.isEqual === undefined ? {} : { isEqual: props.isEqual })}
