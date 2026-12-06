@@ -65,19 +65,19 @@ export function createFilesystemEffectEntryOwner(configuration: FilesystemEffect
       if (!stage || stage.input || !payload?.finalized) throw invalidOperation();
       return { directory: stage.directory, path: payload.path };
     },
-    async openUpload(stageId: string, input: DirectTransferImportOpenRequest) {
+    async openUpload(stageId: string, input: DirectTransferImportOpenRequest, finite?: boolean) {
       const stage = stages.get(stageId);
       if (!stage || input.t !== 'session_file_upload_v1') throw invalidOperation();
       const path = join(stage.directory, `payload-${stage.payloads.size}`);
       const opened = await uploads.openTrustedImportSession({ ...input, workingDirectory: stage.directory, path,
-        additionalAllowedWriteDirs: [] }, undefined, stage.directory);
+        additionalAllowedWriteDirs: [] }, undefined, stage.directory, finite);
       if (opened.success) stage.payloads.set(opened.response.uploadId, { path, finalized: false });
       return opened;
     },
-    async finalizeUpload(stageId: string, uploadId: string) {
-      const payload = stages.get(stageId)?.payloads.get(uploadId);
+    async finalizeUpload(stageId: string, input: Parameters<DirectTransferImportSessionManager['finalizeImportTransferSession']>[0]) {
+      const payload = stages.get(stageId)?.payloads.get(input.uploadId);
       if (!payload) throw invalidOperation();
-      const result = await uploads.finalizeImportTransferSession({ uploadId });
+      const result = await uploads.finalizeImportTransferSession(input);
       if (result.success) payload.finalized = true;
       return result;
     },

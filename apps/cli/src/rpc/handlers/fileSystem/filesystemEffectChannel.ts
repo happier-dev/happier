@@ -123,8 +123,9 @@ export type NativeFilesystemImport = Pick<DirectTransferImportSessionManager,
  * Its byte and commit callbacks call this exact retained native process. */
 export function createFilesystemEffectImportAdapter(channel: FilesystemEffectChannel, stageId?: string): NativeFilesystemImport {
   return {
-    async openTrustedImportSession(input) {
-      return uploadOpenSchema.parse(await channel.request({ kind: 'upload.open', input, ...(stageId ? { stageId } : {}) }));
+    async openTrustedImportSession(input, _scope, _stagingDirectory, finite) {
+      return uploadOpenSchema.parse(await channel.request({ kind: 'upload.open', input,
+        ...(stageId ? { stageId } : {}), ...(finite !== undefined ? { finite } : {}) }));
     },
     async writeImportTransferChunk(input) {
       const result = z.strictObject({ response: z.union([successSchema, rejectedSchema]), expiresAt: z.nullable(z.number()) })

@@ -1,5 +1,6 @@
 import { mintFiniteAccountClientTransferHandshake, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -16,6 +17,7 @@ import { readHomeApplicationCarrierEligibility } from '@/sync/runtime/homeCarrie
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { parseToken } from '@/utils/auth/parseToken';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { isMachineDaemonFiniteTransferApplicationSupported, isMachineDaemonIrohTransferApplicationSupported } from '../availability/machineDaemonTransferState';
 import { isMachineFiniteTransferRpcDeclared, readCurrentMachineIrohEndpoint, resolveMachineCarrierHostEligibility, resolveMachineCarrierPreselection, type MachineCarrierRequirements } from '../routing/resolveMachineCarrierPreselection';
 import { createMachineCarrierServerRpcRequester } from './machineCarrierServerRpc';
@@ -51,7 +53,10 @@ export type MachineCarrierHttpRequester = (
     init?: RequestInit,
 ) => Promise<Response>;
 
-export type MachineCarrierHttpLease = Readonly<
+export type MachineCarrierHttpLease = Readonly<{
+    /** Independent authority retained from the selected transfer carrier. */
+    finiteAdmission?: FiniteCarrierAdmission;
+} & (
     | {
         kind: 'native_http';
         localOrigin: string;
@@ -69,7 +74,7 @@ export type MachineCarrierHttpLease = Readonly<
         /** Rebinds capability verification to the daemon-minted transferId/uploadId after overlapped prepare. */
         bindOperationId?: (operationId: string) => void;
     }
->;
+)>;
 
 export type AcquireMachineCarrierHttpLease = (input: Readonly<{
     operationId: string;
@@ -194,12 +199,20 @@ export async function resolveMachineCarrierRoute(machineId: string, serverId?: s
     const acquireHome: Extract<MachineCarrierRoute, { kind: 'server_rpc' }>['acquire'] = async input => {
         input.signal?.throwIfAborted();
         if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
+        const homeId = resolvePortableServerIdentityForRoutingId(server.serverId);
+        const credentials = homeId && !input.accountLifetime
+            ? await TokenStorage.getCredentialsForServerUrl(server.serverUrl, { serverId: server.serverId }) : null;
+        const accountId = input.accountLifetime?.scope.accountId ?? (credentials ? parseToken(credentials.token) : null);
+        input.signal?.throwIfAborted();
+        if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
         let boundOperationId = input.operationId;
         return { kind: 'server_rpc',
+            get finiteAdmission() { return homeId && accountId ? { homeId, accountId, grantId: boundOperationId } : undefined; },
             request: createMachineCarrierServerRpcRequester({
                 ...input,
                 machineId,
                 serverId: server.serverId,
+                ...(accountId ? { accountId } : {}),
                 resolveOperationId: () => boundOperationId,
             }),
             bindOperationId: (operationId: string) => { boundOperationId = operationId; },
@@ -263,6 +276,7 @@ export type SignedMachineCarrierHandshake = Readonly<{
     /** Newest descriptor hints observed for the signed target after minting. */
     currentTargetDirectAddresses: readonly string[];
     currentTargetRelayUrls: readonly string[];
+    finiteAdmission?: FiniteCarrierAdmission;
 }>;
 
 /**
@@ -309,8 +323,10 @@ export async function mintSignedMachineCarrierHandshake(input: Readonly<{
                 if (!granted.ok) throw new Error(granted.reasonCode);
                 return granted.value;
             } });
+        const homeId = resolvePortableServerIdentityForRoutingId(server.serverId);
         return { handshakeJson: JSON.stringify(minted.handshake), signedTargetEndpointId: minted.endpoint.endpointId,
-            currentTargetDirectAddresses: minted.endpoint.directAddresses ?? [], currentTargetRelayUrls: minted.endpoint.relayUrls ?? [] };
+            currentTargetDirectAddresses: minted.endpoint.directAddresses ?? [], currentTargetRelayUrls: minted.endpoint.relayUrls ?? [],
+            ...(homeId ? { finiteAdmission: { homeId, accountId: accountScope.accountId, grantId: minted.handshake.grant.payload.grantId } } : {}) };
     } finally {
         await authority.release();
     }
@@ -344,7 +360,7 @@ export const acquireMachineCarrierHttpLease: AcquireMachineCarrierHttpLease = as
         handshakeJson: minted.handshakeJson,
         ...(resolvedApplicationEndpoint ? { applicationEndpoint: resolvedApplicationEndpoint } : {}),
     });
-    return { kind: 'native_http', ...lease };
+    return { kind: 'native_http', ...lease, ...(minted.finiteAdmission ? { finiteAdmission: minted.finiteAdmission } : {}) };
 };
 
 /**
@@ -397,6 +413,7 @@ export const acquireBrowserMachineCarrierHttpLease: AcquireMachineCarrierHttpLea
 
     return {
         kind: 'browser_stream',
+        ...(streamLease.finiteAdmission ? { finiteAdmission: streamLease.finiteAdmission } : {}),
         request: connection.request,
         release: () => {
             if (released) return Promise.resolve();

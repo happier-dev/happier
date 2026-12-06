@@ -6,6 +6,7 @@ import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/inpu
 import type { SessionAttachmentUploadInitRequestV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER, isSafeDirectTransferEndpointCandidate, normalizeDirectPeerImportEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 
 import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
@@ -22,6 +23,7 @@ import {
     DirectTransferRequestTimeoutError,
 } from './directTransferEndpointRetry';
 import { rebaseMachineCarrierHttpEndpoint, type MachineCarrierHttpLease, type MachineCarrierHttpRequester } from './machineCarrierHttpLease';
+import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from './transferChunkEncryption';
 
 export type ComposerMediaStageUploadRequest = Readonly<{
     t: 'composer_media_stage_upload_v1';
@@ -129,6 +131,7 @@ export type PreparedDirectImportSession = Readonly<{
     baseUrls: readonly string[];
     request?: MachineCarrierHttpRequester;
     carrierKind?: MachineCarrierHttpLease['kind'];
+    finiteAdmission?: FiniteCarrierAdmission;
     releaseCarrier?: (() => Promise<void> | void) | null;
     filesystemRootPath?: string;
 }>;
@@ -642,7 +645,23 @@ export async function prepareDirectImportSession(params: Readonly<{
             ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
             ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),
             ...(preparedCarrier ? { carrierKind: preparedCarrier.kind } : {}),
+            ...(preparedCarrier?.finiteAdmission ? { finiteAdmission: preparedCarrier.finiteAdmission } : {}),
             ...(preparedCarrier ? { releaseCarrier: preparedCarrier.release } : {}),
+        },
+    };
+}
+
+export function createDirectImportChunkWriter(session: PreparedDirectImportSession) {
+    const finite = createFiniteUploadSender(session, session.finiteAdmission);
+    return {
+        finite: finite !== null,
+        async prepareChunk(index: number, bytes: Uint8Array) {
+            return finite ? await finite.prepareChunk(index, bytes) : await createEncryptedTransferChunkEnvelope({
+                transferId: session.uploadId, sequence: index, payload: bytes, recipientPublicKeyBase64: session.recipientPublicKeyBase64,
+            });
+        },
+        async prepareFinalize() {
+            return await finite?.prepareFinalize();
         },
     };
 }
@@ -680,7 +699,7 @@ export async function sendDirectImportChunk(params: Readonly<{
     baseUrl: string;
     index: number;
     payloadBase64: string;
-    encryptedDataKeyEnvelopeBase64: string;
+    encryptedDataKeyEnvelopeBase64?: string;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
     request?: MachineCarrierHttpRequester;
@@ -733,6 +752,7 @@ function isAuthoritativePreCommitFinalizeStatus(status: number): boolean {
 
 export async function finalizeDirectImportSession(params: Readonly<{
     baseUrl: string;
+    start?: Readonly<{ encryptedDataKeyEnvelopeBase64: string }>;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
     request?: MachineCarrierHttpRequester;
@@ -753,6 +773,7 @@ export async function finalizeDirectImportSession(params: Readonly<{
         finalizeRequestIssued = true;
         const response = await fetchWithCredentialRedirectRefusal(finalizeUrl, {
             method: 'POST',
+            ...(params.start ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params.start) } : {}),
             credentials: 'same-origin',
             signal: requestSignal.signal,
         }, params.request ?? runtimeFetchManualResponse);

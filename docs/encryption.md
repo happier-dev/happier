@@ -5375,6 +5375,21 @@ text and typed cause. Their mode owners select bound E2EE transport or keyless
 Plain transport. Current writers omit native provider prose in both modes.
 The frontier does not infer Account mode from keys or create encryption material.
 
+### Finite Machine transfers
+
+The 0.3 finite transfer profile puts one X-Wing draft-11 envelope for the
+stream key in the authenticated start record. Direct carriers bind the Iroh
+grant from the admitted handshake. Routed Machine RPC binds the existing
+operation ID. The key envelope and each AES-256-GCM chunk also bind the Home,
+Account, transfer ID and direction. Chunks authenticate their sequence and
+whether they end the transfer. Resume retains the same admitted manifest and
+stream key. Restart uses a new transfer context and key.
+
+The filesystem Action upload writer still follows its currently admitted
+profile. Selecting the new profile there requires the prepare receipt to
+bind the peer's recipient to the admitted carrier before the first write.
+Session handoff keeps its existing transfer profile until its own cutover.
+
 ### Machine metadata + daemon state
 
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag

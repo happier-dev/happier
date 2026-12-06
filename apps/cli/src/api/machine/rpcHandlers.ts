@@ -273,7 +273,7 @@ export type MachineRpcHandlers = {
       filesystemScope?: PreparedFilesystemTransferScope | null,
     ) => Promise<void | Readonly<{ aborted: boolean }>>;
   }>;
-  preparedMachineTransfer?: Pick<Parameters<typeof registerMachinePreparedTransferRpcHandlers>[0], 'request' | 'rawTransferHandlers'>;
+  preparedMachineTransfer?: Omit<Parameters<typeof registerMachinePreparedTransferRpcHandlers>[0], 'rpcHandlerManager'>;
   directTransferExport?: Readonly<{
     prepareExportSession: (input: DirectTransferExportPrepareRequest, filesystemScope?: PreparedFilesystemTransferScope, context?: RpcHandlerContext) => Promise<Readonly<{
       transferId: string;

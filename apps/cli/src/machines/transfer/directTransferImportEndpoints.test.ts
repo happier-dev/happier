@@ -4,9 +4,10 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createEncryptedTransferChunkEnvelope, createTransferManifestHash, startFiniteTransfer, TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createDirectPeerTransferApp } from './directPeerTransport';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
+import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
 import type { DirectTransferImportOpenRequest } from './directTransferImportSession';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -17,6 +18,73 @@ async function expectPathMissing(path: string): Promise<void> {
 }
 
 describe('direct transfer import endpoints', () => {
+  it('pins a finite upload on its first PUT and refuses a replay on another carrier', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-finite-upload-'));
+    const bytes = Buffer.alloc(TRANSFER_CHUNK_HARD_MAX_BYTES + 1, 23);
+    const actor = { homeId: 'home', accountId: 'requester' };
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const prepared = await lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
+        path: 'finite.bin', sizeBytes: bytes.length, sha256: createTransferManifestHash(bytes).slice('sha256:'.length), overwrite: false },
+        { rootPath: directory, requesterAccountId: actor.accountId }, undefined, true);
+      const { uploadId, chunkSizeBytes, recipientPublicKeyBase64 } = prepared;
+      const admission = { ...actor, grantId: uploadId };
+      let activeAdmission = admission;
+      const totalChunks = Math.ceil(bytes.length / chunkSizeBytes);
+      const sender = await startFiniteTransfer({ context: { ...admission, transferId: uploadId, direction: 'upload' },
+        manifest: { transferId: uploadId, sizeBytes: bytes.length, totalChunks, manifestHash: createTransferManifestHash(bytes) }, recipientPublicKeyBase64 });
+      const base = new URL(prepared.endpointCandidates[0]!.url).pathname;
+      const parts = await Promise.all(Array.from({ length: totalChunks }, (_, sequence) =>
+        sender.sealChunk(sequence, bytes.subarray(sequence * chunkSizeBytes, (sequence + 1) * chunkSizeBytes))));
+      const put = (sequence: number, envelope?: string) => lifecycle.requestPreparedTransfer({ t: 'prepared_machine_transfer_v1',
+        httpMethod: 'PUT', path: `${base}/chunks/${sequence}`,
+        body: { payloadBase64: parts[sequence]!, ...(envelope ? { encryptedDataKeyEnvelopeBase64: envelope } : {}) } }, activeAdmission);
+      expect((await put(0, `${sender.manifest.encryptedDataKeyEnvelopeBase64}A`)).status).toBe(400);
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(200);
+      activeAdmission = { ...admission, grantId: 'different-grant' };
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(400);
+      activeAdmission = admission;
+      expect((await put(0, sender.manifest.encryptedDataKeyEnvelopeBase64)).status).toBe(200);
+      for (let sequence = 1; sequence < totalChunks; sequence++) expect((await put(sequence)).status).toBe(200);
+      const finalize = { t: 'prepared_machine_transfer_v1', httpMethod: 'POST', path: `${base}/finalize` } as const;
+      expect((await lifecycle.requestPreparedTransfer(finalize, { ...admission, grantId: 'different-grant' })).status).toBe(400);
+      await expectPathMissing(join(directory, 'finite.bin'));
+      expect((await lifecycle.requestPreparedTransfer(finalize, admission)).status).toBe(200);
+      expect(await readFile(join(directory, 'finite.bin'))).toEqual(bytes);
+    } finally {
+      await lifecycle.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('authenticates the empty finite upload on its existing finalize request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-empty-finite-upload-'));
+    const admission = { homeId: 'home', accountId: 'requester', grantId: 'verified-carrier-grant' };
+    let activeAdmission = { ...admission, grantId: 'different-grant' };
+    const manager = createDirectTransferImportSessionManager({});
+    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null,
+      readFiniteCarrierAdmission: () => activeAdmission, importSessionManager: manager });
+    try {
+      const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
+        path: 'empty.bin', sizeBytes: 0, overwrite: false }, { rootPath: directory, requesterAccountId: admission.accountId }, undefined, true);
+      if (!prepared.success) throw new Error(prepared.error);
+      const { uploadId, recipientPublicKeyBase64 } = prepared.response;
+      const sender = await startFiniteTransfer({ context: { ...admission, transferId: uploadId, direction: 'upload' },
+        manifest: { transferId: uploadId, sizeBytes: 0, totalChunks: 1 }, recipientPublicKeyBase64 });
+      const url = `/machine-transfers/direct/imports/${uploadId}/finalize`;
+      const payload = { encryptedDataKeyEnvelopeBase64: sender.manifest.encryptedDataKeyEnvelopeBase64 };
+      expect((await app.inject({ method: 'POST', url })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(400);
+      await expectPathMissing(join(directory, 'empty.bin'));
+      activeAdmission = admission;
+      expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(200);
+      expect(await readFile(join(directory, 'empty.bin'))).toEqual(Buffer.alloc(0));
+    } finally {
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('responds to browser preflight requests for import routes with loopback-safe CORS headers', async () => {
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,

@@ -389,6 +389,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   onServiceExportTunnelsReady?: BootstrapMachineSyncRuntimeParams['onServiceExportTunnelsReady'];
   getServerFeaturesSnapshot?: BootstrapMachineSyncRuntimeParams['getServerFeaturesSnapshot'];
   resolvePeerMediationTrustRoots?: BootstrapMachineSyncRuntimeParams['resolvePeerMediationTrustRoots'];
+  resolveCurrentMachineExecutionOriginContext?: BootstrapMachineSyncRuntimeParams['resolveCurrentMachineExecutionOriginContext'];
 }>): Promise<StartedPeerMediationLoopback | null> {
   const serverFeatures = await resolvePeerMediationMachineRpcServerFeatures(params.config);
   if (!serverFeatures) return null;
@@ -438,9 +439,15 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
           }
           if (handshake.flow === 'finite_transfer') {
             if (!resolveDirectPeerServerEnabled()) return null;
-            return params.directPeerServerLifecycle
-              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(handshake.grant.payload.grantId, signal)
-              : null;
+            const origin = handshake.initiator.kind === 'account_client'
+              ? await params.resolveCurrentMachineExecutionOriginContext?.() : null;
+            const actor = origin?.machineId === params.machineId
+              ? { homeId: origin.serverIdentityId, accountId: handshake.accountId } : undefined;
+            if (!params.directPeerServerLifecycle) return null;
+            const grantId = handshake.grant.payload.grantId;
+            return actor
+              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, actor)
+              : await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
@@ -1396,7 +1403,12 @@ export async function bootstrapMachineSyncRuntime(
         ...(directPeerServerLifecycle
           ? {
               clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,
-              preparedMachineTransfer: { request: directPeerServerLifecycle.requestPreparedTransfer },
+              preparedMachineTransfer: {
+                request: directPeerServerLifecycle.requestPreparedTransfer,
+                ...(params.resolveCurrentMachineExecutionOriginContext ? {
+                  readHomeId: async () => (await params.resolveCurrentMachineExecutionOriginContext?.())?.serverIdentityId ?? null,
+                } : {}),
+              },
               directTransferImport: {
                 prepareImportSession: directPeerServerLifecycle.prepareImportSession,
                 abortImportSession: directPeerServerLifecycle.abortImportSession,
@@ -1597,6 +1609,9 @@ export async function bootstrapMachineSyncRuntime(
         : {}),
       ...(params.resolvePeerMediationTrustRoots
         ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
+        : {}),
+      ...(params.resolveCurrentMachineExecutionOriginContext
+        ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
         : {}),
       ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
       ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),

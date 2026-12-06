@@ -61,6 +61,8 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
       ? held : fetchServerFeaturesSnapshot({ serverUrl: input.serverApiUrl, token: input.credentials.token, signal: input.signal }),
   ]));
   if (features.status !== 'ready' || features.provenance !== 'authenticated') throw new Error('Authenticated finite transfer trust is unavailable');
+  const homeId = readServerIdentityIdFromFeaturesSnapshot(features);
+  if (homeId && serverIdentityId && homeId !== serverIdentityId) throw new Error('Authenticated finite transfer trust is unavailable');
   const trustRoots = features.features.capabilities.machines.peerMediation.grantSigningKeys;
   // The enclosing API also registers Actions that consume this transfer client.
   const { ApiClient } = await import('@/api/api');
@@ -154,7 +156,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
         });
       try { await assertCurrent(); } catch (error) { await tunnel.close(); throw error; }
       if (tunnel.remoteEndpointId !== minted.endpoint.endpointId) { await tunnel.close(); throw new Error('transport_identity_mismatch'); }
-      return tunnel;
+      return homeId ? { ...tunnel, finiteAdmission: { homeId, accountId, grantId: handshake.grant.payload.grantId } } : tunnel;
     };
   const client = createPreparedFilesystemTransferClient({ executeAction: input.executeAction, openMachineTunnel });
   return { client, openMachineTunnel, close: runtime.shutdown };

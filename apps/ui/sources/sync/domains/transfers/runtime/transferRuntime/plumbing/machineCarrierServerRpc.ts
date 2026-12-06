@@ -13,6 +13,7 @@ import type { MachineCarrierHttpRequester } from './machineCarrierHttpLease';
 export function createMachineCarrierServerRpcRequester(input: Readonly<{
     machineId: string;
     serverId: string;
+    accountId?: string;
     operationId: string;
     /** Optional late-bound reader used when a server_rpc carrier was pre-acquired before prepare returned the daemon-minted id. */
     resolveOperationId?: () => string;
@@ -48,7 +49,7 @@ export function createMachineCarrierServerRpcRequester(input: Readonly<{
         if (input.accountLifetime && !input.accountLifetime.isCurrent()) throw new Error('action_account_scope_changed');
         const response = PreparedTransferRpcResponseV1Schema.parse(await machineRpcWithServerScope({
             machineId: input.machineId, serverId: input.serverId,
-            accountId: input.accountLifetime?.scope.accountId,
+            accountId: input.accountLifetime?.scope.accountId ?? input.accountId,
             method, payload, preferScoped: true,
             ...(init?.signal ? { signal: init.signal } : {}),
         }));

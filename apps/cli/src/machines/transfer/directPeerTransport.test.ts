@@ -4,6 +4,7 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
 
 import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile, startDirectPeerTransferServer } from './directPeerTransport';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
@@ -55,7 +56,66 @@ async function reserveFreeTcpPort(): Promise<number> {
   });
 }
 
+async function requestAdmittedDirectPeer(target: Readonly<{ port: number; localCapability?: string }>,
+  input: Readonly<{ method?: 'GET' | 'POST'; path: string; token: string; recipient?: string }>) {
+  return await new Promise<Readonly<{ statusCode: number; body: string }>>((resolve, reject) => {
+    // The verified native acceptor supplies this private prefix on its loopback connection.
+    const socket = connect(target.port, '127.0.0.1');
+    socket.on('error', reject);
+    socket.on('connect', () => {
+      socket.write(`${target.localCapability}${input.method ?? 'POST'} ${input.path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n`
+        + `Authorization: Bearer ${input.token}\r\n${input.recipient ? `X-Happier-Transfer-Recipient-Public-Key: ${input.recipient}\r\n` : ''}`
+        + 'Content-Length: 0\r\n\r\n');
+    });
+    const chunks: Buffer[] = [];
+    socket.on('data', chunk => chunks.push(chunk));
+    socket.on('end', () => {
+      const response = Buffer.concat(chunks).toString('utf8');
+      resolve({ statusCode: Number(response.split(' ')[1]), body: response.slice(response.indexOf('\r\n\r\n') + 4) });
+    });
+  });
+}
+
 describe('direct peer machine transfer', () => {
+  it('pins the finite manifest to the admitted direct carrier across open and chunk retries', async () => {
+    const bytes = Buffer.alloc(512 * 1024 + 1, 21);
+    const transferId = 'finite-transfer';
+    const admission = { homeId: 'admitted-home', accountId: 'admitted-account', grantId: 'admitted-grant' };
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const publication = await lifecycle.publishTransferWhenReady({ transferId, payload: bytes });
+      const recipient = await createFiniteTransferRecipient();
+      const signal = new AbortController().signal;
+      const target = async (grantId: string) => await lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal,
+        { homeId: admission.homeId, accountId: admission.accountId });
+      const start = async (grantId = admission.grantId) => await requestAdmittedDirectPeer(await target(grantId), {
+        token: publication.transferToken, path: buildDirectPeerOpenUrl(transferId), recipient: recipient.recipientPublicKeyBase64,
+      });
+      const readChunk = async (sequence: number, grantId = admission.grantId) => await requestAdmittedDirectPeer(await target(grantId), {
+        method: 'GET', token: publication.transferToken, path: buildDirectPeerChunkUrl(transferId, sequence),
+      });
+      const startResponse = await start();
+      expect(startResponse.statusCode).toBe(200);
+      const manifest = JSON.parse(startResponse.body);
+      expect(manifest.totalChunks).toBeGreaterThan(1);
+      const receiver = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest, recipient });
+      expect(JSON.parse((await start()).body)).toEqual(manifest);
+      const results: Uint8Array[] = [];
+      for (let sequence = 0; sequence < manifest.totalChunks; sequence++) {
+        const chunk = await readChunk(sequence);
+        expect(chunk.statusCode).toBe(200);
+        const record = JSON.parse(chunk.body);
+        expect(record).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+        results.push(await receiver.openChunk(sequence, record.payloadBase64));
+      }
+      expect(Buffer.concat(results)).toEqual(bytes);
+      expect((await start('other-grant')).statusCode).toBe(401);
+      expect((await readChunk(0, 'other-grant')).statusCode).toBe(401);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
   it('serves a carrier-bound prepared export only on the matching admitted stream', async () => {
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     try {
@@ -81,26 +141,16 @@ describe('direct peer machine transfer', () => {
       const signal = new AbortController().signal;
       const exactPeer = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
       expect(exactPeer.localCapability).toBeTruthy();
-      const send = async (target: typeof exactPeer, path: string, method = 'POST') => await new Promise<string>((resolve, reject) => {
-        // The native acceptor supplies this private prefix on its own loopback connection.
-        const socket = connect(target.port, '127.0.0.1');
-        socket.on('error', reject);
-        socket.on('connect', () => {
-          socket.write(`${target.localCapability}${method} ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n`
-            + `Authorization: ${headers.authorization}\r\nX-Happier-Transfer-Recipient-Public-Key: ${recipientKey}\r\nContent-Length: 0\r\n\r\n`);
-        });
-        const chunks: Buffer[] = [];
-        socket.on('data', chunk => chunks.push(chunk));
-        socket.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      });
-      expect(await send(exactPeer, openPath)).toMatch(/^HTTP\/1\.1 200\b/);
+      const send = async (target: typeof exactPeer, path: string, method?: 'GET' | 'POST') =>
+        (await requestAdmittedDirectPeer(target, { token: publication.transferToken, recipient: recipientKey, path, method })).statusCode;
+      expect(await send(exactPeer, openPath)).toBe(200);
       const exactPeerForChunk = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
-      expect(await send(exactPeerForChunk, chunkPath, 'GET')).toMatch(/^HTTP\/1\.1 200\b/);
+      expect(await send(exactPeerForChunk, chunkPath, 'GET')).toBe(200);
       const exactPeerForWrongExport = await lifecycle.resolveFiniteTransferApplicationTarget('admitted-handoff-grant', signal);
-      expect(await send(exactPeerForWrongExport, buildDirectPeerOpenUrl('other-handoff'))).toMatch(/^HTTP\/1\.1 401\b/);
+      expect(await send(exactPeerForWrongExport, buildDirectPeerOpenUrl('other-handoff'))).toBe(401);
       const wrongPeer = await lifecycle.resolveFiniteTransferApplicationTarget('another-admitted-handoff-grant', signal);
       expect(wrongPeer.localCapability).toBeTruthy();
-      expect(await send(wrongPeer, openPath)).toMatch(/^HTTP\/1\.1 401\b/);
+      expect(await send(wrongPeer, openPath)).toBe(401);
     } finally {
       await lifecycle.stop();
     }

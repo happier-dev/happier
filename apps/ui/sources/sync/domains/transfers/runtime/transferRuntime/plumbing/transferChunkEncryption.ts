@@ -1,9 +1,13 @@
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES, deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createFiniteTransferEncryption } from '@happier-dev/transfers';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+
+export const { createFiniteTransferRecipient, startFiniteTransfer, openFiniteTransfer, createFiniteUploadSender } =
+    createFiniteTransferEncryption({ randomBytes: getRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
 
 // Chunk encryption is transfer-plumbing and should stay scoped to transferRuntime/plumbing/**
 // so feature code cannot bypass the canonical bulk transfer entrypoints.

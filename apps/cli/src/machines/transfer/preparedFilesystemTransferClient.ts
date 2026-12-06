@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
-import { uploadInChunks } from '@happier-dev/transfers';
+import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from '@happier-dev/transfers/node';
+import { uploadInChunks, type FiniteCarrierAdmission } from '@happier-dev/transfers';
 import {
   FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
   type FilesystemUploadOutput, type FilesystemDownloadOutput, type FilesystemTransferActionId,
@@ -40,7 +40,7 @@ const ChunkSchema = z.union([z.strictObject({ success: z.literal(true) }),
 
 /** Headless finite-file adapter. Admission and lifecycle remain the remote Action owner. */
 export function createPreparedFilesystemTransferClient(params: Readonly<{
-  openMachineTunnel: (input: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) => Promise<FiniteTransferMachineTunnel>;
+  openMachineTunnel: (input: Readonly<{ targetMachineId: string; serverId?: string; signal?: AbortSignal }>) => Promise<FiniteTransferMachineTunnel & Readonly<{ finiteAdmission?: FiniteCarrierAdmission }>>;
   executeAction: (actionId: FilesystemTransferActionId | 'daemon.filesystem.copy' | 'action.operations.get', input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>) {
   const openCopyTunnel = async (leg: 'source' | 'destination', request: Parameters<typeof params.openMachineTunnel>[0]) => {
@@ -107,6 +107,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const url = carrierUrl(candidate.url, tunnel.localPort);
         preparedAbortEndpoint = appendEndpoint(url, 'abort');
         const result = await uploadPreparedFile({ file, prepared: receipt.prepared, endpoint: url, signal: input.signal,
+          ...(tunnel.finiteAdmission ? { finiteAdmission: tunnel.finiteAdmission } : {}),
           abort: async () => {
             const result = await postJson(appendEndpoint(url, 'abort'));
             abortConfirmed = ChunkSchema.parse(result).success;
@@ -157,6 +158,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
           url: carrierUrl(candidate.url, localPort) }));
         const result = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId, endpointCandidates: candidates,
+          ...(tunnelOutcome.value.finiteAdmission ? { finiteAdmission: tunnelOutcome.value.finiteAdmission } : {}),
           destinationPath: input.destinationPath, expectedSizeBytes: receipt.prepared.sizeBytes,
           expectedManifestHash: receipt.prepared.manifestHash, ...(input.signal ? { signal: input.signal } : {}) });
         destinationClosed = true;
@@ -256,6 +258,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const candidates = receipt.prepared.endpointCandidates.map(candidate => ({ ...candidate, kind: 'http' as const,
           url: payloadEndpoint(carrierUrl(candidate.url, sourcePort), payload.transferId) }));
         await requestDirectPeerTransferToFile({ transferId: payload.transferId, endpointCandidates: candidates, destinationPath,
+          ...(sourceTunnelOutcome.value.finiteAdmission ? { finiteAdmission: sourceTunnelOutcome.value.finiteAdmission } : {}),
           expectedSizeBytes: payload.sizeBytes, expectedManifestHash: payload.manifestHash, signal: input.signal });
         sourceFiles.set(payload.transferId, destinationPath);
       }
@@ -288,6 +291,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const file = await open(sourcePath, 'r');
         try {
           const uploaded = await uploadPreparedFile({ file, prepared: record.prepared, endpoint: carrierUrl(candidate.url, destinationPort), signal: input.signal,
+            ...(destinationTunnel.finiteAdmission ? { finiteAdmission: destinationTunnel.finiteAdmission } : {}),
             abort: async () => await postJson(appendEndpoint(carrierUrl(candidate.url, destinationPort), 'abort')) });
           if (!uploaded.success) { retainImports = uploaded.errorCode === 'indeterminate'; return carryActionFailureDiagnostic({ success: false, status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',
             error: uploaded.error ?? 'Entry payload upload failed', ...(uploaded.errorCode ? { errorCode: uploaded.errorCode } : {}) }, uploaded); }
@@ -332,14 +336,18 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
 
 async function uploadPreparedFile(input: Readonly<{ file: Awaited<ReturnType<typeof open>>;
   prepared: Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }>['prepared']; endpoint: string; signal?: AbortSignal;
+  finiteAdmission?: FiniteCarrierAdmission;
   abort: (input: Readonly<{ uploadId: string }>) => Promise<unknown> }>) {
+  const finite = createFiniteUploadSender(input.prepared, input.finiteAdmission);
   return await uploadInChunks({ totalBytes: input.prepared.expectedSizeBytes, signal: input.signal,
     init: async () => ({ success: true, ...input.prepared }),
     readBytes: async (offset, length) => { const bytes = Buffer.alloc(length); const { bytesRead } = await input.file.read(bytes, 0, length, offset); return bytes.subarray(0, bytesRead); },
-    prepareChunk: async ({ uploadId, index, bytes }) => ({ index, ...createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: index, payload: Buffer.from(bytes), recipientPublicKeyBase64: input.prepared.recipientPublicKeyBase64 }) }),
+    prepareChunk: async ({ uploadId, index, bytes }) => ({ index, ...(finite ? await finite.prepareChunk(index, bytes)
+      : createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: index, payload: Buffer.from(bytes), recipientPublicKeyBase64: input.prepared.recipientPublicKeyBase64 })) }),
     sendChunk: async (chunk, signal) => ChunkSchema.parse(await postJson(appendEndpoint(input.endpoint, `chunks/${chunk.index}`), { payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, signal ?? undefined, 'PUT')),
     finalize: async (_, signal) => {
-      try { return FinalizeSchema.parse(await postJson(appendEndpoint(input.endpoint, 'finalize'), undefined, signal ?? undefined, 'POST', undefined, true)); }
+      const start = await finite?.prepareFinalize();
+      try { return FinalizeSchema.parse(await postJson(appendEndpoint(input.endpoint, 'finalize'), start, signal ?? undefined, 'POST', undefined, true)); }
       catch (error) {
         if (error instanceof CredentialRequestRedirectError) throw error;
         const normalized = normalizeActionExecutorThrownError(error, 'daemon.filesystem.upload');

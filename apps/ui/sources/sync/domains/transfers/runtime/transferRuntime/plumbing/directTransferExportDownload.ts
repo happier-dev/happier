@@ -5,6 +5,7 @@ import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protoc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteCarrierAdmission } from '@happier-dev/transfers';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 
@@ -14,7 +15,7 @@ import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody'
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from './transferChunkEncryption';
 import { cleanupBulkTransferDestination } from './cleanupBulkTransferDestination';
 import { resolveBulkTransferJsonMaxBytes } from './resolveBulkTransferJsonMaxBytes';
 import type { BulkTransferFileDestination } from './bulkTransferFileDestination';
@@ -90,6 +91,7 @@ type DirectTransferOpenResponse = Readonly<{
     manifestHash: string;
     totalChunks: number;
     sizeBytes?: number;
+    encryptedDataKeyEnvelopeBase64?: string;
 }>;
 
 type DirectTransferJsonDownloadResponse<TPayload> =
@@ -154,12 +156,53 @@ function isDirectTransferOpenResponse(value: unknown): value is DirectTransferOp
         && value.transferId.length > 0
         && typeof value.manifestHash === 'string'
         && value.manifestHash.length > 0
+        && (value.encryptedDataKeyEnvelopeBase64 === undefined
+            || (typeof value.encryptedDataKeyEnvelopeBase64 === 'string'
+                && value.encryptedDataKeyEnvelopeBase64.length === FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH))
         && Number.isSafeInteger(value.totalChunks)
         && (value.totalChunks as number) > 0
         && (
             value.sizeBytes === undefined
             || (Number.isSafeInteger(value.sizeBytes) && (value.sizeBytes as number) >= 0)
         );
+}
+
+async function createDirectExportChunkReader(transferId: string, admission: FiniteCarrierAdmission | undefined) {
+    if (!admission) {
+        const recipient = createTransferRecipientKeyPair();
+        return {
+            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+            chunkRecipientHeaders: { 'x-happier-transfer-recipient-public-key': recipient.recipientPublicKeyBase64 },
+            async acceptManifest(manifest: DirectTransferOpenResponse) {
+                if (manifest.encryptedDataKeyEnvelopeBase64 !== undefined) throw new Error('Direct export manifest has an unexpected key');
+            },
+            async openChunk(sequence: number, payloadBase64: string, envelope: string) {
+                if (!envelope) throw new Error('Direct export chunk returned no key');
+                return await decryptEncryptedTransferChunkEnvelope({ transferId, sequence, payloadBase64,
+                    encryptedDataKeyEnvelopeBase64: envelope, recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+            },
+        };
+    }
+    const recipient = await createFiniteTransferRecipient();
+    let active: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
+    const chunkRecipientHeaders: Record<string, string> = {};
+    return {
+        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+        chunkRecipientHeaders,
+        async acceptManifest({ sizeBytes, encryptedDataKeyEnvelopeBase64, ...manifest }: DirectTransferOpenResponse) {
+            if (sizeBytes === undefined || !encryptedDataKeyEnvelopeBase64) throw new Error('Direct export manifest has no finite transfer key');
+            const exactManifest = { ...manifest, sizeBytes, encryptedDataKeyEnvelopeBase64 };
+            if (active) {
+                if (!active.matchesManifest(exactManifest)) throw new Error('Direct export manifest changed during retry');
+                return;
+            }
+            active = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest: exactManifest, recipient });
+        },
+        async openChunk(sequence: number, payloadBase64: string, envelope: string) {
+            if (!active || envelope) throw new Error('Direct export chunk returned invalid key material');
+            return await active.openChunk(sequence, payloadBase64);
+        },
+    };
 }
 
 function isDirectTransferChunkCountConsistent(totalChunks: number, maxPlaintextBytes: number): boolean {
@@ -327,6 +370,7 @@ type DirectTransferCarrierRouteResult =
         endpointCandidates: readonly TransferEndpointCandidate[];
         request?: MachineCarrierHttpRequester;
         carrierKind?: MachineCarrierHttpLease['kind'];
+        finiteAdmission?: FiniteCarrierAdmission;
         releaseCarrier?: (() => Promise<void> | void) | null;
     }>
     | Readonly<{ ok: false; error: string; errorCode?: string }>;
@@ -383,6 +427,7 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
             endpointCandidates,
             ...(carrier && carrier.kind !== 'native_http' ? { request: carrier.request } : {}),
             ...(carrier ? { carrierKind: carrier.kind } : {}),
+            ...(carrier?.finiteAdmission ? { finiteAdmission: carrier.finiteAdmission } : {}),
             ...(carrier ? { releaseCarrier: carrier.release } : {}),
         };
     } catch (error) {
@@ -599,7 +644,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         return await returnCanceled();
     }
 
-    const recipientKeyPair = createTransferRecipientKeyPair();
     let acquiredRoute: DirectTransferCarrierRouteResult;
     if (preacquiredCarrierOutcome) {
         const outcome = preacquiredCarrierOutcome;
@@ -629,6 +673,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         };
     }
     carrierRoute = acquiredRoute;
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
     const carrierRequest = carrierRoute.request;
 
@@ -641,7 +686,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             const manifestHasher = createTransferManifestHasher();
             const { requestUrl, authorizationHeader } = extractDirectPeerRequestAuth(candidate, Boolean(params.httpOriginOverride || carrierRoute.releaseCarrier));
             const openHeaders = {
-                'x-happier-transfer-recipient-public-key': recipientKeyPair.recipientPublicKeyBase64,
+                'x-happier-transfer-recipient-public-key': chunkReader.recipientPublicKeyBase64,
                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
             };
 
@@ -670,6 +715,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             ) {
                 throw new Error('Direct export open returned invalid metadata');
             }
+            await chunkReader.acceptManifest(openJson);
 
             let writtenPlaintextBytes = 0;
             const download = await downloadInChunks({
@@ -686,7 +732,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                         {
                             method: 'GET',
                             headers: {
-                                'x-happier-transfer-recipient-public-key': recipientKeyPair.recipientPublicKeyBase64,
+                                ...chunkReader.chunkRecipientHeaders,
                                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
                             },
                             credentials: 'same-origin',
@@ -704,7 +750,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                         !parsedChunk.success
                         || parsedChunk.data.transferId !== prepare.transferId
                         || parsedChunk.data.sequence !== index
-                        || !parsedChunk.data.encryptedDataKeyEnvelopeBase64
                     ) {
                         throw new Error('Direct export chunk returned invalid payload');
                     }
@@ -717,7 +762,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                     };
                 },
                 finalize: async () => ({ success: true as const }),
-                recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
+                openEncryptedChunk: chunkReader.openChunk,
                 writeBytes: async (bytes) => {
                     requestingPeer = false;
                     if (writtenPlaintextBytes + bytes.byteLength > preparedSizeBytes) {
@@ -914,7 +959,6 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
     try {
 
     const jsonMaxBytes = resolveBulkTransferJsonMaxBytes(null);
-    const recipientKeyPair = createTransferRecipientKeyPair();
     const acquiredRoute = preacquiredCarrierOutcome
         ? (preacquiredCarrierOutcome.status === 'rejected'
             ? toDirectTransferExportPrepareFailure(preacquiredCarrierOutcome.reason)
@@ -937,6 +981,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
         };
     }
     carrierRoute = acquiredRoute;
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
 
     let failure: Readonly<{ error: string; errorCode?: string }> = { error: 'Direct export download unavailable' };
@@ -946,7 +991,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
         try {
             const { requestUrl, authorizationHeader } = extractDirectPeerRequestAuth(candidate, Boolean(params.httpOriginOverride || carrierRoute.releaseCarrier));
             const headers = {
-                'x-happier-transfer-recipient-public-key': recipientKeyPair.recipientPublicKeyBase64,
+                'x-happier-transfer-recipient-public-key': chunkReader.recipientPublicKeyBase64,
                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
             };
 
@@ -976,6 +1021,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
             if (!isDirectTransferChunkCountConsistent(openJson.totalChunks, aggregateSizeBound)) {
                 throw new Error('Direct export open returned invalid metadata');
             }
+            await chunkReader.acceptManifest(openJson);
 
             const chunks: Uint8Array[] = [];
             let totalBytes = 0;
@@ -986,7 +1032,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
                         {
                             method: 'GET',
                             headers: {
-                                'x-happier-transfer-recipient-public-key': recipientKeyPair.recipientPublicKeyBase64,
+                                ...chunkReader.chunkRecipientHeaders,
                                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
                             },
                             credentials: 'same-origin',
@@ -1004,18 +1050,12 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
                     !parsedChunk.success
                     || parsedChunk.data.transferId !== prepare.transferId
                     || parsedChunk.data.sequence !== sequence
-                    || !parsedChunk.data.encryptedDataKeyEnvelopeBase64
                 ) {
                     throw new Error('Direct export chunk returned invalid payload');
                 }
 
-                const chunk = await decryptEncryptedTransferChunkEnvelope({
-                    transferId: prepare.transferId,
-                    sequence,
-                    payloadBase64: parsedChunk.data.payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: parsedChunk.data.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-                });
+                const chunk = await chunkReader.openChunk(sequence, parsedChunk.data.payloadBase64,
+                    parsedChunk.data.encryptedDataKeyEnvelopeBase64 ?? '');
                 const nextTotalBytes = totalBytes + chunk.byteLength;
                 if (nextTotalBytes > jsonMaxBytes) {
                     return { ok: false, error: `Downloaded JSON payload exceeds max allowed bytes (${jsonMaxBytes})` };

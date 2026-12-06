@@ -4,12 +4,14 @@ import { createHash } from 'node:crypto';
 
 import { normalizeDirectPeerTransferEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
+import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH } from '@happier-dev/transfers';
 
 export const DirectPeerTransferResponseSchema = lazyZodSchema(() => z.strictObject({
     transferId: z.string().check(z.minLength(1)),
     manifestHash: z.string().check(z.minLength(1)),
     totalChunks: z.number().check(z.int(), z.positive()),
     sizeBytes: z.optional(z.number().check(z.int(), z.nonnegative())),
+    encryptedDataKeyEnvelopeBase64: z.optional(z.string().check(z.length(FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH))),
     name: z.optional(z.string().check(z.minLength(1))),
   }));
 

@@ -80,6 +80,7 @@ export async function downloadInChunks<
     finalize: (request: Readonly<{ downloadId: string }>, signal?: AbortSignal | null) => Promise<TFinalize>;
     abort?: ((request: Readonly<{ downloadId: string }>) => Promise<unknown>) | null;
     recipientSecretKeySeed?: Uint8Array | null;
+    openEncryptedChunk?: (index: number, payloadBase64: string, encryptedDataKeyEnvelopeBase64: string) => Promise<Uint8Array>;
     writeBytes: (bytes: Uint8Array) => Promise<void>;
     onProgress?: ((progress: ChunkDownloadProgress) => void) | null;
     signal?: AbortSignal | null;
@@ -135,18 +136,21 @@ export async function downloadInChunks<
                 : '';
             const contentBase64 = typeof (chunk as any).contentBase64 === 'string' ? (chunk as any).contentBase64 : '';
             if (payloadBase64) {
-                if (!params.recipientSecretKeySeed) {
-                    return { ok: false, error: 'Download chunk decryption key is unavailable' };
-                }
                 let bytes: Uint8Array;
                 try {
-                    bytes = await decryptEncryptedTransferChunkEnvelope({
-                        transferId: downloadId,
-                        sequence: index,
-                        payloadBase64,
-                        encryptedDataKeyEnvelopeBase64,
-                        recipientSecretKeySeed: params.recipientSecretKeySeed,
-                    });
+                    if (params.openEncryptedChunk) {
+                        bytes = await params.openEncryptedChunk(index, payloadBase64, encryptedDataKeyEnvelopeBase64);
+                    } else if (params.recipientSecretKeySeed) {
+                        bytes = await decryptEncryptedTransferChunkEnvelope({
+                            transferId: downloadId,
+                            sequence: index,
+                            payloadBase64,
+                            encryptedDataKeyEnvelopeBase64,
+                            recipientSecretKeySeed: params.recipientSecretKeySeed,
+                        });
+                    } else {
+                        return { ok: false, error: 'Download chunk decryption key is unavailable' };
+                    }
                 } catch {
                     return { ok: false, error: 'Download chunk decryption failed' };
                 }

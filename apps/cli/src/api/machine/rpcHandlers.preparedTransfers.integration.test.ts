@@ -6,7 +6,7 @@ import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
@@ -16,7 +16,52 @@ import { acquireDeploymentRestoreUpload } from '@/transfers/targets/deploymentRe
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from './machineRpcAuthorization';
 import { registerMachineRpcHandlers } from './rpcHandlers';
+
+it('binds a finite routed manifest to the admitted prepared operation and requester', async () => {
+  const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  const manager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {},
+    authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+      machineId: 'machine', resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
+      verifyMachineAdmission: async () => false,
+    }, source),
+  });
+  const registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers: {
+    spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'Unavailable in transfer test' }),
+    stopSession: async () => true, requestShutdown() {},
+    preparedMachineTransfer: { request: lifecycle.requestPreparedTransfer, readHomeId: async () => 'authenticated-home' },
+  } });
+  try {
+    const bytes = Buffer.from([0, 3, 5, 255]);
+    const operationId = 'prepared-operation';
+    const publication = await lifecycle.publishTransferWhenReady({ transferId: operationId, payload: bytes });
+    const recipient = await createFiniteTransferRecipient();
+    let accountId = 'admitted-account';
+    const request = { t: 'prepared_machine_transfer_v1', authorizationToken: publication.transferToken };
+    const basePath = new URL(publication.endpointCandidates[0]!.url).pathname;
+    const call = async (method: string, suffix: string, httpMethod: 'GET' | 'POST', recipientPublicKeyBase64?: string) =>
+      PreparedTransferRpcResponseV1Schema.parse(await manager.handleRequest({ method: `machine:${method}`, callerAuthority: 'present_user',
+        params: { ...request, path: `${basePath}/${suffix}`, httpMethod, ...(recipientPublicKeyBase64 ? { recipientPublicKeyBase64 } : {}) },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
+          installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+      }, undefined, 'authenticated_home_socket'));
+    const start = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST', recipient.recipientPublicKeyBase64);
+    expect(start.status).toBe(200);
+    const manifest = JSON.parse(start.body);
+    const context = { homeId: 'authenticated-home', accountId, grantId: operationId, transferId: operationId, direction: 'download' } as const;
+    const reader = await openFiniteTransfer({ context, manifest, recipient });
+    await expect(openFiniteTransfer({ context: { ...context, grantId: 'misbound-operation' }, manifest, recipient })).rejects.toThrow();
+    const chunk = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, 'chunks/0', 'GET');
+    expect(chunk.status).toBe(200);
+    expect(Buffer.from(await reader.openChunk(0, JSON.parse(chunk.body).payloadBase64))).toEqual(bytes);
+    accountId = 'another-account';
+    expect((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, 'chunks/0', 'GET')).status).toBe(401);
+  } finally {
+    await registration.dispose();
+    await lifecycle.stop();
+  }
+});
 
 it('keeps restore upload custody and raw downloads when the prepared carrier registers the same phase methods', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-raw-prepared-rpc-seam-'));

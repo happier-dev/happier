@@ -1,5 +1,6 @@
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import type { PreparedTransferRpcRequestV1, PreparedTransferRpcResponseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 
 import {
   buildDirectPeerTransferEndpointPath,
@@ -48,12 +49,12 @@ export type DirectTransferServerLifecycle = Readonly<{
   activity: LiveWorkProducerV1;
   /** Starts/reuses the canonical loopback listener and returns its actual bound port. */
   ensureListening: () => Promise<number>;
-  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal) =>
+  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: Omit<FiniteCarrierAdmission, 'grantId'>) =>
     Promise<Readonly<{ port: number; localCapability?: string }>>;
-  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1) => Promise<PreparedTransferRpcResponseV1>;
+  requestPreparedTransfer: (input: PreparedTransferRpcRequestV1, admission?: FiniteCarrierAdmission) => Promise<PreparedTransferRpcResponseV1>;
   publishTransfer: (input: DirectTransferPublishInput) => PublishedDirectPeerTransfer;
   publishTransferWhenReady: (input: DirectTransferPublishInput) => Promise<PublishedDirectPeerTransfer>;
-  prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope, privateStagingDirectory?: string) => Promise<Readonly<{
+  prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope, privateStagingDirectory?: string, finite?: boolean) => Promise<Readonly<{
     uploadId: string;
     destDisplayPath: string;
     expectedSizeBytes: number;
@@ -345,8 +346,8 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     lifecycleTimer.unref?.();
   };
 
-  const carrierConnections = new Map<number, Readonly<{ grantId: string }>>();
-  const carrierProxies = new Map<FirstBytesLocalCapabilityProxy, string>();
+  const carrierConnections = new Map<number, Readonly<{ grantId: string; admission?: FiniteCarrierAdmission }>>();
+  const carrierProxies = new Map<FirstBytesLocalCapabilityProxy, string | undefined>();
   const registry: DirectPeerTransferRegistry = createDirectPeerTransferRegistry({
     // The same registry survives lazy listener restarts; port zero is only a bind request.
     get advertisedPort() { return server?.port ?? params.bindPort; },
@@ -354,7 +355,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     beforeDisposePayloadSource: async transferToken => { await server?.releasePublishedTransferHandles?.(transferToken); },
     onPublishedTransfersChanged: () => {
       for (const [proxy, grantId] of carrierProxies) {
-        if (!registry.hasFiniteCarrierPublication(grantId)) void proxy.close();
+        if (grantId !== undefined && !registry.hasFiniteCarrierPublication(grantId)) void proxy.close();
       }
       scheduleLifecycleTimer();
       void emitState(server ? 'running' : startPromise ? 'starting' : 'stopped');
@@ -379,6 +380,8 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         readPublishedTransfer: (input) => registry?.readPublishedTransfer(input) ?? null,
         readFiniteCarrierGrantId: socket => socket.remoteAddress === '127.0.0.1' && socket.remotePort !== undefined
           ? carrierConnections.get(socket.remotePort)?.grantId : undefined,
+        readFiniteCarrierAdmission: socket => socket.remoteAddress === '127.0.0.1' && socket.remotePort !== undefined
+          ? carrierConnections.get(socket.remotePort)?.admission : undefined,
         completeFilesystemExport: (input) => registry.completeFilesystemExport(input),
         ...(typeof params.bindPort === 'number' && params.bindPort >= 0
           ? { bindPort: params.bindPort }
@@ -440,24 +443,25 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
   });
   return {
     activity,
-    requestPreparedTransfer: async (input) => {
+    requestPreparedTransfer: async (input, admission) => {
       if (terminalStopped) throw new Error('Direct transfer server lifecycle is stopped');
       clearLifecycleTimer();
       idleDeadlineAt = null;
       const started = await ensureServerStarted();
       try {
         if (terminalStopped) throw new Error('Direct transfer server lifecycle is stopped');
-        return await started.requestPreparedTransfer(input);
+        return await started.requestPreparedTransfer(input, admission);
       } finally {
         scheduleLifecycleTimer();
       }
     },
     ensureListening: async () => (await ensureServerStarted()).port,
-    resolveFiniteTransferApplicationTarget: async (grantId, signal) => {
+    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor) => {
       const { port } = await ensureServerStarted();
       signal.throwIfAborted();
-      if (!registry.hasFiniteCarrierPublication(grantId)) return { port };
-      const connection = { grantId };
+      const sessionHandoff = registry.hasFiniteCarrierPublication(grantId);
+      if (!actor && !sessionHandoff) return { port };
+      const connection = { grantId, ...(actor && !sessionHandoff ? { admission: { ...actor, grantId } } : {}) };
       let sourcePort: number | undefined;
       const proxy = await startFirstBytesLocalCapabilityProxy({
         targetPort: port, abortSignalUntilClaimed: signal,
@@ -466,11 +470,11 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
           carrierConnections.set(localPort, connection);
         },
       });
-      if (terminalStopped || !registry.hasFiniteCarrierPublication(grantId)) {
+      if (terminalStopped || (sessionHandoff && !registry.hasFiniteCarrierPublication(grantId))) {
         await proxy.close();
         return { port };
       }
-      carrierProxies.set(proxy, grantId);
+      carrierProxies.set(proxy, sessionHandoff ? grantId : undefined);
       void proxy.closed.then(() => {
         carrierProxies.delete(proxy);
         if (sourcePort !== undefined && carrierConnections.get(sourcePort) === connection) carrierConnections.delete(sourcePort);
@@ -526,7 +530,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
         }),
       };
     },
-    prepareImportSession: async (input, filesystemScope, privateStagingDirectory) => {
+    prepareImportSession: async (input, filesystemScope, privateStagingDirectory, finite) => {
       if (terminalStopped) {
         throw new Error('Direct transfer server lifecycle is stopped');
       }
@@ -536,7 +540,7 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       if (terminalStopped) {
         throw new Error('Direct transfer server lifecycle is stopped');
       }
-      const prepared = await started.openTrustedImportSession(input, filesystemScope, privateStagingDirectory);
+      const prepared = await started.openTrustedImportSession(input, filesystemScope, privateStagingDirectory, finite);
       if (!prepared.success) {
         throw Object.assign(new Error(prepared.error), { errorCode: prepared.errorCode });
       }

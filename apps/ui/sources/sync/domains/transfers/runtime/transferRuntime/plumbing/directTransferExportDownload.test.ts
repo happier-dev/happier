@@ -5,7 +5,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-import { createEncryptedTransferChunkEnvelope } from './transferChunkEncryption';
+import { createEncryptedTransferChunkEnvelope, startFiniteTransfer } from './transferChunkEncryption';
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
 import { downloadBulkPayloadViaDirectExportToDestination as downloadAdmittedBytes, downloadBulkJsonPayloadViaDirectExport } from './directTransferExportDownload';
 import { copyPreparedFilesystemFile as copyAdmittedBytes } from './preparedFilesystemCopy';
@@ -59,6 +59,37 @@ async function createManifestHash(payloadBytes: Uint8Array): Promise<string> {
 }
 
 describe('directTransferExportDownload', () => {
+    it('opens one finite manifest using the carrier admission and streams chunks without per-chunk keys', async () => {
+        const transferId = 'finite-export';
+        const admission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
+        const payload = new TextEncoder().encode('{"finite":true}');
+        const manifest = { transferId, totalChunks: 2, sizeBytes: payload.length, manifestHash: await createManifestHash(payload) };
+        let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
+        const phases: string[] = [];
+        const expiresAt = Date.now() + 60_000;
+        callGuardedMachineRpcWithPolicyMock.mockResolvedValue({ success: true, transferId, sizeBytes: payload.length,
+            expiresAt, endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/ZmluaXRlLWV4cG9ydA',
+                authorizationToken: 'export-token', expiresAt }] });
+        await expect(downloadBulkJsonPayloadViaDirectExport({ machineId: 'machine', request: { t: 'prompt_asset_download_v1', path: '/finite' },
+            parsePayload: value => value, acquirePreparedCarrier: async () => ({ kind: 'browser_stream', finiteAdmission: admission,
+                release: async () => {}, request: async (target: RequestInfo | URL, init?: RequestInit) => {
+                    const phase = new URL(String(target)).pathname.split('/').pop()!;
+                    phases.push(phase);
+                    const recipient = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key');
+                    if (phase === 'open') {
+                        sender = await startFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest,
+                            recipientPublicKeyBase64: recipient ?? '' });
+                        return Response.json(sender.manifest);
+                    }
+                    expect(recipient).toBeNull();
+                    if (!sender) throw new Error('Missing finite manifest');
+                    const sequence = Number(phase);
+                    const bytes = sequence === 0 ? payload.subarray(0, 5) : payload.subarray(5);
+                    return Response.json({ transferId, sequence, kind: 'chunk', payloadBase64: await sender.sealChunk(sequence, bytes) });
+                } }) })).resolves.toEqual({ ok: true, payload: { finite: true } });
+        expect(phases).toEqual(['open', '0', '1']);
+    });
+
     it.each(['completed', 'integrity', 'cancelled', 'unknown'] as const)(
         'consumes an accepted contributed download receipt with destination settlement: %s', async outcome => {
             const bytes = new Uint8Array([0, 255, 128, 10]);

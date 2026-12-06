@@ -38,6 +38,7 @@ const transferMethods = [RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.
   RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT,
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT] as const;
+const finiteAdmission = z.strictObject({ homeId: id, accountId: id, grantId: id });
 const commandSchema = z.discriminatedUnion('kind', [
   NativeSessionDirectoryCommandSchema,
   z.strictObject({ kind: z.literal('action'), actionId: z.string(), input: z.unknown() }),
@@ -48,10 +49,11 @@ const commandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('download.open'), path: z.string(), asZip: z.boolean() }),
   z.strictObject({ kind: z.literal('download.read'), sourceId: id, offset: integer, length: integer }),
   z.strictObject({ kind: z.literal('download.close'), sourceId: id }),
-  z.strictObject({ kind: z.literal('upload.open'), input: DirectTransferImportOpenRequestSchema, stageId: z.optional(id) }),
-  z.strictObject({ kind: z.literal('upload.chunk'), uploadId: id, index: integer,
+  z.strictObject({ kind: z.literal('upload.open'), input: DirectTransferImportOpenRequestSchema, stageId: z.optional(id), finite: z.optional(z.boolean()) }),
+  z.strictObject({ kind: z.literal('upload.chunk'), uploadId: id, index: integer, admission: z.optional(finiteAdmission),
     contentBase64: z.optional(z.string()), payloadBase64: z.optional(z.string()), encryptedDataKeyEnvelopeBase64: z.optional(z.string()) }),
-  z.strictObject({ kind: z.literal('upload.finalize'), uploadId: id, stageId: z.optional(id) }),
+  z.strictObject({ kind: z.literal('upload.finalize'), uploadId: id, stageId: z.optional(id),
+    admission: z.optional(finiteAdmission), encryptedDataKeyEnvelopeBase64: z.optional(z.string()) }),
   z.strictObject({ kind: z.literal('upload.abort'), uploadId: id }),
   z.strictObject({ kind: z.literal('entry.export'), input: z.unknown() }),
   z.strictObject({ kind: z.literal('entry.resolve'), sourceId: id, transferId: id }),
@@ -276,18 +278,18 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         }
         case 'upload.open': {
           if (command.input.t !== 'session_file_upload_v1') throw invalidOperation();
-          if (command.stageId) return await entries.openUpload(command.stageId, command.input);
+          if (command.stageId) return await entries.openUpload(command.stageId, command.input, command.finite);
           // Additional extents are host-granted in the fixed configuration,
           // never promoted from an upload's public request.
           return await uploads.openTrustedImportSession({ ...command.input,
-            additionalAllowedWriteDirs: configuration.additionalAllowedWriteDirs });
+            additionalAllowedWriteDirs: configuration.additionalAllowedWriteDirs }, undefined, undefined, command.finite);
         }
         case 'upload.chunk': {
           const response = await uploads.writeImportTransferChunk(command);
           return { response, expiresAt: uploads.readImportSessionExpiry(command.uploadId) };
         }
         case 'upload.finalize': return command.stageId
-          ? await entries.finalizeUpload(command.stageId, command.uploadId) : await uploads.finalizeImportTransferSession(command);
+          ? await entries.finalizeUpload(command.stageId, command) : await uploads.finalizeImportTransferSession(command);
         case 'upload.abort': return await uploads.abortImportTransferSession(command) ?? { aborted: true };
         case 'entry.export': return await entries.openExport(command.input);
         case 'entry.resolve': return await entries.resolveExport(command.sourceId, command.transferId);
