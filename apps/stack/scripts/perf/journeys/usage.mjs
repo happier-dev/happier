@@ -5,6 +5,7 @@ const selector = testId => `[data-testid="${testId}"]`;
 const testIdPattern = /^[a-z\d][a-z\d._:-]*$/iu;
 const open = path => ({ op: 'open', path });
 const click = testId => browser('click', selector(testId));
+const waitForElement = testId => browser('wait', selector(testId));
 const scroll = testId => browser('scrollintoview', selector(testId));
 const normalize = value => value?.trim().replace(/\s+/gu, ' ');
 
@@ -22,16 +23,19 @@ function populated(witness, prefix) {
 }
 
 function valuesVisible(witnesses, layoutId) {
-  const expected = witnesses.map(({ testId, text }) => [selector(testId), normalize(text)]);
+  const expected = witnesses.map(({ testId, text, within }) => [selector(testId), normalize(text), Boolean(within)]);
   const layout = layoutId ? JSON.stringify(layoutId) : 'null';
   return browser('wait', '--fn', `(() => {
     const layout = ${layout};
     if (layout && new URLSearchParams(location.search).get('layoutId') !== layout) return false;
     if (document.querySelector('[data-testid="usage-page.header.reading"], [data-testid="usage-page.header.failed"], [data-testid="usage-page.header.scopeRefused"]')) return false;
     const normalize = ${normalize};
-    return ${JSON.stringify(expected)}.every(([selector, value]) =>
-      [...document.querySelectorAll(selector)].some(element => element.getClientRects().length > 0 &&
-        (normalize(element.textContent) === value || normalize(element.getAttribute('aria-label')) === value)));
+    const matches = (element, value) => element.getClientRects().length > 0 &&
+      (normalize(element.textContent) === value || normalize(element.getAttribute('aria-label')) === value);
+    return ${JSON.stringify(expected)}.every(([selector, value, within]) =>
+      [...document.querySelectorAll(selector)].some(element => within
+        ? [...element.querySelectorAll('*')].some(child => matches(child, value))
+        : matches(element, value)));
   })()`);
 }
 
@@ -76,8 +80,9 @@ const definitions = {
       throw new Error('Usage fixture requires the seeded Agent option');
     }
     const trigger = fixture.agentPicker === 'scope' ? 'usage-filters.scope' : 'usage-filters.agents';
-    const openAgentChooser = fixture.agentPicker === 'scope' ? [click(trigger), click('usage-filters.scope:open:agents')] : [click(trigger)];
-    return drilldown(fixture, 'agent', [...openAgentChooser, click(fixture.agentOption)]);
+    const mobileChoice = 'usage-filters.scope:open:agents';
+    const openAgentChooser = fixture.agentPicker === 'scope' ? [click(trigger), waitForElement(mobileChoice), click(mobileChoice)] : [click(trigger)];
+    return drilldown(fixture, 'agent', [...openAgentChooser, waitForElement(fixture.agentOption), click(fixture.agentOption)]);
   }],
   usageExport: ['choose the Recap JSON export', 'complete the browser download', fixture => {
     if (typeof fixture.downloadPath !== 'string' || !isAbsolute(fixture.downloadPath)
@@ -86,7 +91,7 @@ const definitions = {
     }
     return {
       prepare: [open(usagePath('recap')), viewReady('recap', fixture.recap)],
-      steps: [click(fixture.recapMenu), browser('download', selector(fixture.recapJson), fixture.downloadPath)],
+      steps: [click(fixture.recapMenu), waitForElement(fixture.recapJson), browser('download', selector(fixture.recapJson), fixture.downloadPath)],
     };
   }],
   settingsLimits: ['expand Limits on Settings Overview', 'observe the seeded allowance', fixture => ({
@@ -111,10 +116,12 @@ const definitions = {
     if (members[0].testId === members[1].testId) throw new Error('Borrowed pool requires two distinct seeded members');
     const aggregate = populated(fixture.pool?.aggregate, 'usage-area.widget.');
     const memberRoots = members.map(({ testId }) => /^(.*)\.cell\.[^.]+\.datum$/u.exec(testId)?.[1]);
-    if (!memberRoots[0] || memberRoots[0] !== memberRoots[1] || !aggregate.testId.startsWith(memberRoots[0] + '.pooledHeadline.')) {
+    const memberCount = aggregate.testId === memberRoots[0] + '.capacity';
+    if (!memberRoots[0] || memberRoots[0] !== memberRoots[1]
+      || (!memberCount && !aggregate.testId.startsWith(memberRoots[0] + '.pooledHeadline.'))) {
       throw new Error('Borrowed pool requires member values and the headline aggregate from the same Limits widget');
     }
-    return { steps: [open(usagePath('plans')), valuesVisible([...members, aggregate], 'plans')] };
+    return { steps: [open(usagePath('plans')), valuesVisible([...members, { ...aggregate, within: memberCount }], 'plans')] };
   }],
 };
 
