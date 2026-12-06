@@ -11792,7 +11792,8 @@ has no tracked source-declaration protocol or Account reader at these paths.
 
 The Machine source slice projects Action input and admission declarations. It
 carries the IDs of Actions on that occurrence with a result contract. The Action
-grammar's optional result field may be absent. The closed source-declaration row
+grammar permits the result field and dependent widget metric metadata to be
+omitted together. The closed source-declaration row
 adds the ID list, so its producer and readers load together in 0.3 development.
 The original Action manifest and executable validation retain the full result
 schema. No predecessor data or published SDK epoch changes.

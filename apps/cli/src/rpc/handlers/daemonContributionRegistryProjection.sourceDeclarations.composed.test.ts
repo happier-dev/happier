@@ -3,11 +3,14 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
-import { createManifestTargetedContributionsService, requireAdmittedTargetedOperationExecutionBinding, resolveManifestTargetedContributions } from '@happier-dev/cli-common/plugins/registration';
+import { createManifestTargetedContributionsService, mergeTargetedContributionManifestDeclarations, requireAdmittedTargetedOperationExecutionBinding, resolveManifestTargetedContributions } from '@happier-dev/cli-common/plugins/registration';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '@happier-dev/plugins-triage/manifest';
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributionProtocolV1, DatabaseInsightSourceOperationSchemasV1 } from '@happier-dev/database-protocol/v1';
 import type { RpcHandler } from '@/api/rpc/types';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { registerDaemonContributionRegistryProjectionHandler } from './daemonContributionRegistryProjection';
 
@@ -170,3 +173,76 @@ describe('current Machine source declarations for an Account target', () => {
         } finally { await fixture.dispose(); }
     }, 120_000);
 });
+
+it('includes an admitted local static Insight source in the selected Machine target snapshot', async () => {
+    const { pluginId, pointId, protocol } = DATABASE_INSIGHT_SOURCES_POINT_REF_V1;
+    const sourceProtocol = DatabaseInsightSourceContributionProtocolV1;
+    const schemas = DatabaseInsightSourceOperationSchemasV1;
+    const sourceId = 'acme.static-insights';
+    const target = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+        contributionPoints: { [pointId]: sourceProtocol.point() },
+        // Workbench also declares a native stats Action with a widget metric.
+        // Its result contract is required by full Action manifest validation.
+        actions: { stats: {
+            title: 'Database size', execution: { target: 'daemon' }, surfaces: ['ui'],
+            placementBindings: [], readOnly: true, dangerLevel: 'safe',
+            resultSchema: defineProtocolObject({ bytes: defineProtocolNumber() }, { policy: 'closed' }),
+            widgetMetric: { template: 'figure', title: 'Database size', unit: { kind: 'bytes' }, dataPath: 'bytes' },
+            run: async () => ({ bytes: 42 }),
+        } },
+    });
+    const source = definePlugin({
+        id: sourceId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+        actions: {
+            list: { title: 'List findings', execution: { target: 'daemon' },
+                surfaces: sourceProtocol.operations.list.declaration.surfaces, placementBindings: [],
+                inputSchema: schemas.listInput, resultSchema: schemas.listResult,
+                run: async () => ({ ok: true as const, findings: [] }) },
+            detail: { title: 'Read finding', execution: { target: 'daemon' },
+                surfaces: sourceProtocol.operations.detail.declaration.surfaces, placementBindings: [],
+                inputSchema: schemas.detailInput, resultSchema: schemas.detailResult,
+                run: async () => ({ ok: false as const, status: 'unavailable' as const, code: 'not_found', reason: 'Missing finding' }) },
+        },
+        contributesTo: { [pluginId]: { [pointId]: { observations: sourceProtocol.contribute({
+            descriptor: { displayName: 'Static observations', targetKinds: ['worktree'], engineIds: ['sqlite'],
+                evidenceSchema: { type: 'object' }, changeResourceRef: { pluginId: sourceId, localId: 'changes' } },
+            operations: { list: sourceProtocol.operations.list.bind('list'), detail: sourceProtocol.operations.detail.bind('detail') },
+        }) } } },
+        resources: { changes: { kind: 'asset', path: 'changes.json', contentType: 'application/json' } },
+    });
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+        plugins: [
+            { manifest: target.manifest, files: { 'daemon.mjs': 'export const activate = () => {};' },
+                instantiateCommittedModule: () => target },
+            { manifest: source.manifest, files: { 'daemon.mjs': 'export const activate = () => {};', 'changes.json': '{}' },
+                instantiateCommittedModule: () => source },
+        ],
+    });
+    try {
+        expect(fixture.registry.readPluginOccurrenceId?.(sourceId)).toEqual(expect.any(String));
+        expect(fixture.registry.readPluginSourceCustody?.(sourceId)).toMatchObject({ kind: 'managed', installSource: 'localPath' });
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+            resolveRuntimeRegistry: async () => fixture.registry,
+        });
+        const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ);
+        if (!handler) throw new Error('Expected the targeted contribution RPC');
+        const wire: unknown = JSON.parse(JSON.stringify(await handler({ machineId: 'machine-source', pluginId, readMode: 'sourceDeclarations' })));
+        const response = DaemonPluginUiTargetedContributionsReadResponseSchema.parse(wire);
+        if (response.status !== 'sourceDeclarations') throw new Error(`Source read refused: ${response.status}`);
+        const accountTarget = ingestPluginManifestV2(target.manifest);
+        if (!accountTarget.ok) throw new Error('Expected the Workbench point declaration');
+        const declarations = mergeTargetedContributionManifestDeclarations({
+            targetPluginId: pluginId,
+            accountDeclarations: [{ manifest: accountTarget.manifest, occurrenceId: 'account-target', sourceCustody: {
+                kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-database-workbench' },
+            } }],
+            machineDeclarations: response.sourceDeclarations,
+        });
+        const admitted = resolveManifestTargetedContributions(declarations);
+        expect(admitted.diagnosticsByPluginId[sourceId] ?? []).toEqual([]);
+        expect(admitted.read({ targetPluginId: pluginId, pointId, protocol })?.contributions).toMatchObject([
+            { contributor: { pluginId: sourceId, contributionId: 'observations' } },
+        ]);
+    } finally { await fixture.dispose(); }
+}, 120_000);

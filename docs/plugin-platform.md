@@ -4222,7 +4222,8 @@ to itself. An Account Action can therefore delegate to its own native helper wit
 declaring that helper as a targeted operation. The declaration includes input and
 admission facts. It identifies which Actions have an authored result contract
 on that occurrence so the Account's targeted resolver can check eligibility.
-The selected Machine's executable admission and handler registry use the full
+The source slice omits result schema bodies and their dependent widget metric
+presentation. The selected Machine's executable admission and handler registry use the full
 Action declaration to validate execution results.
 The shared closed V1
 validator admits that target row; other source rows must contribute to the
