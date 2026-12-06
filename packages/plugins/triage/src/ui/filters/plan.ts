@@ -87,11 +87,6 @@ const ATTENTION_LABELS = {
 } satisfies Record<SurfaceFilterSelectionV1['attention'][number], readonly [string, string]>;
 const ATTENTION_COPY = TRIAGE_ATTENTION_FILTER_VALUES_V1.map(value => [value, ...ATTENTION_LABELS[value]] as const);
 
-/** Injective over the ordered components, like every other Triage identity key. */
-function sourceOptionKey(value: CorpusSourceFilterValueV1): string {
-  return `sources:${triageSourceFilterKeyV1(value)}`;
-}
-
 /** Contribution-wide Type and retained older filters have no one connection label. */
 function sourceLabel(
   source: PluginContributionIdentity,
@@ -140,28 +135,30 @@ function planSourceFacet(
   }>,
   text: TriageTextResolverV1,
 ): TriageFilterFacetPlanV1 {
-  const sources: CorpusSourceFilterValueV1[] = [];
+  const sources: Array<Readonly<{ value: CorpusSourceFilterValueV1; key: string }>> = [];
+  const seenSourceKeys = new Set<string>();
+  const addSource = (value: CorpusSourceFilterValueV1) => {
+    const key = triageSourceFilterKeyV1(value);
+    if (seenSourceKeys.has(key)) return;
+    seenSourceKeys.add(key);
+    sources.push({ value, key });
+  };
   for (const summary of input.configuredSources) {
     if (!input.inventory.includesSource(summary.source)) continue;
-    const value = { source: summary.source, sourceInstanceId: summary.sourceInstanceId };
-    if (sources.some((seen) => triageSourceFilterKeyV1(seen) === triageSourceFilterKeyV1(value))) continue;
-    sources.push(value);
+    addSource({ source: summary.source, sourceInstanceId: summary.sourceInstanceId });
   }
   // A selected source the reader has since unconfigured keeps its option: the
   // constraint is still applied, so removing the only control that clears it
   // would leave a filter with no visible cause (`settings/effectiveView.ts`
   // records the same degradation for a saved view).
-  for (const value of input.filters.sources) {
-    if (sources.some((seen) => triageSourceFilterKeyV1(seen) === triageSourceFilterKeyV1(value))) continue;
-    sources.push(value);
-  }
+  for (const value of input.filters.sources) addSource(value);
   return Object.freeze({
     facet: 'sources',
     label: text('plugins.triage.surface.filters.source', 'Source'),
-    options: Object.freeze(sources.map((value) => {
+    options: Object.freeze(sources.map(({ value, key }) => {
       const selection = { facet: 'sources', value } as const;
       return Object.freeze({
-        key: sourceOptionKey(value),
+        key: `sources:${key}`,
         label: instanceLabel(value, input.configuredSources, input.readSourceName),
         selected: selectedIn(input.filters, selection),
         selection,
@@ -179,15 +176,29 @@ function planScopeFacet(input: Readonly<{
   inventory: TriageListViewInventoryV1;
 }>, text: TriageTextResolverV1): TriageFilterFacetPlanV1 {
   const values = new Map<string, Readonly<{ value: CorpusScopeFilterValueV1; label: string }>>();
+  const collisionScopesAnyInstance = new Set<string>();
+  const collisionScopesByInstance = new Set<string>();
   const notices: string[] = [];
-  const add = (value: CorpusScopeFilterValueV1, label: string) => {
-    const key = triageScopeFilterKeyV1(value);
+  const add = (value: CorpusScopeFilterValueV1, label: string, precomputedKey?: string) => {
+    const key = precomputedKey ?? triageScopeFilterKeyV1(value);
+    if (values.has(key)) return;
     // Task ownership is projected by the source, independently of assignment or edit access.
     const taskLabel = sameSource(value.source, INTERNAL_TASK_SOURCE_V1)
       ? value.unitId === 'shared' ? text('plugins.triage.internal.sharedWithYou', 'Shared with you')
         : value.unitId === 'mine' ? text('plugins.triage.internal.ownedByYou', 'Owned by you') : undefined
       : undefined;
-    if (!values.has(key)) values.set(key, { value, label: taskLabel ?? label });
+    values.set(key, { value, label: taskLabel ?? label });
+    if (value.collisionScope !== undefined) {
+      collisionScopesAnyInstance.add(triageFacetScopeKeyV1(value.source, value.collisionScope));
+      if (value.sourceInstanceId !== undefined) {
+        collisionScopesByInstance.add(JSON.stringify([
+          value.source.pluginId,
+          value.source.localId,
+          value.sourceInstanceId,
+          value.collisionScope,
+        ]));
+      }
+    }
   };
   for (const summary of input.configuredSources) {
     if (!input.inventory.includesSource(summary.source)) continue;
@@ -216,18 +227,42 @@ function planScopeFacet(input: Readonly<{
   for (const seen of input.facetCensus?.scopes ?? []) {
     // An older source may emit only entry collision identity. A configured
     // source-authored join already offers that same scope under its unit name.
-    if (seen.unitId === undefined && seen.collisionScope !== undefined && [...values.values()].some(({ value }) =>
-      sameSource(value.source, seen.source) && value.collisionScope === seen.collisionScope
-      && (seen.sourceInstanceId === undefined || value.sourceInstanceId === seen.sourceInstanceId))) continue;
-    add(seen, input.facetCensus?.scopeNames[triageScopeFilterKeyV1(seen)]
-      ?? (seen.collisionScope === undefined ? undefined
-        : input.facetCensus?.scopeNames[triageFacetScopeKeyV1(seen.source, seen.collisionScope)])
-      ?? seen.unitId ?? seen.collisionScope ?? instanceLabel(seen, input.configuredSources));
+    const facetScopeKey = seen.collisionScope === undefined
+      ? undefined
+      : triageFacetScopeKeyV1(seen.source, seen.collisionScope);
+    if (seen.unitId === undefined && seen.collisionScope !== undefined) {
+      const collides = seen.sourceInstanceId === undefined
+        ? collisionScopesAnyInstance.has(facetScopeKey!)
+        : collisionScopesByInstance.has(JSON.stringify([
+            seen.source.pluginId,
+            seen.source.localId,
+            seen.sourceInstanceId,
+            seen.collisionScope,
+          ]));
+      if (collides) continue;
+    }
+    const seenKey = triageScopeFilterKeyV1(seen);
+    add(
+      seen,
+      input.facetCensus?.scopeNames[seenKey]
+        ?? (facetScopeKey === undefined ? undefined : input.facetCensus?.scopeNames[facetScopeKey])
+        ?? seen.unitId ?? seen.collisionScope ?? instanceLabel(seen, input.configuredSources),
+      seenKey,
+    );
   }
   for (const active of input.filters.scopes) {
     add(active, active.unitId ?? active.collisionScope ?? instanceLabel(active, input.configuredSources));
   }
-  const qualify = new Set([...values.values()].map(({ value }) => triageSourceFilterKeyV1(value))).size > 1;
+  let firstSourceKey: string | undefined;
+  let qualify = false;
+  for (const { value } of values.values()) {
+    const sourceKey = triageSourceFilterKeyV1(value);
+    if (firstSourceKey === undefined) firstSourceKey = sourceKey;
+    else if (sourceKey !== firstSourceKey) {
+      qualify = true;
+      break;
+    }
+  }
   return Object.freeze({ facet: 'scopes', label: text('plugins.triage.surface.filters.scope', 'Scope'),
     ...(notices.length === 0 ? {} : { notices: Object.freeze(notices) }),
     options: Object.freeze([...values.entries()].map(([key, { value, label }]) => {

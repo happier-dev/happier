@@ -1323,19 +1323,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     })();
   }, [rollbackSettledLensEdit, savedViews, settleLensEditBeforeDurable, surface.selectedViewId]);
 
+  const facetCensus = window.snapshot.window?.facetCensus;
   const facets = React.useMemo(
     () => planTriageFilterFacetsV1({
       inventory: viewInventory,
       configuredSources: window.snapshot.configuredSources,
-      ...(window.snapshot.window === undefined
-        ? {}
-        : { facetCensus: window.snapshot.window.facetCensus }),
+      ...(facetCensus === undefined ? {} : { facetCensus }),
       filters: surface.filters,
       readSourceName: (source) => readSourceDescriptor(source)?.displayName,
       readKindName: (source, kindId) => readSourceDescriptor(source)
         ?.kinds.find((kind) => kind.id === kindId)?.displayName,
     }, text),
-    [surface.filters, readSourceDescriptor, text, window.snapshot.configuredSources, window.snapshot.window, viewInventory],
+    [surface.filters, readSourceDescriptor, text, window.snapshot.configuredSources, facetCensus, viewInventory],
   );
 
   /**
@@ -1525,6 +1524,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const windowRows = state.kind === 'window' ? state.window.rows : EMPTY_WINDOW_ROWS;
   const windowRowsRef = React.useRef(windowRows);
   windowRowsRef.current = windowRows;
+  const readOwnerRef = React.useRef(window.readOwner);
+  readOwnerRef.current = window.readOwner;
 
   /**
    * The rows a bulk press can still act on after the list has moved under it.
@@ -1555,14 +1556,25 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }, [bulkSelectionScopeKey]);
   React.useEffect(() => bulkSelection.subscribe(() => {
     const selected = bulkSelection.getSnapshot().selectedKeys;
-    let grew = false;
+    const missingKeys: string[] = [];
     for (const key of selected) {
-      if (retainedBulkEntries.current.has(key)) continue;
-      const projected = projectTriageBulkSelectedEntriesV1({
-        rows: windowRowsRef.current,
-        keys: [key],
-      });
-      const entry = projected.entries[0];
+      if (!retainedBulkEntries.current.has(key)) missingKeys.push(key);
+    }
+    if (missingKeys.length === 0) return;
+    const readOwner = readOwnerRef.current;
+    const projected = projectTriageBulkSelectedEntriesV1({
+      rows: readOwner === null
+        ? windowRowsRef.current
+        : missingKeys.flatMap((key) => {
+            const row = readOwner.getRow(key);
+            return row === null ? [] : [row];
+          }),
+      keys: missingKeys,
+    });
+    const entryByKey = new Map(projected.entries.map((entry) => [entry.key, entry]));
+    let grew = false;
+    for (const key of missingKeys) {
+      const entry = entryByKey.get(key);
       const row = rowsByKeyRef.current.get(key)?.row;
       if (entry === undefined && row === undefined) continue;
       retainedBulkEntries.current.set(key, { session: entry, row });

@@ -93,6 +93,11 @@ function findTriageSourceContributionV1(
     : selectTargetedContribution(targetedContributions, triageSourceSelectorV1(source));
 }
 
+const SOURCE_DESCRIPTOR_CACHE = new WeakMap<
+  NonNullable<SurfaceContext['targetedContributions']>,
+  Map<string, TriageSourceDescriptorV1 | null>
+>();
+
 /**
  * The source descriptor from this mount's exact host-stamped snapshot.
  *
@@ -105,10 +110,23 @@ export function resolveTriageSourceDescriptorV1(
   targetedContributions: SurfaceContext['targetedContributions'],
   source: TriageEntryRefV1['source'],
 ): TriageSourceDescriptorV1 | null {
+  if (targetedContributions === undefined) return null;
+  let bySource = SOURCE_DESCRIPTOR_CACHE.get(targetedContributions);
+  if (bySource === undefined) {
+    bySource = new Map();
+    SOURCE_DESCRIPTOR_CACHE.set(targetedContributions, bySource);
+  }
+  const key = renderSourceQualifiedId(source);
+  if (bySource.has(key)) return bySource.get(key) ?? null;
   const contribution = findTriageSourceContributionV1(targetedContributions, source);
-  if (contribution === undefined) return null;
+  if (contribution === undefined) {
+    bySource.set(key, null);
+    return null;
+  }
   const admitted = admitTriageSourceDescriptorV1(contribution.descriptor);
-  return admitted.ok ? admitted.descriptor : null;
+  const descriptor = admitted.ok ? admitted.descriptor : null;
+  bySource.set(key, descriptor);
+  return descriptor;
 }
 
 export type TriageSourceDescriptorReaderV1 = (

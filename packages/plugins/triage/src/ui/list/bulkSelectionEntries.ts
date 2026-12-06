@@ -49,10 +49,16 @@ export type TriageBulkSelectionProjectionV1 = Readonly<{
  * the set in — so "one Session with every entry attached" attaches them in that
  * order rather than in whatever order a Set happens to iterate a rehash in.
  */
+const EMPTY_BULK_PROJECTION: TriageBulkSelectionProjectionV1 = Object.freeze({
+    entries: Object.freeze([]),
+    unavailableKeys: Object.freeze([]),
+});
+
 export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
     rows: readonly TriageListRowV1[];
     keys: readonly string[];
 }>): TriageBulkSelectionProjectionV1 {
+    if (input.keys.length === 0) return EMPTY_BULK_PROJECTION;
     const rowsByKey = new Map<string, TriageListRowV1>();
     for (const row of input.rows) rowsByKey.set(triageEntryRowKey(row.entryRef), row);
 

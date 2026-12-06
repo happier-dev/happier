@@ -154,12 +154,17 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     const projection = input.taskProjection;
     if (projection === undefined || keys.length === 0) return '';
     const keySet = new Set(keys);
-    const matchingEntries = projection.entries
-      .filter((entry) => keySet.has(triageEntryRowKey(entry.entryRef)))
-      .map((entry) => [triageEntryRowKey(entry.entryRef), entry.result]);
+    const matchingEntries: Array<readonly [string, InternalTaskListProjection['entries'][number]['result']]> = [];
+    const matchingKeySet = new Set<string>();
+    for (const entry of projection.entries) {
+      const entryKey = triageEntryRowKey(entry.entryRef);
+      if (!keySet.has(entryKey)) continue;
+      matchingEntries.push([entryKey, entry.result]);
+      matchingKeySet.add(entryKey);
+    }
     const hasMissingFromTaskSource = keys.some(
       (key) => input.sourceInstanceIds?.get(key) === projection.sourceInstanceId
-        && !matchingEntries.some(([entryKey]) => entryKey === key),
+        && !matchingKeySet.has(key),
     );
     if (matchingEntries.length === 0 && !hasMissingFromTaskSource) return '';
     return JSON.stringify([
