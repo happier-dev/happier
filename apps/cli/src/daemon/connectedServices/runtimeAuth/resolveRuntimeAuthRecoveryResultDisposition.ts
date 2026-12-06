@@ -109,20 +109,23 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
   if (switchResult.status === 'no_eligible_member' && switchResult.groupExhausted === true) {
     const transientAlternative = Array.isArray(switchResult.excluded)
       && switchResult.excluded.some((entry) => isRecord(entry) && entry.reason === 'credential_unavailable');
+    const classificationResetApplies = !('activeProfileId' in switchResult)
+      || (readString(switchResult.activeProfileId) !== null
+        && readString(switchResult.activeProfileId) === readString(input.classificationProfileId));
     const switchEvidenceCandidate = resolveEarliestFutureWaitCandidateMs([
       readNonNegativeNumber(switchResult.retryAtMs),
       readNonNegativeNumber(switchResult.resetsAtMs),
       ...readExcludedMemberRetryAtMsCandidates(switchResult),
+      // The selector excludes the failing member as `current_active` without a retry time,
+      // so its provider reset has to compete here or another member's later reset wins.
+      classificationResetApplies ? input.classificationResetsAtMs : null,
       // A retryable alternative must not inherit the exhausted member's weekly reset.
       // Reuse the scheduler's bounded backoff, not a second retry owner or timer.
       transientAlternative ? unknownQuotaRetryAtMs : null,
     ], input.nowMs);
-    const classificationResetApplies = !('activeProfileId' in switchResult)
-      || (readString(switchResult.activeProfileId) !== null
-        && readString(switchResult.activeProfileId) === readString(input.classificationProfileId));
     const fallbackCandidate = resolveEarliestFutureWaitCandidateMs([
       // Current-member observation must not borrow another member's reset or prior wait.
-      ...(classificationResetApplies ? [input.classificationResetsAtMs, ...additionalCandidates] : []),
+      ...(classificationResetApplies ? additionalCandidates : []),
     ], input.nowMs);
     return {
       kind: 'durable_wait',
