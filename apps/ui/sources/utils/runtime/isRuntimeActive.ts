@@ -1,7 +1,35 @@
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import { readHostWindowFocus, subscribeToHostWindowFocus } from './readHostWindowFocus';
+
+type AppStateChangeListener = (state: AppStateStatus) => void;
+const appStateChangeListeners = new Set<AppStateChangeListener>();
+let appStateChangeSubscription: ReturnType<typeof AppState.addEventListener> | undefined;
+
+/** Share one host listener with all consumers in this renderer. */
+export function subscribeAppStateChange(listener: AppStateChangeListener): () => void {
+    if (appStateChangeListeners.size === 0) {
+        try {
+            appStateChangeSubscription = AppState.addEventListener?.('change', (state) => {
+                for (const notify of [...appStateChangeListeners]) notify(state);
+            });
+        } catch {
+            // Some hosts have no AppState bridge.
+        }
+        if (!appStateChangeSubscription) return () => {};
+    }
+
+    // Two subscriptions for the same callback still have independent lifetimes.
+    const notify: AppStateChangeListener = (state) => listener(state);
+    appStateChangeListeners.add(notify);
+    return () => {
+        if (!appStateChangeListeners.delete(notify) || appStateChangeListeners.size > 0) return;
+        const subscription = appStateChangeSubscription;
+        appStateChangeSubscription = undefined;
+        subscription?.remove();
+    };
+}
 
 export function isRuntimeActive(): boolean {
     try {
@@ -83,14 +111,7 @@ export function subscribeToRuntimeActiveChange(listener: () => void, options?: R
         detach.push(subscribeToHostWindowFocus(listener));
     }
 
-    try {
-        const subscription = AppState.addEventListener?.('change', listener);
-        if (subscription && typeof subscription.remove === 'function') {
-            detach.push(() => subscription.remove());
-        }
-    } catch {
-        // ignore
-    }
+    detach.push(subscribeAppStateChange(listener));
 
     return () => {
         for (const stop of detach.splice(0)) {

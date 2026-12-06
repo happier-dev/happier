@@ -2,7 +2,6 @@ import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
-import { AppState } from 'react-native';
 import type { ManagedIdentityProviderOwnerV1, ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
@@ -43,6 +42,7 @@ import {
     validateManagedIdentityProviderDraft,
     type ManagedOidcProviderDraft,
 } from './managedOidcProviderDraft';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 export {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
     managedOidcConfigFromDraft,
@@ -155,13 +155,13 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     }), []);
 
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') return;
             setDraft((current) => current.clientSecret ? { ...current, clientSecret: '' } : current);
             setBaseline((current) => current.clientSecret ? { ...current, clientSecret: '' } : current);
             setAppliedDraft((current) => current?.clientSecret ? { ...current, clientSecret: '' } : current);
         });
-        return () => subscription.remove();
+        return subscription;
     }, []);
 
     const isEdit = Boolean(provider);

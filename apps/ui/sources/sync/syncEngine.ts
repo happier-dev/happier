@@ -832,6 +832,7 @@ import {
     type SocketSessionHydrationReason,
 } from './engine/socket/socket';
 import { isVersionSupported, MINIMUM_CLI_SESSION_USER_MESSAGE_RPC_VERSION } from '@/utils/system/versionUtils';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const SESSION_LIST_BACKGROUND_HYDRATION_SCROLL_SETTLE_MS = 180;
 
@@ -2003,7 +2004,7 @@ class Sync {
               && typeof globalThis.document?.addEventListener === 'function' ? globalThis.document : undefined;
           // React Native Web mirrors visibilitychange in AppState. Let the document
           // own browser transitions, including hard boundaries AppState cannot express.
-          if (!isEmbedWindowContext() && !webDocument) AppState.addEventListener('change', (nextAppState) => {
+          if (!isEmbedWindowContext() && !webDocument) subscribeAppStateChange((nextAppState) => {
               // A desktop host never pauses: its socket and reachability stay up while the window
               // is hidden, so showing it again is not a resume boundary. What changed while hidden
               // already arrived on the socket; a socket lost meanwhile resumes on its reconnect.

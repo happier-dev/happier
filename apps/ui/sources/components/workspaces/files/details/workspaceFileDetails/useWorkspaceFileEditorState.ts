@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { useWebLifecycleFlush } from '@/hooks/session/useWebLifecycleFlush';
 import { workspaceWriteFile, classifyWorkspaceWriteFileFailure } from '@/sync/domains/workspaces/files/workspaceFileReadWrite';
 import { restoreWorkspaceFileTextBom } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
@@ -17,6 +17,7 @@ import { hapticsError, hapticsSuccess } from '@/components/ui/theme/haptics';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { useWorkspaceFileEditorComparison, type EditorComparisonResolution, type WorkspaceFileEditorComparisonController } from './useWorkspaceFileEditorComparison';
 import type { WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 /** Where Edit starts: the caret line and, from View, the row to keep at the top of the editor. */
 export type WorkspaceFileEditStart = Readonly<{ line: number; top?: Readonly<{ line: number; offset: number }> }>;
@@ -157,10 +158,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     useWebLifecycleFlush(Platform.OS === 'web', checkpoint);
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
-        const subscription = AppState.addEventListener('change', state => {
+        const subscription = subscribeAppStateChange(state => {
             if (state === 'inactive' || state === 'background') checkpoint();
         });
-        return () => subscription.remove();
+        return subscription;
     }, [checkpoint]);
     React.useEffect(() => { if (input.active === false) checkpoint(); }, [checkpoint, input.active]);
     const conflictNow = React.useCallback(() => {

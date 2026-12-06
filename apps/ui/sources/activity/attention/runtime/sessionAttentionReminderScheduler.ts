@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { AppState } from 'react-native';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 
 import { useLaunchUsable } from '@/boot/launchCurtain';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
@@ -122,7 +122,7 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
     catchUpServerIdRef.current = params.catchUpServerId;
 
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState !== 'active') return;
             completedTokensRef.current.clear();
             // A connected Home pushed its organization changes while the app was away, a connection
@@ -133,7 +133,7 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
             }
             setWakeRevision((value) => value + 1);
         });
-        return () => subscription.remove();
+        return subscription;
     }, []);
 
     React.useEffect(() => {

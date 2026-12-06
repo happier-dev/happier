@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { AppState } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
@@ -8,9 +7,14 @@ import { ManagedIdentityProviderV1Schema, MANAGED_IDENTITY_PROVIDER_ACTION_PATHS
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { homeGovernanceProjectionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 
 const networkResponse = vi.fn<(path: string, input: unknown) => Promise<HomeDomainAnswer>>();
 
+vi.mock('react-native', async original => ({
+    ...await original<typeof import('react-native')>(),
+    AppState: (await import('@/dev/testkit/mocks/reactNative')).reactNativeWebAppState.appState,
+}));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
@@ -140,11 +144,6 @@ describe('ManagedOidcProviderEditorContent', () => {
     });
 
     it('clears an unsaved client secret when the app leaves the active state', async () => {
-        let onAppStateChange: ((state: string) => void) | null = null;
-        vi.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => {
-            onAppStateChange = listener as (state: string) => void;
-            return { remove: vi.fn() };
-        });
         const screen = await renderScreen(
             <ManagedOidcProviderEditorContent
                 scope={{ serverId, accountId: 'account-1' }}
@@ -158,9 +157,12 @@ describe('ManagedOidcProviderEditorContent', () => {
             screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret');
         });
 
-        await act(async () => onAppStateChange?.('inactive'));
-
-        expect(screen.findByTestId('identity-provider-client-secret')?.props.value).toBe('');
+        try {
+            await act(async () => reactNativeWebAppState.emit('inactive'));
+            expect(screen.findByTestId('identity-provider-client-secret')?.props.value).toBe('');
+        } finally {
+            await act(async () => reactNativeWebAppState.emit('active'));
+        }
     });
 
     it('does not let a read-only administrator create an unsavable provider draft', async () => {

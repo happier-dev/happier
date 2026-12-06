@@ -43,6 +43,7 @@ import { claimNotificationNavigationIntent, navigateWithNotificationAccount, typ
 import { usePluginNotificationCategories } from './usePluginNotificationCategories';
 import { subscribeDesktopNotificationResponses } from '../channels/tauriNotificationPlugin';
 import { usePluginPageExplicitNavigation } from '@/components/plugins/pages/pluginPageNavigation';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type ExpoNotificationsWithClear = ExpoNotificationsModule & Readonly<{
     clearLastNotificationResponseAsync?: () => Promise<void>;
@@ -431,7 +432,7 @@ export function useNotificationResponseRouting(params: Readonly<{
             }
         };
 
-        const recoverySubscription = AppState.addEventListener('change', state => {
+        const recoverySubscription = subscribeAppStateChange(state => {
             if (state === 'active') showPermissionRecovery();
         });
         showPermissionRecovery();
@@ -482,7 +483,7 @@ export function useNotificationResponseRouting(params: Readonly<{
             disposed = true;
             cancellation.abort();
             subscription?.remove();
-            recoverySubscription?.remove();
+            recoverySubscription?.();
         };
     }, [params.enabled]);
 }

@@ -25,6 +25,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { createTerminalQaSession } from './session';
 import { createTerminalQaRunIdentity, readTerminalQaBuildIdentity } from './evidenceIdentity';
 import { listTerminalQaWorkloads, type TerminalQaWorkloadId } from './workloads';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const QA_SURFACE_KEY = 'terminal-qa-loaded-device';
 const QA_TERMINAL_ID = 'terminal-qa:loaded-device';
@@ -74,14 +75,14 @@ function TerminalQaScreenEnabled(): React.ReactElement {
     React.useEffect(() => () => session.dispose(), [session]);
     React.useEffect(() => {
         session.notifyLifecycle(`app-state=${AppState.currentState}`);
-        const appStateSubscription = AppState.addEventListener('change', (state) => {
+        const appStateSubscription = subscribeAppStateChange((state) => {
             session.notifyLifecycle(`app-state=${state}`);
         });
         const dimensionsSubscription = Dimensions.addEventListener('change', ({ window }) => {
             session.notifyLifecycle(`window=${Math.round(window.width)}x${Math.round(window.height)}`);
         });
         return () => {
-            appStateSubscription.remove();
+            appStateSubscription();
             dimensionsSubscription.remove();
         };
     }, [session]);

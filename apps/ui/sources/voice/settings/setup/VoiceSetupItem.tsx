@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { VoiceConversationActionOutputSchemas, VoiceSetupMicrophonePermissionActionResultSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -53,6 +53,7 @@ import { hasRetainedVoiceInputAndReply, readVoiceSetupTryTurn, type VoiceSetupFa
 import { isVoiceSetupFailed, readVoiceSetupNextStep } from './voiceSetupPresentation';
 import { resolveVoiceSetupHeardPhrase } from './voiceSetupHeardPhrase';
 import { VoiceSetupTryPhrase } from './VoiceSetupTryPhrase';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
@@ -379,10 +380,10 @@ function useObservedMicrophonePermission(executeValue: ReturnType<typeof useMoun
     }, []);
     React.useEffect(() => {
         read();
-        const subscription = AppState.addEventListener('change', (state) => {
+        const subscription = subscribeAppStateChange((state) => {
             if (state === 'active') read();
         });
-        return () => subscription.remove();
+        return subscription;
     }, [read]);
     const allow = React.useCallback(() => {
         fireAndForget((async () => {

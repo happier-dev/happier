@@ -81,6 +81,7 @@ import {
     rememberLiveActivityBackgroundWakeSnapshot,
     syncLiveActivityBackgroundWakeTaskRegistration,
 } from '../backgroundWake/defineLiveActivityBackgroundWakeTask';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type ActivitySurfaceWidgetModules = typeof import('./iosActivityWidgetModules');
 type PresentedLiveActivityAction = Readonly<{ requestId: string; action: LiveActivityPendingAction }>;
@@ -802,12 +803,10 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     React.useEffect(() => {
         if (Platform.OS !== 'ios') return;
 
-        const subscription = AppState.addEventListener('change', (nextStatus) => {
+        const subscription = subscribeAppStateChange((nextStatus) => {
             setAppStateStatus(nextStatus);
         });
-        return () => {
-            subscription.remove();
-        };
+        return subscription;
     }, []);
 
     React.useEffect(() => {

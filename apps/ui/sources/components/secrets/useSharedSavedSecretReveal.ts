@@ -9,6 +9,7 @@ import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDo
 import { openSavedSecretDisclosureInContext, recordSavedSecretDisclosureInContext, isSavedSecretDisclosureStorageCurrentInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { getDeviceAnalyticsId } from '@/track/settingsAnalytics/deviceAnalyticsIdentity';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type CopyOutcome = 'succeeded' | 'refused' | 'outcome_unknown';
 export type SharedSavedSecretRevealState =
@@ -64,11 +65,11 @@ export function useSharedSavedSecretReveal(input: Readonly<{
     React.useEffect(() => hide, [hide, input.scope.serverId, input.scope.accountId, input.entry.ref,
         input.entry.revision, input.entry.capabilities.reveal, input.entry.encryptionMode, input.entry.materialStatus]);
     React.useEffect(() => {
-        const native = AppState.addEventListener('change', next => { if (next !== 'active') hide(); });
+        const native = subscribeAppStateChange(next => { if (next !== 'active') hide(); });
         const visibility = () => { if (!foreground()) hide(); };
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
         return () => {
-            native.remove();
+            native();
             if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
         };
     }, [hide]);

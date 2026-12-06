@@ -8,6 +8,7 @@ import { homeDomainActionTransportV1, homeDomainActionOutputSchemaV1, type HomeD
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { teamCapabilitiesFixture, teamSummaryFixture, teamIdentityConnectionFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -16,7 +17,6 @@ const routerReplaceMock = vi.hoisted(() => vi.fn());
 const routerPushMock = vi.hoisted(() => vi.fn());
 const announceMock = vi.hoisted(() => vi.fn());
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
-const appStateChangeMock = vi.hoisted(() => ({ current: null as null | ((state: string) => void) }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: routerReplaceMock, push: routerPushMock } }).module);
 vi.mock('@react-navigation/native', async () => {
     const ReactModule = await import('react');
@@ -25,12 +25,7 @@ vi.mock('@react-navigation/native', async () => {
         useFocusEffect: (effect: () => void | (() => void)) => ReactModule.useEffect(effect, [effect]),
     };
 });
-vi.mock('react-native', async () => {
-    const native = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock();
-    return { ...native, AppState: { ...native.AppState, addEventListener: vi.fn((_event: string, listener: (state: string) => void) => {
-        appStateChangeMock.current = listener; return { remove: vi.fn() };
-    }) } };
-});
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
 vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({ announceAccessibilityMessage: announceMock }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -93,7 +88,7 @@ beforeEach(async () => {
     answer('teams.externalGroupBindings.list', { items: [], nextCursor: null });
     answer('teams.groups.list', { items: [], nextCursor: null });
     routerReplaceMock.mockReset(); routerPushMock.mockReset(); announceMock.mockReset();
-    openExternalUrlMock.mockReset().mockResolvedValue(true); appStateChangeMock.current = null;
+    openExternalUrlMock.mockReset().mockResolvedValue(true);
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true); vi.mocked(Modal.alertAsync).mockClear();
 });
 
@@ -337,7 +332,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(Modal.confirm).toHaveBeenCalledOnce();
         expect(openExternalUrlMock).toHaveBeenCalledWith('https://workos.example/approved');
         const reads = harness.requestsFor(listPath).length;
-        await act(async () => appStateChangeMock.current?.('active'));
+        await act(async () => reactNativeWebAppState.emit('active'));
         await waitForHomeGovernance(() => expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads));
     });
 

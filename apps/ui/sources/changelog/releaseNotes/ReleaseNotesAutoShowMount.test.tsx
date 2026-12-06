@@ -80,11 +80,19 @@ describe('ReleaseNotesAutoShowMount', () => {
 
     it('opens release notes after auth/setup/onboarding gates are resolved', async () => {
         const { ReleaseNotesAutoShowMount } = await import('./ReleaseNotesAutoShowMount');
-        await renderScreen(<ReleaseNotesAutoShowMount />);
+        const commits = vi.fn();
+        await renderScreen(
+            <React.Profiler id="release-notes" onRender={commits}>
+                <ReleaseNotesAutoShowMount />
+            </React.Profiler>,
+        );
 
-        await vi.advanceTimersByTimeAsync(800);
+        await act(async () => vi.advanceTimersByTimeAsync(800));
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
+        commits.mockClear();
+        await act(async () => clearShowcaseSeenVersion());
+        expect(commits).not.toHaveBeenCalled();
     });
 
     it('waits until the first-open onboarding showcase has been resolved', async () => {
@@ -96,7 +104,7 @@ describe('ReleaseNotesAutoShowMount', () => {
         expect(releaseNotesLauncherState.open).not.toHaveBeenCalled();
 
         await act(async () => setShowcaseSeenVersion(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion));
-        await vi.advanceTimersByTimeAsync(800);
+        await act(async () => vi.advanceTimersByTimeAsync(800));
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
     });
@@ -146,7 +154,7 @@ describe('ReleaseNotesAutoShowMount', () => {
 
         modalState.activeCount = 0;
         await screen.update(<ReleaseNotesAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(800);
+        await act(async () => vi.advanceTimersByTimeAsync(800));
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
     });

@@ -4,7 +4,6 @@ import {
     type ExternalAgentObservationSnapshotV1,
 } from '@happier-dev/agents';
 import type { ExternalSessionStatusGetResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { AppState, Platform } from 'react-native';
 import { allSignals, followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -17,7 +16,7 @@ import {
     machineExternalSessionDetach,
     machineExternalSessionStatusGet,
 } from '@/sync/ops/machineExternalSessions';
-import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import {
     replaceExternalSessionStatusDemandViewport,
@@ -65,15 +64,7 @@ const ALWAYS_ACTIVE = Object.freeze({ get: () => true, subscribe: () => () => {}
 /** The app in the foreground (and its web document visible), as a subscription. */
 const RUNTIME_ACTIVE_SIGNAL = Object.freeze({
     get: isRuntimeActive,
-    subscribe: (listener: () => void) => {
-        const appStateSubscription = AppState.addEventListener('change', listener);
-        const webDocument = Platform.OS === 'web' && typeof document !== 'undefined' ? document : null;
-        webDocument?.addEventListener('visibilitychange', listener);
-        return () => {
-            appStateSubscription?.remove?.();
-            webDocument?.removeEventListener('visibilitychange', listener);
-        };
-    },
+    subscribe: subscribeToRuntimeActiveChange,
 });
 
 export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParams): UseExternalSessionRuntimeResult {

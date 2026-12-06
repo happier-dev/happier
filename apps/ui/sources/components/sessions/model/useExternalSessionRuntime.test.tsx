@@ -286,7 +286,7 @@ describe('useExternalSessionRuntime', () => {
     appState.currentState = 'active';
     documentStub.visibilityState = 'visible';
     (globalThis as any).document = documentStub;
-    appStateListeners.clear();
+    // Keep host registrations until their owners unsubscribe, including renderer-lifetime subscribers.
     documentListeners.clear();
     previousState = storage.getState();
     signedOut = false;
@@ -493,7 +493,7 @@ describe('useExternalSessionRuntime', () => {
         await new Promise<void>((resolve) => queueMicrotask(resolve));
       });
 
-      expect(appStateListeners).toHaveLength(appStateBaseline.size + 1);
+      expect(appStateListeners).toHaveLength(1);
       expect(documentListeners).toHaveLength(documentBaseline.size + 1);
       for (const listener of appStateBaseline) expect(appStateListeners.has(listener)).toBe(true);
       for (const listener of documentBaseline) expect(documentListeners.has(listener)).toBe(true);

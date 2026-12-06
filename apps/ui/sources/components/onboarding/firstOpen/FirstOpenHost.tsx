@@ -12,6 +12,7 @@ import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { FirstOpenContentLayout, FirstOpenOwnsWelcomePaint, FirstOpenWelcomeEpoch, FirstOpenWelcomeModelContext } from './FirstOpenWelcomeModelContext';
 import { resolveInAppFirstFrame } from './inAppFirstFrame';
 import type { FirstOpenAdmission } from './useFirstOpenBoot';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type Phase = 'preparing' | 'still' | 'settled' | { epoch: number; destinationPose: WelcomePlanetState };
 type OverlayHost =
@@ -158,8 +159,8 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     useEffect(() => {
         if (!playing || !scene) return;
         if (Platform.OS !== 'web') {
-            const appState = AppState.addEventListener('change', (state) => { if (state !== 'active') interrupt(); });
-            return () => appState.remove();
+            const appState = subscribeAppStateChange((state) => { if (state !== 'active') interrupt(); });
+            return appState;
         }
         if (typeof document === 'undefined') return;
         const key = (event: KeyboardEvent) => {

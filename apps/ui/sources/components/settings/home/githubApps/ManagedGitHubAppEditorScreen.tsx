@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState } from 'react-native';
 import type {
     ManagedGitHubAppCreateOutputV1,
     ManagedGitHubAppManifestSetupStartOutputV1,
@@ -46,6 +45,7 @@ import {
     recordPendingGitHubAppManifestSetup,
     type PendingGitHubAppManifestSetup,
 } from './githubAppOAuthReturn';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type Draft = Readonly<{
     githubHost: string;
@@ -168,13 +168,13 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
         adoptRegistration();
     }, [adoptRegistration, draftDirty, draftOrigin, registration]);
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') return;
             setDraft((current) => current.clientSecret || current.privateKey || current.webhookSecret
                 ? { ...current, clientSecret: '', privateKey: '', webhookSecret: '' }
                 : current);
         });
-        return () => subscription.remove();
+        return subscription;
     }, []);
     const update = React.useCallback(<K extends keyof Draft>(key: K, value: Draft[K]) => {
         setDraft((current) => ({ ...current, [key]: value }));

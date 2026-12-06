@@ -3,6 +3,7 @@ import * as React from 'react';
 import { AppState, Platform } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, createSessionMessagesFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import type { Message } from '@happier-dev/session-core/messages';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -14,6 +15,10 @@ import * as providerSelection from '@/voice/registry/providerSelection';
 const microphone = vi.hoisted(() => ({ read: vi.fn(async () => ({
     granted: false, status: 'undetermined', canAskAgain: true, expires: 'never',
 })) }));
+vi.mock('react-native', async original => ({
+    ...await original<typeof import('react-native')>(),
+    AppState: (await import('@/dev/testkit/mocks/reactNative')).reactNativeWebAppState.appState,
+}));
 vi.mock('expo-audio', async original => ({
     ...await original<typeof import('expo-audio')>(),
     AudioModule: { getRecordingPermissionsAsync: microphone.read },
@@ -48,9 +53,12 @@ describe('Home Voice setup demand', () => {
         expect(readiness).toHaveBeenCalledTimes(0);
         expect(publish.mock.calls.every(([item]) => item === null)).toBe(true);
         const { act } = await import('react-test-renderer');
+        await act(async () => reactNativeWebAppState.emit('active'));
+        expect(microphone.read).toHaveBeenCalledTimes(0);
         await act(async () => account.replaceSettings(settingsParse({ ...account.settings, featureToggles: { voice: true } })));
         expect(microphone.read).toHaveBeenCalledTimes(1);
-        expect(appState.mock.calls.some(([event]) => event === 'change')).toBe(true);
+        await act(async () => reactNativeWebAppState.emit('active'));
+        expect(microphone.read).toHaveBeenCalledTimes(2);
         expect(catalog).toHaveBeenCalled();
         expect(readiness).toHaveBeenCalled();
         expect(publish.mock.calls.some(([item]) => item?.id === 'setup:voice')).toBe(true);

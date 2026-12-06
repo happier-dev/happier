@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { teamCapabilitiesFixture, teamIdentityConnectionFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { homeGovernanceProjectionFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -18,7 +19,6 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
  * The screen, Team shell, Action client, policy and projection run against the
  * real Home harness. Only HTTP, device credentials and native UI are replaced.
  */
-const appStateChangeMock = vi.hoisted(() => ({ current: null as null | ((state: string) => void) }));
 // Screen focus is the React Navigation boundary the destination focus owner
 // reads; a route regaining focus is focus going false then true again.
 const screenFocusMock = vi.hoisted(() => ({
@@ -36,19 +36,7 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBackMock } }).module,
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
-    reactNative: async () => {
-        const original = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock();
-        return {
-            ...original,
-            AppState: {
-                ...original.AppState,
-                addEventListener: vi.fn((_event: string, listener: (state: string) => void) => {
-                    appStateChangeMock.current = listener;
-                    return { remove: vi.fn() };
-                }),
-            },
-        };
-    },
+    reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 });
 vi.mock('@react-navigation/native', async () => {
     const ReactModule = await import('react');
@@ -137,7 +125,6 @@ beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     openExternalUrlMock.mockReset();
     openExternalUrlMock.mockResolvedValue(true);
-    appStateChangeMock.current = null;
     screenFocusMock.focused = true;
     screenFocusMock.listeners.clear();
 });
@@ -262,7 +249,7 @@ describe('IdentityConnectionDetailScreen WorkOS portal return', () => {
 
         await screen.pressByTestIdAsync('team-identity-workos-sso');
         expect(openExternalUrlMock).toHaveBeenCalledWith('https://setup.workos.test/portal');
-        await act(async () => appStateChangeMock.current?.('active'));
+        await act(async () => reactNativeWebAppState.emit('active'));
 
         await vi.waitFor(() => expect(reconcileCalls()).toHaveLength(2));
     });

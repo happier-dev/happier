@@ -29,6 +29,17 @@ export function useDesktopHomeResponder(): boolean {
         })(), { tag: 'desktop.homeResponder' });
         return () => { current = false; stop?.(); };
     }, [multiwindow, context.role, context.chrome, scope?.serverId, scope?.accountId]);
+    // The primary renderer publishes its Home scope through the responder command.
+    // Withdraw it when the authenticated runtime leaves so another window can respond.
+    React.useEffect(() => {
+        if (!multiwindow || context.role !== 'primary' || context.chrome !== 'full') return;
+        return () => {
+            fireAndForget(invokeDesktopHost('desktop_app_window_responders', {
+                homeId: null,
+                accountId: null,
+            }), { tag: 'desktop.homeResponder.withdraw' });
+        };
+    }, [multiwindow, context.role, context.chrome]);
     if (!multiwindow) return context.role === 'primary';
     if (!scope) return false;
     const windowId = getDesktopHostWindowLabel()?.replace(/^destination_/u, '');

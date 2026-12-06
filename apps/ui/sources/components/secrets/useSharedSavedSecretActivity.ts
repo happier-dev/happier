@@ -8,6 +8,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { readSavedSecretDisclosureHistoryInContext } from '@/sync/ops/settings/savedSecretDisclosure';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type Page = ReturnType<typeof SavedSecretDisclosureHistoryV1Schema.parse>;
 type State = Readonly<{ status: 'idle' | 'loading' }>
@@ -105,14 +106,14 @@ export function useSharedSavedSecretActivity(input: Readonly<{
                 if (event.serverId === serverId && (event.entityIds === undefined
                     || event.entityIds.includes(savedSecretDisclosureActivityEntityIdV1(resourceId)))) refresh();
             }, { serverIds: [serverId], reconnect: { readNotCurrent: () => snapshotRef.current?.state.status !== 'ready' } });
-            const native = AppState.addEventListener('change', next => { if (next === 'active' && refreshPending) refresh(); });
+            const native = subscribeAppStateChange(next => { if (next === 'active' && refreshPending) refresh(); });
             const visibility = () => { if (foreground() && refreshPending) refresh(); };
             if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
             refresh();
             return () => {
                 controller.abort();
                 commands.current = { refresh: noOperation, loadMore: noOperation };
-                unsubscribe(); native.remove();
+                unsubscribe(); native();
                 if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
                 releaseRetirement?.();
             };

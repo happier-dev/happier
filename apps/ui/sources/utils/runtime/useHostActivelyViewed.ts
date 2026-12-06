@@ -7,7 +7,7 @@ import {
 } from '@/desktop/window/desktopMainWindowPresence';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { isRuntimeActive } from './isRuntimeActive';
+import { isRuntimeActive, subscribeAppStateChange } from './isRuntimeActive';
 import { subscribeToHostWindowFocus } from './readHostWindowFocus';
 
 type DocumentLike = Readonly<{
@@ -72,12 +72,7 @@ function startHostActivelyViewedWatch(): void {
     hostActivelyViewed = readHostActivelyViewedNow();
     hostActivelyFocused = readHostActivelyFocusedNow();
 
-    try {
-        // react-native-web returns undefined when `AppState.isAvailable` is false.
-        AppState.addEventListener?.('change', publishHostActivelyViewed);
-    } catch {
-        // Hosts without an app-state bridge keep the sampled value.
-    }
+    subscribeAppStateChange(publishHostActivelyViewed);
 
     const doc = (globalThis as { document?: DocumentLike }).document;
     doc?.addEventListener?.('visibilitychange', publishHostActivelyViewed);

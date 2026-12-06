@@ -49,10 +49,14 @@ const IosActivitySurfacesRuntimeMount = React.memo(function IosActivitySurfacesR
     return <Runtime />;
 });
 
-function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement {
+function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement | null {
+    const uiAccountId = storage((state) => state.profile?.id?.trim() || null);
+    return uiAccountId ? <DesktopBrowserRecordingForAccount uiAccountId={uiAccountId} /> : null;
+}
+
+function DesktopBrowserRecordingForAccount({ uiAccountId }: Readonly<{ uiAccountId: string }>): React.ReactElement {
     const localDaemonControl = useLocalDaemonControl();
     const activeServerSnapshot = useActiveServerSnapshot();
-    const uiAccountId = storage((state) => state.profile?.id ?? null);
     const daemonMachineId = localDaemonControl.status?.machineId?.trim() ?? '';
     // One boolean from the active Home's list: other Machines' publications leave this always-mounted owner quiet.
     const isMachineVisibleOnActiveServer = useAllMachines(React.useCallback((machines: readonly { id: string }[]) => Boolean(
@@ -81,12 +85,19 @@ function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement
     );
 }
 
+function AppReverseRuntimeMounts({ isDesktopShell }: Readonly<{ isDesktopShell: boolean }>) {
+    const homeResponder = useDesktopHomeResponder();
+    return <>
+        <ClientActionReverseRuntime sideChatOnly={!homeResponder} />
+        {homeResponder && isDesktopShell ? <DesktopBrowserRecordingReverseCaptureRuntimeMount /> : null}
+    </>;
+}
+
 export const AuthenticatedAppRuntimeMounts = React.memo(function AuthenticatedAppRuntimeMounts(props: Readonly<{
     isAuthenticated: boolean;
     isDesktopShell: boolean;
 }>) {
     const context = resolveDesktopWindowContext();
-    const homeResponder = useDesktopHomeResponder();
     if (context.role === 'presenter') return null;
     return <>
         {context.role === 'primary' ? <AppWideRuntimeMounts {...props} /> : null}
@@ -94,10 +105,7 @@ export const AuthenticatedAppRuntimeMounts = React.memo(function AuthenticatedAp
         {props.isAuthenticated ? <CurrentSessionPresentationRuntime /> : null}
         {props.isAuthenticated ? <VoiceKeyboardRuntime /> : null}
         {props.isAuthenticated ? <EntityDragRealmPreview /> : null}
-        {props.isAuthenticated && homeResponder ? <>
-            <ClientActionReverseRuntime />
-            {props.isDesktopShell ? <DesktopBrowserRecordingReverseCaptureRuntimeMount /> : null}
-        </> : null}
+        {props.isAuthenticated ? <AppReverseRuntimeMounts isDesktopShell={props.isDesktopShell} /> : null}
     </>;
 });
 

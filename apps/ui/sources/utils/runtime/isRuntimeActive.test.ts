@@ -33,6 +33,30 @@ describe('isRuntimeActive', () => {
         expect(isRuntimeActive()).toBe(true);
     });
 
+    it('shares one AppState listener and snapshots delivery when a subscriber removes another', async () => {
+        const { subscribeToRuntimeActiveChange } = await import('./isRuntimeActive');
+        const second = vi.fn();
+        let stopSecond = () => {};
+        const first = vi.fn(() => stopSecond());
+        expect(appState.listeners.size).toBe(0);
+        const stopFirst = subscribeToRuntimeActiveChange(first);
+        stopSecond = subscribeToRuntimeActiveChange(second);
+        try {
+            expect(appState.listeners.size).toBe(1);
+            for (const listener of [...appState.listeners]) listener('background');
+            expect(first).toHaveBeenCalledTimes(1);
+            expect(second).toHaveBeenCalledTimes(1);
+            expect(appState.listeners.size).toBe(1);
+            for (const listener of [...appState.listeners]) listener('active');
+            expect(first).toHaveBeenCalledTimes(2);
+            expect(second).toHaveBeenCalledTimes(1);
+        } finally {
+            stopFirst();
+            stopSecond();
+        }
+        expect(appState.listeners.size).toBe(0);
+    });
+
     it('treats the web appState "background" as inactive', async () => {
         const { isRuntimeActive } = await import('./isRuntimeActive');
         appState.currentState = 'background';

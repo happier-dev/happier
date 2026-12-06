@@ -70,11 +70,11 @@ import { ManagedMachineDeletionNotificationRuntime } from './ManagedMachineDelet
 import { observeGuardStopWarningNotifications } from '../guardStopWarningLifecycle';
 import { loadExpoNotifications } from '@/utils/platform/loadExpoNotifications';
 import { desktopGuardNotificationTransport } from '../channels/tauriNotificationPlugin';
-import { AppState } from 'react-native';
 import { isActivityLocalNotificationMutedForWake, subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from './activityLocalNotificationBus';
 import { isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { playNotificationCue, resolveNotificationCue } from '../sounds/notificationCue';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 function resolveLocalNotificationEventKind(event: ActivityLocalNotificationEvent): ActivityAttentionDeliveryEventKind {
     if (event.kind === 'ready') return 'ready';
@@ -240,8 +240,8 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             const watcher = observeGuardStopWarningNotifications(notifications, error => {
                 fireAndForget(Promise.reject(error), { tag: 'ActivityLocalNotificationRuntime.guardReconcile' });
             });
-            const subscription = AppState.addEventListener('change', state => { if (state === 'active') watcher.refresh(); });
-            cleanup = () => { subscription.remove(); watcher.dispose(); };
+            const subscription = subscribeAppStateChange(state => { if (state === 'active') watcher.refresh(); });
+            cleanup = () => { subscription(); watcher.dispose(); };
         }), { tag: 'ActivityLocalNotificationRuntime.guardReconcile' });
         return () => { disposed = true; cleanup?.(); };
     }, []);

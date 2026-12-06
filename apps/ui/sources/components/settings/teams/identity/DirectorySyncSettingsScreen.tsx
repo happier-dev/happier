@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_STATE_SIZE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -35,6 +35,7 @@ import { createWorkosPortalReturnController } from './workosPortalReturn';
 import { homeSignInPlatformHref } from '@/components/settings/home/signInProviders/homeSignInPlatforms';
 import { useEligibleProviderRecoveryViewer } from './eligibleProviderAvailability';
 import { askAdministratorsText } from '../collection/teamsCreateGuidanceText';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 
 /** The directories a Team can follow, drawn at the pane state's own glyph size and gap. */
@@ -195,13 +196,13 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             const returnedFromPortal = portalReturnController.consumeReturn();
             if (returnedFromPortal || setupVisibleRef.current) void loadSetup();
         };
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') refreshOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', refreshOnReturn);
         return () => {
-            subscription.remove();
+            subscription();
             webWindow?.removeEventListener?.('focus', refreshOnReturn);
         };
     }, [loadSetup, portalReturnController]);

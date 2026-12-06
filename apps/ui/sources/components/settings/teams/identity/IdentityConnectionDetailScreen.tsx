@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import { AppState } from 'react-native';
 import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol/identity/testDiagnostics';
 import type { IdentityConnectionV1, TeamPolicyV1 } from '@happier-dev/protocol/teams';
 
@@ -63,6 +62,7 @@ import {
 } from '@/components/settings/identity/revisionedSettingsDraft';
 import { Icon } from '@/components/ui/icons/Icon';
 import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 const TEAM_IDENTITY_CONNECTION_SETTINGS = TEAM_CONNECTION_SETTINGS;
 
 const TeamManagedProviderEditItem = React.memo(function TeamManagedProviderEditItem(props: Readonly<{
@@ -295,13 +295,13 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             setWorkosReturn('portal');
             refresh();
         };
-        const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+        const appStateSubscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') reconcileOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', reconcileOnReturn);
         return () => {
-            appStateSubscription.remove();
+            appStateSubscription();
             webWindow?.removeEventListener?.('focus', reconcileOnReturn);
         };
     }, [portalReturnController, refresh]);

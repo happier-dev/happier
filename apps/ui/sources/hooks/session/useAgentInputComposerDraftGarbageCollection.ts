@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { type AppStateStatus } from 'react-native';
 
 import {
     flushAgentInputLocalUiState,
@@ -9,6 +9,7 @@ import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const AGENT_INPUT_DRAFT_GC_FOREGROUND_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -52,16 +53,14 @@ export function useAgentInputComposerDraftGarbageCollection(scope: ServerAccount
     }, [scope]);
 
     React.useEffect(() => {
-        const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        const subscription = subscribeAppStateChange((nextState: AppStateStatus) => {
             if (nextState !== 'active') return;
             runAgentInputComposerDraftGarbageCollection(latestScopeRef.current, {
                 now: Date.now(),
             });
         });
 
-        return () => {
-            subscription.remove();
-        };
+        return subscription;
     }, []);
 
     React.useEffect(() => {

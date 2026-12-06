@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AppState, Linking, Platform, useWindowDimensions, View } from 'react-native';
+import { Linking, Platform, useWindowDimensions, View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,6 +12,7 @@ import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport'
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormParts';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -213,15 +214,13 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
         if (Platform.OS === 'web') return;
         if (permission?.granted) return;
 
-        const sub = AppState.addEventListener('change', (state) => {
+        const sub = subscribeAppStateChange((state) => {
             if (state === 'active') {
                 void requestPermission().catch(() => {});
             }
         });
 
-        return () => {
-            sub.remove();
-        };
+        return sub;
     }, [canUseCamera, permission?.granted, requestPermission]);
 
     const onBarcodeScanned = React.useCallback(

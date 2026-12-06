@@ -1,15 +1,19 @@
 import * as React from 'react';
 import { homeAdministrationGitHubAppPath, homeAdministrationGitHubAppEditPath, homeAdministrationPoliciesPath } from '../governance/homeAdministrationRoutes';
-import { AppState } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 
 import { ManagedGitHubAppsListOutputV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 const replaceMock = vi.hoisted(() => vi.fn());
 
+vi.mock('react-native', async original => ({
+    ...await original<typeof import('react-native')>(),
+    AppState: (await import('@/dev/testkit/mocks/reactNative')).reactNativeWebAppState.appState,
+}));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: { replace: replaceMock } }).module;
@@ -117,11 +121,6 @@ describe('ManagedGitHubAppEditorContent revision and secret continuity', () => {
     });
 
     it('clears unsaved App secrets when the app leaves the active state', async () => {
-        let onAppStateChange: ((state: string) => void) | null = null;
-        vi.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => {
-            onAppStateChange = listener as (state: string) => void;
-            return { remove: vi.fn() };
-        });
         const screen = await renderEditor();
         await act(async () => {
             screen.changeTextByTestId('github-app-client-secret', 'client-secret');
@@ -129,11 +128,14 @@ describe('ManagedGitHubAppEditorContent revision and secret continuity', () => {
             screen.changeTextByTestId('github-app-webhook-secret', 'webhook-secret');
         });
 
-        await act(async () => onAppStateChange?.('inactive'));
-
-        expect(screen.findByTestId('github-app-client-secret')?.props.value).toBe('');
-        expect(screen.findByTestId('github-app-private-key')?.props.value).toBe('');
-        expect(screen.findByTestId('github-app-webhook-secret')?.props.value).toBe('');
+        try {
+            await act(async () => reactNativeWebAppState.emit('inactive'));
+            expect(screen.findByTestId('github-app-client-secret')?.props.value).toBe('');
+            expect(screen.findByTestId('github-app-private-key')?.props.value).toBe('');
+            expect(screen.findByTestId('github-app-webhook-secret')?.props.value).toBe('');
+        } finally {
+            await act(async () => reactNativeWebAppState.emit('active'));
+        }
     });
 
     it('does not offer local-only edits when mutations are unavailable', async () => {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AppState, type Pressable } from 'react-native';
+import { type Pressable } from 'react-native';
 
 import { SettingAnchor, SettingSection, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -49,6 +49,7 @@ import { buildVirtualizedSegments } from './directorySourceDetailVirtualization'
 import { createWorkosPortalReturnController } from './workosPortalReturn';
 import { DIRECTORY_SOURCE_SETTINGS } from './directorySettings';
 import { identityProviderKindMark } from './identityAdministrationPresentation';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type DirectoryDetailVirtualRow = Readonly<{
     key: string;
@@ -396,13 +397,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         const refreshOnReturn = () => {
             if (portalReturnController.consumeReturn()) refresh();
         };
-        const subscription = AppState.addEventListener('change', (nextState) => {
+        const subscription = subscribeAppStateChange((nextState) => {
             if (nextState === 'active') refreshOnReturn();
         });
         const webWindow = typeof globalThis.window === 'undefined' ? null : globalThis.window;
         webWindow?.addEventListener?.('focus', refreshOnReturn);
         return () => {
-            subscription.remove();
+            subscription();
             webWindow?.removeEventListener?.('focus', refreshOnReturn);
         };
     }, [portalReturnController, refresh]);

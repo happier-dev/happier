@@ -12,7 +12,7 @@ import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTermina
 import { usePendingSetupIntent } from '@/components/onboarding/state/usePendingSetupIntent';
 
 import { isShowcaseAwaitingSignIn, markShowcaseAwaitingSignIn } from './storage';
-import { useOnboardingShowcaseState } from './useOnboardingShowcaseState';
+import { useOnboardingShowcaseState, type UseOnboardingShowcaseStateResult } from './useOnboardingShowcaseState';
 
 function markCurrentReleaseNotesSeen(): void {
     const releaseId = getCurrentReleaseId();
@@ -27,9 +27,34 @@ function markCurrentReleaseNotesSeen(): void {
  * seen. After sign-in the tour waits for Home and for any open modal, never covering a task the person
  * came to do (a Team invitation, a terminal connect link).
  */
-export function OnboardingShowcaseAutoShowMount(): null {
+export function OnboardingShowcaseAutoShowMount(): React.ReactElement | null {
+    const [completed, setCompleted] = React.useState(false);
+    return completed ? null : <ShowcaseSignInObserver setCompleted={setCompleted} />;
+}
+
+function ShowcaseSignInObserver({ setCompleted }: Readonly<{ setCompleted: (value: boolean) => void }>): React.ReactElement | null {
     const auth = useAuth();
     const showcase = useOnboardingShowcaseState();
+    const shouldWaitForHome = auth.isAuthenticated && showcase.hasUnread && isShowcaseAwaitingSignIn();
+
+    React.useEffect(() => {
+        if (!showcase.hasUnread) {
+            setCompleted(true);
+        } else if (!auth.isAuthenticated) {
+            if (!isShowcaseAwaitingSignIn()) markShowcaseAwaitingSignIn();
+        } else if (!shouldWaitForHome) {
+            showcase.markSeen();
+            setCompleted(true);
+        }
+    }, [auth.isAuthenticated, setCompleted, shouldWaitForHome, showcase]);
+
+    return shouldWaitForHome ? <ShowcaseHomeObserver showcase={showcase} setCompleted={setCompleted} /> : null;
+}
+
+function ShowcaseHomeObserver({ showcase, setCompleted }: Readonly<{
+    showcase: UseOnboardingShowcaseStateResult;
+    setCompleted: (value: boolean) => void;
+}>): null {
     const modal = useModal();
     const modalStackActive = modal.state.modals.length > 0;
     const pathname = useCurrentRoutePathname();
@@ -39,16 +64,7 @@ export function OnboardingShowcaseAutoShowMount(): null {
     const ranRef = React.useRef(false);
 
     React.useEffect(() => {
-        if (ranRef.current || !showcase.hasUnread) return;
-        if (!auth.isAuthenticated) {
-            if (!isShowcaseAwaitingSignIn()) markShowcaseAwaitingSignIn();
-            return;
-        }
-        if (!isShowcaseAwaitingSignIn()) {
-            ranRef.current = true;
-            showcase.markSeen();
-            return;
-        }
+        if (ranRef.current) return;
         // A layout effect in the same commit may begin the move or withdraw Home's ready content.
         if (modalStackActive || !homeActive || !isHomeArrivalSettled() || setupPending || getPendingTerminalConnect()) return;
 
@@ -80,7 +96,8 @@ export function OnboardingShowcaseAutoShowMount(): null {
                 },
             },
         });
-    }, [arrivalSettled, auth.isAuthenticated, homeActive, modalStackActive, setupPending, showcase]);
+        setCompleted(true);
+    }, [arrivalSettled, homeActive, modalStackActive, setCompleted, setupPending, showcase]);
 
     return null;
 }

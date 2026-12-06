@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback, useMemo, useLayoutEffect, useSyncExternalStore } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
+import { AppStateStatus } from 'react-native';
 import { sync } from '@/sync/sync';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -22,6 +22,7 @@ import {
     subscribeSessionDraft,
     writeExistingSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const ALWAYS_PRESENTED = Object.freeze({ get: () => true, subscribe: () => () => {} });
 
@@ -506,11 +507,9 @@ export function useDraft(
             }
         };
 
-        const subscription = AppState.addEventListener('change', handleAppStateChange);
+        const subscription = subscribeAppStateChange(handleAppStateChange);
 
-        return () => {
-            subscription.remove();
-        };
+        return subscription;
     }, [flushLatestDraftIfChanged, resolvedSessionId]);
 
     useWebLifecycleFlush(Boolean(resolvedSessionId), flushLatestDraftIfChanged);

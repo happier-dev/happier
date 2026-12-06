@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -8,6 +8,7 @@ import { subscribeAppliedActiveServer, subscribeAppliedActiveServerRuntimeAvaila
 import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { loadExpoNotifications } from '@/utils/platform/loadExpoNotifications';
 import { dismissSettledAgentRequestNotifications } from './agentRequestNotificationSettlement';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 /** Native presentation follows proven full-Session completion; compact rows do not prove settlement. */
 export function usePresentedAgentRequestSettlement(): () => void {
@@ -58,7 +59,7 @@ export function usePresentedAgentRequestSettlement(): () => void {
         const unsubscribeServer = subscribeAppliedActiveServer(requestSweep);
         const unsubscribeAvailability = subscribeAppliedActiveServerRuntimeAvailability(requestSweep);
         const unsubscribeProfiles = subscribeServerProfiles(requestSweep);
-        const appState = AppState.addEventListener('change', state => { if (state === 'active') requestSweep(); });
+        const appState = subscribeAppStateChange(state => { if (state === 'active') requestSweep(); });
         void loadExpoNotifications().then(notifications => {
             if (!disposed) received = notifications.addNotificationReceivedListener(requestSweep);
         }).catch(() => {
@@ -69,7 +70,7 @@ export function usePresentedAgentRequestSettlement(): () => void {
             disposed = true;
             reconcileRef.current = () => {};
             unsubscribe(); unsubscribeServer(); unsubscribeAvailability(); unsubscribeProfiles();
-            appState.remove(); received?.remove();
+            appState(); received?.remove();
         };
     }, []);
     return reconcile;

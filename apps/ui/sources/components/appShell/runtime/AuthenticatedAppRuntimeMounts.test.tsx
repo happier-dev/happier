@@ -11,6 +11,7 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     currentUiContextReadClientRpcMethod,
     sessionUiActionClientRpcMethod,
+    SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
     UiActionDispatchRequestV1Schema,
     UiActionDispatchResultV1Schema,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -391,8 +392,10 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         await flushHookEffects();
         expect(nativeCalls.filter(call => call.command === 'desktop_activity_overlay_sync')).toHaveLength(0);
         expect([...nativeTasks.values()]).toHaveLength(0);
-        expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toEqual([]);
+        const sideChatMethod = 'machine-secondary:' + SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD;
+        expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toEqual([sideChatMethod]);
         await screen.unmount();
+        expect(emittedMethods(SOCKET_RPC_EVENTS.UNREGISTER)).toContain(sideChatMethod);
         expect([...nativeListeners.values()].every(listeners => listeners.size === 0)).toBe(true);
     });
 
@@ -436,18 +439,63 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         expect(emittedMethods(SOCKET_RPC_EVENTS.UNREGISTER)).toContain(method);
     });
 
+    it('waits for the authenticated Account identity before acquiring desktop daemon status', async () => {
+        host.desktop = true;
+        const machineId = 'machine-delayed-account';
+        nativeStatus = { ...nativeStatus, machineId };
+        const screen = await mount({ isAuthenticated: false, isDesktopShell: true }, [machineId]);
+        const { flushHookEffects } = await import('@/dev/testkit');
+        await flushHookEffects();
+        expect.soft(nativeCalls.some(call => call.command === 'desktop_app_window_responders')).toBe(false);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const profile = storage.getState().profile;
+        await act(async () => storage.setState({ profile: profileDefaults }));
+        await screen.update(<RuntimeComposition isAuthenticated isDesktopShell />);
+        await flushHookEffects();
+        expect([...nativeTasks.values()].map(spec => spec.kind)).not.toContain('daemon.service.status.v1');
+
+        await act(async () => storage.setState({ profile }));
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER))
+            .toContain(machineId + ':' + RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME));
+        const callsBeforeLogout = nativeCalls.length;
+        await screen.update(<RuntimeComposition isAuthenticated={false} isDesktopShell />);
+        expect(nativeCalls.slice(callsBeforeLogout)).toContainEqual({
+            command: 'desktop_app_window_responders',
+            args: { homeId: null, accountId: null },
+        });
+        expect(nativeListeners.get('desktopAppWindow://responders')?.size ?? 0).toBe(0);
+    });
+
     it('installs browser recording reverse capture only for the verified local desktop daemon machine', async () => {
         host.desktop = true;
         const localMachine = 'machine-local-desktop-recording';
         const remoteMachine = 'machine-remote-desktop-recording';
         nativeStatus = { ...nativeStatus, machineId: localMachine };
-        await mount({ isAuthenticated: true, isDesktopShell: true }, [localMachine, remoteMachine]);
+        const screen = await mount({ isAuthenticated: true, isDesktopShell: true }, [localMachine, remoteMachine]);
         await waitForDaemonStatus();
         const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER))
             .toContain(localMachine + ':' + RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME));
         expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER))
             .not.toContain(remoteMachine + ':' + RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME);
+
+        const { DesktopBrowserRecordingReverseCaptureRuntime } = await import('@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime');
+        const { storage } = await import('@/sync/domains/state/storage');
+        // A render of this leaf reads a fresh props object from the mount above it.
+        const capture = screen.findByType(DesktopBrowserRecordingReverseCaptureRuntime);
+        const props = capture.props;
+        await act(async () => {
+            storage.setState(state => ({
+                machines: {
+                    ...state.machines,
+                    [remoteMachine]: { ...state.machines[remoteMachine], active: false },
+                },
+            }));
+        });
+        expect(storage.getState().machines[remoteMachine]?.active).toBe(false);
+        expect(capture.props).toBe(props);
     });
 
     it('does not install browser recording reverse capture when local daemon identity is not verified for the active server', async () => {

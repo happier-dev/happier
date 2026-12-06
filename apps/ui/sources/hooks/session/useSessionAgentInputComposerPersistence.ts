@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
-import { AppState, type AppStateStatus } from 'react-native';
+import { type AppStateStatus } from 'react-native';
 
 import {
     agentInputDraftOwnerKey,
@@ -34,6 +34,7 @@ import {
 
 import { useAgentInputComposerDraftGarbageCollection } from './useAgentInputComposerDraftGarbageCollection';
 import { useWebLifecycleFlush } from './useWebLifecycleFlush';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 export type AgentInputTextSelection = Readonly<{ start: number; end: number }>;
 
@@ -420,10 +421,8 @@ export function useSessionAgentInputComposerPersistence({
             }
         };
 
-        const subscription = AppState.addEventListener('change', handleAppStateChange);
-        return () => {
-            subscription.remove();
-        };
+        const subscription = subscribeAppStateChange(handleAppStateChange);
+        return subscription;
     }, [flushPendingUiState, scope]);
 
     const flushForWebLifecycle = React.useCallback(() => {

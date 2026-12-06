@@ -210,13 +210,40 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const { ONBOARDING_SHOWCASE_MANIFEST } = await import('./manifest');
         const { getShowcaseSeenVersion } = await import('./storage');
         const { OnboardingShowcaseAutoShowMount } = await import('./OnboardingShowcaseAutoShowMount');
-        await renderScreen(<OnboardingShowcaseAutoShowMount />);
+        const commits = vi.fn();
+        await renderScreen(
+            <React.Profiler id="showcase" onRender={commits}>
+                <OnboardingShowcaseAutoShowMount />
+            </React.Profiler>,
+        );
 
         await vi.advanceTimersByTimeAsync(300);
 
         expect(modalState.show).not.toHaveBeenCalled();
         expect(getShowcaseSeenVersion()).toBe(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion);
         expect(releaseNotesState.lastSeenReleaseId).toBeNull();
+        commits.mockClear();
+        await act(async () => setHomeArrivalMotionPending(true));
+        expect(commits).not.toHaveBeenCalled();
+    });
+
+    it('releases the seen-version observer when the tour was completed on an earlier launch', async () => {
+        const { ONBOARDING_SHOWCASE_MANIFEST } = await import('./manifest');
+        const { clearShowcaseSeenVersion, setShowcaseSeenVersion } = await import('./storage');
+        const { OnboardingShowcaseAutoShowMount } = await import('./OnboardingShowcaseAutoShowMount');
+        setShowcaseSeenVersion(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion);
+        const commits = vi.fn();
+        await renderScreen(
+            <React.Profiler id="showcase" onRender={commits}>
+                <OnboardingShowcaseAutoShowMount />
+            </React.Profiler>,
+        );
+
+        commits.mockClear();
+        await act(async () => clearShowcaseSeenVersion());
+
+        expect(commits).not.toHaveBeenCalled();
+        expect(modalState.show).not.toHaveBeenCalled();
     });
 
     it.each([
