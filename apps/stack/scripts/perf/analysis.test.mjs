@@ -114,6 +114,21 @@ test('Session creation includes daemon preparation only when its operation is kn
   ]);
 });
 
+test('Session creation attributes Native Agent Open phases to the matching Session', () => {
+  const result = summarizeLogs([
+    '[00:00:01.000] [Session launch] Phase timing {"phase":"spawn_requester_session_settlement","operationId":"op-1","sessionId":"session-1"}',
+    '[00:00:01.200] [NativeAgentSession] Open phase {"phase":"runtime_factory","sessionId":"session-1","durationMs":180,"elapsedMs":200} [session session-1]',
+    '[00:00:01.215] [NativeAgentSession] Open phase {"phase":"external_sessions","sessionId":"session-2","durationMs":110,"elapsedMs":215} [session session-2]',
+  ].join('\n'), { startMs: 1000, endMs: 1300, date: '1970-01-01' });
+
+  assert.deepEqual(result.journeyPhases.map(({ identity, spans }) => [
+    identity, spans.map(({ module, phase, durationMs }) => [module, phase, durationMs]),
+  ]), [[['op-1'], [
+    ['session-launch', 'spawn_requester_session_settlement', undefined],
+    ['session-runtime', 'runtime_factory', 180],
+  ]]]);
+});
+
 test('out-of-order CPU samples normalize before window clipping without altering raw evidence', () => {
   const profile = { startTime: 1000, endTime: 11000, nodes: [
     { id: 1, callFrame: { scriptId: '1', url: '/work.js', functionName: 'work', lineNumber: 0, columnNumber: 0 } },
