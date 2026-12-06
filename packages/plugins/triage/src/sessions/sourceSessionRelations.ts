@@ -152,7 +152,8 @@ export function createTriageSourceSessionRelations(
             ? instance : selected);
     }
     function isBuiltinSelection(input: RelationSelection | undefined) {
-        return input?.entryRef !== undefined && configuredSourceInstanceIsOwnedBy(INTERNAL_TASK_SOURCE_RECORD_V1.value, input.entryRef.source);
+        if (input?.entryRef !== undefined) return configuredSourceInstanceIsOwnedBy(INTERNAL_TASK_SOURCE_RECORD_V1.value, input.entryRef.source);
+        return input?.sourceInstanceId === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
     }
     function readView(input?: RelationSelection) {
         // This immutable source is already configured by its canonical owner.
@@ -176,9 +177,16 @@ export function createTriageSourceSessionRelations(
         if (source === undefined || !source.descriptor.kinds.some((kind) => kind.id === entryRef.kindId)) return 'unavailable';
         return sourceRelationKinds(source).includes(entryRef.kindId) ? 'source' : 'corpus';
     }
+    type ConfiguredView = Readonly<{
+        rows: readonly CorpusSourceInstanceRowV1[];
+        records: readonly CorpusRowV1<CorpusSourceInstanceRowV1>[];
+    }>;
     /** The read and its dependency observer consume the same admitted slices. */
-    async function readScopes(input: RelationSelection): Promise<readonly RelationScope[]> {
-        const { sources, configured } = await readView(input);
+    function resolveScopes(
+        input: RelationSelection,
+        sources: ReadonlyMap<string, TriageAdmittedSourceV1>,
+        configured: ConfiguredView,
+    ): readonly RelationScope[] {
         return configured.rows.filter(row => (input.sourceInstanceId === undefined || row.configured.instance.sourceInstanceId === input.sourceInstanceId)
             && (input.entryRef === undefined || configuredSourceInstanceIsOwnedBy(row, input.entryRef.source))).map((row): RelationScope => {
             const source = sources.get(row.sourceQualifiedId);
@@ -200,13 +208,24 @@ export function createTriageSourceSessionRelations(
                 fallbackKinds: requestedKinds.filter(kindId => !ownedKinds.includes(kindId)) };
         });
     }
+    async function readScopes(input: RelationSelection): Promise<readonly RelationScope[]> {
+        const { sources, configured } = await readView(input);
+        return resolveScopes(input, sources, configured);
+    }
+    type ResolvedReadContext = Readonly<{
+        sources: ReadonlyMap<string, TriageAdmittedSourceV1>;
+        configured: ConfiguredView;
+        scopes: readonly RelationScope[];
+        instanceRevisions: ReadonlyMap<string, number>;
+        instancesById: ReadonlyMap<string, CorpusSourceInstanceRowV1>;
+    }>;
     const relations = {
         readSources: readView,
         ownership,
         readScopes,
         async hasCorpusReadDemand(input: RelationSelection) {
-            const [{ sources }, scopes] = await Promise.all([readView(input), readScopes(input)]);
-            return corpusKindsFor(input, scopes, sources).size > 0 || hasUnscopedSessionDemand(input);
+            const { sources, configured } = await readView(input);
+            return corpusKindsFor(input, resolveScopes(input, sources, configured), sources).size > 0 || hasUnscopedSessionDemand(input);
         },
         async findConfiguredInstance(sourceInstanceId: string, entryRef?: TriageEntryRefV1) {
             const { configured } = await readView(entryRef === undefined ? undefined : { entryRef });
@@ -260,16 +279,30 @@ export function createTriageSourceSessionRelations(
             paged?: boolean; cursor?: string }>, reads?: Readonly<{
                 corpus?: () => Promise<Readonly<{ links: readonly CorpusSessionLinkRowV1[]; incomplete?: boolean }>>;
             }>): Promise<TriageReadSourceSessionLinksResultV1> {
-            const { sources, configured } = await readView(input);
+            return readResolved(input, reads);
+        },
+    };
+    async function readResolved(
+        input: Readonly<{ entryRef?: TriageEntryRefV1; sourceInstanceId?: string; sessionId?: string; sessionIds?: readonly string[]; kindId?: string;
+            paged?: boolean; cursor?: string }>,
+        reads?: Readonly<{
+            corpus?: () => Promise<Readonly<{ links: readonly CorpusSessionLinkRowV1[]; incomplete?: boolean }>>;
+        }>,
+        resolved?: ResolvedReadContext,
+    ): Promise<TriageReadSourceSessionLinksResultV1> {
+            const view = resolved ?? await readView(input);
+            const { sources, configured } = view;
             const sessionIds = input.sessionIds === undefined ? input.sessionId === undefined ? undefined : new Set([input.sessionId]) : new Set(input.sessionIds);
             const links: TriageSourceSessionLinkV1[] = [];
             const lanes: TriageSourceSessionLinksLaneV1[] = [];
             const corpusLanes: TriageSourceSessionLinksLaneV1[] = [];
-            const scopes = await readScopes(input);
+            const scopes = resolved?.scopes ?? resolveScopes(input, sources, configured);
             const corpusKindsBySource = corpusKindsFor(input, scopes, sources);
             const noSourceScopes = hasNoSessionSourceScopes(input, scopes, sources);
-            const instanceRevisions = new Map(configured.records.map((record) => [record.value.configured.instance.sourceInstanceId, record.revision]));
-            const instancesById = new Map(configured.rows.map(row => [row.configured.instance.sourceInstanceId, row]));
+            const instanceRevisions = resolved?.instanceRevisions
+                ?? new Map(configured.records.map((record) => [record.value.configured.instance.sourceInstanceId, record.revision]));
+            const instancesById = resolved?.instancesById
+                ?? new Map(configured.rows.map(row => [row.configured.instance.sourceInstanceId, row]));
             const linkIndexes = new Map<string, number>();
             const duplicateInstances = new Map<number, Set<string>>();
             let nextCursor: string | undefined;
@@ -502,8 +535,7 @@ export function createTriageSourceSessionRelations(
                 ...(configureSources.length === 0 ? {} : { configureSources }),
                 ...(nextCursor === undefined ? {} : { nextCursor }) };
             return result;
-        },
-    };
+    }
     return { ...relations,
         readSessions(sessionIds: readonly string[], recoverCorpusRead = false) {
             return relations.read({ sessionIds }, { corpus: recoverCorpusRead
@@ -512,43 +544,62 @@ export function createTriageSourceSessionRelations(
             });
         },
         async readEntries(entries: readonly Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>[]) {
-            const { sources } = await readView();
+            if (entries.length === 0) return [];
             const taskInstanceId = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
             const taskSelections = new Set(entries.filter(selection => isInternalTaskReferenceV1(selection.entryRef)
                 && (selection.sourceInstanceId === undefined || selection.sourceInstanceId === taskInstanceId)));
             const entryKey = (entry: TriageEntryRefV1) => JSON.stringify(entryReferenceComponents(entry));
+            const selectionKey = (selection: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>) =>
+                JSON.stringify([entryReferenceComponents(selection.entryRef), selection.sourceInstanceId ?? null]);
             // The built-in source already owns an Account-wide task/link read.
             // Admit it once for the set in parallel with non-task scope/corpus reads.
             const taskResultPromise = taskSelections.size === 0 ? Promise.resolve(undefined)
                 : relations.read({ sourceInstanceId: taskInstanceId, kindId: 'task' })
                     .catch((): TriageReadSourceSessionLinksResultV1 => ({ kind: 'failed', links: [] }));
             const nonTaskEntries = entries.filter(selection => !taskSelections.has(selection));
-            const nonTaskResultsPromise = (async () => {
-                const demands = await Promise.all(nonTaskEntries.map(async selection => ({ selection,
-                    corpus: corpusKindsFor(selection, await readScopes(selection), sources).size > 0,
-                })));
-                // Other source-owned roles retain exact selected-entry demand;
-                // corpus-owned relations use their existing indexed set read.
-                let corpusRead: Promise<ReadonlyMap<string, readonly CorpusSessionLinkRowV1[]>> | undefined;
-                const readCorpus = () => corpusRead ??= readTriageSessionLinksForEntriesV1(collections.sessionLinks,
-                    demands.filter(demand => demand.corpus).map(demand => demand.selection.entryRef), options).then(links => {
-                        const byEntry = new Map<string, CorpusSessionLinkRowV1[]>();
-                        for (const link of links) {
-                            const key = entryKey(link.entryRef);
-                            const existing = byEntry.get(key);
-                            if (existing === undefined) byEntry.set(key, [link]);
-                            else existing.push(link);
-                        }
-                        return byEntry;
+            const nonTaskResultsPromise = nonTaskEntries.length === 0
+                ? Promise.resolve(new Map<string, TriageReadSourceSessionLinksResultV1>())
+                : (async () => {
+                    const uniqueByKey = new Map<string, Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>>();
+                    for (const selection of nonTaskEntries) {
+                        const key = selectionKey(selection);
+                        if (!uniqueByKey.has(key)) uniqueByKey.set(key, selection);
+                    }
+                    const uniqueSelections = [...uniqueByKey.entries()];
+                    const { sources, configured } = await readView();
+                    const instanceRevisions = new Map(configured.records.map((record) => [record.value.configured.instance.sourceInstanceId, record.revision]));
+                    const instancesById = new Map(configured.rows.map(row => [row.configured.instance.sourceInstanceId, row]));
+                    const resolvedEntries = uniqueSelections.map(([key, selection]) => {
+                        const scopes = resolveScopes(selection, sources, configured);
+                        return { key, selection, scopes, corpus: corpusKindsFor(selection, scopes, sources).size > 0 };
                     });
-                const pairs = await Promise.all(nonTaskEntries.map(async selection => {
-                    let result: TriageReadSourceSessionLinksResultV1;
-                    try { result = await relations.read(selection, { corpus: async () => ({ links: (await readCorpus()).get(entryKey(selection.entryRef)) ?? [] }) }); }
-                    catch { result = { kind: 'failed', links: [] }; }
-                    return [selection, result] as const;
-                }));
-                return new Map(pairs);
-            })();
+                    // Other source-owned roles retain exact selected-entry demand;
+                    // corpus-owned relations use their existing indexed set read.
+                    let corpusRead: Promise<ReadonlyMap<string, readonly CorpusSessionLinkRowV1[]>> | undefined;
+                    const readCorpus = () => corpusRead ??= readTriageSessionLinksForEntriesV1(collections.sessionLinks,
+                        resolvedEntries.filter(entry => entry.corpus).map(entry => entry.selection.entryRef), options).then(links => {
+                            const byEntry = new Map<string, CorpusSessionLinkRowV1[]>();
+                            for (const link of links) {
+                                const key = entryKey(link.entryRef);
+                                const existing = byEntry.get(key);
+                                if (existing === undefined) byEntry.set(key, [link]);
+                                else existing.push(link);
+                            }
+                            return byEntry;
+                        });
+                    const pairs = await Promise.all(resolvedEntries.map(async ({ key, selection, scopes }) => {
+                        let result: TriageReadSourceSessionLinksResultV1;
+                        try {
+                            result = await readResolved(
+                                selection,
+                                { corpus: async () => ({ links: (await readCorpus()).get(entryKey(selection.entryRef)) ?? [] }) },
+                                { sources, configured, scopes, instanceRevisions, instancesById },
+                            );
+                        } catch { result = { kind: 'failed', links: [] }; }
+                        return [key, result] as const;
+                    }));
+                    return new Map(pairs);
+                })();
             const [taskResult, nonTaskResults] = await Promise.all([taskResultPromise, nonTaskResultsPromise]);
             const taskLinks = new Map<string, TriageSourceSessionLinkV1[]>();
             for (const link of taskResult?.links ?? []) {
@@ -570,7 +621,7 @@ export function createTriageSourceSessionRelations(
                         links: taskLinks.get(key) ?? [], ...(lanes === undefined ? {} : { lanes }) };
                     return { ...selection, result };
                 }
-                return { ...selection, result: nonTaskResults.get(selection) ?? { kind: 'failed', links: [] } };
+                return { ...selection, result: nonTaskResults.get(selectionKey(selection)) ?? { kind: 'failed', links: [] } };
             });
         },
     };

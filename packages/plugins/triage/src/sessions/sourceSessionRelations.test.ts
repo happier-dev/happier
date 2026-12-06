@@ -10,6 +10,7 @@ import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
 import { TriageReadSourceSessionLinksResultV1Schema, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { createTriageSourceSessionRelations } from './sourceSessionRelations.js';
 import { linkEntryToSession } from './entrySessionLinks.js';
 import { testkitConfiguredInstance, testkitReadOnlySourceSnapshot, TESTKIT_LINK_DISPLAY } from './testkit/entrySessionTestkit.test-support.js';
@@ -125,5 +126,93 @@ describe('native PR Session relations', () => {
         expect(result).toMatchObject({ kind: 'complete', links: [{ entryRef, sessionId: 'native-session' }] });
         expect(result.links).toHaveLength(1);
         expect(await collections.sessionLinks.get(retained.linkTag)).not.toBeNull();
+    });
+
+    it('skips configured-source inventory for empty and task-only readEntries batches', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const sourceInstanceReads = vi.spyOn(collections.sourceInstances, 'query');
+        let contributionReads = 0;
+        const relations = createTriageSourceSessionRelations({ signal: new AbortController().signal,
+            services: {
+                actions: {},
+                targetedContributions: { observeForSelf: () => ({
+                    readCurrent: async () => { contributionReads++; return testkitReadOnlySourceSnapshot(); },
+                    dispose() {},
+                }) },
+            },
+        } as unknown as Parameters<typeof createTriageSourceSessionRelations>[0], collections, undefined, async () => ({
+            status: 'ok', todos: [],
+        } as never));
+
+        expect(await relations.readEntries([])).toEqual([]);
+        expect(contributionReads).toBe(0);
+        expect(sourceInstanceReads).toHaveBeenCalledTimes(0);
+
+        const taskEntryRef = {
+            source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1('task-1'),
+        };
+        const [taskRead] = await relations.readEntries([{ entryRef: taskEntryRef }]);
+        expect(taskRead?.result.kind).toBe('complete');
+        expect(sourceInstanceReads).toHaveBeenCalledTimes(0);
+    });
+
+    it('deduplicates identical source-owned selections and keeps issues off readSessionLinks in readEntries', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const configured = testkitConfiguredInstance();
+        const sourceId = `${configured.instance.source.pluginId}/${configured.instance.source.localId}`;
+        control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
+            lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
+            sourceQualifiedId: sourceId, configured }));
+        const pr1 = { ...testkitEntryRef(), kindId: 'pull-request', entryId: '101' };
+        const pr2 = { ...testkitEntryRef(), kindId: 'pull-request', entryId: '102' };
+        const issue = { ...testkitEntryRef(), kindId: 'issue', entryId: '201' };
+        await linkEntryToSession({ collections, entryRef: issue, sessionId: 'session-issue',
+            display: TESTKIT_LINK_DISPLAY, nowMs: 1234 });
+
+        const sourceInstanceReads = vi.spyOn(collections.sourceInstances, 'query');
+        const corpusReads = vi.spyOn(collections.sessionLinks, 'query');
+        let contributionReads = 0;
+        const executeAdmittedTargetedOperation = vi.fn(async (_op: unknown, input: { localRef: { entryId: string; kindId: string; collisionScope: string } }) => ({
+            kind: 'complete' as const,
+            links: [{
+                localRef: input.localRef,
+                sessionId: `session-pr-${input.localRef.entryId}`,
+                linkedAtMs: 5000,
+                displayPath: `PR #${input.localRef.entryId}`,
+            }],
+        }));
+        const source = testkitReadOnlySourceSnapshot().contributions[0]!;
+        const relations = createTriageSourceSessionRelations({ signal: new AbortController().signal,
+            services: {
+                targetedContributions: { observeForSelf: () => ({ readCurrent: async () => {
+                    contributionReads++;
+                    return { contributions: [{
+                        ...source,
+                        descriptor: { ...source.descriptor, sessionRelations: { kindIds: ['pull-request'] } },
+                        operations: { readSessionLinks: { role: 'read' }, linkSession: { role: 'write' } },
+                    }] };
+                }, dispose() {} }) },
+                actions: { executeAdmittedTargetedOperation },
+            },
+        } as unknown as Parameters<typeof createTriageSourceSessionRelations>[0], collections);
+
+        const sourceInstanceId = configured.instance.sourceInstanceId;
+        const results = await relations.readEntries([
+            { entryRef: pr1, sourceInstanceId },
+            { entryRef: pr1, sourceInstanceId },
+            { entryRef: pr2, sourceInstanceId },
+            { entryRef: issue, sourceInstanceId },
+        ]);
+
+        expect(results).toHaveLength(4);
+        expect(results[0]?.result.links.map(l => l.sessionId)).toEqual(['session-pr-101']);
+        expect(results[1]?.result.links.map(l => l.sessionId)).toEqual(['session-pr-101']);
+        expect(results[2]?.result.links.map(l => l.sessionId)).toEqual(['session-pr-102']);
+        expect(results[3]?.result.links.map(l => l.sessionId)).toEqual(['session-issue']);
+        expect(executeAdmittedTargetedOperation).toHaveBeenCalledTimes(2);
+        expect(contributionReads).toBe(1);
+        expect(sourceInstanceReads).toHaveBeenCalledTimes(1);
+        expect(corpusReads).toHaveBeenCalledTimes(1);
     });
 });

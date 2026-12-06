@@ -207,7 +207,9 @@ export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObser
       return { observations, ...(checkpointChanges.length === 0 ? {} : { checkpoint: { changes: checkpointChanges } }), complete: true, nextEligibleAt: next() };
     },
     async save(input) {
-      if (!await sourceIsCurrent(input)) return;
+      // Configured-source admission ran once at observe() for this cycle; save()
+      // only checks the runner's local cancellation/catalog currency.
+      if (!await input.isCurrent()) return;
       const storage = input.context.services.storage.account;
       if (!storage) throw new PluginError({ code: 'triage_issue_checkpoint_unavailable', message: 'Account checkpoint storage is unavailable.' });
       for (const change of input.checkpoint.changes) {
