@@ -72,7 +72,10 @@ export function withProviderSharedFields<T extends {
 ) {
     const localTranslationFields: Parts['localTranslations'] = parts.localTranslations;
     const providerLocalFields: Parts['providerSharedFieldTranslations']['local'] = parts.providerSharedFieldTranslations.local;
+    const providerModelFields: Parts['providerSharedFieldTranslations']['models'] = parts.providerSharedFieldTranslations.models;
     const managedDeploymentTranslations: Parts['providerManagedDeploymentTranslations'] = parts.providerManagedDeploymentTranslations;
+    const compatibilityReasons: Parts['providerCompletenessTranslations']['compatibilityReasons'] =
+        parts.providerCompletenessTranslations.compatibilityReasons;
     return {
         ...translation,
         ...parts.providerAvailabilityTranslations,
@@ -128,7 +131,7 @@ export function withProviderSharedFields<T extends {
             experimental: parts.providerCompatibilityTranslations.experimental,
             incompatible: parts.providerCompatibilityTranslations.incompatible,
             experimentalDescription: parts.providerCompatibilityTranslations.experimentalDescription,
-            reasons: parts.providerCompletenessTranslations.compatibilityReasons,
+            reasons: compatibilityReasons,
         },
         migration: {
             ...parts.providerMigrationTranslations,
@@ -166,7 +169,7 @@ export function withProviderSharedFields<T extends {
         },
         models: {
             ...translation.models,
-            ...parts.providerSharedFieldTranslations.models,
+            ...providerModelFields,
             ...parts.providerModelSectionTranslations,
             ...parts.providerModelLoadCancellationTranslations,
             notLoaded: parts.providerModelNotLoadedTranslations,
