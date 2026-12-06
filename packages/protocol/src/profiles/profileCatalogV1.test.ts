@@ -61,7 +61,21 @@ describe('complete opened Profile catalog', () => {
         },
       },
     };
-    const catalog = await loadProfileCatalogV1(input);
+    type Catalog = Awaited<ReturnType<typeof loadProfileCatalogV1>>;
+    let publish!: (catalog: Catalog) => void;
+    let release!: () => void;
+    const projection = new Promise<Catalog>(resolve => { publish = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const read = loadProfileCatalogV1({ ...input, skillMigration: {
+      ...input.skillMigration,
+      beforeWrite: async (catalog: Catalog) => { publish(catalog); await held; return true; },
+    } });
+    try {
+      const interim = await Promise.race([projection, read]);
+      expect(writes).toBe(0);
+      expect(interim).toMatchObject({ status: 'partial', records: [{ revision: 4, record: { id: 'profile' } }] });
+    } finally { release(); await read; }
+    const catalog = await read;
     expect(catalog).toMatchObject({ status: 'ready', records: [{ revision: 5, record: { skillSeeds: ['existing', 'skill'] } }] });
     expect(stored.promptStack.map(entry => entry.id)).toEqual(retainedStack.map(entry => entry.id));
     expect((await loadProfileCatalogV1(input)).status).toBe('ready');

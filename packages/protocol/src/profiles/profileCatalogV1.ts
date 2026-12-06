@@ -7,6 +7,7 @@ import { convertStackSkillEntriesV1, readStackSkillIdsV1 } from '../prompts/libr
 
 type ProfileSkillMigrationV1 = Readonly<{
   readArtifact: Parameters<typeof readStackSkillIdsV1>[1]['readArtifact'];
+  beforeWrite?(catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>): Promise<boolean>;
   writeRecord(record: ProfileRecordV1, expectedRevision: number): Promise<
     Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'unavailable' | 'conflict' }>>;
 }>;
@@ -158,6 +159,9 @@ export async function loadProfileCatalogV1(input: Readonly<{
     }
     source = resolveProfileCatalogAuthorityV1({ rawSettings, control: control?.record ?? null });
   }
+  const inventory = { records, tombstones, diagnostics, referenceGuardRevision: guard.revision,
+    authority: control?.record.phase === 'active' ? 'active' as const : 'inactive' as const, control, controlRevision,
+    ...(source ? { source } : {}) };
   if (complete && diagnostics.length === 0 && input.skillMigration
     && (source === 'destination' || control?.record.phase === 'active')) {
     const updates: ProfileCatalogRecordV1[] = [];
@@ -172,6 +176,10 @@ export async function loadProfileCatalogV1(input: Readonly<{
       // Retained entry ids are the start/attach authority for old Session exclusions.
       updates.push({ revision: row.revision, record: { ...row.record, skillSeeds, promptStack: converted.remainingEntries } });
     }
+    if (updates.length > 0 && input.skillMigration.beforeWrite) {
+      const projection = { ...inventory, status: 'partial' as const };
+      if (!await input.skillMigration.beforeWrite(projection)) return projection;
+    }
     for (const row of updates) {
       if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
       const written = await input.skillMigration.writeRecord(row.record, row.revision);
@@ -181,10 +189,5 @@ export async function loadProfileCatalogV1(input: Readonly<{
     // pairing new records with the pre-write reference/transfer capture.
     if (updates.length > 0) return loadProfileCatalogV1(input);
   }
-  return {
-    status: complete && diagnostics.length === 0 ? 'ready' : 'partial', records, tombstones, diagnostics,
-    referenceGuardRevision: guard.revision,
-    authority: control?.record.phase === 'active' ? 'active' : 'inactive', control, controlRevision,
-    ...(source ? { source } : {}),
-  };
+  return { ...inventory, status: complete && diagnostics.length === 0 ? 'ready' : 'partial' };
 }

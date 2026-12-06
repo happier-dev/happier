@@ -92,10 +92,12 @@ async function readResponse(context: ProfileAccountContext, path: string, signal
 /** Full opened inventory; partial data can be displayed but cannot authorize a write or conversion. */
 async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
     signal?: AbortSignal, readSource?: () => Promise<unknown>, onPage?: (page: ProfileRowsListResponseV1) => void,
-    migrateSkills = false, disclosure: 'final' | 'projection' = 'final'): Promise<ProfileCatalogSnapshotV1> {
+    migrateSkills = false, disclosure: 'final' | 'projection' = 'final',
+    beforeSkillMigration?: (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => Promise<boolean>): Promise<ProfileCatalogSnapshotV1> {
     const catalog = await loadProfileCatalogV1({ mode, material, signal,
         ...(readSource ? { readSource } : {}),
         ...(migrateSkills ? { skillMigration: {
+            beforeWrite: beforeSkillMigration,
             readArtifact: async (ref: PromptArtifactRefV1) => {
                 if (ref.serverId !== undefined && !areServerProfileIdentifiersEquivalent(ref.serverId, context.serverId)) return null;
                 context.assertCurrent();
@@ -175,11 +177,28 @@ export async function readProfileCatalogProjection(scope: ServerAccountScope, si
 async function readCapturedProfileCatalogProjection(context: ProfileAccountContext, mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null,
     signal?: AbortSignal, publication?: ProfileReadPublication): Promise<ProfileCatalogProjection> {
     const migrateSkills = publication?.migrateSkills !== false;
+    const beforeSkillMigration = publication?.onReady && !isLaunchUsable()
+        ? async (catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>) => {
+            if (isLaunchUsable()) return true;
+            const { read, readMany } = context.workflowArtifacts;
+            const artifactsById = await loadAiLaunchProfileArtifacts(catalog.records.map(row => row.record), { read, readMany }, signal);
+            const { encryption } = await context.resolveAccountEncryption();
+            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            context.assertCurrent();
+            if (current.mode !== mode) return false;
+            const pending = publication.hasPendingCleanup?.();
+            publication.onReady?.({ catalog, artifactsById, source: catalog.source ?? null }, context.accountLifetime.isCurrent);
+            if (pending) return false;
+            await whenLaunchUsable();
+            throwIfAborted(signal);
+            context.assertCurrent();
+            return true;
+        } : undefined;
     const capturedSource: { baseline: Awaited<ReturnType<typeof readProfileTransferSourceInContext>> | null } = { baseline: null };
     let catalog = await readCapturedProfileCatalog(context, mode, material, signal, async () => {
         capturedSource.baseline = await readProfileTransferSourceInContext(context, 'identity');
         return capturedSource.baseline.source.raw;
-    }, undefined, migrateSkills, 'projection');
+    }, undefined, migrateSkills, 'projection', beforeSkillMigration);
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
     // An opened active control is destination authority even when stale source roots remain.
     // Every other case needs the genuine baseline; row presence never decides the source.
