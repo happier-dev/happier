@@ -31,18 +31,24 @@ afterEach(async () => {
 });
 
 describe('Machine rows through captured Home readers', () => {
-    it('reads only selected Machines for a request-only Account', async () => {
-        const selected: string[] = [];
+    it('shares three overlapping exact Machine reads on the same request-only Account', async () => {
+        const selected: string[][] = [];
         const machine = createPlainMachineRowFixture({ id: 'selected-machine', accountId: 'owner' });
-        const rows = await readMachineRows({ machineIds: [machine.id], request: async (path, init) => {
+        const request = async (path: string, init: RequestInit) => {
             expect(path).toBe('/v1/machines/read-batch');
+            const batch: string[] = [];
+            selected.push(batch);
             return createMachineReadBatchResponseFixture(init.body, id => {
-                selected.push(id);
+                batch.push(id);
                 return id === machine.id ? machine : null;
             });
-        } });
-        expect(selected).toEqual([machine.id]);
-        expect(rows.get(machine.id)).toEqual(machine);
+        };
+        const read = () => readMachineRows({ machineIds: [machine.id], request });
+        const results = await Promise.all([read(), read(), read()]);
+        expect(results.map(rows => rows.get(machine.id))).toEqual([machine, machine, machine]);
+        expect(selected).toEqual([[machine.id]]);
+        await expect(read()).resolves.toEqual(new Map([[machine.id, machine]]));
+        expect(selected).toEqual([[machine.id], [machine.id]]);
     });
 
     it('cancels a held 185-Machine read when its Account changes without delivering the retired rows', async () => {

@@ -12,6 +12,8 @@ import { fetchAccountEncryptionMode, type AccountEncryptionReadUsage } from '@/s
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type ReviewCommentUiActionExecutor = (
@@ -22,7 +24,8 @@ export type ReviewCommentUiActionExecutor = (
 
 export type CreateReviewCommentsHttpActionExecutorParams = Readonly<{
     request?: ServerFetch;
-    resolveEventStorageContext?: (usage: AccountEncryptionReadUsage) => Promise<ReviewCommentEventStorageContext>;
+    readTransport?: CapturedServerReadTransport;
+    resolveEventStorageContext?: (usage: AccountEncryptionReadUsage, signal?: AbortSignal) => Promise<ReviewCommentEventStorageContext>;
     randomBytes?: (length: number) => Uint8Array;
     resolveReviewResourceContext?: (reviewId: string, signal?: AbortSignal) => Promise<Readonly<{
         accountId: string; resource: ReviewCommentResourceCryptoV1;
@@ -33,13 +36,13 @@ export type ReviewCommentEventStorageContext =
     | Readonly<{ accountId: string; mode: 'plain' }>
     | Readonly<{ accountId: string; mode: 'e2ee'; material?: AccountScopedCryptoMaterial }>;
 
-async function resolveDefaultEventStorageContext(usage: AccountEncryptionReadUsage): Promise<ReviewCommentEventStorageContext> {
+async function resolveDefaultEventStorageContext(usage: AccountEncryptionReadUsage, signal?: AbortSignal): Promise<ReviewCommentEventStorageContext> {
     const credentials = await TokenStorage.getCredentials();
     if (!credentials) {
         throw new Error('review_comment_credentials_unavailable');
     }
     const accountId = parseToken(credentials.token);
-    const mode = (await fetchAccountEncryptionMode(credentials, { usage })).mode;
+    const mode = (await fetchAccountEncryptionMode(credentials, { usage, signal })).mode;
     if (mode === 'plain') return { accountId, mode };
     try {
         return {
@@ -88,11 +91,25 @@ async function requestReviewCommentJson(
     return await readReviewJsonResponse(response, 'review_comment_request_failed');
 }
 
-function requestReviewCommentTransport(request: ServerFetch, transport: ReviewCommentTransportRequestV1, signal?: AbortSignal): Promise<unknown> {
+const reviewCommentReads = createScopedResolutionSingleFlight<unknown>();
+
+function requestReviewCommentTransport(
+    request: ServerFetch, transport: ReviewCommentTransportRequestV1, signal?: AbortSignal,
+    readTransport?: CapturedServerReadTransport,
+): Promise<unknown> {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(transport.query ?? {})) appendQueryValue(search, key, value);
     const suffix = search.toString();
-    return requestReviewCommentJson(request, suffix ? `${transport.path}?${suffix}` : transport.path,
+    const path = suffix ? `${transport.path}?${suffix}` : transport.path;
+    if (transport.method === 'get' && readTransport) {
+        const key = readTransport.key;
+        // Share wire rows only. Each Action still opens them with its own admitted material.
+        return reviewCommentReads.run(JSON.stringify([key, path]), sharedSignal =>
+            readTransport.read(path, { method: 'GET', signal: sharedSignal }, { includeAuth: true, recoveryRead: false },
+                response => readReviewJsonResponse(response, 'review_comment_request_failed')),
+        { scope: readTransport.scope ?? key, signal });
+    }
+    return requestReviewCommentJson(request, path,
         { ...(transport.body === undefined ? { method: transport.method.toUpperCase() } : withJsonBody(transport.body)),
             ...(signal ? { signal } : {}) });
 }
@@ -153,12 +170,12 @@ export function createReviewCommentsHttpActionExecutor(
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
                 resolveContext: async reviewId => {
                     if (reviewId) return readResourceContext(reviewId, options?.signal);
-                    const storage = await resolveEventStorageContext('identity');
+                    const storage = await resolveEventStorageContext('identity', options?.signal);
                     return { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
                 },
                 request: transport => {
                     options?.signal?.throwIfAborted();
-                    return requestReviewCommentTransport(request, transport, options?.signal);
+                    return requestReviewCommentTransport(request, transport, options?.signal, params.readTransport);
                 },
             });
         }
@@ -166,16 +183,16 @@ export function createReviewCommentsHttpActionExecutor(
             const context = await readResourceContext(logicalInput.reviewId, options?.signal);
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, context,
                 actor: { kind: 'user', userId: context.accountId }, randomBytes,
-                request: transport => requestReviewCommentTransport(request, transport, options?.signal),
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
             });
         }
-        const storage = await resolveEventStorageContext('identity');
+        const storage = await resolveEventStorageContext('identity', options?.signal);
         const actionRequest: ServerFetch = async (path, init, requestOptions) => {
             const method = (init?.method ?? 'GET').toUpperCase();
             // Prepare carries structural data only. Admit private mutation and
             // publication bytes after their crypto, at the final request port.
             if (method !== 'GET' && method !== 'HEAD' && path !== '/v1/reviews/comments/mutations/prepare') {
-                const current = await resolveEventStorageContext('fresh-authority');
+                const current = await resolveEventStorageContext('fresh-authority', options?.signal);
                 if (current.accountId !== storage.accountId || current.mode !== storage.mode) {
                     throw Object.assign(new Error('review_comment_encryption_mode_mismatch'), {
                         code: 'review_comment_encryption_mode_mismatch',
@@ -203,7 +220,7 @@ export function createReviewCommentsHttpActionExecutor(
                 context,
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
-                request: transport => requestReviewCommentTransport(actionRequest, transport),
+                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport),
             });
         }
         switch (actionId) {

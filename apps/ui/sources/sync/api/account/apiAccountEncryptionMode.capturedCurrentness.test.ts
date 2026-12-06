@@ -639,6 +639,48 @@ it('refuses to replace a captured request binding with a different one', async (
     expect(readAccountEncryptionObservationBinding(request, credentials)).toBe(first);
 });
 
+it('serves three concurrent Review list Actions with one comment page and no legacy mode read', async () => {
+    const { createReviewCommentExecutor } = await import('@/sync/domains/reviews/comments/reviewRunComments');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const accountId = 'cold-review-list-account';
+    const serverUrl = 'https://cold-review-list.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Cold Review list', serverUrl, accountId, credentials, currentAccount: true });
+    const release = createDeferred<void>();
+    const releaseIdentity = createDeferred<void>();
+    const identityIssued = createDeferred<void>();
+    const issued = createDeferred<void>();
+    const reads: string[] = [];
+    setRuntimeFetch(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption') {
+            reads.push(path);
+            identityIssued.resolve();
+            await releaseIdentity.promise;
+        }
+        if (path === '/v1/reviews/comments') {
+            reads.push(path);
+            issued.resolve();
+            await release.promise;
+            return Response.json({ items: [], cursor: null });
+        }
+        return home.request(url, init);
+    });
+    const execute = createReviewCommentExecutor({ serverId, accountId });
+    const list = (sessionId: string) => execute('reviews.comments.list', { sessionId });
+    const pending = Promise.all([list('session-1'), list('session-1'), list('session-1'), list('session-2')]);
+    try {
+        await Promise.race([identityIssued.promise, pending]);
+        await new Promise(resolve => setImmediate(resolve));
+        releaseIdentity.resolve();
+        await Promise.race([issued.promise, pending]);
+        await new Promise(resolve => setImmediate(resolve));
+    } finally { releaseIdentity.resolve(); release.resolve(); }
+    await expect(pending).resolves.toEqual(Array.from({ length: 4 }, () => ({ items: [], cursor: null })));
+    expect(reads.filter(path => path === '/v1/account/encryption')).toHaveLength(0);
+    expect(reads.filter(path => path === '/v1/reviews/comments')).toHaveLength(2);
+});
+
 it.each(['mode', 'storage disclosure'] as const)('shares one cold currentness GET across separately captured Actions (%s)', async reader => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { resolveAccountStorageContextForDisclosure } = await import('@/sync/encryption/accountStorageContext');

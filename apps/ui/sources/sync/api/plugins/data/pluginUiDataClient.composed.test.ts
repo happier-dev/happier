@@ -132,6 +132,23 @@ async function withRowReadClient(
 }
 
 describe('Collection acquisition cursor publication', () => {
+    it('shares overlapping ordinary resolutions of the same admitted Collection contract', async () => {
+        await withRowReadClient(() => undefined, async (_client, home) => {
+            const count = () => home.requests.filter(request => request.path === '/v1/plugins/data/contract').length;
+            const requestedRef = { ...ref, contractDigest: rowReadContract.contractDigest };
+            const before = count();
+            const results = await Promise.all(Array.from({ length: 3 }, () =>
+                createActivePluginCollectionClientForContractRef({ ref: requestedRef })));
+            expect(results).toHaveLength(3);
+            expect(results.every(result => result.status === 'ready' && result.access === 'writable')).toBe(true);
+            expect(count() - before).toBe(1);
+
+            await expect(createActivePluginCollectionClientForContractRef({ ref: requestedRef }))
+                .resolves.toMatchObject({ status: 'ready', access: 'writable' });
+            expect(count() - before).toBe(2);
+        });
+    });
+
     it('binds sharing to the active Account transport and preserves the server revocation refusal', async () => {
         let revoked = false;
         await withRowReadClient(request => {

@@ -790,7 +790,7 @@ export async function createActivePluginCollectionClientForContractRef<
             path: PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
             kind: 'read',
             readerRef: request.data.ref,
-            fresh: input.fresh ?? true,
+            fresh: input.fresh,
             body: request.data,
             options: input.options,
         });

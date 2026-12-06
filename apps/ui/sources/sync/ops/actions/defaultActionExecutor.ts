@@ -1578,6 +1578,7 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
     request: accountContext.request,
+    readTransport: accountContext.readTransport,
     resolveReviewResourceContext: async (reviewId, signal) => {
       if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
         const artifact = await opened.read(signal);
@@ -1597,8 +1598,10 @@ function deferActionPort<T>(create: () => T): () => T {
           REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
       } };
     },
-    resolveEventStorageContext: async usage => {
-      const { mode } = await fetchAccountEncryptionMode(accountContext.credentials, { request: accountContext.request, usage });
+    resolveEventStorageContext: async (usage, signal) => {
+      const { mode } = await fetchAccountEncryptionMode(accountContext.credentials, {
+        request: accountContext.request, readTransport: accountContext.readTransport, signal, usage,
+      });
       accountContext.assertCurrent();
       return mode === 'plain'
         ? { accountId: accountContext.accountId, mode }
@@ -4264,7 +4267,8 @@ function deferActionPort<T>(create: () => T): () => T {
     reviewCommentAction: async ({ actionId, input, signal }) => {
       try {
         const opened = actionId === 'reviews.comments.list' ? opts?.openedReviewCommentListContent : undefined;
-        const result = await executeReviewCommentAction(opened)(actionId, input, signal ? { signal } : undefined);
+        const result = await withActionAccountRequestSignal(accountContext, signal, ownedSignal =>
+          executeReviewCommentAction(opened)(actionId, input, ownedSignal ? { signal: ownedSignal } : undefined));
         if (accountContext) {
           accountContext.assertCurrent();
           // The HTTP transport has already opened and validated these exact response schemas.

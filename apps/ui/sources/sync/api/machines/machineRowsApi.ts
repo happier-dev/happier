@@ -116,8 +116,13 @@ type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
 );
 
 export async function readMachineRows(params: MachineRowsSource & Readonly<{ machineIds: readonly string[]; signal?: AbortSignal; fresh?: boolean }>): Promise<ReadonlyMap<string, MachinePublishedRowV1 | null>> {
-    if (!params.readTransport) return readMachineRowsBatch(params, params.machineIds, params.signal);
-    return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
+    if (params.readTransport) {
+        return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
+    }
+    // A request-only carrier proves equivalence for the same callable and exact selection.
+    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds]);
+    return await selectedReads.run(key, params.machineIds, (ids, signal) => readMachineRowsBatch(params, ids, signal),
+        { scope: params.request, signal: params.signal, fresh: params.fresh });
 }
 
 const REQUEST_ORIGIN = {
