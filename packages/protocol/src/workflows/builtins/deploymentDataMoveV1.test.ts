@@ -32,4 +32,11 @@ describe('data-safe Move authoring', () => {
     expect(leaves(cutoverGuard.otherwise).filter(block => block.kind === 'action')).toEqual([]);
     expect(cutoverGuard.otherwise).toMatchObject([{ kind: 'wait', name: 'Needs decision' }]);
   });
+
+  it('uses explicit onFailure and onRunFailure branches without legacy positional runWhen (P34-9)', () => {
+    const definition = createDeploymentDataMoveWorkflowV1();
+    expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: true, issues: [] });
+    expect(definition.onRunFailure).toMatchObject([{ kind: 'wait', id: 'operationRecovery', name: 'Needs decision' }]);
+    expect(leaves(definition.blocks).some(block => block.runWhen !== undefined)).toBe(false);
+  });
 });
