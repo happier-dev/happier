@@ -12,6 +12,7 @@ import {
     projectAccountDisplayProfileV1,
     type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
+import type { Prisma } from "@prisma/client";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -90,11 +91,15 @@ async function readTeamAudienceAccountsInTx(tx: Tx, teamIds: readonly string[]) 
 }
 
 /** Explicit Account grants and submitted envelope IDs have no membership relation to query. */
-export async function readExplicitResourceRecipientAccountsInTx(tx: Tx, accountIds: readonly string[]) {
+export async function readExplicitResourceRecipientAccountsInTx(
+    tx: Tx,
+    accountIds: readonly string[],
+    where: Prisma.AccountWhereInput = {},
+) {
     const accounts: ResourceRecipientAccountRow[] = [];
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
         accounts.push(...await tx.account.findMany({
-            where: { id: { in: [...ids] } }, select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+            where: { ...where, id: { in: [...ids] } }, select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
         }));
     }
     return accounts;

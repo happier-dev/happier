@@ -5172,6 +5172,9 @@ timers never trigger wrapping, and a client that cannot open the DEK performs no
 repair read. The server admits only the existing opaque census/commit phases and
 never receives the plaintext DEK. A failed maintenance attempt leaves the holder's
 readable open result intact and is retried on a later demanded open.
+With protected writers enabled, the existing Account recipient check also guards
+new encrypted Discussion owner keys and every new recipient wrap during a storage
+conversion. Incomplete conversion leaves the old mode and stored content intact.
 
 The development attachment arm composes the shared Session attachment payload:
 files and folder trees retain their relative paths and explicit empty directories.
@@ -6213,6 +6216,8 @@ not hostile isolation boundaries. See [Provider delivery](providers.md#vendor-na
 
 ### Artifacts
 - E2EE Artifact `header` and `body` are encrypted bytes encoded as base64.
+- Protected Artifact creation refuses a legacy owner content-key envelope after
+  the owning Account rotates. Current SELF owner envelopes remain admissible.
 - With the protected writer active, Artifact creation and Account encryption
   conversion require an owner key envelope whose tag and length match the
   Protocol format table. This validates framing at Home. The key holder still
@@ -8631,6 +8636,9 @@ returns a typed error for OTHER opens. Development builds may use the JavaScript
 opener. The Web Worker uses the same Protocol envelope contract. Phone clients
 seal OTHER in JavaScript. Shared-with-you notifications remain generic.
 Activation follows the protected Session birth writer.
+
+Saved Secret creation, grants, envelope repair and E2EE conversion use that
+Account recipient check before accepting a classical recipient envelope.
 
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF

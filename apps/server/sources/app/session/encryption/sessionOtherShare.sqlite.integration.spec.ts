@@ -1,28 +1,36 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { sealSavedSecretResourceStoredContentV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
-import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
-import { joinArtifactSignedInLinkAccessInTx } from "@/app/artifacts/artifactAccessService";
-import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
-import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflowRunAccess";
-import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
 import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
 import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, verifyAccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCipher";
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
-import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { setSavedSecretResourceGrantsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { joinArtifactSignedInLinkAccessInTx } from "@/app/artifacts/artifactAccessService";
+import { createArtifact } from "@/app/artifacts/artifactWriteService";
+import { migrateDiscussionAccountEncryptionInTx } from "@/app/discussions/accountEncryptionMigration";
 import { validateInitialDiscussionGrantsInTx } from "@/app/discussions/accessService";
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountEncryptionCurrentness";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
@@ -30,8 +38,10 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflowRunAccess";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 
 import { readSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
 import { applySessionDataKeyEnvelopes } from "./sessionDataKeyEnvelopeService";
@@ -207,19 +217,69 @@ describe("protected Session share", () => {
             ), "base64url") };
             // Supply the durable output of Account rotation while exercising the real grant HTTP routes.
             await db.account.update({ where: { id: recipient.id }, data: {
+                accountScopedWriteV2At: new Date(),
                 pqRecoveryRotationProofV1: rotatedProof, pqRecoveryHistoryCapsule: Buffer.from(history),
                 pqSigningPublicKey: Buffer.from(rotatedMlDsaKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
             } });
             const rotatedContentRoot = deriveAccountContentRootV2(recoverySecret);
             const rotatedMaterial = { type: "legacy" as const, secret: recoverySecret,
                 contentRoot: rotatedContentRoot, legacyContentKey: legacyContentKeys.secretKey };
-            for (const kind of ["account_settings", "project_setup_trust", "plugin_collection_private_payload"] as const) {
-                const input = { kind, material: rotatedMaterial, payload: { retained: false }, randomBytes };
-                const current = sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 });
-                expect(openAccountScopedBlobCiphertext({
-                    kind, ciphertext: current, material: { type: "contentRoot", contentRoot: rotatedContentRoot },
-                })).toMatchObject({ format: "account_scoped_v2", value: input.payload });
+            const currentMaterial = { type: "contentRoot" as const, contentRoot: rotatedContentRoot };
+            const predecessorMaterial = { type: "dataKey" as const, machineKey: legacyContentKeys.secretKey };
+            const rotatedRow = await db.account.findUniqueOrThrow({ where: { id: recipient.id }, select: accountEncryptionCurrentnessSelect });
+            const currentness = projectAccountEncryptionCurrentnessFromRow(rotatedRow);
+            expect(currentness?.accountScopedWriteV2At).toEqual(expect.any(Number));
+            const activated = { material: rotatedMaterial, accountScopedWriteV2At: currentness?.accountScopedWriteV2At, randomBytes };
+            const payload = { retained: false };
+            const kinds = Object.keys(ACCOUNT_SCOPED_KIND_BYTE) as AccountScopedBlobKind[];
+            for (const kind of kinds) {
+                // The old quota frame has a separate compatibility owner and no current writer.
+                if (kind === "connected_service_quota_snapshot") continue;
+                const current = sealAccountScopedBlobCiphertext({ ...activated, kind, payload });
+                expect(openAccountScopedBlobCiphertext({ kind, ciphertext: current, material: currentMaterial }), kind)
+                    .toMatchObject({ format: "account_scoped_v2", value: payload });
+                expect(() => sealAccountScopedBlobCiphertext({ ...activated, kind, payload, accountScopedWriteV2At: null }), kind)
+                    .toThrow(expect.objectContaining({ code: "re_link_required" }));
             }
+            expect(() => sealLegacyQuotaSnapshotAccountScopedCiphertext({ material: rotatedMaterial, payload, randomBytes }))
+                .toThrow(expect.objectContaining({ code: "re_link_required" }));
+            const nestedSettingsSecret = encryptSecretStringForAccount("current nested Settings secret", activated);
+            expect(nestedSettingsSecret.t).toBe("enc-v2");
+            expect(decryptSecretValueForAccount({ _isSecretValue: true, encryptedValue: nestedSettingsSecret }, currentMaterial))
+                .toBe("current nested Settings secret");
+            const rawKv = { mode: "e2ee" as const, randomBytes, dataKeyCipher: (key: Uint8Array) => ({
+                seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                open: (encoded: string) => openSessionDataKeyBundleV0(decodeBase64(encoded), key),
+            }) };
+            const currentKv = createAccountKvCipher({ ...rawKv, ...activated });
+            const retainedKv = createAccountKvCipher({ ...rawKv, material: predecessorMaterial, accountScopedWriteV2At: null });
+            const retiredKv = createAccountKvCipher({ ...rawKv, material: rotatedMaterial, accountScopedWriteV2At: null });
+            const row = await currentKv.seal(payload);
+            const nested = await currentKv.sealEncrypted(payload);
+            expect(nested.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+            expect(await currentKv.open(row)).toEqual({ value: payload });
+            expect(await currentKv.open(nested)).toEqual({ value: payload });
+            expect(await currentKv.open(await retainedKv.seal({ retained: true }))).toEqual({ value: { retained: true } });
+            await expect(retiredKv.seal(payload)).rejects.toMatchObject({ code: "re_link_required" });
+            await expect(retiredKv.sealEncrypted(payload)).rejects.toMatchObject({ code: "re_link_required" });
+            const ownerArtifactKey = randomBytes(32);
+            const staleArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ dataKey: ownerArtifactKey,
+                recipientPublicKey: legacyContentPublicKey, randomBytes });
+            const currentArtifactWrap = sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "artifact", dataKey: ownerArtifactKey,
+                contentRoot: rotatedContentRoot, randomBytes });
+            const createOwnerArtifact = async (artifactId: string, dataEncryptionKey: Uint8Array) => createArtifact({
+                actorUserId: recipient.id, artifactId, dataEncryptionKey,
+                header: await sealSessionDataKeyBundleV0({ title: "Artifact after rotation" }, ownerArtifactKey),
+                body: await sealSessionDataKeyBundleV0({ body: "Current custody" }, ownerArtifactKey),
+            });
+            const staleArtifactId = randomUUID();
+            expect.soft(await createOwnerArtifact(staleArtifactId, staleArtifactWrap)).toMatchObject({ ok: false, error: "invalid-params" });
+            expect.soft(await db.artifact.findUnique({ where: { id: staleArtifactId } })).toBeNull();
+            const currentArtifactId = randomUUID();
+            expect(await createOwnerArtifact(currentArtifactId, currentArtifactWrap)).toMatchObject({ ok: true });
+            const storedArtifact = await db.artifact.findUniqueOrThrow({ where: { id: currentArtifactId } });
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: storedArtifact.dataEncryptionKey,
+                contentRoot: rotatedContentRoot, purpose: "artifact" })).toEqual(new Uint8Array(ownerArtifactKey));
             const discussionOwnerKeys = tweetnacl.box.keyPair();
             const discussionOwner = await db.account.create({ data: { encryptionMode: "e2ee",
                 ...createSignedAccountContentBinding(discussionOwnerKeys.publicKey) } });
@@ -238,6 +298,33 @@ describe("protected Session share", () => {
             }));
             expect(admission).toEqual({ ok: false, error: "discussion_invalid_recipient_envelope" });
             const newPredecessorEnvelope = encodeRecipientKey(legacyContentPublicKey);
+            const predecessorFingerprint = computeContentPublicKeyFingerprint(legacyContentPublicKey);
+            expect.soft(await inTx(tx => validateInitialDiscussionGrantsInTx(tx, {
+                actorAccountId: recipient.id, authentication: createPresentUserSessionAccessAuthentication(),
+                request: { dataEncryptionKey: newPredecessorEnvelope,
+                    expectedOwnerContentPublicKeyFingerprint: predecessorFingerprint },
+            }))).toEqual({ ok: false, error: "recipient_key_unavailable" });
+
+            const plainDiscussionOwner = await db.account.create({ data: { encryptionMode: "plain" } });
+            const title = { t: "plain", v: { v: 1, title: "Conversion with a rotated member" } } as const;
+            const plainDiscussion = await db.discussion.create({ data: {
+                ownerAccountId: plainDiscussionOwner.id, createdByAccountId: plainDiscussionOwner.id, encryptionMode: "plain",
+                creationLocalId: randomUUID(), creationEqualityEvidenceV1: { kind: "plainDigest", digest: "A".repeat(43) },
+                titleContent: title, dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), lastMessageAt: new Date(),
+            }});
+            await db.discussionGrant.create({ data: { discussionId: plainDiscussion.id, principalKind: "account",
+                accountId: recipient.id, createdByAccountId: plainDiscussionOwner.id, accessLevel: "view" } });
+            expect.soft(await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, {
+                accountId: plainDiscussionOwner.id, fromMode: "plain", toMode: "e2ee", directive: { items: [{
+                    discussionId: plainDiscussion.id, expectedTitleContent: title, titleContent: { t: "encrypted", c: "opaque-title" },
+                    expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: encodeRecipientKey(discussionOwnerKeys.publicKey),
+                    messages: [], recipientKeyEnvelopes: [{ recipientAccountId: recipient.id,
+                        encryptedDataKey: newPredecessorEnvelope, recipientContentPublicKeyFingerprint: predecessorFingerprint }],
+                }] },
+            }))).toEqual({ status: "migration_incomplete" });
+            expect.soft(await db.discussion.findUnique({ where: { id: plainDiscussion.id }, select: { encryptionMode: true, keyEnvelopes: true } }))
+                .toEqual({ encryptionMode: "plain", keyEnvelopes: [] });
+
             await expect(applySessionDataKeyEnvelopes({
                 actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),
                 entries: [{ recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope }],
@@ -306,6 +393,27 @@ describe("protected Session share", () => {
             expect.soft(runAdmission).toMatchObject({ code: "content_unavailable" });
             expect.soft(await db.artifactGrant.count({ where: { artifactId: artifact.id } })).toBe(0);
             expect.soft(await db.workflowRunDataKeyEnvelope.count({ where: { runId: run.id } })).toBe(0);
+
+            const secretId = crypto.randomUUID();
+            const secret = await db.savedSecretResource.create({ data: {
+                id: secretId, ownerAccountId: owner.id, displayName: "Example secret", kind: "token", encryptionMode: "e2ee",
+                storedContent: JSON.stringify(sealSavedSecretResourceStoredContentV1({
+                    mode: "e2ee", resourceId: secretId, resourceDataKey: dataKey, randomBytes,
+                    content: { v: 1, name: "Example secret", kind: "token", value: "example" },
+                })),
+            } });
+            const secretGrant = await inTx(tx => setSavedSecretResourceGrantsInTx(tx, {
+                accountId: owner.id, authentication: { authenticationAuthority: "present_user" },
+                resourceId: secret.id, expectedRevision: secret.revision,
+                accountGrants: [recipient.id], teamGrants: [], groupGrants: [],
+                keyEnvelopes: [{
+                    recipientAccountId: recipient.id,
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey),
+                    encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: legacyContentPublicKey, randomBytes }),
+                }],
+            }));
+            expect.soft(secretGrant).toEqual({ ok: false, error: "invalid_resource" });
+            expect.soft(await db.savedSecretResourceKeyEnvelope.count({ where: { resourceId: secret.id } })).toBe(0);
 
             const retained = await db.session.create({ data: {
                 accountId: owner.id, tag: "legacy-session-other-share", metadata: "{}",

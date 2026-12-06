@@ -31,6 +31,8 @@ import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/pr
 import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { classicalRecipientEnvelopeWriteFilter } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
@@ -1072,6 +1074,15 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         dataEncryptionKey: params.dataEncryptionKey,
     })
     ) {
+        return { ok: false, error: "invalid-params" };
+    }
+
+    if (pqcWriterActivationEnabled && mode === "e2ee"
+        && isLegacyEncryptedDataKeyEnvelopeV1(params.dataEncryptionKey)
+        && !await tx.account.findUnique({
+            where: { id: params.actorUserId, ...classicalRecipientEnvelopeWriteFilter() },
+            select: { id: true },
+        })) {
         return { ok: false, error: "invalid-params" };
     }
 

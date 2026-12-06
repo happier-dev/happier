@@ -101,21 +101,24 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
         return discussionSuccess({ storageMode: "plain", dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             participantAccountIds: initialAccountIds, recipientKeyEnvelopes: [] });
     }
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(owner);
-    if (readiness.status !== "available" || !input.request.dataEncryptionKey
+    if (!input.request.dataEncryptionKey) return discussionFailure("recipient_key_unavailable");
+    const recipients = await tx.account.findMany({
+        where: { id: { in: [input.actorAccountId, ...initialAccountIds] }, ...classicalRecipientEnvelopeWriteFilter() },
+        select: RECIPIENT_READINESS_SELECT,
+    });
+    const byId = new Map(recipients.map(account => [account.id, account]));
+    const currentOwner = byId.get(input.actorAccountId);
+    if (!currentOwner) return discussionFailure("recipient_key_unavailable");
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(currentOwner);
+    if (readiness.status !== "available"
         || readiness.binding.contentPublicKeyFingerprint !== input.request.expectedOwnerContentPublicKeyFingerprint) {
         return discussionFailure("recipient_key_unavailable");
     }
     const ownerKey = privacyKit.decodeBase64(input.request.dataEncryptionKey);
-    if (!projectResourceRecipientEnvelope(owner, { encryptedDataKey: ownerKey,
+    if (!projectResourceRecipientEnvelope(currentOwner, { encryptedDataKey: ownerKey,
         recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint })) {
         return discussionFailure("discussion_invalid_recipient_envelope");
     }
-    const recipients = await tx.account.findMany({
-        where: { id: { in: initialAccountIds }, ...classicalRecipientEnvelopeWriteFilter() },
-        select: RECIPIENT_READINESS_SELECT,
-    });
-    const byId = new Map(recipients.map(account => [account.id, account]));
     for (const envelope of envelopes) {
         const recipient = byId.get(envelope.recipientAccountId);
         if (!recipient || !projectResourceRecipientEnvelope(recipient, { ...envelope,

@@ -68,7 +68,7 @@ import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInp
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readPromptLibraryRowInTx, mutatePromptLibraryRowInTx } from '@/app/account/prompts/promptLibraryRows';
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     readExplicitResourceRecipientAccountsInTx,
@@ -1746,7 +1746,7 @@ async function writeSavedSecretResourceInTx(
         if (envelopeRecipients.some((accountId) => !authorized.has(accountId))) {
             return { ok: false, error: "invalid_resource" };
         }
-        const recipientRows = await readExplicitResourceRecipientAccountsInTx(tx, envelopeRecipients);
+        const recipientRows = await readExplicitResourceRecipientAccountsInTx(tx, envelopeRecipients, classicalRecipientEnvelopeWriteFilter());
         const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
         if (readSavedSecretRecipientEnvelopeRejection(requestedEnvelopes, recipientRowsById) !== null) {
             return { ok: false, error: "invalid_resource" };
@@ -1853,7 +1853,7 @@ export async function setSavedSecretResourceGrantsInTx(
             return { ok: false, error: "invalid_resource" };
         }
         const recipientRows = envelopes.length === 0 ? [] : await tx.account.findMany({
-            where: { id: { in: envelopes.map((envelope) => envelope.recipientAccountId) } },
+            where: { ...classicalRecipientEnvelopeWriteFilter(), id: { in: envelopes.map((envelope) => envelope.recipientAccountId) } },
             select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
         });
         const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
@@ -1951,7 +1951,7 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
         return { ok: false, error: "recipient_changed" };
     }
     const recipients = await tx.account.findMany({
-        where: { id: { in: recipientIds }, status: "active" },
+        where: { ...classicalRecipientEnvelopeWriteFilter(), id: { in: recipientIds }, status: "active" },
         select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
     });
     const rejection = readSavedSecretRecipientEnvelopeRejection(
@@ -2136,7 +2136,7 @@ export async function updateSavedSecretResourceInTx(
                 return { ok: false, error: "invalid_resource" };
             }
             const recipientRows = await tx.account.findMany({
-                where: { id: { in: envelopes.map((envelope) => envelope.recipientAccountId) } },
+                where: { ...classicalRecipientEnvelopeWriteFilter(), id: { in: envelopes.map((envelope) => envelope.recipientAccountId) } },
                 select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
             });
             const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
