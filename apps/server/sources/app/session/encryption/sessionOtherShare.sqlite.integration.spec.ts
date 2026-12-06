@@ -1,7 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { sealSavedSecretResourceStoredContentV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
-import { computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
+import {
+    ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+    computeAccountPqBindingDigestV1,
+    computeAccountRecoveryHistoryDigestV1,
+    createAccountRecoveryRotationContinuationV1,
+    createAccountRecoveryRotationPossessionSigningInputV1,
+} from "@happier-dev/protocol/auth/accountRecoveryRotation";
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import { sealAccountRecoveryHistoryV1 } from "@happier-dev/protocol/auth/recoveryHistoryV1";
 import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, verifyAccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
@@ -12,7 +19,7 @@ import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealL
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
-import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
@@ -33,7 +40,9 @@ import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKey
 import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
+import { auth } from "@/app/auth/auth";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -51,14 +60,20 @@ vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterAc
 describe("protected Session share", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-other-share-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-other-share-", initAuth: true, env: {
+            HAPPIER_SERVER_IDENTITY_ID: "srv_session_other_share",
+            HAPPIER_PUBLIC_SERVER_URL: "https://rotation.example.test",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+        } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
     it("commits an admitted Account OTHER tuple with access and requires the current binding on regrant", async () => {
         const ownerClassicalKeys = tweetnacl.box.keyPair();
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerClassicalKeys.publicKey), encryptionMode: "e2ee" } });
-        const signer = tweetnacl.sign.keyPair();
+        const predecessorRecoverySecret = tweetnacl.randomBytes(32);
+        const signer = tweetnacl.sign.keyPair.fromSeed(predecessorRecoverySecret);
         const legacyContentKeys = tweetnacl.box.keyPair();
         const legacyContentPublicKey = legacyContentKeys.publicKey;
         const recipient = await db.account.create({ data: {
@@ -73,8 +88,9 @@ describe("protected Session share", () => {
         const session = await db.session.create({ data: { accountId: owner.id, tag: "other-share", metadata: "{}",
             encryptionMode: "e2ee", currentStorageState: "hosted" } });
         const homeId = await getOrCreateServerIdentityId();
-        const mlDsaSeed = tweetnacl.randomBytes(32);
-        const xWingRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const predecessorContentRoot = deriveAccountContentRootV2(predecessorRecoverySecret);
+        const mlDsaSeed = deriveAccountSigningSeedV2(predecessorRecoverySecret);
+        const xWingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(predecessorContentRoot));
         const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), "base64url");
         const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, recipient.id, { operation: "prepare_pq_enrollment" }));
         if (prepare.status !== "ready") throw new Error("Missing recipient enrollment facts");
@@ -194,14 +210,15 @@ describe("protected Session share", () => {
                 v: 1, encryptedDataKey: encodeBase64(v0),
             } });
             expect(predecessorGrant.statusCode, predecessorGrant.body).toBe(200);
-            const rotatedMlDsaSeed = tweetnacl.randomBytes(32);
-            const rotatedRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
-            const rotatedMlDsaKey = await deriveAccountMlDsa65PublicKey(rotatedMlDsaSeed);
             const recoverySecret = tweetnacl.randomBytes(32);
+            const rotatedContentRoot = deriveAccountContentRootV2(recoverySecret);
+            const rotatedMlDsaSeed = deriveAccountSigningSeedV2(recoverySecret);
+            const rotatedRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(rotatedContentRoot));
+            const rotatedMlDsaKey = await deriveAccountMlDsa65PublicKey(rotatedMlDsaSeed);
             const history = sealAccountRecoveryHistoryV1({
                 scope: { homeId, accountId: recipient.id, locator: signer.publicKey },
                 recoverySecret, legacyContentKey: legacyContentKeys.secretKey,
-                legacySecretboxKey: signer.secretKey.subarray(0, 32), predecessorContentRoots: [tweetnacl.randomBytes(32)],
+                legacySecretboxKey: predecessorRecoverySecret, predecessorContentRoots: [predecessorContentRoot],
                 randomBytes: tweetnacl.randomBytes,
             });
             const rotatedBinding = {
@@ -215,13 +232,29 @@ describe("protected Session share", () => {
             const rotatedProof = { binding: rotatedBinding, possessionSignature: encodeBase64(await signAccountMlDsa65(
                 createAccountRecoveryRotationPossessionSigningInputV1(rotatedBinding), rotatedMlDsaSeed, randomBytes,
             ), "base64url") };
-            // Supply the durable output of Account rotation while exercising the real grant HTTP routes.
-            await db.account.update({ where: { id: recipient.id }, data: {
-                accountScopedWriteV2At: new Date(),
-                pqRecoveryRotationProofV1: rotatedProof, pqRecoveryHistoryCapsule: Buffer.from(history),
-                pqSigningPublicKey: Buffer.from(rotatedMlDsaKey), xWingContentPublicKey: Buffer.from(rotatedRecipient.publicKey),
-            } });
-            const rotatedContentRoot = deriveAccountContentRootV2(recoverySecret);
+            const token = await auth.createToken(recipient.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            await withAuthenticatedTestApp(registerAccountEncryptionRoutes, async rotationApp => {
+                const postRotation = (payload: object) => rotationApp.inject({
+                    method: "POST", url: ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+                    headers: { authorization: `Bearer ${token}` }, payload,
+                });
+                const issued = await postRotation({ operation: "challenge", facts: rotatedBinding });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
+                const operation = createAccountRecoveryRotationContinuationV1(rotatedBinding);
+                const signingInput = createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ml-dsa-65", purpose: operation.kind, credentialKind: "account", locator: signer.publicKey,
+                    continuation: operation.digest, challenge: { ...challenge, expectedAccountId: recipient.id },
+                });
+                const committed = await postRotation({
+                    operation: "commit", binding: rotatedBinding, challengeId: challenge.challengeId,
+                    historyCapsule: encodeBase64(history, "base64url"), passwordEnvelope: null,
+                    signature: encodeBase64(await signAccountMlDsa65(signingInput, mlDsaSeed, randomBytes), "base64url"),
+                    possessionSignature: rotatedProof.possessionSignature,
+                });
+                expect(committed.statusCode, committed.body).toBe(200);
+                expect(committed.json()).toEqual({ status: "rotated" });
+            }, { authentication: "real" });
             const rotatedMaterial = { type: "legacy" as const, secret: recoverySecret,
                 contentRoot: rotatedContentRoot, legacyContentKey: legacyContentKeys.secretKey };
             const currentMaterial = { type: "contentRoot" as const, contentRoot: rotatedContentRoot };
