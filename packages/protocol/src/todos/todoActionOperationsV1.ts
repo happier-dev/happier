@@ -23,6 +23,7 @@ export type AccountJsonKvMutation = Readonly<{ key: string; value: unknown; vers
 /** Host-owned Account-mode admission surrounds this opaque JSON transport. */
 export type AccountJsonKvCollectionPort = Readonly<{
   read: (key: string) => Promise<Readonly<{ value: unknown; version: number }>>;
+  readMany?: (keys: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{ value: unknown; version: number }>>>;
   list: (prefix: string) => Promise<readonly AccountJsonKvRow[]>;
   mutate: (mutations: readonly AccountJsonKvMutation[]) => Promise<
     | Readonly<{ success: true; results: readonly Readonly<{ key: string; version: number }>[] }>
@@ -122,7 +123,18 @@ export async function executeInternalTaskAction(args: Readonly<{
     if (args.actionId === 'tasks.internal.list') {
       const { selection, parent, state, owner, label, ready } = InternalTaskListInputSchema.parse(args.input);
       const isInParentScope = (todo: TodoItemV1) => parent === undefined || todo.parentId === parent.taskId;
-      const catalog = (await readLabelCatalog()).value;
+      const needsIndexRow = resources !== null && selection === undefined && parent === undefined;
+      let prefetchedIndexRow: Readonly<{ value: unknown; version: number }> | undefined;
+      let catalog: ReturnType<typeof TodoLabelCatalogV1StoredSchema.parse>;
+      if (needsIndexRow && args.port.readMany) {
+        const rows = await args.port.readMany([TODO_LABEL_CATALOG_KEY_V1, 'todo.index']);
+        args.requireCurrent();
+        const catalogRow = rows.get(TODO_LABEL_CATALOG_KEY_V1) ?? { value: null, version: -1 };
+        catalog = catalogRow.value === null ? { v: 1 as const, colors: {} } : TodoLabelCatalogV1StoredSchema.parse(catalogRow.value);
+        prefetchedIndexRow = rows.get('todo.index') ?? { value: null, version: -1 };
+      } else {
+        catalog = (await readLabelCatalog()).value;
+      }
       const labelCatalog = projectTodoLabelColorsV1(Object.keys(catalog.colors), catalog);
       const withColors = <T extends TodoItemV1>(todo: T) => ({ ...todo, labelColors: projectTodoLabelColorsV1(todo.labels ?? [], catalog) });
       const finishList = <T extends ReturnType<typeof project> & { ownerAccountId?: string }>(
@@ -150,7 +162,9 @@ export async function executeInternalTaskAction(args: Readonly<{
           const result = await resources.list({ ...(selection === undefined ? {} : { selection }),
             ...(parent === undefined ? {} : { ownerAccountId: parent.ownerAccountId }) });
           const tasks = parent === undefined ? result.tasks : result.tasks.filter(task => isInParentScope(task.todo));
-          const indexRow = selection === undefined && parent === undefined ? await args.port.read('todo.index') : { value: null };
+          const indexRow = selection === undefined && parent === undefined
+            ? (prefetchedIndexRow ?? await args.port.read('todo.index'))
+            : { value: null };
           const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
           const states = new Map(result.tasks.map(task => [taskAddressKey(task.resource), resolveTodoStateV1(task.todo)]));
           if (selection !== undefined || parent !== undefined) {

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
+import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { createTodoItemV1 } from './todoSessionLinkV1.js';
 
 describe('Internal Task Action revisions', () => {
@@ -109,6 +110,67 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskAction({ ...invocation, actionId: 'tasks.internal.edit',
       input: { taskId: 'task', expectedVersion: 1, fields: { title: 'Stale writer' } },
     })).toEqual({ status: 'refused', reason: 'task_version_conflict' });
+  });
+
+  it('batches label-catalog and todo.index into one readMany call during tasks.internal.list', async () => {
+    const todo = createTodoItemV1({ id: 'task-1', title: 'Batched read', labels: ['bug'] }, 10);
+    const readSpy = vi.fn<AccountJsonKvCollectionPort['read']>(async () => ({ value: null, version: -1 }));
+    const readManySpy = vi.fn(async (keys: readonly string[]) => new Map<string, Readonly<{ value: unknown; version: number }>>(
+      keys.map(key => {
+        if (key === TODO_LABEL_CATALOG_KEY_V1) return [key, { value: { v: 1, colors: { bug: 'danger' } }, version: 3 }];
+        if (key === 'todo.index') return [key, { value: { undoneOrder: ['task-1'], completedOrder: [] }, version: 5 }];
+        return [key, { value: null, version: -1 }];
+      }),
+    ));
+    const port: AccountJsonKvCollectionPort = {
+      read: readSpy,
+      readMany: readManySpy,
+      list: async () => [],
+      mutate: async () => ({ success: true, results: [] }),
+    };
+    const result = await executeInternalTaskAction({
+      scope: { serverId: 'home', accountId: 'account' },
+      port,
+      requireCurrent() {},
+      createId: () => 'unused',
+      actionId: 'tasks.internal.list',
+      input: {},
+      resources: {
+        accountId: 'account',
+        requireCurrent() {},
+        crypto: {
+          randomBytes: () => new Uint8Array(32),
+          seal: async () => 'sealed',
+          open: async () => todo,
+          openAccount: async () => ({ value: todo }),
+          sealAccount: async () => 'sealed',
+          openKey: async () => new Uint8Array(32),
+        },
+        request: async () => ({
+          status: 200,
+          body: {
+            tasks: [{
+              taskId: 'task-1',
+              ownerAccountId: 'account',
+              access: 'owner',
+              version: 1,
+              encryptionMode: 'plain',
+              encryptedDataKey: null,
+              content: { t: 'plain', v: todo },
+            }],
+          },
+        }),
+      },
+    });
+    expect(result).toMatchObject({
+      status: 'ok',
+      undoneOrder: ['task-1'],
+      completedOrder: [],
+      labelCatalog: [{ name: 'bug', colorToken: 'danger' }],
+    });
+    expect(readManySpy).toHaveBeenCalledTimes(1);
+    expect(readManySpy).toHaveBeenCalledWith([TODO_LABEL_CATALOG_KEY_V1, 'todo.index']);
+    expect(readSpy).toHaveBeenCalledTimes(0);
   });
 
   it('excludes unreadable blockers and keeps result-back bound to the exact attempt', async () => {
