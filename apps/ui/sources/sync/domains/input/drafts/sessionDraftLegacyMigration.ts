@@ -1,3 +1,5 @@
+import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { MENTION_KIND_V1, buildMentionRefForKindV1, type MentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -12,6 +14,7 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import {
     clearNewSessionDraft,
+    hasRetainedLegacySessionDraftSources,
     loadNewSessionDraft,
     loadSessionDrafts,
     saveSessionDrafts,
@@ -22,7 +25,9 @@ import {
     saveRawSessionDraftValues,
     type RawSessionDraftValuesBySessionId,
 } from '@/sync/domains/state/sessionDraftValuesPersistence';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { legacySessionDraftMigrationCompleteKey } from '@/sync/domains/state/sessionLocalStateKeys';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     flushSessionDraft,
     getSessionComposerDraftSnapshot,
@@ -160,19 +165,41 @@ function buildNewPatch(draft: NewSessionDraft, scopeServerId: string): Readonly<
     };
 }
 
-/**
- * Captures retired draft stores into the canonical repository and removes each
- * legacy source only after its required persistence boundary: local durable storage
- * for retired action cards, remote acknowledgement for the older composer stores.
- */
-export async function migrateLegacySessionDrafts(scope: ServerAccountScope): Promise<void> {
+type LegacyDraftMigration = Readonly<{ settlement: Promise<void> }>;
+const migrations = new Map<string, { isCurrent: () => boolean; projection: Promise<LegacyDraftMigration> }>();
+
+/** Project drafts locally before admitting their remote outbox and source retirement. */
+export function migrateLegacySessionDrafts(scope: ServerAccountScope, isCurrent = () => true): Promise<LegacyDraftMigration> {
+    const key = serverAccountScopeKeySuffix(scope);
+    const completeKey = legacySessionDraftMigrationCompleteKey(scope);
+    if (!isCurrent() || getPersistenceStorage().getString(completeKey) === 'complete') {
+        return Promise.resolve({ settlement: Promise.resolve() });
+    }
+    const incumbent = migrations.get(key);
+    if (incumbent?.isCurrent()) return incumbent.projection;
+    const release = () => { if (migrations.get(key)?.projection === projection) migrations.delete(key); };
+    const projection = projectLegacySessionDrafts(scope, isCurrent).then(result => {
+        const settlement = result.settlement.then(() => {
+            if (isCurrent() && !hasRetainedLegacySessionDraftSources(scope)) {
+                getPersistenceStorage().set(completeKey, 'complete');
+            }
+        }).finally(release);
+        fireAndForget(settlement, { tag: 'SessionDrafts.finishLegacyMigration' });
+        return { settlement };
+    }, error => { release(); throw error; });
+    migrations.set(key, { isCurrent, projection });
+    return projection;
+}
+
+async function projectLegacySessionDrafts(scope: ServerAccountScope, isCurrent: () => boolean): Promise<LegacyDraftMigration> {
+    if (!isCurrent()) return { settlement: Promise.resolve() };
+    // Retired action cards use local durable custody only.
     await importSessionActionDrafts(scope);
+    if (!isCurrent()) return { settlement: Promise.resolve() };
     const legacyTexts = { ...loadSessionDrafts(scope) };
     const legacyValues = { ...loadRawSessionDraftValues(scope) };
-    let textsChanged = false;
-    let valuesChanged = false;
     const sessionIds = new Set([...Object.keys(legacyTexts), ...Object.keys(legacyValues)]);
-    for (const sessionId of sessionIds) {
+    const existing = [...sessionIds].map(sessionId => {
         const address = { kind: 'session', sessionId } as const;
         const captured = getSessionDraftSnapshot(scope, address);
         const capturedComposer = getSessionComposerDraftSnapshot(scope, address);
@@ -182,56 +209,56 @@ export async function migrateLegacySessionDrafts(scope: ServerAccountScope): Pro
             writeExistingSessionDraft({ scope, sessionId, patch, materializationIntent: 'seeded' });
             writeSessionDraftLocalSupplement({ scope, address, patch: { legacyExistingSessionDraftV1: true } });
         }
-        const flushResult = await flushSessionDraft({ scope, address });
-        const remotelyAcknowledged = isSessionDraftRemoteAcknowledged(scope, address)
-            || (flushResult.status === 'clean' && getSessionDraftSnapshot(scope, address) === null);
-        // Older migration readers could mark a capture complete while dropping
-        // positionless references. Their acknowledged empty projection is not
-        // evidence those retained references reached canonical custody. Never
-        // overwrite a subsequently edited document to repair that old capture.
+        // An older capture may have acknowledged an empty projection after dropping
+        // positionless references. Keep its source without overwriting edited documents.
         const capturedMentions = capturedComposer ? parseComposerStructuredInputMentionsForText(
             capturedComposer.composer.mentions?.value ?? [], capturedComposer.composer.text.value,
         ).mentions : [];
         const referencesCaptured = !alreadyCaptured || (patch.mentions ?? []).every(mention => (
             capturedMentions.some(current => pluginJsonValuesEqual(current, mention))
         ));
-        if (fullyProjected && remotelyAcknowledged && referencesCaptured) {
-            if (Object.prototype.hasOwnProperty.call(legacyTexts, sessionId)) {
-                delete legacyTexts[sessionId];
-                textsChanged = true;
-            }
-            if (Object.prototype.hasOwnProperty.call(legacyValues, sessionId)) {
-                delete legacyValues[sessionId];
-                valuesChanged = true;
-            }
-        }
-    }
-    if (textsChanged) saveSessionDrafts(legacyTexts, scope);
-    if (valuesChanged) saveRawSessionDraftValues(legacyValues, scope);
+        return { address, canRetire: fullyProjected && referencesCaptured };
+    });
 
     const legacyNewDraft = loadNewSessionDraft(scope);
-    if (!legacyNewDraft) return;
-    const existingLegacyProjection = listNewSessionDraftProjections(scope)
-        .find((projection) => projection.localSupplement.legacyNewSessionDraftV1 === true);
-    const draftId = existingLegacyProjection?.draftId ?? randomUUID();
-    const address = { kind: 'newSession', draftId } as const;
-    if (!existingLegacyProjection) {
-        writeNewSessionDraft({
-            scope,
-            draftId,
-            patch: buildNewPatch(legacyNewDraft, scope.serverId),
-            materializationIntent: 'seeded',
-        });
-        writeSessionDraftLocalSupplement({
-            scope,
-            address,
-            patch: {
-                ...(legacyNewDraft.launchUserAttemptId ? { launchUserAttemptId: legacyNewDraft.launchUserAttemptId } : {}),
-                newSessionLocalState: buildNewSessionDraftLocalState(legacyNewDraft),
-                legacyNewSessionDraftV1: true,
-            },
-        });
+    const existingLegacyProjection = legacyNewDraft ? listNewSessionDraftProjections(scope)
+        .find(projection => projection.localSupplement.legacyNewSessionDraftV1 === true) : undefined;
+    const newAddress = legacyNewDraft ? { kind: 'newSession', draftId: existingLegacyProjection?.draftId ?? randomUUID() } as const : null;
+    if (legacyNewDraft && newAddress && !existingLegacyProjection) {
+        writeNewSessionDraft({ scope, draftId: newAddress.draftId, patch: buildNewPatch(legacyNewDraft, scope.serverId), materializationIntent: 'seeded' });
+        writeSessionDraftLocalSupplement({ scope, address: newAddress, patch: {
+            ...(legacyNewDraft.launchUserAttemptId ? { launchUserAttemptId: legacyNewDraft.launchUserAttemptId } : {}),
+            newSessionLocalState: buildNewSessionDraftLocalState(legacyNewDraft),
+            legacyNewSessionDraftV1: true,
+        } });
     }
-    await flushSessionDraft({ scope, address });
-    if (isSessionDraftRemoteAcknowledged(scope, address)) clearNewSessionDraft(scope);
+    if (!existing.length && !newAddress) return { settlement: Promise.resolve() };
+
+    const settlement = whenLaunchUsable().then(async () => {
+        let textsChanged = false;
+        let valuesChanged = false;
+        for (const { address, canRetire } of existing) {
+            if (!isCurrent()) return;
+            const flushResult = await flushSessionDraft({ scope, address });
+            if (!isCurrent()) return;
+            const remotelyAcknowledged = isSessionDraftRemoteAcknowledged(scope, address)
+                || (flushResult.status === 'clean' && getSessionDraftSnapshot(scope, address) === null);
+            if (canRetire && remotelyAcknowledged) {
+                if (Object.hasOwn(legacyTexts, address.sessionId)) {
+                    delete legacyTexts[address.sessionId];
+                    textsChanged = true;
+                }
+                if (Object.hasOwn(legacyValues, address.sessionId)) {
+                    delete legacyValues[address.sessionId];
+                    valuesChanged = true;
+                }
+            }
+        }
+        if (textsChanged) saveSessionDrafts(legacyTexts, scope);
+        if (valuesChanged) saveRawSessionDraftValues(legacyValues, scope);
+        if (!newAddress || !isCurrent()) return;
+        await flushSessionDraft({ scope, address: newAddress });
+        if (isCurrent() && isSessionDraftRemoteAcknowledged(scope, newAddress)) clearNewSessionDraft(scope);
+    });
+    return { settlement };
 }

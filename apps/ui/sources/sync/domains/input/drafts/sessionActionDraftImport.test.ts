@@ -4,6 +4,8 @@ import { scopedSessionLocalStateKey } from '@/sync/domains/state/sessionLocalSta
 import * as repository from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { importSessionActionDrafts } from './sessionActionDraftImport';
+import { migrateLegacySessionDrafts } from './sessionDraftLegacyMigration';
+import { prepareSessionLocalStateScopeForActivation, saveSessionDrafts } from '@/sync/domains/state/persistence';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -86,4 +88,21 @@ it('imports only this Account/Home into existing launcher keys, preserving colli
     expect(read('s5', 'text')).toBe('Last source\n\nLast source');
     expect(device.getString(sourceKey)).toBeUndefined();
     device.delete(otherKey);
+});
+
+it('skips retired draft buckets on repeat opens and resumes when activation imports late local drafts', async () => {
+    const scope = { serverId: 'legacy-draft-home', accountId: 'legacy-draft-owner' };
+    const device = getPersistenceStorage();
+    const read = vi.spyOn(device, 'getString');
+    await (await migrateLegacySessionDrafts(scope)).settlement;
+
+    read.mockClear();
+    await (await migrateLegacySessionDrafts(scope)).settlement;
+    expect(read).toHaveBeenCalledTimes(1);
+
+    saveSessionDrafts({ 'late-session': 'Draft recovered during activation' });
+    prepareSessionLocalStateScopeForActivation(scope);
+    await (await migrateLegacySessionDrafts(scope)).settlement;
+    const draft = repository.getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'late-session' });
+    expect(draft?.composer.text.value).toBe('Draft recovered during activation');
 });

@@ -1,7 +1,7 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import { getPersistenceStorage } from './persistenceStorage';
-import { sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
+import { legacySessionDraftMigrationCompleteKey, sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
 
 export type RawSessionDraftValueEnvelope = Readonly<{
     v: number;
@@ -28,7 +28,9 @@ export function saveRawSessionDraftValues(
     values: RawSessionDraftValuesBySessionId,
     scope?: ServerAccountScope | null,
 ): void {
-    getPersistenceStorage().set(sessionDraftValuesStorageKey(scope), JSON.stringify(values));
+    const mmkv = getPersistenceStorage();
+    if (scope && Object.keys(values).length > 0) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
+    mmkv.set(sessionDraftValuesStorageKey(scope), JSON.stringify(values));
 }
 
 export function deleteRawSessionDraftValues(scope?: ServerAccountScope | null): void {

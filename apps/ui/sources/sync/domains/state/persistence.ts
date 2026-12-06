@@ -74,8 +74,8 @@ import { getPersistenceStorage } from './persistenceStorage';
 import { loadLocalSettingsSnapshot } from './settingsPersistence';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { log } from '@/log';
-import { prepareSessionPersistenceScopeForActivation } from './sessionPersistence';
-import { scopedSessionLocalStateKey, sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
+import { hasRetainedSessionDraftBuckets, prepareSessionPersistenceScopeForActivation } from './sessionPersistence';
+import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey, sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
 export { loadProfile, saveProfile } from './profilePersistence';
 export { clearPersistence } from './persistenceLifecycle';
 export {
@@ -900,6 +900,14 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
     }
 }
 
+export function hasRetainedLegacySessionDraftSources(scope: ServerAccountScope): boolean {
+    const mmkv = getPersistenceStorage();
+    const rawValues = mmkv.getString(sessionDraftValuesStorageKey(scope));
+    return mmkv.getString(newSessionDraftKey(scope)) !== undefined
+        || (rawValues !== undefined && rawValues !== '{}')
+        || hasRetainedSessionDraftBuckets(scope);
+}
+
 export function saveNewSessionDraft(draft: NewSessionDraft, scope?: ServerAccountScope | null) {
     const mmkv = getPersistenceStorage();
     const { modelMode: _legacyModelMode, ...canonicalDraft } = draft;
@@ -917,6 +925,7 @@ export function saveNewSessionDraft(draft: NewSessionDraft, scope?: ServerAccoun
             },
         }
         : canonicalDraft.modelSelection ?? null;
+    if (scope) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
     mmkv.set(newSessionDraftKey(scope), JSON.stringify({
         ...persistedDraft,
         ...(canonicalDraft.managedMachineSelection === undefined ? {} : {
@@ -995,7 +1004,10 @@ export function prepareSessionLocalStateScopeForActivation(scope: ServerAccountS
     const legacyDraftValuesKey = sessionDraftValuesStorageKey();
     if (typeof mmkv.getString(scopedDraftValuesKey) !== 'string') {
         const legacyDraftValues = mmkv.getString(legacyDraftValuesKey);
-        if (typeof legacyDraftValues === 'string') mmkv.set(scopedDraftValuesKey, legacyDraftValues);
+        if (typeof legacyDraftValues === 'string') {
+            mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
+            mmkv.set(scopedDraftValuesKey, legacyDraftValues);
+        }
     }
     mmkv.delete(legacyDraftValuesKey);
 

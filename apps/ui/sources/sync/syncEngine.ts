@@ -3616,7 +3616,7 @@ class Sync {
                     this.sessionDraftRepositoryConfiguredScope = capturedScope;
                 }
                 if (!shouldContinue()) return false;
-                await migrateLegacySessionDrafts(capturedScope);
+                await migrateLegacySessionDrafts(capturedScope, shouldContinue);
                 if (!shouldContinue()) return false;
                 return true;
             },
@@ -4202,7 +4202,7 @@ class Sync {
                         await materializeExactSessionDraft(scope, address, undefined, demand);
                         return;
                     }
-                    await migrateLegacySessionDrafts(scope);
+                    await migrateLegacySessionDrafts(scope, accountLifetime.isCurrent);
                     if (!accountLifetime.isCurrent()) return;
                     await runWithSessionDraftRepositoryScopedRuntime({
                         binding: accountLifetime,
@@ -9535,7 +9535,9 @@ class Sync {
 
           // Draft writes retry through their local outbox. Pending messages have their
           // own durable address index. Neither needs an Account draft collection read.
-          fireAndForget(this.rearmSessionDraftWrites(), { tag: 'Sync.rearmSessionDraftWrites' });
+          fireAndForget(whenLaunchUsable().then(async () => {
+              if (isCurrent()) await this.rearmSessionDraftWrites();
+          }), { tag: 'Sync.rearmSessionDraftWrites' });
           await this.rearmPendingOutboxForActiveScope();
           if (this.serverScopeGeneration !== generation || this.credentials !== credentials) return;
 

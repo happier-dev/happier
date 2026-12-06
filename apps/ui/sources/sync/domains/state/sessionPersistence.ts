@@ -6,7 +6,7 @@ import { ReviewCommentDraftSchema } from '@/sync/domains/input/reviewComments/re
 import { SessionActionDraftSchema } from '@/sync/domains/sessionActions/sessionActionDraftMeta';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { scopedSessionLocalStateKey } from './sessionLocalStateKeys';
+import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey } from './sessionLocalStateKeys';
 import { getPersistenceStorage } from './persistenceStorage';
 
 function sessionDraftsKey(scope?: ServerAccountScope | null): string {
@@ -45,6 +45,14 @@ function sessionActionDraftsKey(scope?: ServerAccountScope | null): string {
     return scopedSessionLocalStateKey('session-action-drafts-v1', scope);
 }
 
+export function hasRetainedSessionDraftBuckets(scope: ServerAccountScope): boolean {
+    const mmkv = getPersistenceStorage();
+    return [sessionDraftsKey(scope), sessionActionDraftsKey(scope)].some(key => {
+        const raw = mmkv.getString(key);
+        return raw !== undefined && raw !== '{}';
+    });
+}
+
 export function loadSessionDrafts(scope?: ServerAccountScope | null): Record<string, string> {
     const mmkv = getPersistenceStorage();
     const drafts = mmkv.getString(sessionDraftsKey(scope));
@@ -61,6 +69,7 @@ export function loadSessionDrafts(scope?: ServerAccountScope | null): Record<str
 
 export function saveSessionDrafts(drafts: Record<string, string>, scope?: ServerAccountScope | null) {
     const mmkv = getPersistenceStorage();
+    if (scope && Object.keys(drafts).length > 0) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
     mmkv.set(sessionDraftsKey(scope), JSON.stringify(drafts));
 }
 
