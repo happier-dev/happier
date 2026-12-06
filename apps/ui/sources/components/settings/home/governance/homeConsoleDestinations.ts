@@ -5,6 +5,7 @@ import type { TranslationKeyNoParams } from '@/text';
 
 import {
     homeAdministrationActivityPath,
+    homeAdministrationBillingPath,
     homeAdministrationDataPath,
     homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
@@ -26,6 +27,7 @@ export type HomeConsoleDestinationId =
     | 'teams'
     | 'policies'
     | 'sign-in-providers'
+    | 'billing'
     | 'economics'
     | 'reach'
     | 'email'
@@ -75,6 +77,7 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
     ],
     [
         // Happier Cloud's money: only a Home that sells plans has any, and only its owners read it (the route's own check).
+        { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.plans && p.capabilities.manageHomeSettings },
         { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.plans && p.capabilities.manageHomeSettings },
     ],
     [
@@ -106,6 +109,18 @@ export function resolveHomeConsoleDestinations(
     return HOME_CONSOLE_DESTINATION_GROUPS
         .map((group) => group.filter((destination) => destination.available(projection, features)))
         .filter((group) => group.length > 0);
+}
+
+/**
+ * Whether this viewer has one console page, by the rule its rail entry uses. A part of another page that reads the
+ * same data (a person's Plan & usage reads billing) asks this rather than restating the page's rule.
+ */
+export function isHomeConsoleDestinationAvailable(
+    id: HomeConsoleDestinationId,
+    projection: HomeConsoleViewerAccess | null,
+    features: HomeConsoleFeatures,
+): boolean {
+    return resolveHomeConsoleDestinations(projection, features).some((group) => group.some((destination) => destination.id === id));
 }
 
 /**

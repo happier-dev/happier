@@ -10,16 +10,17 @@ import { isHomeAdministrationAccountChange, type HomeAccountChangeEvent } from '
 import { subscribeHomeSettingsAdoptions } from '@/sync/store/home/governance/homeSettingsSnapshots';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; accountId: string }>;
-type Snapshot<T> = Readonly<{ data: T | null; loading: boolean; failure: HomeActionFailure | null; stale: boolean }>;
+/** `readAt` is when `data` was last read (epoch ms), for a page that keeps it through a failed read and says how old it is. */
+type Snapshot<T> = Readonly<{ data: T | null; loading: boolean; failure: HomeActionFailure | null; stale: boolean; readAt: number | null }>;
 type Read<T> = (target: Readonly<{ scope: ServerAccountScope; accountId: string; signal: AbortSignal }>) => Promise<HomeGovernanceQueryOutcome<T>>;
 
-function createHomeAdministrationRead<T>(read: Read<T>, options?: Readonly<{
+export function createHomeAdministrationRead<T>(read: Read<T>, options?: Readonly<{
     settingsCompanion?: boolean;
     matchesWake?: (event: HomeAccountChangeEvent) => boolean;
 }>) {
     const snapshots = new Map<string, Snapshot<T>>();
     const listeners = new Map<string, Set<() => void>>();
-    const initial: Snapshot<T> = { data: null, loading: true, failure: null, stale: true };
+    const initial: Snapshot<T> = { data: null, loading: true, failure: null, stale: true, readAt: null };
     const get = (target: Target) => snapshots.get(target.key) ?? initial;
     function publish(target: Target, snapshot: Snapshot<T> | null) {
         if (snapshot) snapshots.set(target.key, snapshot);
@@ -50,12 +51,15 @@ function createHomeAdministrationRead<T>(read: Read<T>, options?: Readonly<{
             const result = await read({ scope: target.scope, accountId: target.accountId, signal: context.signal });
             if (context.signal.aborted || get(target) !== loading) return;
             if (result.kind === 'succeeded') {
-                publish(target, { data: result.value, loading: false, failure: null, stale: !context.isCurrent() });
+                publish(target, { data: result.value, loading: false, failure: null, stale: !context.isCurrent(), readAt: Date.now() });
                 return;
             }
             const failure = result.failure;
             const withdrawn = isAuthoritativeScopedSnapshotRefusalKind(failure.kind) || failure.code === 'home_account_not_found';
-            publish(target, { data: withdrawn ? null : previous.data, loading: false, failure, stale: !context.isCurrent() });
+            publish(target, {
+                data: withdrawn ? null : previous.data, loading: false, failure, stale: !context.isCurrent(),
+                readAt: withdrawn ? null : previous.readAt,
+            });
         },
         shouldLoadOnObserve: target => {
             const snapshot = get(target);
@@ -81,7 +85,7 @@ function createHomeAdministrationRead<T>(read: Read<T>, options?: Readonly<{
         observe: loader.observe,
         refresh: loader.refresh,
         adopt(target: Target, data: T) {
-            publish(target, { data, failure: null, loading: false, stale: false });
+            publish(target, { data, failure: null, loading: false, stale: false, readAt: Date.now() });
         },
         subscribe(target: Target, listener: () => void) {
             const scoped = listeners.get(target.key) ?? new Set<() => void>();

@@ -45,7 +45,11 @@ export type PlanQuotaGroupModel = Readonly<{
   rows: readonly PlanLimitRowModel[];
 }>;
 
-const MONTH_ORDER: readonly PlanQuotaMetric[] = [
+/**
+ * The meters that refill each month, in the plan's order. These are the protocol's quota meters
+ * (`AccountPlanQuotaV1['meters'][number]['metric']`), which are exactly the meters a reset can raise.
+ */
+export const PLAN_QUOTA_MONTH_METRICS: readonly PlanQuotaMetric[] = [
   'hosted_ingress_events',
   'analytics_events',
   'voice_seconds',
@@ -94,6 +98,36 @@ export function metricCopy(
 /** The plan's limit as the person reads it: voice in whole minutes, everything else a count. */
 export function toDisplayUnits(metric: PlanQuotaMetric, value: number): number {
   return metric === 'voice_seconds' ? Math.floor(value / 60) : value;
+}
+
+/** The meter's own unit for a figure the person typed in display units: voice minutes back to seconds. */
+export function fromDisplayUnits(metric: PlanQuotaMetric, value: number): number {
+  return metric === 'voice_seconds' ? value * 60 : value;
+}
+
+/** A prepaid balance an Admin can correct: voice in seconds, sandbox in integer millicredits. */
+export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
+
+/** A prepaid balance as the person reads it: whole voice minutes, sandbox hours. */
+export function prepaidCreditToDisplay(meter: PrepaidCreditMeter, amount: number): number {
+  return meter === 'voice_seconds'
+    ? toDisplayUnits('voice_seconds', amount)
+    : amount / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+}
+
+/** The ledger amount for a correction typed in display units (minutes, hours). */
+export function prepaidCreditFromDisplay(meter: PrepaidCreditMeter, value: number): number {
+  return meter === 'voice_seconds'
+    ? fromDisplayUnits('voice_seconds', value)
+    : Math.round(value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR);
+}
+
+const isPlanQuotaMetric = (meter: string): meter is PlanQuotaMetric =>
+  (PLAN_QUOTA_MONTH_METRICS as readonly string[]).includes(meter);
+
+/** A meter id as a reset names it; `null` for one this client does not know. */
+export function planQuotaMetricOf(meter: string): PlanQuotaMetric | null {
+  return isPlanQuotaMetric(meter) ? meter : null;
 }
 
 export function resolvePlanLimitState(
@@ -226,7 +260,7 @@ export function buildQuotaMonthRows(
   locale = getPreferredLanguage(),
 ): PlanLimitRowModel[] {
   if (!quota) {
-    return MONTH_ORDER.map((metric) => ({
+    return PLAN_QUOTA_MONTH_METRICS.map((metric) => ({
       id: metric,
       metric,
       ...metricCopy(metric),
@@ -236,7 +270,7 @@ export function buildQuotaMonthRows(
       state: 'ok' as const,
     }));
   }
-  return MONTH_ORDER.flatMap((metric) => {
+  return PLAN_QUOTA_MONTH_METRICS.flatMap((metric) => {
     const meter = quota.meters.find((entry) => entry.metric === metric);
     return meter && isIncluded(meter)
       ? [buildMonthRow(meter, quota.expiresAt, locale)]

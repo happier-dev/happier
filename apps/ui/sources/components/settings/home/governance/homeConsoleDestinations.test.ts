@@ -81,17 +81,17 @@ describe('the Home console viewer', () => {
     expect(ids(viewer)).toEqual(['overview']);
   });
 
-  it('offers Economics only to an owner of a Home that sells Cloud plans', () => {
+  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells Cloud plans', (page) => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
     const withPlans = { plans: true };
-    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: withPlans }))).toContain('economics');
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: withPlans }))).toContain(page);
     // A self-hosted Home sells no plans; an administrator who is not an owner never reads the money.
     expect(
       ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: { ...withPlans, plans: false } })),
-    ).not.toContain('economics');
-    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner }))).not.toContain('economics');
-    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: withPlans }))).not.toContain('economics');
+    ).not.toContain(page);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner }))).not.toContain(page);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: withPlans }))).not.toContain(page);
   });
 });

@@ -329,6 +329,26 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'home_plans_unavailable':
+            return t('homeGovernance.billing.sheets.refused.plansUnavailable');
+        case 'home_billing_provider_managed':
+            return t('homeGovernance.billing.sheets.refused.providerManaged');
+        case 'home_billing_provider_unavailable':
+            return t('homeGovernance.billing.sheets.refused.providerUnavailable');
+        case 'home_billing_provider_rejected':
+            return t('homeGovernance.billing.sheets.refused.providerRejected');
+        case 'home_billing_invalid_plan':
+            return t('homeGovernance.billing.sheets.refused.invalidPlan');
+        case 'home_billing_invalid_meter':
+            return t('homeGovernance.billing.sheets.refused.invalidMeter');
+        case 'home_billing_credit_conflict':
+            return t('homeGovernance.billing.sheets.refused.creditConflict');
+        case 'home_billing_quota_unavailable':
+            return t('homeGovernance.billing.sheets.refused.quotaUnavailable');
+        case 'home_billing_operation_unsupported':
+            return t('homeGovernance.billing.sheets.refused.operationUnsupported');
+        case 'home_billing_batch_conflict':
+            return t('homeGovernance.billing.sheets.refused.batchConflict');
         default:
             break;
     }

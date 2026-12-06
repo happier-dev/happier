@@ -33,7 +33,8 @@ import {
 } from '../planSurfaceCopy';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
 
-const FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
+/** Each plan fact's glyph in a "What changes" comparison; every plan sheet draws the same marks. */
+export const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   history: 'clock-counter-clockwise',
   subagents: 'robot',
   toolOutputs: 'wrench',
@@ -184,7 +185,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
             nextValue: row.value(target.limits),
             glyph: (
               <Icon
-                name={FACT_GLYPHS[row.id]}
+                name={PLAN_FACT_GLYPHS[row.id]}
                 size={13}
                 color={theme.colors.text.secondary}
               />

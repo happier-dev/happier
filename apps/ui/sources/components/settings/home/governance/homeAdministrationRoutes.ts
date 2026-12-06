@@ -88,6 +88,11 @@ export function homeAdministrationActivityPath(serverId: string): `/settings/hom
     return `${homeAdministrationOverviewPath(serverId)}/activity`;
 }
 
+/** People whose Happier Cloud billing needs a look (owners only): duplicate charges, past due, recovery, grace. */
+export function homeAdministrationBillingPath(serverId: string): `/settings/home/${string}/billing` {
+    return `${homeAdministrationOverviewPath(serverId)}/billing`;
+}
+
 /** What a Happier Cloud Home earned, what it cost to run and what is left, one month at a time (owners only). */
 export function homeAdministrationEconomicsPath(serverId: string): `/settings/home/${string}/economics` {
     return `${homeAdministrationOverviewPath(serverId)}/economics`;

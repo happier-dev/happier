@@ -1,0 +1,610 @@
+import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Own testkit modules rather than the barrel: see HomeAdministrationAccountScreen.test.tsx for why the barrel's
+// agent catalog import must not bind the real transports before the Home boundaries are installed.
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import {
+  accountDisplayProfileFixture,
+  homeAccountDetailFixture,
+  homeAdministrationEventFixture,
+  homeGovernanceProjectionFixture,
+} from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import {
+  createHomeGovernanceHarness,
+  installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
+import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('socket.io-client', async (importOriginal) =>
+  (
+    await import('@/dev/testkit/harness/serverAccountConnectionHarness')
+  ).createSocketIoClientBoundary(importOriginal),
+);
+installDisconnectedServerSocketBoundary(() => {});
+
+installSettingsViewCommonModuleMocks({
+  storage: 'real',
+  router: async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+      router: { push: vi.fn(), back: vi.fn() },
+      navigation: { setOptions: vi.fn() },
+    }).module;
+  },
+  // The modal is the presentation boundary: the owner's billing sheets mount beneath it with their real controls.
+  modal: async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+      renderCustomModals: true,
+      confirmResult: true,
+    }).module,
+});
+
+const harness = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(harness);
+
+await loadSyncSingletonForTests();
+// The modal and text boundaries resolve to their mocks before the screen's graph loads, so the owner's sheets and
+// copy bind the same instances this file presses and reads.
+const { ModalProvider } = await import('@/modal');
+const { t } = await import('@/text');
+const [{ HomeAdministrationAccountScreen }, { resetHomeGovernanceEngineForTests }] =
+  await Promise.all([
+    import('./HomeAdministrationAccountScreen'),
+    import('@/sync/engine/home/governance/homeGovernanceEngine'),
+  ]);
+
+const GOVERNANCE_PATH = '/v1/home/governance/get';
+const GET_PATH = '/v1/home/accounts/get';
+const AUDIT_PATH = '/v1/home/audit/list';
+const PERSON_PATH = '/v1/home/billing/people/get';
+const PLAN_SET_PATH = '/v1/home/billing/plan/set';
+const CANCEL_PATH = '/v1/home/billing/plan/cancel';
+const CREDITS_PATH = '/v1/home/billing/credits/adjust';
+const RESET_GRANT_PATH = '/v1/home/billing/reset/grant';
+const RESET_TOKEN_PATH = '/v1/home/billing/reset/token/issue';
+
+const RENEWS_AT = Date.UTC(2026, 11, 18);
+
+/** A Polar payer on Pro, renewing; this period's hosted events near their limit. */
+function polarPerson() {
+  return {
+    accountId: 'ada',
+    effective: { planId: 'pro', source: 'polar', endsAt: null },
+    providerFactsVerified: true,
+    providerPlans: [
+      { planId: 'pro', source: 'polar', endsAt: RENEWS_AT, renews: true },
+    ],
+    quota: {
+      period: '2026-12',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      meters: [
+        {
+          metric: 'hosted_ingress_events',
+          used: 21_480,
+          baseLimit: 25_000,
+          granted: 0,
+          limit: 25_000,
+          remaining: 3_520,
+        },
+        {
+          metric: 'voice_seconds',
+          used: 2_280,
+          baseLimit: 3_600,
+          granted: 0,
+          limit: 3_600,
+          remaining: 1_320,
+        },
+      ],
+    },
+  };
+}
+
+/** Someone on Cloud Free who pays nothing. */
+function freePerson() {
+  return {
+    accountId: 'ada',
+    effective: { planId: null, source: null, endsAt: null },
+    providerFactsVerified: true,
+    providerPlans: [],
+    quota: null,
+  };
+}
+
+async function addHome(
+  options?: Readonly<{
+    plansEnabled?: boolean;
+    projection?: Parameters<typeof homeGovernanceProjectionFixture>[0];
+    person?: unknown;
+  }>,
+): Promise<string> {
+  const home = await harness.addHome({
+    name: 'Happier Cloud',
+    serverUrl: 'https://home-a.example',
+    accountId: 'account-admin',
+    currentAccount: true,
+    plansEnabled: options?.plansEnabled ?? true,
+  });
+  harness.answer(home, GOVERNANCE_PATH, {
+    body: homeGovernanceProjectionFixture(options?.projection),
+  });
+  harness.answer(home, GET_PATH, { body: homeAccountDetailFixture('ada') });
+  harness.answer(home, PERSON_PATH, { body: options?.person ?? polarPerson() });
+  harness.answer(home, AUDIT_PATH, { body: { items: [], nextCursor: null } });
+  return home;
+}
+
+async function renderAccount(serverId: string) {
+  resetHomeGovernanceEngineForTests();
+  const screen = await renderScreen(
+    <ModalProvider>
+      <HomeAdministrationAccountScreen serverId={serverId} accountId="ada" />
+    </ModalProvider>,
+  );
+  await waitForHomeGovernance(() => {
+    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(
+      'home-account-machines',
+    );
+  });
+  return screen;
+}
+
+async function renderWithBilling(serverId: string) {
+  const screen = await renderAccount(serverId);
+  await waitForHomeGovernance(() => {
+    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(
+      'home-billing-person-plan',
+    );
+  });
+  return screen;
+}
+
+type Screen = Awaited<ReturnType<typeof renderAccount>>;
+
+async function press(screen: Screen, testID: string) {
+  await act(async () => {
+    await screen.tree.pressByTestIdAsync(testID);
+  });
+}
+
+async function openSheet(screen: Screen, action: string, sheet: string) {
+  await press(screen, action);
+  await waitForHomeGovernance(() => {
+    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(sheet);
+  });
+}
+
+async function pressPrimary(screen: Screen) {
+  await press(screen, 'home-billing-sheet-primary');
+}
+
+function hasTestId(screen: Screen, testID: string): boolean {
+  return collectRenderedTestIds(screen.tree.toJSON()).includes(testID);
+}
+
+function billingRequests(): number {
+  return harness.requests.filter((request) =>
+    request.path.startsWith('/v1/home/billing/'),
+  ).length;
+}
+
+beforeEach(async () => {
+  installHomeGovernanceBoundaries(harness);
+  const { resetHomeGovernanceSnapshotsForTests } =
+    await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+  resetHomeGovernanceSnapshotsForTests();
+  const { resetServerFeaturesClientForTests } =
+    await import('@/sync/api/capabilities/serverFeaturesClient');
+  resetServerFeaturesClientForTests();
+  await harness.reset();
+});
+
+afterEach(() => {
+  standardCleanup();
+});
+
+describe('a person’s Plan & usage', () => {
+  it('shows an owner the plan, who bills it and this period’s limits from one people.get', async () => {
+    const home = await addHome();
+
+    const screen = await renderWithBilling(home);
+
+    expect(
+      harness.requestsFor(PERSON_PATH).map((request) => request.input),
+    ).toEqual([{ accountId: 'ada' }]);
+    const plan = screen.tree.root.findByProps({
+      testID: 'home-billing-person-plan',
+    });
+    expect(plan.props.title).toBe('Pro · Always-On');
+    expect(hasTestId(screen, 'home-billing-person-source')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-person-set-plan')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-person-cancel')).toBe(true);
+    expect(hasTestId(screen, 'home-billing-person-limits')).toBe(true);
+  });
+
+  it('fires no billing request for an admin who isn’t an owner', async () => {
+    const home = await addHome({
+      projection: {
+        viewer: {
+          accountId: 'account-admin',
+          homeRole: 'admin',
+          status: 'active',
+        },
+        capabilities: {
+          viewAdministration: true,
+          manageAccounts: true,
+          manageHomeRoles: false,
+          manageTeamCreationPolicy: true,
+          manageAuthentication: false,
+          manageHomeSettings: false,
+          eraseAccounts: false,
+          createTeam: true,
+          manageAllTeams: true,
+        },
+      },
+    });
+
+    const screen = await renderAccount(home);
+
+    expect(hasTestId(screen, 'home-billing-person')).toBe(false);
+    expect(billingRequests()).toBe(0);
+  });
+
+  it('fires no billing request on a self-hosted Home that sells no plans', async () => {
+    const home = await addHome({ plansEnabled: false });
+
+    const screen = await renderAccount(home);
+
+    expect(hasTestId(screen, 'home-billing-person')).toBe(false);
+    expect(billingRequests()).toBe(0);
+  });
+
+  it('keeps the last read through a failed one: Set plan and Cancel wait, credits still work', async () => {
+    const home = await addHome();
+    const screen = await renderWithBilling(home);
+    harness.answer(home, PERSON_PATH, {
+      status: 503,
+      body: { error: 'home_billing_provider_unavailable' },
+    });
+
+    await act(async () => {
+      const { homeBillingPersonRead } =
+        await import('@/sync/engine/home/governance/homeBillingReads');
+      await homeBillingPersonRead.refresh(
+        homeBillingPersonRead.targetFor(
+          { serverId: home, accountId: 'account-admin' },
+          'ada',
+        ),
+      );
+    });
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-person-stale')).toBe(true),
+    );
+    expect(hasTestId(screen, 'home-billing-person-plan')).toBe(true);
+    expect(
+      screen.tree.root.findByProps({ testID: 'home-billing-person-set-plan' })
+        .props.disabled,
+    ).toBe(true);
+    expect(
+      screen.tree.root.findByProps({ testID: 'home-billing-person-cancel' })
+        .props.disabled,
+    ).toBe(true);
+    expect(
+      screen.tree.root.findByProps({ testID: 'home-billing-person-credits' })
+        .props.disabled,
+    ).toBeFalsy();
+  });
+
+  it('reads unverified provider facts as unverified, never as no payer', async () => {
+    const home = await addHome({
+      person: { ...polarPerson(), providerFactsVerified: false },
+    });
+
+    const screen = await renderWithBilling(home);
+
+    const subtitle = screen.tree.root.findByProps({
+      testID: 'home-billing-person-plan',
+    }).props.subtitle as string;
+    expect(subtitle).toContain(t('homeGovernance.billing.person.unverified'));
+    expect(subtitle).not.toContain(t('homeGovernance.billing.person.noPayer'));
+  });
+});
+
+describe('the billing sheets', () => {
+  it('changes a Polar payer’s plan at renewal with the note, and re-reads the person', async () => {
+    const home = await addHome();
+    harness.answer(home, PLAN_SET_PATH, {
+      body: {
+        kind: 'polar',
+        subscriptionId: 'sub-1',
+        providerRecoveryNeeded: false,
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+    await press(screen, 'home-billing-set-plan-plan:plus');
+    await press(screen, 'home-billing-set-plan-when:renewal');
+    await act(async () => {
+      screen.tree.changeTextByTestId(
+        'home-billing-sheet-note',
+        'Asked by email',
+      );
+    });
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-set-plan-done')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(PLAN_SET_PATH).map((request) => request.input),
+    ).toEqual([
+      {
+        accountId: 'ada',
+        planId: 'plus',
+        effectiveAt: 'renewal',
+        reason: 'Asked by email',
+      },
+    ]);
+    await waitForHomeGovernance(() =>
+      expect(harness.requestsFor(PERSON_PATH)).toHaveLength(2),
+    );
+  });
+
+  it('grants a plan to someone who doesn’t pay, with no end date', async () => {
+    const home = await addHome({ person: freePerson() });
+    harness.answer(home, PLAN_SET_PATH, {
+      body: {
+        kind: 'grant',
+        grantId: 'grant-1',
+        providerRecoveryNeeded: false,
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+    await press(screen, 'home-billing-set-plan-plan:pro');
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-set-plan-done')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(PLAN_SET_PATH).map((request) => request.input),
+    ).toEqual([{ accountId: 'ada', planId: 'pro', endsAt: null }]);
+  });
+
+  it('shows the Home’s typed refusal in the sheet and keeps the choice', async () => {
+    const home = await addHome();
+    harness.answer(home, PLAN_SET_PATH, {
+      status: 409,
+      body: { error: 'home_billing_provider_managed' },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-set-plan',
+      'home-billing-set-plan-body',
+    );
+    await press(screen, 'home-billing-set-plan-plan:lite');
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-sheet-refusal')).toBe(true),
+    );
+    expect(
+      screen.tree.root.findByProps({ testID: 'home-billing-sheet-refusal' })
+        .props.title,
+    ).toBe(t('homeGovernance.billing.sheets.refused.providerManaged'));
+    expect(hasTestId(screen, 'home-billing-set-plan-body')).toBe(true);
+  });
+
+  it('cancels a Polar subscription now with a refund, and says the refund was refused and why', async () => {
+    const home = await addHome();
+    harness.answer(home, CANCEL_PATH, {
+      body: {
+        kind: 'polar',
+        subscriptionId: 'sub-1',
+        providerRecoveryNeeded: false,
+        refund: { status: 'refused', reason: 'already_refunded' },
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-cancel',
+      'home-billing-cancel-body',
+    );
+    await press(screen, 'home-billing-cancel-timing:now');
+    await act(async () => {
+      // The switch control itself (its line carries the same testID without the native handler).
+      screen.tree.root
+        .findAllByProps({ testID: 'home-billing-cancel-refund-switch' })
+        .find((node) => typeof node.props.onValueChange === 'function')!
+        .props.onValueChange(true);
+    });
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(CANCEL_PATH).map((request) => request.input),
+    ).toEqual([{ accountId: 'ada', timing: 'now', refundLastOrder: true }]);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain(
+      t('homeGovernance.billing.sheets.refundRefused', {
+        reason: t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded'),
+      }),
+    );
+  });
+
+  it('adds voice minutes in seconds and keeps one key across a retry', async () => {
+    const home = await addHome();
+    harness.answer(home, CREDITS_PATH, {
+      status: 409,
+      body: { error: 'home_billing_provider_unavailable' },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-credits',
+      'home-billing-credits-body',
+    );
+    for (let step = 0; step < 10; step += 1)
+      await press(screen, 'home-billing-credits:voice_seconds.increment');
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-sheet-refusal')).toBe(true),
+    );
+    harness.answer(home, CREDITS_PATH, { body: { balance: 14_400 } });
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-credits-done')).toBe(true),
+    );
+    const inputs = harness
+      .requestsFor(CREDITS_PATH)
+      .map((request) => request.input as Record<string, unknown>);
+    expect(inputs.length).toBeGreaterThanOrEqual(2);
+    expect(inputs.map(({ key: _key, ...rest }) => rest)).toEqual(
+      inputs.map(() => ({
+        accountId: 'ada',
+        meter: 'voice_seconds',
+        amount: 6_000,
+      })),
+    );
+    expect(new Set(inputs.map((input) => input.key)).size).toBe(1);
+  });
+
+  it('resets one limit by a full limit, and gives a token the person claims themselves', async () => {
+    const home = await addHome();
+    harness.answer(home, RESET_GRANT_PATH, {
+      body: { grantId: 'grant-r', expiresAt: Date.UTC(2027, 0, 1) },
+    });
+    harness.answer(home, RESET_TOKEN_PATH, {
+      body: {
+        token: 'rst_token_value',
+        grantId: 'grant-t',
+        claimExpiresAt: Date.UTC(2027, 0, 31),
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-reset',
+      'home-billing-reset-body',
+    );
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-reset-done')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(RESET_GRANT_PATH).map((request) => request.input),
+    ).toEqual([
+      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000 },
+    ]);
+    await press(screen, 'home-billing-sheet-done');
+
+    await openSheet(
+      screen,
+      'home-billing-person-reset',
+      'home-billing-reset-body',
+    );
+    await press(screen, 'home-billing-reset-meter:voice_seconds');
+    await press(screen, 'home-billing-reset-how:token');
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-reset-token')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(RESET_TOKEN_PATH).map((request) => request.input),
+    ).toEqual([{ accountId: 'ada', meter: 'voice_seconds', amount: 3_600 }]);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('rst_token_value');
+  });
+});
+
+describe('the Billing timeline', () => {
+  it('lists billing events about the person through the Activity presenter, and only those', async () => {
+    const home = await addHome();
+    harness.answer(home, AUDIT_PATH, {
+      body: {
+        items: [
+          homeAdministrationEventFixture({
+            id: 'evt-credits',
+            action: 'billing.credits.adjust',
+            target: {
+              kind: 'account',
+              id: 'ada',
+              profile: accountDisplayProfileFixture('Ada'),
+            },
+            summary: {
+              meter: 'voice_seconds',
+              amount: 6_000,
+              key: 'k-1',
+              reason: 'Voice outage',
+            },
+          }),
+          homeAdministrationEventFixture({
+            id: 'evt-role',
+            action: 'account.role.set',
+            target: {
+              kind: 'account',
+              id: 'ada',
+              profile: accountDisplayProfileFixture('Ada'),
+            },
+            summary: { from: 'member', to: 'admin' },
+          }),
+        ],
+        nextCursor: null,
+      },
+    });
+
+    const screen = await renderWithBilling(home);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-person-ledger:evt-credits')).toBe(
+        true,
+      ),
+    );
+    expect(hasTestId(screen, 'home-billing-person-ledger:evt-role')).toBe(
+      false,
+    );
+    expect(
+      harness.requestsFor(AUDIT_PATH).map((request) => request.input),
+    ).toContainEqual({ targetId: 'ada' });
+    const row = screen.tree.root.findByProps({
+      testID: 'home-billing-person-ledger:evt-credits',
+    });
+    expect(row.props.title).toBe(
+      t('homeGovernance.billing.timeline.creditsAdded'),
+    );
+    expect(row.props.amount).toBe(
+      `+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`,
+    );
+  });
+});

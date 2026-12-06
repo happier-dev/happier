@@ -272,7 +272,7 @@ export async function setHomeSessionDefaults(params: Readonly<{
     expectedRevision: number;
     sessionDefaults: ManagedSessionDefaultsV1 | null;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeGovernancePolicyProjectionV1>> {
-    const result = await mutateForValue({
+    const result = await mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.policy.set',
         input: {
@@ -435,13 +435,15 @@ export function searchHomeAccounts(params: Readonly<{
 
 /**
  * A mutation answered with a typed value. Nothing here touches the governance projection: Home
- * settings and mail are not part of what the viewer may do, so the answer itself is the new state.
+ * settings, mail and billing are not part of what the viewer may do, so the answer itself is the new state.
  */
-async function mutateForValue<TValue>(params: Readonly<{
+export async function mutateHomeGovernanceForValue<TValue>(params: Readonly<{
     scope: ServerAccountScope;
     actionId: HomeGovernanceActionIdV1;
     input: unknown;
     parse: (value: unknown) => { success: true; data: TValue } | { success: false };
+    /** The asking surface is the confirmation (a flow sheet whose primary names the effect). */
+    approval?: 'surface_confirmed';
 }>): Promise<HomeGovernanceValueMutationOutcome<TValue>> {
     const outcome = await executeHomeAction(params);
     if (outcome.kind !== 'completed') return outcome;
@@ -493,7 +495,7 @@ export async function setHomeSettings(params: Readonly<{
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
-    const outcome = await mutateForValue({
+    const outcome = await mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.settings.set',
         input: {
@@ -541,7 +543,7 @@ export function sendHomeTestEmail(params: Readonly<{
     scope: ServerAccountScope;
     to: string;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeMailDeliveryTestResultV1>> {
-    return mutateForValue({
+    return mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.mailDelivery.test',
         input: { to: params.to.trim() },
@@ -590,7 +592,7 @@ export function setHomeIrohMode(params: Readonly<{
     scope: ServerAccountScope;
     mode: HomeIrohModeV1;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeReachabilityV1>> {
-    return mutateForValue({
+    return mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.reachability.iroh.set',
         input: { mode: params.mode },

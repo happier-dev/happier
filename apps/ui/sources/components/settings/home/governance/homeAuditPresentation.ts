@@ -10,6 +10,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { resolveHomeAccountStatusPresentation } from '@/sync/domains/home/governance/homeAccountAdministration';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { HOME_EMAIL_SETTING_KEYS, homeEmailFieldForKey, type HomeEmailField } from './homeEmailSettingsForm';
@@ -23,6 +24,16 @@ import {
     teamCreationPolicyLabel,
 } from './homeGovernanceLabels';
 import { homeServerSettingTitle } from './homeServerSettingLabels';
+import {
+    formatHomeBillingDay,
+    homeBillingPlanName,
+} from '../billing/homeBillingPresentation';
+import {
+    formatHomeBillingCreditChange,
+    formatHomeBillingResetAmount,
+    homeBillingMeterLabel,
+    isPrepaidCreditMeter,
+} from './billing/homeBillingPresentation';
 
 /**
  * How one administration event reads on the Activity page (lab `hcActivity-A`): "**Actor** did
@@ -283,6 +294,14 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 area: t('homeGovernance.activity.areaPeople'),
                 changes: [],
             };
+        case 'billing.plan.set':
+        case 'billing.plan.cancel':
+        case 'billing.credits.adjust':
+        case 'billing.resync':
+        case 'billing.reset.grant':
+        case 'billing.reset.token.issue':
+        case 'billing.bulk.apply':
+            return describeBilling(event, targetName(event, viewer));
         case 'teams.members.remove':
             return {
                 verb: event.actor.kind === 'account' && event.actor.accountId === event.target?.id
@@ -330,6 +349,132 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 area: t('homeGovernance.signInProviders.title'),
                 changes: [],
             };
+    }
+}
+
+type BillingEvent = Extract<HomeAdministrationEventV1, { action: `billing.${string}` }>;
+
+/** A billing event's figure, as the Activity line and the ledger both show it. */
+function billingFigure(event: BillingEvent): string | null {
+    switch (event.action) {
+        case 'billing.credits.adjust':
+            return isPrepaidCreditMeter(event.summary.meter)
+                ? formatHomeBillingCreditChange(event.summary.meter, event.summary.amount)
+                : null;
+        case 'billing.reset.grant':
+        case 'billing.reset.token.issue':
+        case 'billing.bulk.apply':
+            return formatHomeBillingResetAmount(event.summary.meter, event.summary.amount);
+        default:
+            return null;
+    }
+}
+
+function billingNote(event: BillingEvent): string | undefined {
+    return 'reason' in event.summary ? event.summary.reason
+        : 'note' in event.summary ? event.summary.note : undefined;
+}
+
+/** Billing on the Activity page: "Ada set Tom's plan to Plus", area Billing, the note as its one line. */
+function describeBilling(event: BillingEvent, target: string): Described {
+    const note = billingNote(event);
+    const changes: HomeAuditChangeLine[] = note
+        ? [{ label: t('homeGovernance.billing.timeline.fieldNote'), from: genericValue(null), to: note }]
+        : [];
+    const area = t('homeGovernance.billing.timeline.area');
+    const limit = 'meter' in event.summary ? homeBillingMeterLabel(event.summary.meter) : '';
+    switch (event.action) {
+        case 'billing.plan.set':
+            return { verb: t('homeGovernance.billing.timeline.planSetActivity', { target, plan: homeBillingPlanName(event.summary.planId) }), area, changes };
+        case 'billing.plan.cancel':
+            return {
+                verb: event.summary.subscriptionId
+                    ? t('homeGovernance.billing.timeline.planCancelledActivity', { target })
+                    : t('homeGovernance.billing.timeline.grantEndedActivity', { target }),
+                area,
+                changes,
+            };
+        case 'billing.credits.adjust':
+            return { verb: t('homeGovernance.billing.timeline.creditsActivity', { target, change: billingFigure(event) ?? String(event.summary.amount) }), area, changes };
+        case 'billing.resync':
+            return { verb: t('homeGovernance.billing.timeline.resyncedActivity', { target }), area, changes };
+        case 'billing.reset.grant':
+            return { verb: t('homeGovernance.billing.timeline.resetGrantedActivity', { target, limit }), area, changes };
+        case 'billing.reset.token.issue':
+            return { verb: t('homeGovernance.billing.timeline.tokenGivenActivity', { target, limit }), area, changes };
+        case 'billing.bulk.apply':
+            return { verb: t('homeGovernance.billing.timeline.bulkAppliedActivity', { count: event.summary.affectedCount, limit }), area, changes };
+    }
+}
+
+/** One billing event in a person's Billing timeline (`TwoLineTimelineRow`): what happened, its facts, its figure. */
+export type HomeBillingLedgerEntry = Readonly<{
+    id: string;
+    date: string;
+    glyph: IconName;
+    title: string;
+    detail: string;
+    amount: string | null;
+}>;
+
+export function isHomeBillingEvent(event: HomeAdministrationEventV1): event is BillingEvent {
+    return event.action.startsWith('billing.');
+}
+
+/**
+ * A billing event as a ledger row: line one says what happened, line two how and by whom with the note, and the
+ * figure sits at the end. The same summaries as the Activity sentence, read by this one owner.
+ */
+export function presentHomeBillingLedgerEvent(
+    event: BillingEvent,
+    viewerAccountId: string | null = null,
+): HomeBillingLedgerEntry {
+    const note = billingNote(event);
+    const tail = [
+        t('homeGovernance.billing.timeline.by', { name: actorName(event, viewerAccountId) }),
+        ...(note ? [t('homeGovernance.billing.timeline.quoted', { note })] : []),
+    ];
+    const base = { id: event.id, date: formatHomeBillingDay(event.at), amount: billingFigure(event) };
+    switch (event.action) {
+        case 'billing.plan.set': {
+            const how = event.summary.grantId ? t('homeGovernance.billing.timeline.granted')
+                : event.summary.effectiveAt === 'renewal' ? t('homeGovernance.billing.timeline.polarAtRenewal') : t('homeGovernance.billing.timeline.polarNow');
+            return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId) }), detail: [how, ...tail].join(' · ') };
+        }
+        case 'billing.plan.cancel': {
+            const refund = event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')
+                : event.summary.refundStatus === 'refused' ? t('homeGovernance.billing.timeline.refundRefused')
+                    : event.summary.refundStatus === 'outcome_unknown' ? t('homeGovernance.billing.timeline.refundUnknown') : null;
+            const when = event.summary.timing === 'period_end' ? t('homeGovernance.billing.timeline.atPeriodEnd') : t('homeGovernance.billing.timeline.now');
+            return {
+                ...base,
+                glyph: 'x-circle',
+                title: event.summary.subscriptionId ? t('homeGovernance.billing.timeline.planCancelled') : t('homeGovernance.billing.timeline.grantEnded'),
+                detail: [when, ...(refund ? [refund] : []), ...tail].join(' · '),
+            };
+        }
+        case 'billing.credits.adjust':
+            return {
+                ...base,
+                glyph: 'plus-circle',
+                title: event.summary.amount < 0 ? t('homeGovernance.billing.timeline.creditsRemoved') : t('homeGovernance.billing.timeline.creditsAdded'),
+                detail: [event.summary.meter === 'voice_seconds'
+                    ? t('homeGovernance.billing.sheets.voiceMinutes')
+                    : t('homeGovernance.billing.sheets.sandboxHours'), ...tail].join(' · '),
+            };
+        case 'billing.resync':
+            return {
+                ...base,
+                glyph: 'arrows-clockwise',
+                title: t('homeGovernance.billing.timeline.resynced'),
+                detail: [event.summary.changed ? t('homeGovernance.billing.timeline.changed') : t('homeGovernance.billing.timeline.unchanged'), ...tail].join(' · '),
+            };
+        case 'billing.reset.grant':
+            return { ...base, glyph: 'arrow-counter-clockwise', title: t('homeGovernance.billing.timeline.resetGranted'), detail: [homeBillingMeterLabel(event.summary.meter), ...tail].join(' · ') };
+        case 'billing.reset.token.issue':
+            return { ...base, glyph: 'tag', title: t('homeGovernance.billing.timeline.tokenGiven'), detail: [homeBillingMeterLabel(event.summary.meter), ...tail].join(' · ') };
+        case 'billing.bulk.apply':
+            return { ...base, glyph: 'users', title: t('homeGovernance.billing.timeline.bulkApplied', { count: event.summary.affectedCount }), detail: [homeBillingMeterLabel(event.summary.meter), ...tail].join(' · ') };
     }
 }
 

@@ -44,7 +44,9 @@ import { t } from '@/text';
 
 import { HomeActivityRow } from './HomeAdministrationActivityScreen';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
-import { HomeConsoleBackScope } from './HomeConsoleNavigation';
+import { HomeBillingPersonSection } from './billing/HomeBillingPersonSection';
+import { HomeConsoleBackScope, useHomeConsoleFeatures } from './HomeConsoleNavigation';
+import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeAdministrationPeoplePath, homeAdministrationPersonActivityPath } from './homeAdministrationRoutes';
 import {
@@ -115,6 +117,8 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
     const reclaimDraftRef = React.useRef({ reason: '', notice: '' });
     const busy = pendingAction !== null;
     const labelMethods = useMethodLabels(context);
+    // A person's billing is the Billing page's data: it shows by that page's rule (a Home that sells plans, its owners).
+    const billing = isHomeConsoleDestinationAvailable('billing', context.projection, useHomeConsoleFeatures(context.scope.serverId));
 
     const actions = React.useMemo(() => resolveHomeAccountAdministrationActions({
         target: detail,
@@ -361,6 +365,16 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
+            {billing ? (
+                <HomeBillingPersonSection
+                    scope={context.scope}
+                    accountId={detail.accountId}
+                    name={name}
+                    avatarUrl={detail.profile.avatarUrl ?? null}
+                    {...(context.requestApproval ? { requestApproval: context.requestApproval } : {})}
+                />
+            ) : null}
+
             <ItemGroup title={t('homeGovernance.person.signIn')} description={t('homeGovernance.person.signInDescription')}>
                 <Item
                     testID="home-account-sign-in-email"
@@ -571,7 +585,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     <SectionButtonRow
                         footnote={accessActions.map(unavailableReason)
                             .find((reason): reason is string => reason !== undefined)
-                            ?? t('homeGovernance.person.dangerFootnote')}
+                            ?? (billing ? t('homeGovernance.billing.person.dangerFootnote') : t('homeGovernance.person.dangerFootnote'))}
                         trailing={actions.delete.state === 'available' ? (
                             <RoundButton
                                 testID="home-account-delete"

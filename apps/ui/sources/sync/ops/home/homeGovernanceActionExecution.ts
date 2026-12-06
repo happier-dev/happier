@@ -15,10 +15,12 @@ export async function executeHomeGovernanceAction(params: Readonly<{
     input: unknown;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
+    /** The surface that asked already is the present person's confirmation (a flow sheet's primary). */
+    approval?: 'surface_confirmed';
 }>): Promise<HomeActionOutcome> {
     const execute = scopedHomeActionExecutor(params.scope, params.isCurrent
         ? { homeDomainReadCurrentness: params.isCurrent } : undefined);
-    const result = await execute(params.actionId, params.input, {
+    const result = await (params.approval === 'surface_confirmed' ? execute.confirmed : execute)(params.actionId, params.input, {
         surface: 'ui',
         authority: 'present_user',
         serverId: params.scope.serverId,

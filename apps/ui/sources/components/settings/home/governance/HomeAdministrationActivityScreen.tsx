@@ -14,7 +14,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
-import { useHomePagedList } from '@/hooks/home/useHomePagedList';
+import { useHomeAuditList } from '@/hooks/home/useHomePagedList';
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -61,7 +61,7 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
     const { context, targetId } = props;
     const canView = context.projection.capabilities.viewAdministration;
     // Opened from a person's page, the list is about that person only (`home.audit.list{targetId}`).
-    const audit = useHomePagedList({
+    const audit = useHomeAuditList({
         scope: context.scope, enabled: canView, lifetime: context.credentialLifetime, ...(targetId ? { targetId } : {}),
     });
     const now = Date.now();
@@ -85,11 +85,11 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
         );
     }
 
-    const readFailure = audit.error ? (
+    const readFailure = audit.failure ? (
         <ItemGroup>
             <HomePagedReadFailure
                 testID="home-activity"
-                failure={audit.error}
+                failure={audit.failure}
                 fallback={t('homeGovernance.activity.loadFailed')}
                 reload={audit.reload}
                 retry={audit.hasMore ? audit.loadMore : audit.reload}
@@ -112,7 +112,7 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
                 </ItemGroup>
             );
         }
-        if (audit.error) {
+        if (audit.failure) {
             return readFailure;
         }
         return (
