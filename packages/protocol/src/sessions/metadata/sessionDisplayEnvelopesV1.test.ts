@@ -81,6 +81,18 @@ describe('Session display content envelopes', () => {
     expect(await openSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', envelope: { t: 'encrypted', c: wrongSharedPurpose }, ...cipher })).toEqual({ ok: false, reason: 'invalid_envelope' });
   });
 
+  it('opens and seals current owner display with Account current-root-only material', () => {
+    const current = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(10) };
+    const accountMode = 'e2ee' as const;
+    const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'session_owner_display',
+      material: { ...material, contentRoot: current.contentRoot }, randomBytes, accountScopedWriteV2At: 1,
+      payload: { v: 1, audience: 'owner', purpose: 'session_owner_display', display: ownerDisplay } });
+    const envelope = { t: 'encrypted' as const, c: ciphertext };
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode, envelope, material: current })).toEqual({ ok: true, display: ownerDisplay });
+    expect(sealSessionOwnerDisplayEnvelopeV1({ accountMode, display: ownerDisplay, material: current, randomBytes, accountScopedWriteV2At: 1 }))
+      .toEqual({ ok: true, envelope });
+  });
+
   it('keeps Account mode independent of plain Session mode and never needs a key for plain Account content', () => {
     const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: sharedDisplay });
     const encryptedOwner = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });

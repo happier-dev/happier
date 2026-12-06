@@ -4,7 +4,8 @@ import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionConte
 import {
   createAccountScopedBlobOpener,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
@@ -20,10 +21,10 @@ import {
 export * from './sessionMetadataSchemasV1.js';
 
 export function sealSessionOwnerMetadataV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}>): string {
+}> & AccountScopedWritePolicy): string {
   const ownerMetadata = SessionOwnerMetadataV1Schema.parse(
     params.ownerMetadata,
   );
@@ -32,14 +33,15 @@ export function sealSessionOwnerMetadataV1(params: Readonly<{
     material: params.material,
     payload: ownerMetadata,
     randomBytes: params.randomBytes,
+    accountScopedWriteV2At: params.accountScopedWriteV2At,
   });
 }
 
 export function sealSessionOwnerMetadataEnvelopeV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}>): SessionOwnerMetadataEnvelopeV1 {
+}> & AccountScopedWritePolicy): SessionOwnerMetadataEnvelopeV1 {
   return {
     t: 'encrypted',
     c: sealSessionOwnerMetadataV1(params),
@@ -49,7 +51,7 @@ export function sealSessionOwnerMetadataEnvelopeV1(params: Readonly<{
 export function openSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   accountMode: AccountEncryptionMode;
   envelope: unknown;
-  material?: AccountScopedCryptoMaterial | null;
+  material?: AccountScopedContentCryptoMaterial | null;
 }>): OpenSessionOwnerMetadataEnvelopeV1Result {
   let normalized = params.envelope;
   try {
@@ -68,7 +70,7 @@ export function openSessionOwnerMetadataEnvelopeV1(params: Readonly<{
 export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   accountMode: AccountEncryptionMode;
   envelope: SessionOwnerMetadataEnvelopeV1;
-  material?: AccountScopedCryptoMaterial | null;
+  material?: AccountScopedContentCryptoMaterial | null;
 }>): OpenSessionOwnerMetadataEnvelopeV1Result {
   const validated = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(params);
   if (!validated.ok) return validated;
@@ -88,7 +90,7 @@ export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
 }
 
 export function openSessionOwnerMetadataV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): SessionOwnerMetadataV1 | null {
   return createSessionOwnerMetadataOpenerV1(params.material)(params.ciphertext);
@@ -96,12 +98,12 @@ export function openSessionOwnerMetadataV1(params: Readonly<{
 
 /** Opens owner metadata using one key derivation for this reader's finite batch. */
 export function createSessionOwnerMetadataOpenerV1(
-  material: AccountScopedCryptoMaterial,
+  material: AccountScopedContentCryptoMaterial,
 ): (ciphertext: string) => SessionOwnerMetadataV1 | null {
   const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material });
   return (ciphertext) => {
     const opened = open(ciphertext);
-    if (!opened || opened.format !== 'account_scoped_v1' || opened.kindTag !== 'canonical') return null;
+    if (!opened || opened.kindTag !== 'canonical') return null;
     try {
       const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
       return parsed.success ? parsed.data : null;
@@ -112,11 +114,11 @@ export function createSessionOwnerMetadataOpenerV1(
 }
 
 export function rewrapSessionOwnerMetadataV1(params: Readonly<{
-  sourceMaterial: AccountScopedCryptoMaterial;
-  targetMaterial: AccountScopedCryptoMaterial;
+  sourceMaterial: AccountScopedContentCryptoMaterial;
+  targetMaterial: AccountScopedContentCryptoMaterial;
   ciphertext: string;
   randomBytes: (length: number) => Uint8Array;
-}>): string | null {
+}> & AccountScopedWritePolicy): string | null {
   const ownerMetadata = openSessionOwnerMetadataV1({
     material: params.sourceMaterial,
     ciphertext: params.ciphertext,
@@ -126,5 +128,6 @@ export function rewrapSessionOwnerMetadataV1(params: Readonly<{
     material: params.targetMaterial,
     ownerMetadata,
     randomBytes: params.randomBytes,
+    accountScopedWriteV2At: params.accountScopedWriteV2At,
   });
 }

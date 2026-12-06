@@ -3899,6 +3899,23 @@ describe('session metadata privacy envelopes v1', () => {
     });
   });
 
+  it('opens and seals current owner metadata under the Account write policy with current-root-only custody', () => {
+    const material = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(7) };
+    const predecessor = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8), contentRoot: material.contentRoot };
+    const ownerMetadata = { v: 1 as const, workspace: { name: 'Private name' } };
+    const randomBytes = (length: number) => new Uint8Array(length).fill(4);
+    const current = sealAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: predecessor,
+      payload: ownerMetadata, randomBytes, accountScopedWriteV2At: 1 });
+    const envelope = { t: 'encrypted' as const, c: current };
+    const open = (input: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: input, material });
+    expect(open(envelope)).toEqual({ ok: true, ownerMetadata });
+    expect(sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes, accountScopedWriteV2At: 1 })).toEqual(envelope);
+
+    const retained = sealSessionOwnerMetadataEnvelopeV1({ material: predecessor, ownerMetadata, randomBytes });
+    expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: retained, material: predecessor })).toEqual({ ok: true, ownerMetadata });
+    expect(open(retained)).toEqual({ ok: false, reason: 'invalid_ciphertext' });
+  });
+
   it('domain-seals owner metadata, rejects wrong keys/kinds, and rewraps for account-key rotation', () => {
     const oldMaterial = material(7);
     const newMaterial = material(8);

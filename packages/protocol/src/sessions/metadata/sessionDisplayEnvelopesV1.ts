@@ -1,4 +1,4 @@
-import { createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedWritePolicy } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND,
   SessionOwnerDisplayEnvelopeV1Schema, SessionOwnerDisplayPayloadV1Schema,
@@ -101,8 +101,8 @@ export async function openSessionSharedDisplayEnvelopeV1(params: Readonly<{
 
 export function sealSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   accountMode: 'plain' | 'e2ee'; display: SessionOwnerDisplayV1;
-  material?: AccountScopedCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array;
-}>): SealSessionOwnerDisplayEnvelopeV1Result {
+  material?: AccountScopedContentCryptoMaterial | null; randomBytes?: (length: number) => Uint8Array;
+}> & AccountScopedWritePolicy): SealSessionOwnerDisplayEnvelopeV1Result {
   const payload = SessionOwnerDisplayPayloadV1Schema.parse({
     v: 1, audience: 'owner', purpose: 'session_owner_display', display: params.display,
   });
@@ -112,20 +112,21 @@ export function sealSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   try {
     return { ok: true, envelope: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
       kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, payload, material: params.material, randomBytes: params.randomBytes,
+      accountScopedWriteV2At: params.accountScopedWriteV2At,
     }) } };
   } catch { return { ok: false, reason: 'invalid_ciphertext' }; }
 }
 
 export function openSessionOwnerDisplayEnvelopeV1(params: Readonly<{
   accountMode: 'plain' | 'e2ee'; envelope: unknown;
-  material?: AccountScopedCryptoMaterial | null;
+  material?: AccountScopedContentCryptoMaterial | null;
 }>): OpenSessionOwnerDisplayEnvelopeV1Result {
   return createSessionOwnerDisplayOpenerV1(params)(params.envelope);
 }
 
 /** Opens one finite batch of owner displays under its persisted Account mode. */
 export function createSessionOwnerDisplayOpenerV1(params: Readonly<{
-  accountMode: 'plain' | 'e2ee'; material?: AccountScopedCryptoMaterial | null;
+  accountMode: 'plain' | 'e2ee'; material?: AccountScopedContentCryptoMaterial | null;
 }>): (envelope: unknown) => OpenSessionOwnerDisplayEnvelopeV1Result {
   const open = params.accountMode === 'e2ee' && params.material
     ? createAccountScopedBlobOpener({ kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, material: params.material })
@@ -140,7 +141,7 @@ export function createSessionOwnerDisplayOpenerV1(params: Readonly<{
     else {
       if (!open) return { ok: false, reason: 'material_unavailable' };
       const opened = open(envelope.c);
-      if (!opened || opened.format !== 'account_scoped_v1' || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
+      if (!opened || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
       payload = opened.value;
     }
     const bound = SessionOwnerDisplayPayloadV1Schema.safeParse(payload);
