@@ -1,4 +1,5 @@
 import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/errors";
+import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -80,7 +81,7 @@ export async function assertTeamCanGrowInTx(
             .reduce((sum, bucket) => sum + bucket._count._all, 0);
         const guests = memberships.filter(bucket => bucket.status === "active" && bucket.role === TeamRole.guest)
             .reduce((sum, bucket) => sum + bucket._count._all, 0) + pending;
-        const guestLimit = (seats + (input.seatDelta ?? 0)) * 5;
+        const guestLimit = (seats + (input.seatDelta ?? 0)) * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT;
         if (guests + 1 > guestLimit) {
             return { ok: false, error: "team_seats_required", details: { current: guests, free: guestLimit } };
         }
