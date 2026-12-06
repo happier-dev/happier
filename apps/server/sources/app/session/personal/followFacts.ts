@@ -53,6 +53,27 @@ export async function listActivelyFollowingAccountIdsInTx(
     return rows.map(row => row.accountId);
 }
 
+/** Active Follow accounts grouped by Session id across a bounded Session set. */
+export async function listActivelyFollowingAccountIdsBySessionInTx(
+    tx: Pick<Tx, "accountSessionFollow">,
+    params: Readonly<{ sessionIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const unique = [...new Set(params.sessionIds)];
+    const bySessionId = new Map<string, string[]>();
+    if (unique.length === 0) return bySessionId;
+    const rows = await tx.accountSessionFollow.findMany({
+        where: { sessionId: { in: unique }, OR: ACTIVE_FOLLOW_WHERE },
+        select: { sessionId: true, accountId: true },
+    });
+    for (const row of rows) {
+        if (!row.sessionId) continue;
+        const list = bySessionId.get(row.sessionId);
+        if (list) list.push(row.accountId);
+        else bySessionId.set(row.sessionId, [row.accountId]);
+    }
+    return bySessionId;
+}
+
 export type SessionFollowCandidates = Readonly<{
     ownerAccountId: string;
     /** Exactly `listActivelyFollowingAccountIdsInTx`. */

@@ -1,7 +1,10 @@
 import { db } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 
-import { listSessionBadgeRefreshPushAccountIds } from "@/app/session/personal/backgroundDelivery";
+import {
+    listSessionBadgeRefreshPushAccountIds,
+    listSessionBadgeRefreshPushAccountIdsForSessions,
+} from "@/app/session/personal/backgroundDelivery";
 
 import { sendAccountExpoPushMessages, type AccountPushDelivery } from "./accountPushTransport";
 import { computeAccountActivityBadgeCounts } from "./accountActivityBadge";
@@ -32,9 +35,15 @@ async function drainBadgeRefresh(): Promise<void> {
     const sessionIds = [...pendingBadgeRefreshSessionIds];
     pendingBadgeRefreshAccountIds.clear();
     pendingBadgeRefreshSessionIds.clear();
-    for (const sessionId of sessionIds) {
+    if (sessionIds.length === 1) {
         try {
-            for (const accountId of await listSessionBadgeRefreshPushAccountIds(sessionId)) accountIds.add(accountId);
+            for (const accountId of await listSessionBadgeRefreshPushAccountIds(sessionIds[0]!)) accountIds.add(accountId);
+        } catch (error) {
+            log({ module: "activity-badges", level: "warn" }, "failed to resolve Session badge recipients", error);
+        }
+    } else if (sessionIds.length > 1) {
+        try {
+            for (const accountId of await listSessionBadgeRefreshPushAccountIdsForSessions(sessionIds)) accountIds.add(accountId);
         } catch (error) {
             log({ module: "activity-badges", level: "warn" }, "failed to resolve Session badge recipients", error);
         }
@@ -61,7 +70,8 @@ export async function refreshAccountActivityBadgePushes(params: Readonly<{ accou
     });
     if (pushTokens.length === 0) return;
 
-    const badgeCounts = await computeAccountActivityBadgeCounts(accountIds);
+    const tokenAccountIds = [...new Set(pushTokens.map((pushToken) => pushToken.accountId))];
+    const badgeCounts = await computeAccountActivityBadgeCounts(tokenAccountIds);
 
     const attempts = pushTokens.flatMap((pushToken) => {
         const badge = badgeCounts.get(pushToken.accountId) ?? 0;

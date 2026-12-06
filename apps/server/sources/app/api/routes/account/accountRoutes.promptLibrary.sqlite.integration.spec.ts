@@ -225,7 +225,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                     rows: keys.map(key => ({ key, content: sealPromptLibraryContentV1({
                         mode: 'plain', material: null, record: emptyPromptLibraryRecordV1(key),
                     }) })) });
-                const post = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library',
+                const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/account/entity-rows/prompt-library',
                     headers: { 'x-test-user-id': account.id }, payload });
                 const stale = await captureSqlTelemetry(() => post(body(account.settingsVersion + 1)));
                 expect(stale.result.json()).toEqual({ status: 'settings-conflict', revision: account.settingsVersion });
@@ -261,11 +261,11 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                 counts.push({ size, stale: stale.summary?.sqlCount, created: initialized.summary?.sqlCount, occupied: occupied.summary?.sqlCount });
             }
             expect.soft(counts).toEqual([
-                { size: 1, stale: 6, created: 11, occupied: 8 },
-                { size: 5, stale: 6, created: 23, occupied: 8 },
-                { size: 10, stale: 6, created: 38, occupied: 8 },
+                { size: 1, stale: 5, created: 10, occupied: 7 },
+                { size: 5, stale: 5, created: 18, occupied: 7 },
+                { size: 10, stale: 5, created: 28, occupied: 7 },
             ]);
-            expect(counts[2]!.created! - counts[0]!.created!).toBe(3 * (10 - 1));
+            expect(counts[2]!.created! - counts[0]!.created!).toBe(2 * (10 - 1));
         } finally { await app.close(); }
     });
 

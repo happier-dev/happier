@@ -8,6 +8,7 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import {
     decodeAccountScopedKvJson,
@@ -192,13 +193,54 @@ export async function readReservedAccountScopedKvRowInTx<TEnvelope, TCandidate =
     const scope = await resolveAccountScopeInTx(tx, input.accountId);
     if (scope.status !== "ready") return scope;
 
+    return readReservedAccountScopedKvRowWithModeInTx(tx, { ...input, mode: scope.mode });
+}
+
+/** Reads one reserved KV row when the caller already holds the Account's admitted encryption mode. */
+export async function readReservedAccountScopedKvRowWithModeInTx<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: ReservedKvReadInput<TEnvelope, TCandidate> & Readonly<{ mode: "plain" | "e2ee" }>,
+): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
     const row = await tx.userKVStore.findUnique({
         where: {
             accountId_key: { accountId: input.accountId, key: input.physicalKey },
         },
         select: { version: true, value: true, createdAt: true },
     });
-    return projectReservedKvRead(scope, row, input.domain);
+    return projectReservedKvRead({ status: "ready", mode: input.mode }, row, input.domain);
+}
+
+/** Batch-reads reserved KV rows in one query per chunk when the caller already holds the Account's admitted mode. */
+export async function readReservedAccountScopedKvRowsWithModeInTx<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        mode: "plain" | "e2ee";
+        items: readonly Readonly<{
+            physicalKey: string;
+            domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+        }>[];
+    }>,
+): Promise<Map<string, ReservedAccountScopedKvRowReadResult<TEnvelope>>> {
+    const results = new Map<string, ReservedAccountScopedKvRowReadResult<TEnvelope>>();
+    if (input.items.length === 0) return results;
+    const domainByKey = new Map<string, ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>>();
+    for (const item of input.items) {
+        if (!domainByKey.has(item.physicalKey)) domainByKey.set(item.physicalKey, item.domain);
+    }
+    const storedByKey = new Map<string, ReservedKvReadRow>();
+    for (const keys of portableQueryChunks({ values: [...domainByKey.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.userKVStore.findMany({
+            where: { accountId: input.accountId, key: { in: [...keys] } },
+            select: { key: true, version: true, value: true, createdAt: true },
+        });
+        for (const row of rows) storedByKey.set(row.key, row);
+    }
+    const scope = { status: "ready" as const, mode: input.mode };
+    for (const [physicalKey, domain] of domainByKey) {
+        results.set(physicalKey, projectReservedKvRead(scope, storedByKey.get(physicalKey) ?? null, domain));
+    }
+    return results;
 }
 
 /** Standalone singleton reads capture Account mode and the opaque row in one snapshot. */
@@ -370,6 +412,8 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         expectedRevision: number | "absent";
         envelope: TCandidate | null;
         domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+        /** Reuse an already-acquired Account encryption fence without skipping candidate schema parsing. */
+        fence?: ReadyAccountEncryptionTransitionFence;
         /** The typed candidate was parsed by the owning boundary for this write. */
         admission?: Readonly<{
             fence: ReadyAccountEncryptionTransitionFence;
@@ -382,7 +426,7 @@ export async function mutateReservedAccountScopedKvRowInTx<TEnvelope, TCandidate
         accountId: input.accountId,
         mutations: [{ physicalKey: input.physicalKey, expectedRevision: input.expectedRevision,
             envelope: input.envelope, domain: input.domain }],
-        fence: input.admission?.fence,
+        fence: input.admission?.fence ?? input.fence,
         markChanged: input.markChanged,
     }, input.admission);
     if (result.status === "conflict") return { status: "conflict", revision: result.revision };

@@ -12,7 +12,7 @@ import { transactionResult, type Tx } from '@/storage/inTx';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { listReservedAccountScopedKvRowsInTx, mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx,
+import { listReservedAccountScopedKvRowsInTx, mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInSnapshot,
   type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 
 export const promptLibraryRowDomain: ReservedAccountScopedKvRowDomain<PromptLibraryContentV1> = {
@@ -27,7 +27,7 @@ export function markPromptLibraryRowChangedInTx(tx: Tx, input: Readonly<{ accoun
     hint: { promptLibrary: true, key: input.key, revision: input.revision } });
 }
 export async function readPromptLibraryRowInTx(tx: Tx, input: Readonly<{ accountId: string; key: PromptLibraryCatalogKeyV1 }>) {
-  const result = await readReservedAccountScopedKvRowInTx(tx, { ...input, physicalKey: buildPromptLibraryPhysicalKeyV1(input.key), domain: promptLibraryRowDomain });
+  const result = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input, physicalKey: buildPromptLibraryPhysicalKeyV1(input.key), domain: promptLibraryRowDomain });
   if (result.status !== 'present') return result;
   if (result.envelope.t === 'plain' && result.envelope.v.key !== input.key) return { status: 'invalid-stored-content' as const };
   return { status: 'present' as const, revision: result.revision, content: result.envelope };
@@ -48,11 +48,10 @@ export async function listPromptLibraryRowsInTx(tx: Tx, input: Readonly<{ accoun
 }
 /** First destination authority is admitted only against the captured retained-source Settings version. */
 async function admitSourceCurrentnessInTx(tx: Tx, input: Readonly<{ accountId: string; sourceSettingsVersion: number }>) {
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettingsVersion: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
-  const source = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { settingsVersion: true } });
-  if (source.settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: source.settingsVersion };
+  if (fence.account.settingsVersion !== input.sourceSettingsVersion) return { status: 'settings-conflict' as const, revision: fence.account.settingsVersion };
   validateAccountSettingsVersionAtPublicationInTx(tx, { accountId: input.accountId, expectedVersion: input.sourceSettingsVersion });
   return fence;
 }
@@ -100,17 +99,26 @@ export async function mutatePromptLibraryRowInTx(tx: Tx, input: Readonly<{
 }>) {
   const key = PromptLibraryCatalogKeyV1Schema.parse(input.key);
   if (input.content?.t === 'plain' && input.content.v.key !== key) return { status: 'invalid-stored-content' as const };
+  let fence: ReadyAccountEncryptionTransitionFence | undefined;
   if (input.expectedRevision === 'absent') {
     if (input.sourceSettingsVersion === undefined || input.content === null) throw new Error('Prompt catalog initialization requires captured source currentness');
     const source = await admitSourceCurrentnessInTx(tx, { accountId: input.accountId, sourceSettingsVersion: input.sourceSettingsVersion });
     if (source.status !== 'ready') return source;
+    fence = source;
   } else if (input.sourceSettingsVersion !== undefined) throw new Error('Only catalog initialization admits a source Settings version');
   if (key === 'registry-sources' && input.content !== null) {
-    const refusal = await admitRegistrySourceReferencesInTx(tx, { ...input, content: input.content });
+    if (!fence) {
+      const acquired = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+      if (acquired.status === 'account_not_found') return { status: 'account-not-found' as const };
+      if (acquired.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: acquired.reason };
+      fence = acquired;
+    }
+    const refusal = await admitRegistrySourceReferencesInTx(tx, { ...input, content: input.content }, fence);
     if (refusal) return refusal;
   }
   return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: buildPromptLibraryPhysicalKeyV1(key),
     expectedRevision: input.expectedRevision, envelope: input.content, domain: promptLibraryRowDomain,
+    ...(fence ? { fence } : {}),
     markChanged: ({ tx: changeTx, revision }) => markPromptLibraryRowChangedInTx(changeTx, { accountId: input.accountId, key, revision }) });
 }
 

@@ -280,6 +280,13 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         cause: ReturnType<typeof buildLifecycleCause>;
     }> = [];
     const budgetConsumedWithoutRun = new Set<string>();
+    const toExpireCurrentTurn: Array<{ row: typeof rows[number] }> = [];
+    const matched: Array<{
+        row: typeof rows[number];
+        stored: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>;
+        scoped: LockedScopedTriggerState | null;
+        cause: ReturnType<typeof buildLifecycleCause>;
+    }> = [];
     for (const listedRow of rows) {
         if (originTriggerIds.has(listedRow.id)) continue;
         const scoped = listedRow.automation.scopeSessionId !== null
@@ -297,14 +304,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         const selected = definition.events.includes(occurrence.event);
         const enabled = row.enabled && row.automation.enabled;
         if (isCurrentTurn && isTerminalLifecycleEvent(occurrence.event) && (!selected || !enabled || !matchesFilter)) {
-            const consumed = await params.tx.automationTrigger.updateMany({
-                where: { id: row.id, remainingOccurrences: { gt: 0 } },
-                data: { remainingOccurrences: 0 },
-            });
-            if (consumed.count === 1) {
-                row.remainingOccurrences = 0;
-                budgetConsumedWithoutRun.add(row.automationId);
-            }
+            toExpireCurrentTurn.push({ row });
             continue;
         }
         if (!selected || !enabled || !matchesFilter) continue;
@@ -314,28 +314,130 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
             definition,
             occurrence,
         });
-        const replacesPending = scoped !== null && await params.tx.automationRun.findFirst({
-            where: { accountId: params.accountId, triggerId: row.id, state: "queued" }, select: { id: true },
-        }) !== null;
-        if (stored.remainingOccurrences === 0 && !replacesPending) {
-            exhausted.push({ row, cause });
+        matched.push({ row, stored, scoped, cause });
+    }
+
+    const supportsUpdateManyAndReturn = getDbProviderFromEnv(process.env, "postgres") !== "mysql";
+    if (toExpireCurrentTurn.length > 0) {
+        const expireRowById = new Map(toExpireCurrentTurn.map(({ row }) => [row.id, row] as const));
+        if (supportsUpdateManyAndReturn) {
+            for (const chunk of automationPortableQueryChunks({
+                values: [...expireRowById.keys()],
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                const consumedRows = await params.tx.automationTrigger.updateManyAndReturn({
+                    where: { id: { in: [...chunk] }, remainingOccurrences: { gt: 0 } },
+                    data: { remainingOccurrences: 0 },
+                    select: { id: true, automationId: true },
+                });
+                for (const consumed of consumedRows) {
+                    const row = expireRowById.get(consumed.id);
+                    if (row) row.remainingOccurrences = 0;
+                    budgetConsumedWithoutRun.add(consumed.automationId);
+                }
+            }
+        } else {
+            for (const { row } of toExpireCurrentTurn) {
+                const consumed = await params.tx.automationTrigger.updateMany({
+                    where: { id: row.id, remainingOccurrences: { gt: 0 } },
+                    data: { remainingOccurrences: 0 },
+                });
+                if (consumed.count === 1) {
+                    row.remainingOccurrences = 0;
+                    budgetConsumedWithoutRun.add(row.automationId);
+                }
+            }
+        }
+    }
+
+    const scopedMatchedIds = matched.flatMap(({ row, scoped }) => (scoped !== null ? [row.id] : []));
+    const queuedTriggerIds = new Set<string>();
+    if (scopedMatchedIds.length > 0) {
+        for (const chunk of automationPortableQueryChunks({
+            values: scopedMatchedIds,
+            bindingsPerValue: 1,
+            fixedBindings: 2,
+        })) {
+            const queuedRuns = await params.tx.automationRun.findMany({
+                where: { accountId: params.accountId, triggerId: { in: [...chunk] }, state: "queued" },
+                select: { triggerId: true },
+                distinct: ["triggerId"],
+            });
+            for (const run of queuedRuns) {
+                if (run.triggerId !== null) queuedTriggerIds.add(run.triggerId);
+            }
+        }
+    }
+
+    const toReserveByRevision = new Map<number, string[]>();
+    const boundedIds = new Set<string>();
+    const eligibleMatched: Array<{
+        row: typeof rows[number];
+        stored: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>;
+        cause: ReturnType<typeof buildLifecycleCause>;
+        bounded: boolean;
+    }> = [];
+    for (const item of matched) {
+        const replacesPending = item.scoped !== null && queuedTriggerIds.has(item.row.id);
+        if (item.stored.remainingOccurrences === 0 && !replacesPending) {
+            exhausted.push({ row: item.row, cause: item.cause });
             continue;
         }
-
-        const bounded = stored.remainingOccurrences !== null && !replacesPending;
+        const bounded = item.stored.remainingOccurrences !== null && !replacesPending;
         if (bounded) {
-            const reserved = await timeWebLatencyPhase('automation.sessionLifecycle.reserve', () => params.tx.automationTrigger.updateMany({
-                where: {
-                    id: row.id,
-                    revision: row.revision,
-                    remainingOccurrences: { gt: 0 },
-                },
-                data: { remainingOccurrences: { decrement: 1 } },
-            }));
-            if (reserved.count !== 1) continue;
-            row.remainingOccurrences = stored.remainingOccurrences! - 1;
+            boundedIds.add(item.row.id);
+            const ids = toReserveByRevision.get(item.row.revision);
+            if (ids) ids.push(item.row.id);
+            else toReserveByRevision.set(item.row.revision, [item.row.id]);
         }
-        candidates.push({ row, cause, reserved: bounded });
+        eligibleMatched.push({ row: item.row, stored: item.stored, cause: item.cause, bounded });
+    }
+
+    const reservedIds = new Set<string>();
+    if (toReserveByRevision.size > 0) {
+        await timeWebLatencyPhase('automation.sessionLifecycle.reserve', async () => {
+            for (const [revision, ids] of toReserveByRevision) {
+                if (supportsUpdateManyAndReturn) {
+                    for (const chunk of automationPortableQueryChunks({
+                        values: ids,
+                        bindingsPerValue: 1,
+                        fixedBindings: 3,
+                    })) {
+                        const updated = await params.tx.automationTrigger.updateManyAndReturn({
+                            where: {
+                                id: { in: [...chunk] },
+                                revision,
+                                remainingOccurrences: { gt: 0 },
+                            },
+                            data: { remainingOccurrences: { decrement: 1 } },
+                            select: { id: true },
+                        });
+                        for (const row of updated) reservedIds.add(row.id);
+                    }
+                } else {
+                    for (const id of ids) {
+                        const reserved = await params.tx.automationTrigger.updateMany({
+                            where: {
+                                id,
+                                revision,
+                                remainingOccurrences: { gt: 0 },
+                            },
+                            data: { remainingOccurrences: { decrement: 1 } },
+                        });
+                        if (reserved.count === 1) reservedIds.add(id);
+                    }
+                }
+            }
+        });
+    }
+
+    for (const item of eligibleMatched) {
+        if (item.bounded) {
+            if (!reservedIds.has(item.row.id)) continue;
+            item.row.remainingOccurrences = item.stored.remainingOccurrences! - 1;
+        }
+        candidates.push({ row: item.row, cause: item.cause, reserved: item.bounded });
     }
     if (exhausted.length > 0) {
         const existingKeys = new Set<string>();
@@ -385,6 +487,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         admissions,
     });
 
+    const restoreTriggerIds: string[] = [];
     for (let index = 0; index < candidates.length; index += 1) {
         const candidate = candidates[index]!;
         const result = results[index]!;
@@ -402,11 +505,20 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
             budgetConsumedWithoutRun.add(candidate.row.automationId);
             continue;
         }
-        await params.tx.automationTrigger.update({
-            where: { id: candidate.row.id },
-            data: { remainingOccurrences: { increment: 1 } },
-        });
+        restoreTriggerIds.push(candidate.row.id);
         candidate.row.remainingOccurrences = (candidate.row.remainingOccurrences ?? 0) + 1;
+    }
+    if (restoreTriggerIds.length > 0) {
+        for (const chunk of automationPortableQueryChunks({
+            values: restoreTriggerIds,
+            bindingsPerValue: 1,
+            fixedBindings: 1,
+        })) {
+            await params.tx.automationTrigger.updateMany({
+                where: { id: { in: [...chunk] } },
+                data: { remainingOccurrences: { increment: 1 } },
+            });
+        }
     }
     await publishNoRunBudgetConsumptionTx({
         tx: params.tx,

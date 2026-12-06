@@ -34,9 +34,11 @@ import {
 import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 
 import {
+    listActivelyFollowingAccountIdsBySessionInTx,
     listActivelyFollowingAccountIdsInTx,
     resolveSessionFollowFactsInTx,
 } from "./followFacts";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 /**
  * `AccountSessionReadState` is the sole durable viewer-read owner (L09B-I1).
@@ -375,6 +377,40 @@ export async function listRelevantAccountIdsForSessionBadgeRefresh(
     sessionId: string,
 ): Promise<readonly string[]> {
     return await listRelevantAccountIdsForSessionBadgeRefreshInTx(db, { sessionId });
+}
+
+/** Set-oriented sibling for coalesced multi-Session badge refreshes. */
+export async function listRelevantAccountIdsBySessionForBadgeRefreshInTx(
+    tx: SessionReader,
+    sessionIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+    const unique = [...new Set(sessionIds)];
+    const bySession = new Map<string, readonly string[]>();
+    if (unique.length === 0) return bySession;
+    const ownerBySession = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: unique, bindingsPerValue: 1 })) {
+        const rows = await tx.session.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, accountId: true },
+        });
+        for (const row of rows) ownerBySession.set(row.id, row.accountId);
+    }
+    const existingIds = [...ownerBySession.keys()];
+    if (existingIds.length === 0) return bySession;
+    const followingBySession = new Map<string, string[]>();
+    for (const ids of portableQueryChunks({ values: existingIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const batch = await listActivelyFollowingAccountIdsBySessionInTx(tx, { sessionIds: ids });
+        for (const [sessionId, accounts] of batch) {
+            const list = followingBySession.get(sessionId);
+            if (list) list.push(...accounts);
+            else followingBySession.set(sessionId, [...accounts]);
+        }
+    }
+    for (const [sessionId, ownerAccountId] of ownerBySession) {
+        const following = followingBySession.get(sessionId) ?? [];
+        bySession.set(sessionId, [...new Set([ownerAccountId, ...following])]);
+    }
+    return bySession;
 }
 
 export type ViewerReadCursorOperationError =

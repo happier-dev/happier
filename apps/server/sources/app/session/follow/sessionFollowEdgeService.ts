@@ -28,6 +28,7 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 
 import {
     resolveEffectiveSessionAccess,
+    resolveSessionAccessForSessionsInTx,
 } from "@/app/session/access/sessionAccess";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
@@ -463,6 +464,46 @@ async function loadSession(tx: Tx, sessionId: string): Promise<SessionRow | null
     return await tx.session.findUnique({ where: { id: sessionId }, select: withSessionContentSelect(SESSION_SELECT) }).then(decodeSessionStoredContent);
 }
 
+async function loadSessionsById(tx: Tx, sessionIds: readonly string[]): Promise<Map<string, SessionRow>> {
+    const unique = [...new Set(sessionIds)];
+    const byId = new Map<string, SessionRow>();
+    if (unique.length === 0) return byId;
+    for (const ids of portableQueryChunks({ values: unique, bindingsPerValue: 1 })) {
+        const rows = await tx.session.findMany({
+            where: { id: { in: [...ids] } },
+            select: withSessionContentSelect(SESSION_SELECT),
+        }).then(decodeSessionStoredContent);
+        for (const row of rows) byId.set(row.id, row);
+    }
+    return byId;
+}
+
+async function resolveReadableSessionIdsInTx(
+    tx: Tx,
+    accountId: string,
+    sessionIds: readonly string[],
+    authentication: SessionAccessAuthentication,
+): Promise<Set<string>> {
+    const unique = [...new Set(sessionIds)];
+    const readable = new Set<string>();
+    if (unique.length === 0) return readable;
+    if (authentication.sessionRuntimePrincipal) {
+        for (const sessionId of unique) {
+            if (await canReadSession(tx, accountId, sessionId, authentication)) readable.add(sessionId);
+        }
+        return readable;
+    }
+    const accesses = await resolveSessionAccessForSessionsInTx(tx, {
+        sessionIds: unique,
+        accountIds: [accountId],
+        authentication,
+    });
+    for (const [sessionId, perAccount] of accesses) {
+        if (perAccount.get(accountId)?.capabilities.readTranscript === true) readable.add(sessionId);
+    }
+    return readable;
+}
+
 async function isActingAccountActive(tx: Tx, accountId: string): Promise<boolean> {
     const account = await tx.account.findUnique({ where: { id: accountId }, select: { status: true } });
     return account?.status === AccountStatus.active;
@@ -779,12 +820,15 @@ export async function listSessionFollowSources(input: Readonly<{
             ...(selection.limit === undefined ? {} : { take: selection.limit + 1 }),
         });
         const page = pageFollowListV1({ scope, rows: edges, key: row => row.sourceKey, cursor: selection.cursor, limit: selection.limit });
+        const pageSessionEdges = page.rows.map(row => ({ row, edge: readSessionEdge(row) }));
+        const candidateSourceSessionIds = pageSessionEdges.flatMap(({ edge }) => edge ? [edge.sourceSessionId] : []);
+        const readableSourceIds = await resolveReadableSessionIdsInTx(tx, input.accountId, candidateSourceSessionIds, input.authentication);
+        const sourceSessionsById = await loadSessionsById(tx, [...readableSourceIds]);
         const visible: FollowSourceRelationV1[] = [];
-        for (const row of page.rows) {
-            const edge = readSessionEdge(row);
+        for (const { row, edge } of pageSessionEdges) {
             if (edge) {
-                if (!await canReadSession(tx, input.accountId, edge.sourceSessionId, input.authentication)) continue;
-                const source = await loadSession(tx, edge.sourceSessionId);
+                if (!readableSourceIds.has(edge.sourceSessionId)) continue;
+                const source = sourceSessionsById.get(edge.sourceSessionId) ?? null;
                 const dormant = destination.archivedAt !== null || source === null || source.archivedAt !== null;
                 visible.push(projectSource(edge, source, dormant));
             } else {
@@ -832,11 +876,18 @@ export async function listSessionFollowers(input: Readonly<{
         const rows = await tx.sessionFollowEdge.findMany({ where: { sourceSessionId: input.sourceSessionId,
             relation: { in: ['follower', 'manager'] } }, select: EDGE_SELECT,
             orderBy: [{ destinationSessionId: 'asc' }, { relation: 'asc' }] });
+        const parsedEdges = rows.map(row => readSessionEdge(row)).filter((edge): edge is NonNullable<typeof edge> => edge !== null);
+        const readableDestinationIds = await resolveReadableSessionIdsInTx(
+            tx,
+            input.accountId,
+            parsedEdges.map(edge => edge.destinationSessionId),
+            input.authentication,
+        );
+        const destinationsById = await loadSessionsById(tx, [...readableDestinationIds]);
         const sources: SessionFollowSourceV1[] = [];
-        for (const row of rows) {
-            const edge = readSessionEdge(row);
-            if (!edge || !await canReadSession(tx, input.accountId, edge.destinationSessionId, input.authentication)) continue;
-            const destination = await loadSession(tx, edge.destinationSessionId);
+        for (const edge of parsedEdges) {
+            if (!readableDestinationIds.has(edge.destinationSessionId)) continue;
+            const destination = destinationsById.get(edge.destinationSessionId);
             if (destination) sources.push({ ...projectSource(edge, source, source.archivedAt !== null || destination.archivedAt !== null), relation: edge.relation });
         }
         const census = await readSessionPersonalFollowerCensusInTx(tx, { accountId: input.accountId, sessionId: input.sourceSessionId });
@@ -869,12 +920,22 @@ export async function listOtherSessionFollowers(input: Readonly<{
         const sourceKey = sourceKeyForSessionFollowSourceV1(input.source);
         const rows = await tx.sessionFollowEdge.findMany({ where: { sourceKey, relation: 'follower' },
             select: EDGE_SELECT, orderBy: { destinationSessionId: 'asc' } });
+        const expectedSourceJson = JSON.stringify(input.source);
+        for (const row of rows) {
+            if (JSON.stringify(sourceForSessionFollowEdgeV1(row)) !== expectedSourceJson)
+                throw new Error('Follow Run source digest collision');
+        }
+        const readableDestinationIds = await resolveReadableSessionIdsInTx(
+            tx,
+            input.accountId,
+            rows.map(row => row.destinationSessionId),
+            input.authentication,
+        );
+        const destinationsById = await loadSessionsById(tx, [...readableDestinationIds]);
         const sources: FollowSourceRelationV1[] = [];
         for (const row of rows) {
-            if (JSON.stringify(sourceForSessionFollowEdgeV1(row)) !== JSON.stringify(input.source))
-                throw new Error('Follow Run source digest collision');
-            if (!await canReadSession(tx, input.accountId, row.destinationSessionId, input.authentication)) continue;
-            const destination = await loadSession(tx, row.destinationSessionId);
+            if (!readableDestinationIds.has(row.destinationSessionId)) continue;
+            const destination = destinationsById.get(row.destinationSessionId);
             if (!destination) continue;
             const projected = await projectOtherFollowSourceInTx(tx, row, destination.archivedAt !== null);
             if (projected) {

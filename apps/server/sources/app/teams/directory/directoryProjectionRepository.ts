@@ -210,6 +210,325 @@ function workosEventStageMarker(eventId: string, attemptId?: string): string {
     return `workos-event:${eventId}:${attemptId ?? "self-contained"}`;
 }
 
+function shouldUpdateExternalObservation(
+    existingUpdatedAt: Date | null,
+    incomingUpdatedAt: Date | null,
+): boolean {
+    if (incomingUpdatedAt === null) return existingUpdatedAt === null;
+    return existingUpdatedAt === null || existingUpdatedAt.getTime() < incomingUpdatedAt.getTime();
+}
+
+async function resolveDirectorySourceTeamIdInTx(tx: Tx, sourceId: string): Promise<string> {
+    const source = await tx.teamDirectorySource.findUnique({
+        where: { id: sourceId },
+        select: { teamId: true },
+    });
+    if (!source) throw new Error(`Directory source ${sourceId} not found`);
+    return source.teamId;
+}
+
+async function applyPeopleBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        sourceId: string;
+        reconcileRunId: string;
+        people: readonly DirectoryPerson[];
+        teamId?: string;
+        activeStage?: boolean;
+    }>,
+): Promise<void> {
+    if (params.people.length === 0) return;
+    const uniqueIds = [...new Set(params.people.map((person) => person.externalUserId))];
+    const existingById = new Map<string, {
+        externalUpdatedAt: Date | null;
+        state: string;
+        boundAccountId: string | null;
+    }>();
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamProvisionedIdentity.findMany({
+            where: { directorySourceId: params.sourceId, externalUserId: { in: [...ids] } },
+            select: { externalUserId: true, externalUpdatedAt: true, state: true, boundAccountId: true },
+        });
+        for (const row of rows) {
+            existingById.set(row.externalUserId, {
+                externalUpdatedAt: row.externalUpdatedAt,
+                state: row.state,
+                boundAccountId: row.boundAccountId,
+            });
+        }
+    }
+
+    type PersonObservation = {
+        externalSubjectId: string | null;
+        normalizedEmail: string | null;
+        displayName: string | null;
+        externalLogin: string | null;
+        state: "active" | "suspended";
+        externalUpdatedAt: Date | null;
+    };
+    const toCreate = new Map<string, PersonObservation & { lastSeenReconcileRunId: string }>();
+    const toUpdate = new Map<string, Partial<PersonObservation> & { lastSeenReconcileRunId?: string }>();
+    const markerOnlyIds = new Set<string>();
+
+    for (const person of params.people) {
+        const externalUpdatedAt = person.externalUpdatedAt ?? null;
+        const observation: PersonObservation = {
+            externalSubjectId: preserveOptionalOpaqueId(person.externalSubjectId),
+            normalizedEmail: normalizeOptionalEmail(person.email),
+            displayName: normalizeOptionalText(person.displayName),
+            externalLogin: normalizeOptionalText(person.login),
+            state: person.active ? "active" : "suspended",
+            externalUpdatedAt,
+        };
+        const existing = existingById.get(person.externalUserId);
+        if (!existing) {
+            const pendingCreate = toCreate.get(person.externalUserId);
+            if (!pendingCreate) {
+                toCreate.set(person.externalUserId, { ...observation, lastSeenReconcileRunId: params.reconcileRunId });
+            } else {
+                pendingCreate.lastSeenReconcileRunId = params.reconcileRunId;
+                if (shouldUpdateExternalObservation(pendingCreate.externalUpdatedAt, externalUpdatedAt)) {
+                    Object.assign(pendingCreate, observation);
+                }
+            }
+            continue;
+        }
+        const boundState = params.activeStage && existing.boundAccountId !== null ? existing.state : undefined;
+        const activeStageMeta = boundState === undefined ? undefined : { stateChanged: boundState !== observation.state };
+        const advancesObservation = shouldUpdateExternalObservation(existing.externalUpdatedAt, externalUpdatedAt);
+        if (advancesObservation) {
+            const prevUpdate = toUpdate.get(person.externalUserId) ?? {};
+            const nextUpdate: Partial<PersonObservation> & { lastSeenReconcileRunId?: string } = {
+                ...prevUpdate,
+                ...observation,
+                ...(!activeStageMeta || activeStageMeta.stateChanged
+                    ? { lastSeenReconcileRunId: params.reconcileRunId }
+                    : {}),
+            };
+            toUpdate.set(person.externalUserId, nextUpdate);
+            markerOnlyIds.delete(person.externalUserId);
+            existing.externalUpdatedAt = externalUpdatedAt;
+            existing.state = observation.state;
+        } else if (!activeStageMeta) {
+            const prevUpdate = toUpdate.get(person.externalUserId);
+            if (prevUpdate) prevUpdate.lastSeenReconcileRunId = params.reconcileRunId;
+            else markerOnlyIds.add(person.externalUserId);
+        }
+    }
+
+    if (toCreate.size > 0) {
+        const teamId = params.teamId ?? await resolveDirectorySourceTeamIdInTx(tx, params.sourceId);
+        const createRows = [...toCreate.entries()].map(([externalUserId, data]) => ({
+            directorySourceId: params.sourceId,
+            teamId,
+            externalUserId,
+            ...data,
+        }));
+        for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 10 })) {
+            await tx.teamProvisionedIdentity.createMany({ data: [...chunk] });
+        }
+    }
+    if (markerOnlyIds.size > 0) {
+        for (const ids of portableQueryChunks({ values: [...markerOnlyIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.teamProvisionedIdentity.updateMany({
+                where: { directorySourceId: params.sourceId, externalUserId: { in: [...ids] } },
+                data: { lastSeenReconcileRunId: params.reconcileRunId },
+            });
+        }
+    }
+    for (const [externalUserId, data] of toUpdate) {
+        await tx.teamProvisionedIdentity.update({
+            where: {
+                directorySourceId_externalUserId: {
+                    directorySourceId: params.sourceId,
+                    externalUserId,
+                },
+            },
+            data,
+        });
+    }
+}
+
+async function applyGroupsBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        sourceId: string;
+        reconcileRunId: string;
+        groups: readonly DirectoryGroup[];
+    }>,
+): Promise<void> {
+    if (params.groups.length === 0) return;
+    const uniqueIds = [...new Set(params.groups.map((group) => group.externalGroupId))];
+    const existingById = new Map<string, { externalUpdatedAt: Date | null }>();
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamDirectoryGroup.findMany({
+            where: { directorySourceId: params.sourceId, externalGroupId: { in: [...ids] } },
+            select: { externalGroupId: true, externalUpdatedAt: true },
+        });
+        for (const row of rows) existingById.set(row.externalGroupId, { externalUpdatedAt: row.externalUpdatedAt });
+    }
+
+    type GroupObservation = {
+        externalDisplayName: string;
+        state: "active";
+        externalUpdatedAt: Date | null;
+    };
+    const toCreate = new Map<string, GroupObservation & { lastSeenReconcileRunId: string }>();
+    const toUpdate = new Map<string, GroupObservation & { lastSeenReconcileRunId: string }>();
+    const markerOnlyIds = new Set<string>();
+
+    for (const group of params.groups) {
+        const externalUpdatedAt = group.externalUpdatedAt ?? null;
+        const observation: GroupObservation = {
+            externalDisplayName: group.displayName,
+            state: "active",
+            externalUpdatedAt,
+        };
+        const existing = existingById.get(group.externalGroupId);
+        if (!existing) {
+            const pendingCreate = toCreate.get(group.externalGroupId);
+            if (!pendingCreate) {
+                toCreate.set(group.externalGroupId, { ...observation, lastSeenReconcileRunId: params.reconcileRunId });
+            } else {
+                pendingCreate.lastSeenReconcileRunId = params.reconcileRunId;
+                if (shouldUpdateExternalObservation(pendingCreate.externalUpdatedAt, externalUpdatedAt)) {
+                    Object.assign(pendingCreate, observation);
+                }
+            }
+            continue;
+        }
+        if (shouldUpdateExternalObservation(existing.externalUpdatedAt, externalUpdatedAt)) {
+            toUpdate.set(group.externalGroupId, { ...observation, lastSeenReconcileRunId: params.reconcileRunId });
+            markerOnlyIds.delete(group.externalGroupId);
+            existing.externalUpdatedAt = externalUpdatedAt;
+        } else if (!toUpdate.has(group.externalGroupId)) {
+            markerOnlyIds.add(group.externalGroupId);
+        }
+    }
+
+    if (toCreate.size > 0) {
+        const createRows = [...toCreate.entries()].map(([externalGroupId, data]) => ({
+            directorySourceId: params.sourceId,
+            externalGroupId,
+            ...data,
+        }));
+        for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 6 })) {
+            await tx.teamDirectoryGroup.createMany({ data: [...chunk] });
+        }
+    }
+    if (markerOnlyIds.size > 0) {
+        for (const ids of portableQueryChunks({ values: [...markerOnlyIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.teamDirectoryGroup.updateMany({
+                where: { directorySourceId: params.sourceId, externalGroupId: { in: [...ids] } },
+                data: { lastSeenReconcileRunId: params.reconcileRunId },
+            });
+        }
+    }
+    for (const [externalGroupId, data] of toUpdate) {
+        await tx.teamDirectoryGroup.update({
+            where: {
+                directorySourceId_externalGroupId: {
+                    directorySourceId: params.sourceId,
+                    externalGroupId,
+                },
+            },
+            data,
+        });
+    }
+}
+
+async function upsertGroupMembersBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        sourceId: string;
+        members: readonly DirectoryGroupMember[];
+        reconcileRunId: string;
+    }>,
+): Promise<void> {
+    if (params.members.length === 0) return;
+    const deduped = new Map<string, DirectoryGroupMember>();
+    for (const member of params.members) {
+        deduped.set(`${member.externalGroupId}\u0000${member.externalUserId}`, member);
+    }
+    const members = [...deduped.values()];
+    const existingByKey = new Map<string, string | null>();
+    const byGroup = new Map<string, string[]>();
+    for (const member of members) {
+        const users = byGroup.get(member.externalGroupId);
+        if (users) users.push(member.externalUserId);
+        else byGroup.set(member.externalGroupId, [member.externalUserId]);
+    }
+    if (byGroup.size === 1) {
+        const [[externalGroupId, userIds]] = byGroup.entries();
+        for (const ids of portableQueryChunks({ values: userIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await tx.teamDirectoryGroupMember.findMany({
+                where: { directorySourceId: params.sourceId, externalGroupId, externalUserId: { in: [...ids] } },
+                select: { externalGroupId: true, externalUserId: true, lastSeenReconcileRunId: true },
+            });
+            for (const row of rows) {
+                existingByKey.set(`${row.externalGroupId}\u0000${row.externalUserId}`, row.lastSeenReconcileRunId);
+            }
+        }
+    } else {
+        for (const chunk of portableQueryChunks({ values: members, bindingsPerValue: 2, fixedBindings: 1 })) {
+            const rows = await tx.teamDirectoryGroupMember.findMany({
+                where: {
+                    directorySourceId: params.sourceId,
+                    OR: chunk.map((member) => ({
+                        externalGroupId: member.externalGroupId,
+                        externalUserId: member.externalUserId,
+                    })),
+                },
+                select: { externalGroupId: true, externalUserId: true, lastSeenReconcileRunId: true },
+            });
+            for (const row of rows) {
+                existingByKey.set(`${row.externalGroupId}\u0000${row.externalUserId}`, row.lastSeenReconcileRunId);
+            }
+        }
+    }
+
+    const toCreate: Array<{
+        directorySourceId: string;
+        externalGroupId: string;
+        externalUserId: string;
+        lastSeenReconcileRunId: string;
+    }> = [];
+    const toUpdateByGroup = new Map<string, string[]>();
+    for (const member of members) {
+        const key = `${member.externalGroupId}\u0000${member.externalUserId}`;
+        if (!existingByKey.has(key)) {
+            toCreate.push({
+                directorySourceId: params.sourceId,
+                externalGroupId: member.externalGroupId,
+                externalUserId: member.externalUserId,
+                lastSeenReconcileRunId: params.reconcileRunId,
+            });
+        } else if (existingByKey.get(key) !== params.reconcileRunId) {
+            const list = toUpdateByGroup.get(member.externalGroupId);
+            if (list) list.push(member.externalUserId);
+            else toUpdateByGroup.set(member.externalGroupId, [member.externalUserId]);
+        }
+    }
+
+    if (toCreate.length > 0) {
+        for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 4 })) {
+            await tx.teamDirectoryGroupMember.createMany({ data: [...chunk] });
+        }
+    }
+    for (const [externalGroupId, userIds] of toUpdateByGroup) {
+        for (const ids of portableQueryChunks({ values: userIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            await tx.teamDirectoryGroupMember.updateMany({
+                where: {
+                    directorySourceId: params.sourceId,
+                    externalGroupId,
+                    externalUserId: { in: [...ids] },
+                },
+                data: { lastSeenReconcileRunId: params.reconcileRunId },
+            });
+        }
+    }
+}
+
 async function stageKnownGroupMembers(
     tx: Tx,
     params: Readonly<{
@@ -219,50 +538,24 @@ async function stageKnownGroupMembers(
         marker: string;
         personReconcileRunId: string;
         activeStage?: boolean;
+        teamId?: string;
     }>,
 ): Promise<void> {
-    const externalUserIds = [...new Set(params.people.map((person) => person.externalUserId))];
-    const states = new Map<string, string>();
-    if (params.activeStage) {
-        for (const ids of portableQueryChunks({ values: externalUserIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const identities = await tx.teamProvisionedIdentity.findMany({
-                where: {
-                    directorySourceId: params.sourceId, externalUserId: { in: [...ids] }, boundAccountId: { not: null },
-                },
-                select: { externalUserId: true, state: true },
-            });
-            for (const identity of identities) states.set(identity.externalUserId, identity.state);
-        }
-    }
-    for (const person of params.people) {
-        // Unbound people keep their normal observation stamp. Bound people
-        // additionally use the stamp to identify a changed native lifetime.
-        const boundState = states.get(person.externalUserId);
-        await applyPerson(tx, {
-            sourceId: params.sourceId,
-            reconcileRunId: params.personReconcileRunId,
-        }, person, boundState === undefined ? undefined : {
-            stateChanged: boundState !== (person.active ? "active" : "suspended"),
-        });
-    }
-    for (const externalUserId of externalUserIds) {
-        await tx.teamDirectoryGroupMember.upsert({
-            where: {
-                directorySourceId_externalGroupId_externalUserId: {
-                    directorySourceId: params.sourceId,
-                    externalGroupId: params.externalGroupId,
-                    externalUserId,
-                },
-            },
-            create: {
-                directorySourceId: params.sourceId,
-                externalGroupId: params.externalGroupId,
-                externalUserId,
-                lastSeenReconcileRunId: params.marker,
-            },
-            update: { lastSeenReconcileRunId: params.marker },
-        });
-    }
+    await applyPeopleBatchInTx(tx, {
+        sourceId: params.sourceId,
+        reconcileRunId: params.personReconcileRunId,
+        people: params.people,
+        teamId: params.teamId,
+        activeStage: params.activeStage,
+    });
+    await upsertGroupMembersBatchInTx(tx, {
+        sourceId: params.sourceId,
+        members: params.people.map((person) => ({
+            externalGroupId: params.externalGroupId,
+            externalUserId: person.externalUserId,
+        })),
+        reconcileRunId: params.marker,
+    });
 }
 
 async function replaceGroupMembers(
@@ -289,25 +582,27 @@ async function replaceGroupMembers(
     });
 }
 
-async function applyProjectionPageInTx(tx: Tx, params: DirectoryProjectionPage): Promise<void> {
-    for (const person of params.people ?? []) await applyPerson(tx, params, person);
-    for (const group of params.groups ?? []) await applyGroup(tx, params, group);
-    for (const member of params.groupMembers ?? []) {
-        await tx.teamDirectoryGroupMember.upsert({
-            where: {
-                directorySourceId_externalGroupId_externalUserId: {
-                    directorySourceId: params.sourceId,
-                    externalGroupId: member.externalGroupId,
-                    externalUserId: member.externalUserId,
-                },
-            },
-            create: {
-                directorySourceId: params.sourceId,
-                externalGroupId: member.externalGroupId,
-                externalUserId: member.externalUserId,
-                lastSeenReconcileRunId: params.reconcileRunId,
-            },
-            update: { lastSeenReconcileRunId: params.reconcileRunId },
+async function applyProjectionPageInTx(tx: Tx, params: DirectoryProjectionPage, teamId?: string): Promise<void> {
+    if (params.people?.length) {
+        await applyPeopleBatchInTx(tx, {
+            sourceId: params.sourceId,
+            reconcileRunId: params.reconcileRunId,
+            people: params.people,
+            teamId,
+        });
+    }
+    if (params.groups?.length) {
+        await applyGroupsBatchInTx(tx, {
+            sourceId: params.sourceId,
+            reconcileRunId: params.reconcileRunId,
+            groups: params.groups,
+        });
+    }
+    if (params.groupMembers?.length) {
+        await upsertGroupMembersBatchInTx(tx, {
+            sourceId: params.sourceId,
+            members: params.groupMembers,
+            reconcileRunId: params.reconcileRunId,
         });
     }
 }
@@ -468,22 +763,28 @@ class StaleProjectionRunError extends Error {}
  */
 export class DirectoryProjectionInvariantError extends Error {}
 
-async function hasCurrentProjectionRun(tx: Tx, params: Pick<DirectoryProjectionPage, "sourceId" | "reconcileRunId">) {
+async function readCurrentProjectionRunInTx(tx: Tx, params: Pick<DirectoryProjectionPage, "sourceId" | "reconcileRunId">) {
     const source = await tx.teamDirectorySource.findFirst({
         where: {
             id: params.sourceId,
             state: "initializing",
             activeReconcileRunId: params.reconcileRunId,
         },
-        select: { kind: true },
+        select: { kind: true, teamId: true },
     });
-    return source !== null && await isDirectorySourceKindAllowedInTx(tx, source.kind);
+    if (source === null || !await isDirectorySourceKindAllowedInTx(tx, source.kind)) return null;
+    return source;
+}
+
+async function hasCurrentProjectionRun(tx: Tx, params: Pick<DirectoryProjectionPage, "sourceId" | "reconcileRunId">) {
+    return (await readCurrentProjectionRunInTx(tx, params)) !== null;
 }
 
 export async function commitDirectoryProjectionPage(params: DirectoryProjectionPage): Promise<DirectoryProjectionWriteResult> {
     return await inTx(async (tx): Promise<DirectoryProjectionWriteResult> => {
-        if (!await hasCurrentProjectionRun(tx, params)) return { applied: false, reason: "stale_run" };
-        await applyProjectionPageInTx(tx, params);
+        const currentRun = await readCurrentProjectionRunInTx(tx, params);
+        if (!currentRun) return { applied: false, reason: "stale_run" };
+        await applyProjectionPageInTx(tx, params, currentRun.teamId);
         return { applied: true };
     }, { isolationLevel: "Serializable" /* A source/run read must remain current throughout child projection writes. */ });
 }

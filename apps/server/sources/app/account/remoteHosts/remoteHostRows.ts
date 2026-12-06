@@ -11,7 +11,7 @@ import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSe
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { validateAccountSettingsVersionAtPublicationInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailableError } from '@/app/encryption/accountSettingsStorage';
-import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInTx,
+import { mutateReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowWithModeInTx,
   type ReservedAccountScopedKvRowDomain } from '@/app/kv/reservedAccountScopedKvRow';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
@@ -42,7 +42,13 @@ export function markRemoteHostCatalogRowChangedInTx(tx: Tx, input: Readonly<{ ac
 }
 
 export async function readRemoteHostCatalogRowInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-  const row = await readReservedAccountScopedKvRowInTx(tx, { ...input,
+  const row = await readReservedAccountScopedKvRowInSnapshot(tx, { ...input,
+    physicalKey: REMOTE_HOST_ACCOUNT_KV_KEY_V1, domain: remoteHostRowDomain });
+  return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
+}
+
+async function readRemoteHostCatalogRowWithModeInTx(tx: Tx, input: Readonly<{ accountId: string; mode: 'plain' | 'e2ee' }>) {
+  const row = await readReservedAccountScopedKvRowWithModeInTx(tx, { ...input,
     physicalKey: REMOTE_HOST_ACCOUNT_KV_KEY_V1, domain: remoteHostRowDomain });
   return row.status === 'present' ? { status: 'present' as const, revision: row.revision, content: row.envelope } : row;
 }
@@ -64,7 +70,7 @@ export async function validateRemoteHostReferenceCensusInTx(tx: Tx, input: Reado
   const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
-  const row = await readRemoteHostCatalogRowInTx(tx, input);
+  const row = await readRemoteHostCatalogRowWithModeInTx(tx, { accountId: input.accountId, mode: fence.account.currentness.encryptionMode });
   if (row.status !== 'present' && row.status !== 'absent' && row.status !== 'deleted') return row;
   const capture = input.capture;
   if (capture === undefined) return row.status === 'absent'
@@ -95,7 +101,7 @@ export async function mutateRemoteHostCatalogRowInTx(tx: Tx, input: RemoteHostCa
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   try { assertRemoteHostCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }
   catch { return { status: 'account-mode-mismatch' as const }; }
-  const previous = await readRemoteHostCatalogRowInTx(tx, input);
+  const previous = await readRemoteHostCatalogRowWithModeInTx(tx, { accountId: input.accountId, mode: fence.account.currentness.encryptionMode });
   if (previous.status !== 'present' && previous.status !== 'absent' && previous.status !== 'deleted') return previous;
   const previousRevision = previous.status === 'absent' ? 'absent' : previous.revision;
   if (previousRevision !== mutation.expectedRevision) return { status: 'conflict' as const,
@@ -144,6 +150,6 @@ export async function mutateRemoteHostCatalogRowInTx(tx: Tx, input: RemoteHostCa
     savedSecretRevisions: mutation.referencedSavedSecretRevisions.map(capture => ({ resourceId: capture.resourceId, expectedRevision: capture.revision })) }))
     return { status: 'references-invalid' as const };
   return mutateReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId, physicalKey: REMOTE_HOST_ACCOUNT_KV_KEY_V1,
-    expectedRevision: mutation.expectedRevision, envelope: mutation.content, domain: remoteHostRowDomain,
+    expectedRevision: mutation.expectedRevision, envelope: mutation.content, domain: remoteHostRowDomain, fence,
     markChanged: ({ tx: changeTx, revision }) => markRemoteHostCatalogRowChangedInTx(changeTx, { accountId: input.accountId, revision }) });
 }
