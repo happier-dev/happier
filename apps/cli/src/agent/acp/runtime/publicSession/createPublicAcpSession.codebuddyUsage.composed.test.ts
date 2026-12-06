@@ -7,7 +7,7 @@ import { createCodeBuddyPromptUsage } from '../../../../../../../packages/plugin
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
-import { deriveNativeUsageAccountingIdentity } from '@/usage/collector/nativeUsageAccountingIdentity';
+import { deriveNativeUsageOverlapIdentity } from '@/usage/collector/nativeUsageAccountingIdentity';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -75,7 +75,6 @@ it('accounts only the completed native CodeBuddy request, retains inference iden
     const witness = { authority: { serverId: 'home', accountId: 'account', machineId: 'machine' },
       storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'test-device-key.json') }),
       agent: { pluginId: 'happier.agent.codebuddy', localId: 'codebuddy' }, sourceKey: 'codebuddy-test-source', nativeSessionId: 'native-session' };
-    const identity = deriveNativeUsageAccountingIdentity({ ...witness, inferenceId: 'request-1' });
     const bridge = createNativeAgentSessionOperations(session, 'usage-session', undefined, undefined, {
       provider: 'codebuddy', accountingWitness: witness,
       publish: async input => { ingests.push(buildUsageEventIngestRequest({ sessionId: 'usage-session', ...input })); },
@@ -86,10 +85,15 @@ it('accounts only the completed native CodeBuddy request, retains inference iden
     try {
       await bridge.sendTurnPrompt('first', { localId: 'input-1', turnId: 'host-turn-1' });
       await expect.poll(() => ingests.length).toBe(1);
+      const observation = events.find(event => event.kind === 'usage-observed' && event.turnId === 'host-turn-1');
+      if (observation?.kind !== 'usage-observed') throw new Error('Missing first-turn usage observation');
+      const identity = deriveNativeUsageOverlapIdentity({
+        ...witness, inferenceId: 'request-1', observationId: observation.observationId, publication: 'observation',
+      });
       expect(ingests[0]).toMatchObject({ sessionId: 'usage-session', turnId: 'host-turn-1', scope: 'turn_delta',
         tokens: { input: 25200, output: 552, total: 25752, cacheRead: 113, reasoning: 505 },
-        externalKey: identity.externalKey, metadata: { usageAccounting: { nativeSessionId: identity.nativeSessionKey,
-          inferenceId: identity.externalKey, inputIncludesCache: true, outputIncludesReasoning: true } } });
+        externalKey: identity.publicationKey, metadata: { usageAccounting: { nativeSessionId: identity.nativeSessionKey,
+          inferenceId: identity.responseKey, inputIncludesCache: true, outputIncludesReasoning: true } } });
       await bridge.sendTurnPrompt('second', { localId: 'input-2', turnId: 'host-turn-2' });
       await expect.poll(() => ingests.length).toBe(2);
       expect(ingests[1]).toMatchObject({ tokens: { input: 7, output: 2, total: 9 }, turnId: 'host-turn-2' });
