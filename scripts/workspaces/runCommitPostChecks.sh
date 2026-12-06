@@ -49,9 +49,9 @@ norm() { sed -E 's/NOT_AT_[0-9A-Za-z]+/NOT_AT_REV/; s/^  \t/  /' | grep '^  ' | 
 # headbuild always ends with a TOTAL line; without it the bundle crashed and its error list means nothing.
 hbrun() { local out; out=$(node $HB "$PWD" "$1" 2>&1); printf '%s\n' "$out" | grep '^bundlegate:' >&2; printf '%s\n' "$out" | grep -q '^TOTAL ' || { echo "HEADBUILD FAILED rev=$1: $(printf '%s' "$out" | tail -c 300)" >&2; return 1; }
   printf '%s\n' "$out" | norm || true; }
-hb() { local sha; sha=$(git rev-parse "$1"); cached "hbg-$sha.txt" hbrun "$sha"; }
+hb() { local sha; sha=$(git rev-parse --verify "$1^{commit}") || return; cached "hbg-$sha.txt" hbrun "$sha"; }
 b=$(hb "$1") || { echo "gate unavailable: base bundle failed"; exit 75; }
-c=$(hbrun "$(git rev-parse "$2")") || { echo "gate unavailable: candidate bundle failed"; exit 75; }
+c=$(hb "$2") || { echo "gate unavailable: candidate bundle failed"; exit 75; }
 echo "gate: base $(printf '%s' "$b" | grep -c .) errors, candidate $(printf '%s' "$c" | grep -c .) errors"
 printf '%s\n' "$c" | cut -c1-220
 bundleCheck="Bundle and import check"

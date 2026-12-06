@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -29,7 +29,12 @@ test('post-commit export attribution confirms apparent new rows at the exact par
   const runner = join(workspaceScripts, 'runCommitPostChecks.sh');
   await cp(new URL('./runCommitPostChecks.sh', import.meta.url), runner);
   await writeFile(join(workspaceScripts, 'commitGate.mjs'), '');
-  await writeFile(join(tools, 'bundlegate.mjs'), 'console.log("TOTAL 0");\n');
+  const bundleRuns = join(repo, 'bundle-runs');
+  await writeFile(join(tools, 'bundlegate.mjs'), `
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(bundleRuns)}, process.argv[3] + '\\n');
+console.log("TOTAL 0");
+`);
   for (const script of ['cache.sh', 'compare.sh', 'scanrev.sh']) await cp(new URL(script, sidecar), join(tools, script));
 
   // The two rows reported against 56ab2558e99 also exist in fb4d0a3ce24.
@@ -78,4 +83,6 @@ for (const row of ${JSON.stringify(inherited)}) {
   const incomplete = await run(inherited, 1);
   assert.equal(incomplete.status, 75, incomplete.stdout + incomplete.stderr);
   assert.doesNotMatch(incomplete.stdout, /HAPPIER_POST_COMMIT_FAILURE/u);
+  assert.deepEqual((await readFile(bundleRuns, 'utf8')).trim().split('\n'), [parent, head],
+    'a retried post-commit scan should reuse both completed bundle results');
 });
