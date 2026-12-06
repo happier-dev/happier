@@ -1,8 +1,9 @@
 import { access } from 'node:fs/promises';
 import axios from 'axios';
 import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema, formatSharedSavedSecretRefV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
 
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -40,10 +41,14 @@ import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/c
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); });
 
-it.each([
+const guestProviderAdapters = [
   { agentId: 'claude', protocol: 'anthropic', credentialEnv: 'ANTHROPIC_AUTH_TOKEN' },
   { agentId: 'codex', protocol: 'openai-responses', credentialEnv: 'HAPPIER_CODEX_PROVIDER_API_KEY' },
-] as const)('uses the requester’s Saved Secret for the OpenRouter picker and $agentId launch on a shared Machine', async ({ agentId, protocol, credentialEnv }) => {
+] as const;
+const guestProviderCases = guestProviderAdapters.flatMap(adapter =>
+  (['plain', 'e2ee'] as const).map(mode => ({ ...adapter, mode })));
+
+it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the OpenRouter picker and $agentId launch on a shared Machine', async ({ agentId, protocol, credentialEnv, mode }) => {
   const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`, 'happier.provider.openrouter'] } });
   try {
     const machineId = 'worker';
@@ -71,6 +76,19 @@ it.each([
         content: { v: 1, kind: 'apiKey', name: 'Probe key', value } }),
     });
     const requesterMaterial = material('requester-a', 'a-private-probe');
+    const machineKey = new Uint8Array(32).fill(7);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const resourceDataKey = new Uint8Array(32).fill(11);
+    const requesterStoredContent = mode === 'plain' ? requesterMaterial.storedContent : sealSavedSecretResourceStoredContentV1({
+      resourceId: requesterMaterial.resourceId, mode: 'e2ee', resourceDataKey,
+      randomBytes: length => new Uint8Array(length).fill(12),
+      content: { v: 1, kind: 'apiKey', name: 'Probe key', value: 'a-private-probe' },
+    });
+    const recipientEnvelope = mode === 'plain' ? null : {
+      encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey,
+        recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64'),
+      recipientContentPublicKeyFingerprint: 'requester-content-fingerprint',
+    };
     let snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('run-account'),
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
@@ -84,8 +102,8 @@ it.each([
       const requester = config?.headers?.Authorization;
       expect(['Bearer run-account', 'Bearer unrelated-account']).toContain(requester);
       return { status: 200, data: { resources: requester === 'Bearer run-account' ? [{
-        resourceId: requesterMaterial.resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-        storedContent: requesterMaterial.storedContent,
+        resourceId: requesterMaterial.resourceId, encryptionMode: mode, recipientEnvelope,
+        storedContent: requesterStoredContent,
         entry: { ref, name: 'Probe key', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
           ownerAccountId: 'requester-a', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -108,8 +126,10 @@ it.each([
       }, resolveAddresses: async () => ['1.1.1.1'],
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
       modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); } });
+    const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, machineKey, publicKey };
     const createContext = (token = 'run-account') => {
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token,
+        encryption },
         snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
         serverHttpBaseUrl: 'https://requester-projection.invalid', isCurrent: async () => true,
         machineAdmission: { actorAccountId: token, custodianAccountId: 'worker-b', role: 'use' } });
@@ -148,7 +168,7 @@ it.each([
       }));
     const requesterReadScope = {
       serverUrl: 'https://requester-projection.invalid',
-      readCredentials: async () => ({ token: 'run-account', encryption: null }),
+      readCredentials: async () => ({ token: 'run-account', encryption }),
       readAccountSettingsSnapshot: async () => snapshot,
       isCurrent: () => true,
     };
@@ -195,8 +215,8 @@ it.each([
       savedSecretOperationContext: requester.savedSecretOperationContext,
       readModelProjection: createAccountScopedProviderModelProjectionReader({
         ...requesterReadScope,
-        localAdmittedProjection: { machineId, read: (projection, signal) =>
-          services.projectModelsForAccount(projection, { ...requester, signal }) },
+        localAdmittedProjection: { machineId, read: (projection, signal, admittedPrimaryCredential) =>
+          services.projectModelsForAccount(projection, { ...requester, signal, admittedPrimaryCredential }) },
       }),
       resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: fixture.happyHomeDir,
     });
@@ -204,6 +224,7 @@ it.each([
     expect(outsideLaunch).toMatchObject({
       ok: false, error: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' },
     });
+    const materialsBeforeLaunch = materials.mock.calls.length;
     const launch = await authorizeLaunch(context);
     expect(launch).toMatchObject({ ok: true, attempt: { authorization: { binding: { endpoint: { protocol } } } } });
     if (!launch.ok || !('materializeAfterHooks' in launch.attempt)) throw new Error('Expected external launch binding');
@@ -215,6 +236,7 @@ it.each([
       if (!materialized.ok) throw new Error('Expected requester binding metadata');
       const credential = materialized.materialization.providerEnvironmentOverlay.find(entry => entry.name === credentialEnv);
       expect(credential?.value === 'a-private-probe').toBe(true);
+      expect(materials.mock.calls.length - materialsBeforeLaunch).toBe(1);
       expect(materialized.materialization.providerEnvironmentOverlay.some(entry => entry.value?.includes('b-private-probe'))).toBe(false);
       const bindingStatus = await services.resolveBindingStatusForAccount(DaemonProviderBindingStatusRequestV1Schema.parse({
         machineId, agentTargetKey, selection, launchBinding: materialized.sessionBindingMetadata,

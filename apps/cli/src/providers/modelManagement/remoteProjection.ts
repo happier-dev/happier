@@ -120,14 +120,15 @@ export function createAccountScopedProviderModelProjectionReader(input: AccountS
   });
   const local = input.localAdmittedProjection;
   if (!local) return remote;
-  return (request, signal) => {
+  return (request, signal, admittedPrimaryCredential) => {
     if (request.machineId !== local.machineId || !request.sourceCatalog || !request.providerConnection) {
       return remote(request, signal);
     }
     // The local worker has the Agent adapter and can project custom connections.
-    // Keep the exact connection selector and its security fingerprint.
+    // Keep the exact connection selector, security fingerprint and host-private
+    // admission. The remote transport has its own Account material authority.
     const { sourceCatalog: _sourceCatalog, ...selection } = request;
-    return local.read(selection, signal);
+    return local.read(selection, signal, admittedPrimaryCredential);
   };
 }
 

@@ -45,6 +45,10 @@ export function providerSavedSecretAdmissionError(
   );
 }
 
+export type RuntimeProviderSavedSecretAdmission = SavedSecretCatalogOperationAdmissionV1 & Readonly<{
+  primaryReference: string | null;
+}>;
+
 /** Refresh only the selected shared credential at a new Provider operation's admission. */
 export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   connection: Pick<ResolvedProviderConnectionRecord, 'connectionId' | 'machineId' | 'authorization' | 'deployment' | 'source'>;
@@ -58,9 +62,9 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   /** Required companions of the operation's canonically selected transport only. */
   additionalCredentials?: readonly Readonly<{ slotId: string }>[];
   /** The same operation's primary acquisition, before its transport was selected. */
-  admittedPrimaryCredential?: SavedSecretCatalogOperationAdmissionV1;
+  admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission;
 }>): Promise<Readonly<
-  | ({ ok: true } & SavedSecretCatalogOperationAdmissionV1)
+  | ({ ok: true } & RuntimeProviderSavedSecretAdmission)
   | { ok: false; error: ProviderErrorV1 }
 >> {
   const { connection, snapshot } = input;
@@ -68,7 +72,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   if (!connection.authorization.authorized) {
     return { ok: false, error: createProviderErrorV1(connection.authorization.errorCode, context) };
   }
-  if (connection.deployment.kind === 'managedLocal') return { ok: true, snapshot, catalogRead: false };
+  if (connection.deployment.kind === 'managedLocal') return { ok: true, snapshot, catalogRead: false, primaryReference: null };
   const definition = connection.source.kind === 'contribution' ? connection.source.definition : connection.source.template;
   const usageSource = input.usageSourceId === undefined ? undefined
     : connection.source.kind === 'contribution'
@@ -78,23 +82,27 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
     return { ok: false, error: createProviderErrorV1('provider_probe_authorization_invalid', context) };
   }
   const credential = usageSource?.billingCredential ?? definition.credential;
-  if (!credential) return { ok: true, snapshot, catalogRead: false };
+  if (!credential) return { ok: true, snapshot, catalogRead: false, primaryReference: null };
   let references: { ref: string }[];
+  let primaryReference: string | null;
   try {
+    primaryReference = resolveProviderSecretBindingIdV1(input.providerSettings, connection.connectionId, connection.machineId, credential.slotId);
+    const admitted = input.admittedPrimaryCredential;
+    if (admitted && (admitted.snapshot.scopeKey !== snapshot.scopeKey || admitted.primaryReference !== primaryReference)) {
+      return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
+    }
     const slotIds = [credential.slotId, ...(input.additionalCredentials ?? []).map(row => row.slotId)];
-    const admittedPrimaryRef = input.admittedPrimaryCredential
-      ? resolveProviderSecretBindingIdV1(input.providerSettings, connection.connectionId, connection.machineId, credential.slotId)
-      : null;
     references = [...new Set(slotIds)].flatMap(slotId => {
-      const ref = resolveProviderSecretBindingIdV1(input.providerSettings, connection.connectionId, connection.machineId, slotId);
-      return ref !== null && ref !== admittedPrimaryRef && parseSavedSecretRefV1(ref).kind === 'shared_resource' ? [{ ref }] : [];
+      const ref = slotId === credential.slotId ? primaryReference
+        : resolveProviderSecretBindingIdV1(input.providerSettings, connection.connectionId, connection.machineId, slotId);
+      return ref !== null && ref !== admitted?.primaryReference && parseSavedSecretRefV1(ref).kind === 'shared_resource' ? [{ ref }] : [];
     });
   } catch (error) {
     // An unparseable binding is a configuration fault, not a Home read.
     return { ok: false, error: createProviderErrorV1('provider_secret_missing', context, error) };
   }
   if (!references.length) {
-    return { ok: true, snapshot, catalogRead: false };
+    return { ok: true, snapshot: input.admittedPrimaryCredential?.snapshot ?? snapshot, catalogRead: false, primaryReference };
   }
   if (!snapshot.scopeKey || input.getAccountSettingsSnapshot()?.scopeKey !== snapshot.scopeKey) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
@@ -118,7 +126,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
     }
     return { ok: true, snapshot: { ...snapshot, savedSecretResources: admitted.savedSecretResources,
       savedSecretCatalogState: admitted.savedSecretCatalogState,
-      settingsSecretsReadKeys: admitted.settingsSecretsReadKeys }, catalogRead: admission.catalogRead };
+      settingsSecretsReadKeys: admitted.settingsSecretsReadKeys }, catalogRead: admission.catalogRead, primaryReference };
   } catch (error) {
     if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
     return { ok: false, error: providerSavedSecretAdmissionError(error, context) };

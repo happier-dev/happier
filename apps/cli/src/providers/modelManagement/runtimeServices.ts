@@ -200,6 +200,7 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
   isCurrent(): boolean | Promise<boolean>;
   accountReadScope?: AccountScopedProviderReadInput;
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+  admittedPrimaryCredential?: RuntimeProviderOperationScope['admittedPrimaryCredential'];
   managedRuntimeAccount?: NonNullable<RuntimeProviderOperationScope['managedRuntimeAccount']>;
 }>;
 
@@ -208,6 +209,7 @@ export function createProviderAccountOperationScope(context: RuntimeProviderAcco
     resolveManagedPurposeBindingIntent: context.resolveManagedPurposeBindingIntent,
     isAccountCurrent: context.isCurrent,
     savedSecretOperationContext: context.savedSecretOperationContext ?? null,
+    admittedPrimaryCredential: context.admittedPrimaryCredential,
     managedRuntimeAccount: context.managedRuntimeAccount ?? null,
     accountReadScope: context.accountReadScope ?? null,
     resolveManagedPurposeBindingIntentSelection: context.resolveManagedPurposeBindingIntentSelection,

@@ -103,7 +103,7 @@ import type {
 } from '@/providers/connections/service/types';
 import type { ProviderLocalCatalogFallbackResult } from './localCommand';
 import type { ProviderProbeOperationScope } from './authorization';
-import { admitRuntimeProviderSavedSecret } from '@/providers/spawn/runtimeCredential';
+import { admitRuntimeProviderSavedSecret, type RuntimeProviderSavedSecretAdmission } from '@/providers/spawn/runtimeCredential';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshProviderConnectionUsage, type ProviderUsageParserBinding } from '@/daemon/connectedServices/accountUsage/providerConnectionUsage';
 import { readConnectedAccountProviderUsage, type ConnectedAccountUsageAuthority } from '@/daemon/connectedServices/accountUsage/connectedAccountUsageAuthority';
@@ -144,6 +144,8 @@ type RuntimeProviderPresentationIdentity = RuntimeProviderIdentity & Readonly<{
 
 /** Exact facts carried by a single live Provider operation. */
 export type RuntimeProviderOperationScope = ProviderProbeOperationScope & Readonly<{
+  /** Existing primary admission for this exact same-Machine launch projection. */
+  admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission;
   /** Exact executable-registry generation admitted for this operation. */
   resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
   /** Null is explicit Account custody without an issued transport reader. */
@@ -1074,6 +1076,7 @@ export function createRuntimeProviderServices(input: Readonly<{
     mode: SavedProbeMode,
     scope: RuntimeProviderOperationScope,
     admittedSnapshot?: ActiveAccountSettingsSnapshot,
+    admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission,
   ): Promise<SavedResolutionResult> {
     const snapshot = context.snapshot;
     if (!snapshot) return { ok: false, error: authorizationChanged(identity, 'account_snapshot_unavailable') };
@@ -1096,7 +1099,7 @@ export function createRuntimeProviderServices(input: Readonly<{
         const admission = await admitRuntimeProviderSavedSecret({
           connection: context.connection, providerSettings: context.providerSettings,
           snapshot: savedSecretSnapshot, getAccountSettingsSnapshot: scope.getAccountSettingsSnapshot ?? getSnapshot,
-          lifetime: scope.lifetime, additionalCredentials,
+          lifetime: scope.lifetime, additionalCredentials, admittedPrimaryCredential,
           ...(scope.getAccountSettingsSnapshot ? { operationContext: scope.savedSecretOperationContext ?? null } : {}),
         });
         if (admission.ok) savedSecretSnapshot = admission.snapshot;
@@ -1172,7 +1175,8 @@ export function createRuntimeProviderServices(input: Readonly<{
     // Use the ordinary probe admission to capture the selected Saved Secret facts
     // for the cache fingerprint. The presentation path never executes the probe.
     const resolveLocalCatalog = operationScope.savedSecretOperationContext
-      ? () => resolveSavedFromAdmittedContext(identity, context, 'catalog', operationScope)
+      ? () => resolveSavedFromAdmittedContext(identity, context, 'catalog', operationScope, undefined,
+        source?.matches ? operationScope.admittedPrimaryCredential : undefined)
       : undefined;
     const projection = await projectPresentationCatalogContext(identity, context,
       runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog);

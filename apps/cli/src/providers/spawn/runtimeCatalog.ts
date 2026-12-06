@@ -29,6 +29,7 @@ import {
 import { createProviderCatalogRefreshFingerprint } from '../probe/catalog';
 import { isRemoteProviderGatewayPlacement } from '../managed/gatewayPlacement';
 import type { SavedSecretCatalogResourceInputV1, SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
 
 export type ProviderRuntimeCatalogModelObservation = Readonly<{
   model: ProviderModelDescriptorV1;
@@ -46,6 +47,7 @@ export type ProviderRuntimeCatalogSelectionObservation = Readonly<{
 export type ProviderRuntimeModelProjectionReader = (
   request: DaemonProviderModelProjectionRequestV1,
   signal: AbortSignal,
+  admittedPrimaryCredential?: RuntimeProviderSavedSecretAdmission,
 ) => Promise<DaemonProviderModelProjectionResponseV1>;
 
 type SelectProviderRuntimeCatalogModelInput = Readonly<{

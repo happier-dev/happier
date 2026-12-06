@@ -1689,7 +1689,7 @@ export async function startDaemonSessionControlRuntime(
     };
     return createAccountScopedProviderModelProjectionReader({
       ...accountReadScope,
-      localAdmittedProjection: { machineId: attribution.machineId, read: async (request, signal) => {
+      localAdmittedProjection: { machineId: attribution.machineId, read: async (request, signal, admittedPrimaryCredential) => {
         const { resolveManagedPurposeBindingIntent } = requester;
         if (!params.projectProviderModelsForAccount || !resolveManagedPurposeBindingIntent) {
           return { status: 'error', error: createForegroundProviderError('provider_catalog_unavailable', { machineId: request.machineId }) };
@@ -1698,6 +1698,7 @@ export async function startDaemonSessionControlRuntime(
           getAccountSettingsSnapshot: savedSecretOperationContext.readSnapshot,
           resolveManagedPurposeBindingIntent,
           savedSecretOperationContext,
+          admittedPrimaryCredential,
           signal,
           isCurrent: () => isCurrent(signal),
         });

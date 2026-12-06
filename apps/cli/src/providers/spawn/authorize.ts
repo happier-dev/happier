@@ -62,13 +62,12 @@ import {
   type RetainedManagedProviderAuthorizationCurrentnessCheck,
 } from '../sessions/retainedManagedProviderPolicy';
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
-import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, resolveRuntimeProviderCredential } from './runtimeCredential';
+import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, resolveRuntimeProviderCredential, type RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
 import { bindExternalBackgroundTaskBrokerRequest, createHeaderlessBackgroundTaskCredentialLease } from '../broker/backgroundTaskExternalRequest';
 import type { BackgroundTaskBrokerRequest } from '../broker/backgroundTaskRequest';
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { readProviderSpawnCatalogSnapshot } from './catalogAdmission';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { SavedSecretCatalogOperationAdmissionV1 } from '@/settings/secrets/savedSecretCatalogRead';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { logger } from '@/ui/logger';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
@@ -621,7 +620,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
     });
     if (!admittedCatalog.ok) return admittedCatalog;
     let snapshot = admittedCatalog.snapshot;
-    let admittedSavedSecretCatalog: SavedSecretCatalogOperationAdmissionV1 | undefined;
+    let admittedSavedSecretCatalog: RuntimeProviderSavedSecretAdmission | undefined;
     const providerSettings = readProviderSettingsForCli(snapshot).settings;
     const connectionId = readSessionModelSelectionProviderConnectionId(input.selection);
     if (connectionId === null) {
@@ -756,6 +755,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       }
     }
     let runtimeModelObservation: ProviderRuntimeCatalogSelectionObservation | null;
+    const readModelProjection = input.readModelProjection;
     try {
       runtimeModelObservation = await observePhase('model_projection', () => awaitAbortableWithinProviderOperation(signal => resolveProviderRuntimeCatalogSelectionObservation({
           selection: input.selection,
@@ -769,7 +769,8 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
           registry,
           dnsEvidenceByEndpointUrl,
           ...(input.runtimeStateStore ? { runtimeStateStore: input.runtimeStateStore } : {}),
-          ...(input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
+          ...(readModelProjection ? { readModelProjection: (request, signal) =>
+            readModelProjection(request, signal, admittedSavedSecretCatalog) } : {}),
           signal,
           ...(additionalModelIds ? { additionalModelIds } : {}),
           ...(input.resolveManagedPurposeBindingIntent
