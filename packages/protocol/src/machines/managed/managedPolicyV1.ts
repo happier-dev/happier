@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '../../changes/index.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -36,6 +37,16 @@ export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.stri
   presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
+
+/** Managed inventory invalidation from a committed change row. True means its authority must be reopened. */
+export function readManagedMachineInventoryChangeV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>): true | string | null {
+  if (change.kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1) return true;
+  if (change.kind !== 'account') return null;
+  if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
+  const hint = change.hint;
+  if (change.entityId === 'self' || hint === null || typeof hint !== 'object' || !('managedMachinePolicy' in hint)) return null;
+  return ManagedMachinePolicyChangeHintV1Schema.safeParse(hint).success ? change.entityId : true;
+}
 /** Reserved Home-to-installed-controller preparation; it never carries Project input. */
 export const MANAGED_FINITE_WAKE_RPC_METHOD = 'managed.wake.finite.v1';
 export const ManagedFiniteWakeRequestV1Schema = lazyZodSchema(() => z.strictObject({

@@ -94,16 +94,17 @@ it.each([false, true])('keeps Deployment changes out of generic Account refreshe
     }
 });
 
-it('preserves exact managed rows across mixed pages and keeps access and unknown changes structural', () => {
+it('preserves exact managed rows across unrelated changes and recovers unclassified managed changes', () => {
     const row: ApiChangeEntry = { kind: 'account', entityId: 'managed-one', cursor: 1, changedAt: 0,
         hint: { managedMachinePolicy: true, machineId: 'controller' } };
     const plan = planSyncActionsFromChanges([row, { ...row, cursor: 2 },
-        { kind: 'machine', entityId: 'controller', cursor: 3, changedAt: 0 }]);
-    expect(plan).toMatchObject({ managedMachineChangedIds: ['managed-one'], invalidate: { settings: false } });
+        { kind: 'machine', entityId: 'controller', cursor: 3, changedAt: 0 },
+        { kind: 'account', entityId: 'self', cursor: 4, changedAt: 0, hint: { name: true } }]);
+    expect(plan.managedMachineChangedIds).toEqual(['managed-one']);
     expect(changePlanner.plannedChangesAffectManagedMachineInventory(plan)).toBe(true);
     for (const change of [
         { kind: 'machineRecipientAccess' as const, entityId: 'controller', cursor: 4, changedAt: 0 },
-        { kind: 'account' as const, entityId: 'self', cursor: 4, changedAt: 0 },
+        { kind: 'future-kind', entityId: 'future-row', cursor: 4, changedAt: 0 },
         { ...row, hint: { managedMachinePolicy: 'true' } },
     ]) expect(planSyncActionsFromChanges([row, change]).managedMachineChangedIds).toBeUndefined();
 });
@@ -456,7 +457,7 @@ describe('planSyncActionsFromChanges', () => {
             expect(plannedChangesAffectSessionListQuery(planned)).toBe(true);
             expect(planned.invalidate.savedSecretResources).toBe(true);
             expect(planned.machineResourcesAffect).toBe(true);
-            expect(planned.managedMachineInventoryAffect).toBe(true);
+            expect(planned.managedMachineInventoryAffect).toBe(false);
         }
         const settings = planSyncActionsFromChanges([buildChange({ cursor: 2, kind: 'account', entityId: 'self', hint: { settingsVersion: 8 } })]);
         expect(plannedChangesAffectSessionListQuery(settings)).toBe(false);
@@ -472,7 +473,7 @@ describe('planSyncActionsFromChanges', () => {
         ]) {
             const mixed = planSyncActionsFromChanges(changes);
             expect(mixed.machineResourcesAffect).toBe(true);
-            expect(mixed.managedMachineInventoryAffect).toBe(true);
+            expect(mixed.managedMachineInventoryAffect).toBe(false);
         }
     });
 
@@ -827,7 +828,7 @@ describe('planSyncActionsFromChanges', () => {
                 for (const planned of [planSyncActionsFromChanges([change]),
                     planSyncActionsFromChanges([buildChange({ cursor: 1, kind: 'account', entityId: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 }), change])]) {
                     expect(planned.machineResourcesAffect, change.entityId).toBe(true);
-                    expect(planned.managedMachineInventoryAffect, change.entityId).toBe(true);
+                    expect(planned.managedMachineInventoryAffect, change.entityId).toBe(false);
                     expect(plannedChangesAffectProfileCatalog(planned), change.entityId).toBe(true);
                 }
             }

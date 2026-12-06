@@ -1602,7 +1602,11 @@ async function connectManagedServer(
                                 sessionId => Boolean(storage.getState().sessionListRowsByServerId[entry.id]?.[sessionId]),
                                 parsedAccountUpdate.data);
                         } else {
-                            accountEvent = publishHomeAccountChangeForRouting(entry.id);
+                            const account = parsedAccountUpdate?.success && parsedAccountUpdate.data.body.t === 'update-account'
+                                ? parsedAccountUpdate.data.body : undefined;
+                            accountEvent = publishHomeAccountChangeForRouting(entry.id, undefined, account
+                                ? { source: 'socket', managedMachineInventoryAffect: account.encryptionCurrentness !== undefined }
+                                : undefined);
                         }
                         if (accountEvent.accountSettingsAffects) {
                             schedulePushTokenReconciliationForHome(entry.id);

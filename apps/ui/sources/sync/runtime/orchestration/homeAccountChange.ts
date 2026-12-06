@@ -510,7 +510,7 @@ export function publishHomeAccountChangeWake(
     wake: HomeAccountChangeWake,
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
-    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect'>>,
+    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect' | 'managedMachineChanges'>>,
     options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
@@ -525,7 +525,11 @@ export function publishHomeAccountChangeWake(
         // Even a content-free focused push has a feed page to consume.
         // Reserve an unaddressed catch-up publication for cursor recovery.
         const entityIds = source === 'catch-up-pending' ? wake.entityIds ?? [] : wake.entityIds;
+        const managedMachineChanges = source === 'socket' ? routing?.managedMachineChanges : undefined;
         return publishHomeAccountChangeForRouting(serverId, entityIds, {
+            ...(managedMachineChanges === true ? { managedMachineInventoryAffect: true }
+                : managedMachineChanges?.length ? { managedMachineChangedIds: managedMachineChanges }
+                    : managedMachineChanges ? { managedMachineInventoryAffect: false } : {}),
             source, changeKinds: wake.changeKinds, artifactKinds: wake.artifactKinds, sessionSystemRecords: wake.sessionSystemRecords,
             deploymentReceiptCompletions: wake.changeKinds?.includes('account') ? readDeploymentReceiptCompletions(wake.entityIds) : undefined,
             ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
@@ -591,7 +595,9 @@ export function publishHomeAccountChangeForRouting(
     const projectAccountRowsOnly = otherAccountEntityIds?.length === 0 && !details?.settingsDocumentChange
         && details?.source !== 'connected' && details?.source !== 'snapshot';
     const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
-        ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })))
+        ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })),
+            details.source === 'socket' && details.managedMachineInventoryAffect === undefined && details.managedMachineChangedIds === undefined
+                ? { legacyAccountWake: true } : undefined)
         : null;
     // An addressed Account row uses the planner's recovery for the projections
     // it can affect. Session and Account access changes keep the broad wake.

@@ -11725,6 +11725,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a Home can attach `managedMachineChanges` to the open Account
+wake envelope. The value carries changed managed row IDs, an empty list when no
+managed rows changed, or `true` when Machine access needs to be reopened. A
+secondary Home uses this advisory fact for inventory refreshes and retains its
+conservative wake handling when the field is absent. Older readers ignore the
+field. The focused Home continues to use the durable Account change cursor.
+
 In 0.3 development, an Account Collection batch assertion can name a sibling
 `collectionId` within the same Account and plugin. Home checks that live row's
 exact revision in the same transaction as the write. A sibling conflict carries

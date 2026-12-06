@@ -102,6 +102,28 @@ describe("markAccountChanged live wake", () => {
         });
     });
 
+    it('projects only managed row changes and Machine access changes onto Account wakes', async () => {
+        const emit = vi.fn();
+        eventRouter.setIo({ to: () => ({ emit, disconnectSockets: vi.fn() }) });
+        const { inTx } = await import('@/storage/inTx');
+        const { markAccountChanged } = await import('./markAccountChanged');
+        const profile = { accountId: 'account-1', kind: 'account', entityId: 'self', hint: { name: true } } as const;
+        const managed = { accountId: profile.accountId, kind: 'account', entityId: 'managed-one', hint: { managedMachinePolicy: true } } as const;
+        const access = { accountId: profile.accountId, kind: 'machineRecipientAccess', entityId: 'controller-one' } as const;
+        txDbMocks.db.accountChange.upsert.mockResolvedValueOnce({ hint: profile.hint });
+        await inTx(tx => markAccountChanged(tx, profile));
+        txDbMocks.db.accountChange.upsert.mockResolvedValueOnce({ hint: managed.hint }).mockResolvedValueOnce({ hint: profile.hint });
+        await inTx(async tx => {
+            await markAccountChanged(tx, managed);
+            await markAccountChanged(tx, profile);
+        });
+        await inTx(tx => markAccountChanged(tx, access));
+        expect(emit.mock.calls.map(([, payload]) => {
+            const wake = UpdateContainerSchema.parse(payload);
+            return 'managedMachineChanges' in wake ? wake.managedMachineChanges : undefined;
+        })).toEqual([[], [managed.entityId], true]);
+    });
+
     it('routes known Artifact publications by their stored kind and keeps a mixed unknown wake coarse', async () => {
         const emit = vi.fn();
         eventRouter.setIo({ to: () => ({ emit, disconnectSockets: vi.fn() }) });

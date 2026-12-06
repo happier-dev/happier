@@ -4,11 +4,12 @@ import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { buildAccountChangeWakeUpdate, buildAccountSettingsChangedUpdate } from "@/app/events/eventPayloadBuilders";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
     homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
 import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
+import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
@@ -237,6 +238,8 @@ function scheduleAccountChangeWake(
             ? { discussionId: onlyChange.entityId, seq: messageChange.latestSeq } : undefined;
         const teamCountsUnaffected = rows?.length && rows.every(row => row.kind === 'session'
             && !sessionChangeAffectsTeamSharedResourcesV1(row, wake.fromCursor - 1));
+        const managedMachineChanges = rows && (wake.changeKinds.has('account') || wake.changeKinds.has(MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1))
+            ? projectManagedMachineChangesForWake(rows) : undefined;
         if (logger.isLevelEnabled('debug')) logger.debug({
             module: 'changes',
             fromCursor: wake.fromCursor,
@@ -251,6 +254,7 @@ function scheduleAccountChangeWake(
             payload: buildAccountChangeWakeUpdate(wake.cursor, randomKeyNaked(12), {
                 changeKinds: [...wake.changeKinds], entityIds: [...wake.entityIds],
                 ...(teamCountsUnaffected ? { teamSharedResourcesAffect: false as const } : {}),
+                ...(managedMachineChanges !== undefined ? { managedMachineChanges } : {}),
                 ...(wake.artifactKinds ? { artifactKinds: [...wake.artifactKinds] } : {}),
                 ...(wake.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...wake.discussionSettingsChangedIds] } : {}),
                 ...(discussionAppend ? { discussionAppend } : {}),
@@ -260,6 +264,16 @@ function scheduleAccountChangeWake(
                 ...(wake.currentViewSessionId ? { exceptSessionCurrentView: wake.currentViewSessionId } : {}) },
         });
     });
+}
+
+function projectManagedMachineChangesForWake(rows: readonly AccountChangeRowFacts[]): true | string[] {
+    const ids: string[] = [];
+    for (const row of rows) {
+        const change = readManagedMachineInventoryChangeV1(row);
+        if (change === true) return true;
+        if (change !== null) ids.push(change);
+    }
+    return ids;
 }
 
 /** Records the rows a publisher's statement returned on the Account's scheduled wake. */

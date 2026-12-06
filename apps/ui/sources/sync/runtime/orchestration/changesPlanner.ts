@@ -49,7 +49,7 @@ import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protoco
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { parseConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedMachinePolicyChangeHintV1Schema, readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isSessionSystemRecordChangeKind } from '@/sync/domains/sessionSystemRecords/changeWatch';
 import type { HomeAccountChangeEvent } from './homeAccountChange';
@@ -279,7 +279,7 @@ export function accountChangeKindsAffectManagedMachineInventory(
     if (changeKinds?.length && changeKinds.every(kind => kind === 'account') && entityIds?.length) {
         return plannedChangesAffectManagedMachineInventory(planSyncActionsFromChanges(entityIds.map(entityId => ({
             kind: 'account', entityId, cursor: 0, changedAt: 0,
-        }))));
+        })), { legacyAccountWake: true }));
     }
     return changeKinds === undefined || changeKinds.length === 0 || changeKinds.some(kind => !isKnownChangeKind(kind)
         || kind === 'account' || kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1);
@@ -543,6 +543,8 @@ export type SessionChangePlanningContext = Readonly<{
      */
     isSessionListMember?(sessionId: string): boolean;
     afterCursor?: number;
+    /** A pre-hint secondary Home wake cannot distinguish an opaque managed id from other Account ids. */
+    legacyAccountWake?: true;
 }>;
 
 /**
@@ -626,7 +628,8 @@ export function planSyncActionsFromChanges(
         if (kind !== 'account' && accountChangeKindsAffectMachineResources([kind], [change.entityId])) {
             machineResourcesAffect = true;
         }
-        if (kind === MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1) managedMachineInventoryAffect = true;
+        const managedMachineChange = readManagedMachineInventoryChangeV1(change);
+        if (managedMachineChange === true) managedMachineInventoryAffect = true;
 
         // Reserved row hints are admitted before any generic Account refresh privilege.
         if (kind === 'account' && change.entityId === 'public-profile') {
@@ -736,9 +739,9 @@ export function planSyncActionsFromChanges(
             continue;
         }
 
-        if (kind === 'account' && change.entityId !== 'self' && ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint).success) {
+        if (typeof managedMachineChange === 'string') {
             machineResourcesAffect = true;
-            managedMachineChangedIds.add(change.entityId);
+            managedMachineChangedIds.add(managedMachineChange);
             continue;
         }
 
@@ -804,7 +807,6 @@ export function planSyncActionsFromChanges(
                 // Team membership writes publish the affected Machines through
                 // machineRecipientAccess. The roster wake also covers Team changes
                 // that leave Machine access and managed inventory untouched.
-                if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) managedMachineInventoryAffect = true;
                 // Team and Group membership are also authorization inputs for
                 // shared Saved Secrets, so retire material at this same wake
                 // and let the catalog owner re-observe current grants.
@@ -858,7 +860,9 @@ export function planSyncActionsFromChanges(
             // Unknown Account ids keep the conservative Settings + Profile recovery.
             if (readAccountSettingsVersionChangeV1(change) === null && !isPrivateAccountRowEntityId(change.entityId)) {
                 machineResourcesAffect = true;
-                if (!isProviderAccountUsageRefreshChangeEntityIdV1(change.entityId)) managedMachineInventoryAffect = true;
+                if (context?.legacyAccountWake && !isProviderAccountUsageRefreshChangeEntityIdV1(change.entityId)) {
+                    managedMachineInventoryAffect = true;
+                }
                 invalidateProfile = true;
                 invalidatePublicProfile = true;
             }

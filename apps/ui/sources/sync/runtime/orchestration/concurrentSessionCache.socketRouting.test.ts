@@ -876,6 +876,13 @@ describe('concurrent session cache socket routing', () => {
                 body: { t: 'account-change', changeKinds: ['account'], entityIds: ['session-record:record-b'], sessionSystemRecords: [target] } });
             expect(publications.at(-1)).toMatchObject({ serverId: h.homeB.id, source: 'socket', accountSettingsAffects: true,
                 changeKinds: ['account'], entityIds: ['session-record:record-b'], sessionSystemRecords: [target] });
+            h.socket().trigger('update', { id: 'secondary-profile-update', seq: 3, createdAt: 1,
+                body: { t: 'update-account', id: h.homeB.accountId, name: 'Updated profile' } });
+            expect(publications.at(-1)).toMatchObject({ serverId: h.homeB.id, managedMachineInventoryAffect: false });
+            h.socket().trigger('update', { id: 'secondary-managed-wake', seq: 4, createdAt: 1, managedMachineChanges: ['managed-b'],
+                body: { t: 'account-change', changeKinds: ['account'], entityIds: ['managed-b'] } });
+            expect(publications.at(-1)).toMatchObject({ serverId: h.homeB.id, managedMachineInventoryAffect: true,
+                managedMachineChangedIds: ['managed-b'] });
             for (const changeKinds of [['account'], ['future-kind'], [], undefined]) {
                 h.socket().trigger('update', { id: 'secondary-coarse-wake', seq: 2, createdAt: 1,
                     body: { t: 'account-change', ...(changeKinds ? { changeKinds } : {}), entityIds: ['unrelated-id'] } });

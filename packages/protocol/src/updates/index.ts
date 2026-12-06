@@ -398,6 +398,9 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   })), undefined),
   // A private Session cursor wake carries no Team count impact over its own commit range.
   teamSharedResourcesAffect: z.catch(z.optional(z.literal(false)), undefined),
+  // Secondary Homes have no feed cursor. True reopens inventory authority, and
+  // an array addresses changed managed rows. Omission retains legacy recovery.
+  managedMachineChanges: z.catch(z.optional(z.union([z.literal(true), z.array(z.string().check(z.minLength(1)))])), undefined),
 }));
 
 export type UpdateContainer = z.infer<typeof UpdateContainerSchema>;

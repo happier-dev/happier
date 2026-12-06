@@ -174,6 +174,29 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
         const exactReads = () => homes.requests.filter(request => request.path === '/v1/machines/managed/actions/get').length;
         const before = { requests: requests(), admissions };
         const previousRows = hook.getCurrent().first.machinesByServerId[serverId];
+        // The idle browser saw 33 Account and five Machine wakes. Replay that mix
+        // through secondary socket routing and focused Home feed publication.
+        const unrelatedSocketFacts = { managedMachineChanges: [] };
+        for (let index = 0; index < 38; index += 1) {
+            const kind = index < 33 ? 'account' : 'machine';
+            const entityId = kind === 'account' ? 'self' : 'unmanaged-controller';
+            await act(async () => {
+                if (index % 2 === 0) {
+                    publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: [kind], entityIds: [entityId] },
+                        'socket', undefined, unrelatedSocketFacts);
+                } else {
+                    const plan = planSyncActionsFromChanges([{ kind, entityId, cursor: index + 1, changedAt: 0,
+                        ...(kind === 'account' ? { hint: { name: true } } : {}) }]);
+                    publishHomeAccountChange(serverId, [entityId], { feedPageConsumed: true, changeKinds: [kind],
+                        machineResourcesAffect: plannedChangesAffectMachineResources(plan),
+                        managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(plan),
+                        managedMachineChangedIds: plan.managedMachineChangedIds });
+                }
+            });
+            await flushHookEffects({ cycles: 30 });
+        }
+        expect({ lists: requests() - before.requests, admissions: admissions - before.admissions }, '38 unrelated Home arrivals')
+            .toEqual({ lists: 0, admissions: 0 });
         const teamChange = { kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor: 1, changedAt: 0 };
         const teamPlan = planSyncActionsFromChanges([teamChange]);
         await act(async () => publishHomeAccountChangeWake(serverId, { t: 'account-change',
@@ -268,6 +291,14 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
         await vi.waitFor(() => expect(hook.getCurrent().first.machinesByServerId[serverId]?.find(row => row.id === 'managed-65')?.intentRevision).toBe(2));
         expect(hook.getCurrent().first.machinesByServerId[serverId]?.find(row => row.id === 'managed-64')?.intentRevision).toBe(3);
         expect({ lists: requests() - before.requests, exact: exactReads() - overlappingReads }).toEqual({ lists: 0, exact: 2 });
+        const beforeSecondary = exactReads();
+        const secondaryId = rows[0]!.id;
+        rows[0] = { ...rows[0]!, intentRevision: 2 };
+        await act(async () => publishHomeAccountChangeWake(serverId, {
+            t: 'account-change', changeKinds: ['account'], entityIds: [secondaryId],
+        }, 'socket', undefined, { managedMachineChanges: [secondaryId] }));
+        await vi.waitFor(() => expect(hook.getCurrent().first.machinesByServerId[serverId]?.find(row => row.id === secondaryId)?.intentRevision).toBe(2));
+        expect({ lists: requests() - before.requests, exact: exactReads() - beforeSecondary }).toEqual({ lists: 0, exact: 1 });
         rows.splice(64, 1);
         await act(async () => publishHomeAccountChange(serverId, ['controller'],
             { source: 'socket', changeKinds: ['machineRecipientAccess'] }));
@@ -275,6 +306,12 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
         await vi.waitFor(() => expect(hook.getCurrent().active.machinesByServerId[serverId]).toHaveLength(126));
         expect(requests() - before.requests).toBe(1);
         expect(admissions - before.admissions).toBe(1);
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        await flushHookEffects({ cycles: 30 });
+        expect(requests() - before.requests).toBe(1);
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected' }));
+        await vi.waitFor(() => expect(requests() - before.requests).toBe(2));
+        expect(admissions - before.admissions).toBe(2);
     } finally { held.resolve(); await hook.unmount(); await homes.dispose(); }
 });
 

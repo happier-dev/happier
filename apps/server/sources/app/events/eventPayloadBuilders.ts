@@ -510,6 +510,7 @@ export function buildAccountChangeWakeUpdate(
         discussionSettingsChangedIds?: readonly string[];
         discussionAppend?: UpdatePayload['discussionAppend'];
         teamSharedResourcesAffect?: false;
+        managedMachineChanges?: UpdatePayload['managedMachineChanges'];
         sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
         /** Every change's row facts are pushed to this Session's audience. */
         rowFactsPushedSessionId?: string }>,
@@ -520,6 +521,7 @@ export function buildAccountChangeWakeUpdate(
         ...(changes?.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...changes.discussionSettingsChangedIds] } : {}),
         ...(changes?.discussionAppend ? { discussionAppend: changes.discussionAppend } : {}),
         ...(changes?.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false as const } : {}),
+        ...(changes?.managedMachineChanges !== undefined ? { managedMachineChanges: changes.managedMachineChanges } : {}),
         body: { t: 'account-change', ...(changes ? {
             changeKinds: [...changes.changeKinds], entityIds: [...changes.entityIds],
             ...(changes.artifactKinds !== undefined ? { artifactKinds: [...changes.artifactKinds] } : {}),
