@@ -17,6 +17,7 @@ import {
     PluginCollectionQuotaCensusInconsistencyError,
     readPluginCollectionAccountActivationUsageInTx,
     readPluginCollectionPrefixQuotaUsageInTx,
+    type PluginCollectionAccountActivationUsage,
     type PluginCollectionQuotaIncompatibility,
     type PluginCollectionPrefixQuotaUsage,
 } from "./quota";
@@ -132,6 +133,12 @@ function contractRef(contract: NormalizedPluginAccountCollectionContractV1): Plu
     };
 }
 
+export type MaterializedPluginCollectionContract = Readonly<{
+    ref: PluginCollectionContractRefV1;
+    contract: NormalizedPluginAccountCollectionContractV1;
+    id?: string;
+}>;
+
 function canonicalizeWritableContractRefs(input: Readonly<{
     pluginId: string;
     contracts: unknown;
@@ -211,6 +218,30 @@ function readExactMaterializedPluginCollectionContract(
     } catch {
         throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
     }
+}
+
+/** Reads only unresolved immutable refs, without reconstructing rows before their claim uses them. */
+export async function resolveMaterializedPluginCollectionContractsTx(
+    tx: Tx,
+    refs: readonly PluginCollectionContractRefV1[],
+    materialized?: readonly MaterializedPluginCollectionContract[],
+) {
+    const knownByCollection = new Map(materialized?.map(fact => [fact.ref.collectionId, fact]));
+    const findKnown = (ref: PluginCollectionContractRefV1) => {
+        const fact = knownByCollection.get(ref.collectionId);
+        return fact?.id !== undefined && doesPluginCollectionContractMatchRefV1(fact.ref, ref)
+            ? { ref, id: fact.id, contract: fact.contract }
+            : undefined;
+    };
+    const unresolved = refs.filter(ref => !findKnown(ref));
+    const persisted = unresolved.length === 0 ? [] : await tx.pluginCollectionContract.findMany({
+        where: { OR: unresolved.map(materializedContractIdentity) },
+        select: materializedContractSelect,
+    });
+    const persistedByCollection = new Map(persisted.map(row => [row.collectionId, row]));
+    return (ref: PluginCollectionContractRefV1) => (
+        findKnown(ref) ?? readExactMaterializedPluginCollectionContract(ref, persistedByCollection.get(ref.collectionId))
+    );
 }
 
 const indexReadinessSelect = {
@@ -339,10 +370,10 @@ export function readMaterializedPluginCollectionDeclaration(
  * schemaVersion uniqueness would let any Account's first materialization
  * squat that coordinate for every other Account on the server.
  */
-async function assertExistingContract(
+async function findExistingContract(
     tx: Tx,
     contract: NormalizedPluginAccountCollectionContractV1,
-): Promise<boolean> {
+): Promise<MaterializedPluginCollectionContract | undefined> {
     const existing = await tx.pluginCollectionContract.findFirst({
         where: {
             pluginId: contract.pluginId,
@@ -351,17 +382,17 @@ async function assertExistingContract(
         },
         select: materializedContractSelect,
     });
-    if (!existing) return false;
+    if (!existing) return undefined;
     // Reconstruction recomputes the digest from the stored columns, so a
     // corrupt row is typed inconsistent rather than silently reused.
-    readMaterializedPluginCollectionContract(existing);
-    return true;
+    return { ref: contractRef(contract), id: existing.id, contract: readMaterializedPluginCollectionContract(existing) };
 }
 
 async function materializeOnePluginCollectionContractTx(
     tx: Tx,
     contract: NormalizedPluginAccountCollectionContractV1,
-): Promise<void> {
+): Promise<MaterializedPluginCollectionContract> {
+    const ref = contractRef(contract);
     const data = {
         pluginId: contract.pluginId,
         collectionId: contract.collectionId,
@@ -372,21 +403,33 @@ async function materializeOnePluginCollectionContractTx(
         relations: toPrismaJson(contract.relations),
         privacyProjection: storedPrivacyProjection(contract),
     };
-    if (getDbProviderFromEnv(process.env, "postgres") !== "sqlite") {
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    if (provider !== "sqlite") {
         // Contracts are shared across Accounts, whose publication fences are
         // independent. A duplicate insert must not abort PostgreSQL before
         // this canonical owner can reconstruct and validate the winner.
-        const inserted = await tx.pluginCollectionContract.createMany({ data, skipDuplicates: true });
-        if (inserted.count === 0 && !await assertExistingContract(tx, contract)) {
-            throw new PluginCollectionContractMaterializationError("collection_contract_inconsistent");
+        if (provider === "mysql") {
+            const inserted = await tx.pluginCollectionContract.createMany({ data, skipDuplicates: true });
+            // MySQL's duplicate-safe insert does not return the generated id.
+            if (inserted.count > 0) return { ref, contract };
+        } else {
+            const [inserted] = await tx.pluginCollectionContract.createManyAndReturn({
+                data, skipDuplicates: true, select: { id: true },
+            });
+            if (inserted) return { ref, contract, id: inserted.id };
         }
-        return;
+        const existing = await findExistingContract(tx, contract);
+        if (existing) return existing;
+        throw new PluginCollectionContractMaterializationError("collection_contract_inconsistent");
     }
     try {
-        await tx.pluginCollectionContract.create({ data });
+        const { id } = await tx.pluginCollectionContract.create({ data, select: { id: true } });
+        return { ref, contract, id };
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;
-        if (!await assertExistingContract(tx, contract)) throw error;
+        const existing = await findExistingContract(tx, contract);
+        if (!existing) throw error;
+        return existing;
     }
 }
 
@@ -399,7 +442,7 @@ export async function materializePluginCollectionContractsTx(input: Readonly<{
     tx: Tx;
     pluginId: string;
     contributions: readonly PluginAccountCollectionContributionV1[];
-}>): Promise<readonly PluginCollectionContractRefV1[]> {
+}>): Promise<readonly MaterializedPluginCollectionContract[]> {
     let contracts: readonly NormalizedPluginAccountCollectionContractV1[];
     try {
         contracts = normalizePluginAccountCollectionContractsV1({
@@ -418,16 +461,21 @@ export async function materializePluginCollectionContractsTx(input: Readonly<{
         select: materializedContractSelect,
     });
     const existingByCollection = new Map(existing.map(row => [row.collectionId, row]));
+    const materialized: MaterializedPluginCollectionContract[] = [];
     for (const contract of contracts) {
         const persisted = existingByCollection.get(contract.collectionId);
         if (persisted) {
             // Validate stored columns even when the immutable identity already exists.
-            readMaterializedPluginCollectionContract(persisted);
+            materialized.push({
+                ref: contractRef(contract),
+                id: persisted.id,
+                contract: readMaterializedPluginCollectionContract(persisted),
+            });
         } else {
-            await materializeOnePluginCollectionContractTx(input.tx, contract);
+            materialized.push(await materializeOnePluginCollectionContractTx(input.tx, contract));
         }
     }
-    return Object.freeze(contracts.map(contractRef));
+    return Object.freeze(materialized);
 }
 
 /** Release publication's manifest wrapper over the declaration ingress. */
@@ -436,11 +484,12 @@ export async function materializePluginCollectionContractsFromManifestTx(input: 
     manifest: unknown;
 }>): Promise<readonly PluginCollectionContractRefV1[]> {
     const manifest = PluginManifestV2Schema.parse(input.manifest);
-    return await materializePluginCollectionContractsTx({
+    const materialized = await materializePluginCollectionContractsTx({
         tx: input.tx,
         pluginId: manifest.id,
         contributions: manifest.contributes.accountCollections,
     });
+    return Object.freeze(materialized.map(({ ref }) => ref));
 }
 
 /**
@@ -459,20 +508,31 @@ export function preparePluginCollectionWritableContractsTx(input: Readonly<{
     accountId: string;
     pluginId: string;
     contracts: unknown;
+    materialized?: readonly MaterializedPluginCollectionContract[];
 }>) {
     return prepareWritableContractsInTx(input);
 }
 
-/** Shares the Account existence read for independent claims in one SQLite write attempt. */
+/** Shares Account reads across distinct plugins in one SQLite write attempt. */
 export function createSqliteCollectionWriterContractPreparer(tx: Tx, accountId: string) {
     let accountPresent = false;
-    return (pluginId: string, contracts: unknown) => prepareWritableContractsInTx({
-        tx, accountId, pluginId, contracts,
+    let usage: PluginCollectionAccountActivationUsage | undefined;
+    return (
+        pluginId: string,
+        contracts: unknown,
+        materialized: readonly MaterializedPluginCollectionContract[] | undefined,
+        promoted: boolean,
+    ) => prepareWritableContractsInTx({
+        tx, accountId, pluginId, contracts, materialized,
     }, async () => {
         if (!accountPresent) {
             await requireCollectionWriterAccount(tx, accountId);
             accountPresent = true;
         }
+    }, async () => {
+        // A promotion can change the stored byte usage or the census's contract identities.
+        if (!usage || promoted) usage = await readActivationUsage(tx, accountId);
+        return usage;
     });
 }
 
@@ -481,12 +541,21 @@ async function requireCollectionWriterAccount(tx: Tx, accountId: string): Promis
     if (!account) throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
 }
 
+function readActivationUsage(tx: Tx, accountId: string) {
+    return readPluginCollectionAccountActivationUsageInTx({
+        tx, accountId, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+    });
+}
+
 async function prepareWritableContractsInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     pluginId: string;
     contracts: unknown;
-}>, requireAccount = () => requireCollectionWriterAccount(input.tx, input.accountId)): Promise<Readonly<{
+    materialized?: readonly MaterializedPluginCollectionContract[];
+}>, requireAccount = () => requireCollectionWriterAccount(input.tx, input.accountId),
+    readUsage: () => Promise<PluginCollectionAccountActivationUsage> = () => readActivationUsage(input.tx, input.accountId),
+): Promise<Readonly<{
     contracts: readonly PluginCollectionContractRefV1[];
 }>> {
     const contracts = canonicalizeWritableContractRefs({
@@ -495,22 +564,12 @@ async function prepareWritableContractsInTx(input: Readonly<{
     });
     await requireAccount();
 
-    const persistedContracts = contracts.length === 0 ? [] : await input.tx.pluginCollectionContract.findMany({
-        where: { OR: contracts.map(materializedContractIdentity) },
-        select: materializedContractSelect,
-    });
-    const persistedByCollection = new Map(persistedContracts.map(row => [row.collectionId, row]));
-    const materializedContracts = contracts.map(ref => readExactMaterializedPluginCollectionContract(
-        ref, persistedByCollection.get(ref.collectionId),
-    ));
+    const resolveContract = await resolveMaterializedPluginCollectionContractsTx(input.tx, contracts, input.materialized);
+    const materializedContracts = contracts.map(resolveContract);
 
     let usage;
     try {
-        usage = await readPluginCollectionAccountActivationUsageInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            deployment: readPluginsFeatureEnv(process.env).collectionLimits,
-        });
+        usage = await readUsage();
     } catch (error) {
         if (error instanceof PluginCollectionQuotaCensusInconsistencyError) {
             throw new PluginCollectionWriterReadinessError("collection_writer_contract_not_ready");

@@ -67,7 +67,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             input: { claims },
         }));
         expect(outcome.result.results).toEqual(claims.map(({ manifest }) => ({ pluginId: manifest.id })));
-        expect(outcome.summary?.sqlCount).toBe(153);
+        expect(outcome.summary?.sqlCount).toBe(145);
     });
 
     it("keeps both writers when separate batches concurrently first-claim the same plugin", async () => {

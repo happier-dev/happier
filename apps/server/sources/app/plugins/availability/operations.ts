@@ -50,6 +50,7 @@ import {
     PluginCollectionWriterReadinessError,
     createSqliteCollectionWriterContractPreparer,
     materializePluginCollectionContractsTx,
+    type MaterializedPluginCollectionContract,
     preparePluginCollectionWritableContractsTx,
     readMaterializedPluginCollectionDeclaration,
     readMaterializedPluginCollectionContract,
@@ -568,7 +569,7 @@ async function materializeReleaseCollectionContractsTx(
             contributions: facts.normalizedManifest.contributes.accountCollections,
         });
         if (
-            createCanonicalJsonSigningInput(materialized)
+            createCanonicalJsonSigningInput(materialized.map(({ ref }) => ref))
             !== createCanonicalJsonSigningInput(facts.collectionContracts)
         ) {
             throw new PluginAvailabilityOperationError(
@@ -666,6 +667,7 @@ async function transitionIntentTx(input: Readonly<{
     pluginId: string;
     current: StoredIntentRow | null;
     sqliteBatch?: SqliteClaimBatch;
+    materialized?: readonly MaterializedPluginCollectionContract[];
     next: Readonly<{
         desiredVersion: string | null;
         enabled: boolean;
@@ -676,12 +678,12 @@ async function transitionIntentTx(input: Readonly<{
         declarationChange?: PluginDeclarationChange;
     }>;
 }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
-    const { tx, accountId, pluginId, current, next, sqliteBatch } = input;
+    const { tx, accountId, pluginId, current, next, sqliteBatch, materialized } = input;
     if (next.desiredVersion !== null && next.releaseLessDeclaration !== null) {
         throw new TypeError("A selected release cannot carry a release-less declaration");
     }
     const cleanup = await sqliteBatch?.readCleanupCandidates();
-    await promotePluginCollectionCandidatePreparationInTx({
+    const promotion = await promotePluginCollectionCandidatePreparationInTx({
         tx,
         accountId,
         pluginId,
@@ -689,10 +691,14 @@ async function transitionIntentTx(input: Readonly<{
         targetReleaseVersion: next.desiredVersion,
         targetReleaseLessDeclaration: next.releaseLessDeclaration,
         targetContracts: next.writableCollections,
+        materialized,
     });
+    const resolvedContracts = promotion?.contracts ?? materialized;
     const prepared = sqliteBatch
-        ? await sqliteBatch.prepareContracts(pluginId, next.writableCollections)
-        : await preparePluginCollectionWritableContractsTx({ tx, accountId, pluginId, contracts: next.writableCollections });
+        ? await sqliteBatch.prepareContracts(pluginId, next.writableCollections, resolvedContracts, promotion?.promoted === true)
+        : await preparePluginCollectionWritableContractsTx({
+            tx, accountId, pluginId, contracts: next.writableCollections, materialized: resolvedContracts,
+        });
     // Any successful intent transition retires residual candidate outputs.
     // Promotion removed its exact source stages above; this broad lifecycle
     // cleanup covers cancelled/replaced and no-row bindings without making
@@ -2887,9 +2893,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             // The server-normalized body of the validated producer (see readStoredPluginManifestV2).
             accountCollections = (selected.get('claimed') ?? undefined) as typeof accountCollections;
         }
-        let claimed: readonly PluginCollectionContractRefV1[];
+        let materialized: readonly MaterializedPluginCollectionContract[];
         try {
-            claimed = await materializePluginCollectionContractsTx({
+            materialized = await materializePluginCollectionContractsTx({
                 tx,
                 pluginId,
                 contributions: accountCollections,
@@ -2905,6 +2911,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             }
             throw error;
         }
+        const claimed = materialized.map(({ ref }) => ref);
         const readCurrent = () => tx.accountPluginIntent.findUnique({
             where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
             select: INTENT_ROW_SELECT,
@@ -2921,10 +2928,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 (currentIntent?.writableCollections ?? []).map((ref) => [ref.collectionId, ref]),
             );
             const wideningChecks: Array<{
-                ref: (typeof claimed)[number];
+                target: MaterializedPluginCollectionContract;
                 incumbent: (typeof claimed)[number];
             }> = [];
-            for (const ref of claimed) {
+            for (const target of materialized) {
+                const { ref } = target;
                 const incumbent = writers.get(ref.collectionId);
                 if (!incumbent || incumbent.schemaVersion < ref.schemaVersion) {
                     writers.set(ref.collectionId, ref);
@@ -2932,15 +2940,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     incumbent.schemaVersion === ref.schemaVersion
                     && incumbent.contractDigest !== ref.contractDigest
                 ) {
-                    wideningChecks.push({ ref, incumbent });
+                    wideningChecks.push({ target, incumbent });
                 }
             }
             if (wideningChecks.length > 0) {
-                const collectionIds = [...new Set(wideningChecks.map((check) => check.ref.collectionId))];
-                const contractDigests = [...new Set(wideningChecks.flatMap((check) => [
-                    check.incumbent.contractDigest,
-                    check.ref.contractDigest,
-                ]))];
+                const collectionIds = wideningChecks.map(({ incumbent }) => incumbent.collectionId);
+                const contractDigests = [...new Set(wideningChecks.map(({ incumbent }) => incumbent.contractDigest))];
                 const contracts = await tx.pluginCollectionContract.findMany({
                     where: {
                         pluginId,
@@ -2951,12 +2956,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 const contractsByKey = new Map(
                     contracts.map((contract) => [`${contract.collectionId}\0${contract.contractDigest}`, contract]),
                 );
-                for (const { ref, incumbent } of wideningChecks) {
+                for (const { target, incumbent } of wideningChecks) {
+                    const { ref } = target;
                     const source = contractsByKey.get(`${ref.collectionId}\0${incumbent.contractDigest}`);
-                    const target = contractsByKey.get(`${ref.collectionId}\0${ref.contractDigest}`);
-                    if (!source || !target || !isPluginCollectionSchemaWideningV1({
+                    if (!source || !isPluginCollectionSchemaWideningV1({
                         source: readMaterializedPluginCollectionContract(source),
-                        target: readMaterializedPluginCollectionContract(target),
+                        target: target.contract,
                     })) {
                         // A compatible schema change needs no version ceremony.
                         // A narrowing never replaces the current writer or declaration.
@@ -3087,6 +3092,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             pluginId,
             current,
             ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
+            materialized,
             next: {
                 desiredVersion: null,
                 enabled: currentIntent?.enabled ?? true,

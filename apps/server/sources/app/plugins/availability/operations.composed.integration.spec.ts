@@ -2544,7 +2544,7 @@ describe("plugin Availability operations", () => {
                 expect(await db.pluginCollectionIndexState.count({
                     where: { accountId: ACCOUNT_ID, buildState: "ready", indexedThroughRevision: 0 },
                 })).toBe(collections * indexes);
-                expect.soft(reads("PluginCollectionContract"), "materialization and readiness each read the contract set once").toBe(2);
+                expect.soft(reads("PluginCollectionContract"), "readiness reuses the materialized contract set").toBe(1);
                 expect.soft(reads("PluginCollectionRow"), "the claim uses its row censuses for readiness").toBeLessThanOrEqual(2);
                 // Fixed request work plus one insert per new contract and index state.
                 expect.soft(statements).toBeLessThanOrEqual(19 + collections + collections * indexes);

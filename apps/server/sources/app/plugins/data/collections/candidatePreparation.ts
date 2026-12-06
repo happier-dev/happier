@@ -23,6 +23,8 @@ import {
     PluginCollectionContractMaterializationError,
     PluginCollectionWriterReadinessError,
     readMaterializedPluginCollectionContract,
+    resolveMaterializedPluginCollectionContractsTx,
+    type MaterializedPluginCollectionContract,
 } from "./contracts";
 import {
     advancePluginCollectionRevision,
@@ -1141,7 +1143,11 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
     targetReleaseVersion: string | null;
     targetReleaseLessDeclaration?: ReleaseLessDeclarationV1 | null;
     targetContracts: readonly PluginCollectionContractRefV1[];
-}>): Promise<void> {
+    materialized?: readonly MaterializedPluginCollectionContract[];
+}>): Promise<Readonly<{
+    contracts: readonly ResolvedCandidateContract[];
+    promoted: boolean;
+}> | undefined> {
     const targetReleaseVersion = input.targetReleaseVersion ?? input.targetReleaseLessDeclaration?.manifest.version;
     if (!input.currentIntent || targetReleaseVersion === undefined) return;
     const currentIntent = promotionIntent(input.currentIntent);
@@ -1167,16 +1173,20 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
         revision: number;
     }>();
 
+    const resolveTarget = await resolveMaterializedPluginCollectionContractsTx(input.tx, input.targetContracts, input.materialized);
+    const contracts: ResolvedCandidateContract[] = [];
+    let promoted = false;
     for (const targetRef of input.targetContracts) {
         let target: ResolvedCandidateContract;
         try {
-            target = await readExactCandidateContractInTx({ tx: input.tx, ref: targetRef });
+            target = resolveTarget(targetRef);
         } catch (error) {
-            if (error instanceof PluginCollectionCandidatePreparationOperationError) {
+            if (error instanceof PluginCollectionWriterReadinessError) {
                 promotionNotReady();
             }
             throw error;
         }
+        contracts.push(target);
         const sourceRef = currentIntent.writableCollections.find((candidate) => (
             candidate.collectionId === targetRef.collectionId
         ));
@@ -1265,6 +1275,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 target,
                 liveRowCount,
             });
+            promoted = true;
             await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
                 pluginId: target.ref.pluginId, collectionId: target.ref.collectionId });
             continue;
@@ -1472,7 +1483,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 liveRows,
                 stages,
             });
-            let promoted: boolean;
+            let applied: boolean;
             try {
                 const preparedRows = prepareCandidatePromotionMaterializedRows({
                     contract: target.contract,
@@ -1489,7 +1500,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                         projection: row.projection,
                     })),
                 });
-                promoted = await materializeCandidatePromotionSetwiseInTx({
+                applied = await materializeCandidatePromotionSetwiseInTx({
                     tx: input.tx,
                     accountId: input.accountId,
                     source: {
@@ -1514,7 +1525,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 }
                 throw error;
             }
-            if (!promoted) promotionNotReady();
+            if (!applied) promotionNotReady();
             await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
                 pluginId: target.ref.pluginId, collectionId: target.ref.collectionId, rowIds: liveRows.map(row => row.rowId) });
             await retirePluginCollectionCandidatePreparationStagesTx({
@@ -1526,6 +1537,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             lastRowId = liveRows[liveRows.length - 1]!.id;
         }
         if (promotedLiveRows !== liveRowCount) promotionNotReady();
+        promoted = true;
         try {
             await assertNoActiveUniqueCollectionRelationDuplicatesInTx({
                 tx: input.tx,
@@ -1600,6 +1612,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             hint,
         });
     }
+    return { contracts, promoted };
 }
 
 /** The bounded source-page owner; it never reads staged target bytes. */
