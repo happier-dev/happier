@@ -11,6 +11,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import * as transactions from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
@@ -36,6 +37,45 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
     try { await harness?.close(); } finally { restoreEnv(initialEnv); }
+});
+
+it('does no idle database reads with an acknowledged Redis subscription and drains on remote wake', async () => {
+    const connection = Object.assign(new EventEmitter(), {
+        status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
+    });
+    const redisClient = { publish: vi.fn(async () => 1), duplicate: () => connection } as unknown as
+        NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
+    const reads = vi.spyOn(transactions, 'inReadSnapshot');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const worker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: true, redisClient });
+    try {
+        await worker.settled();
+        reads.mockClear();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await worker.settled();
+        expect(reads).toHaveBeenCalledTimes(0);
+        connection.emit('message', 'happier:hosted-preset:wake', randomUUID());
+        await worker.settled();
+        expect(reads).toHaveBeenCalledTimes(2);
+        reads.mockClear();
+        connection.status = 'reconnecting';
+        connection.emit('close');
+        await vi.advanceTimersByTimeAsync(5_000);
+        await worker.settled();
+        expect(reads).toHaveBeenCalledTimes(2);
+        connection.status = 'ready';
+        connection.emit('ready');
+        await Promise.resolve();
+        await worker.settled();
+        expect(reads).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await worker.settled();
+        expect(reads).toHaveBeenCalledTimes(4);
+    } finally {
+        await worker.stop();
+        vi.useRealTimers();
+        reads.mockRestore();
+    }
 });
 
 it('wakes on committed Home-owned Run admission and binds one fresh sandbox', async () => {
@@ -124,6 +164,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             redisClient, fallbackPollMs: 25, provisionSandbox });
         try {
             await fallbackWorker.settled();
+            connection.emit('close');
             const queued = await db.automationRun.create({ data: {
                 accountId: account.id, automationId: automation.id, state: 'queued',
                 causeKind: 'manual', causeOccurredAt: new Date(),

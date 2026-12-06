@@ -158,6 +158,10 @@ export function startHostedPresetWorker(options: Readonly<{
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     let active: Promise<void> | null = null;
     let dirty = false;
+    let redisAvailable = false;
+    let retryPending = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
     const onError = options.onError ?? ((error: unknown) => warn(
         { module: 'hosted-preset-worker', errorName: error instanceof Error ? error.name : 'unknown',
             errorCode: readActionErrorCodeV1(error) }, 'Could not process hosted preset Run',
@@ -165,6 +169,22 @@ export function startHostedPresetWorker(options: Readonly<{
 
     type Candidate = Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['jobs'][number];
     const jobs = new Map<string, Promise<void>>();
+
+    function scheduleRecovery(): void {
+        const needsRecovery = options.serverRole === 'worker' && !controller.signal.aborted
+            && (!redisAvailable || retryPending);
+        if (!needsRecovery) {
+            clearTimeout(deadline);
+            deadline = undefined;
+        } else if (!deadline) {
+            deadline = setTimeout(() => {
+                deadline = undefined;
+                retryPending = false;
+                wake();
+            }, recoveryDelayMs);
+            deadline.unref();
+        }
+    }
 
     async function processJob(homeId: string, candidate: Candidate): Promise<void> {
         try {
@@ -201,6 +221,8 @@ export function startHostedPresetWorker(options: Readonly<{
             });
         } catch (error) {
             onError(error);
+            retryPending = true;
+            scheduleRecovery();
         }
     }
 
@@ -229,10 +251,14 @@ export function startHostedPresetWorker(options: Readonly<{
         active = (async () => {
             do {
                 dirty = false;
-                try { await drain(); } catch (error) { onError(error); }
+                try { await drain(); } catch (error) {
+                    onError(error);
+                    retryPending = true;
+                }
             } while (dirty && !controller.signal.aborted);
         })().finally(() => {
             active = null;
+            scheduleRecovery();
             if (dirty) wake();
         });
     }
@@ -244,17 +270,17 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false,
-        redisClient: options.redisClient });
-    const fallbackPoll = options.serverRole === 'worker'
-        ? setInterval(wake, options.fallbackPollMs ?? 5_000) : null;
-    fallbackPoll?.unref();
+        redisClient: options.redisClient, onRedisAvailabilityChange(available) {
+            redisAvailable = available;
+            scheduleRecovery();
+        } });
     wake();
     return {
         wake,
         settled,
         stop: async () => {
             controller.abort();
-            if (fallbackPoll) clearInterval(fallbackPoll);
+            scheduleRecovery();
             unsubscribe();
             await settled();
         },
