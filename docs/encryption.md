@@ -1315,11 +1315,12 @@ proof that these deliberately disclosed bytes are client E2EE.
 `packages/protocol/src/crypto/accountKvCipher.ts` owns raw Account-KV cipher
 selection for the app, CLI and daemon. Persisted Account mode
 selects the representation: plain Accounts keep explicit `{ t: 'plain', v }`
-envelopes without creating or requiring any Account key. E2EE writers use the
-Account content private key with the existing AES-GCM V0 frame, including when
-the writer holds a recovery secret. That holder derives the content private key
-through `deriveAccountMachineKeyFromRecoverySecret`; credential kind does not
-select a different write cipher.
+envelopes without creating or requiring any Account key. Before the Account
+write switch, E2EE writers use the Account content private key with the existing
+AES-GCM V0 frame. After the switch, they seal current Account KV with the admitted
+content root. The CLI admits rotated terminal custody only when its content root
+matches the Home's current rotated Account fingerprint. This terminal can open
+and replace current KV rows using their observed versions.
 
 Recovery-secret readers accept both released raw secretbox rows and data-key
 rows. Data-key-only readers accept data-key rows and fail closed on historical

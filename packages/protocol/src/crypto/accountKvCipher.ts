@@ -5,7 +5,7 @@ import {
   resolveAccountScopedCipherKeyV2,
   sealAccountScopedJsonFrameV2,
   usesAccountScopedV2Writes,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
 } from './accountScopedCipher.js';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from './accountScopedCipherEnvelope.js';
@@ -39,7 +39,7 @@ export class AccountKvCipherError extends Error {
 /** Persisted Account mode selects representation, never the writer's credential kind. */
 export function createAccountKvCipher(params: Readonly<{
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
   dataKeyCipher: (key: Uint8Array) => AccountKvDataKeyCipher;
   randomBytes?: (length: number) => Uint8Array;
 }> & AccountScopedWritePolicy): AccountKvCipher {
@@ -50,7 +50,10 @@ export function createAccountKvCipher(params: Readonly<{
   }
   let aes: AccountKvDataKeyCipher | undefined;
   let v2Key: Uint8Array | undefined;
-  const readAes = () => aes ??= params.dataKeyCipher(resolveAccountContentSecretKey(material!));
+  function readAes() {
+    if (!material || material.type === 'contentRoot') throw new AccountKvCipherError('account_kv_content_unreadable');
+    return aes ??= params.dataKeyCipher(resolveAccountContentSecretKey(material));
+  }
   const readV2Key = () => v2Key ??= resolveAccountScopedCipherKeyV2(material!, 'raw_kv');
   function openV2(ciphertext: string): Readonly<{ value: unknown }> {
     if (!material) throw new AccountKvCipherError('account_stored_json_mode_mismatch');

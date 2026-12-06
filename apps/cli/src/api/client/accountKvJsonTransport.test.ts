@@ -4,7 +4,9 @@ import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransp
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
 import { decryptResult, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
@@ -140,7 +142,7 @@ const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrate
 
 // Axios is the network boundary; cipher selection, opening, and CAS handling are real.
 function accountKvHttp(initial: readonly { key: string; encoded: string }[],
-    writePolicy: Readonly<{ accountScopedWriteV2At?: number }> = {}) {
+    writePolicy: Readonly<{ accountScopedWriteV2At?: number; rotatedContentKeyFingerprint?: string }> = {}) {
     const rows = new Map(initial.map(row => [row.key, { value: row.encoded, version: 6 }]));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
@@ -178,6 +180,25 @@ it('uses admitted currentness to write switched Account KV and still opens relea
     await expect(transport.read()).resolves.toEqual({ value, version: 0 });
     const released = legacyAccountKvVectors[0]!;
     await expect(http.transport(legacy, released.key).read()).resolves.toEqual({ value: released.value, version: 6 });
+});
+
+it('admits only the current content root on a rotated terminal and reads back its switched KV write', async () => {
+    const contentRoot = new Uint8Array(32).fill(89);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    const encryption = { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(7) };
+    const rotated = { token: 'token', encryption } satisfies StoredCredentials;
+    const http = accountKvHttp([], { accountScopedWriteV2At: 940,
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) });
+    const key = 'todo.rotated';
+    const value = { title: 'Rotated Account ciphertext' };
+    const transport = http.transport(rotated, key);
+    const mismatched: StoredCredentials = { ...rotated, encryption: { ...rotated.encryption, contentRoot: secret } };
+    await expect(http.transport(mismatched, key).compareAndSet(value, -1)).rejects
+        .toMatchObject({ code: 'account_storage_currentness_unavailable' });
+    expect(http.post).not.toHaveBeenCalled();
+    await expect(transport.compareAndSet(value, -1)).resolves.toEqual({ success: true, version: 0 });
+    await expect(transport.read()).resolves.toEqual({ value, version: 0 });
 });
 
 it('opens pinned predecessor rows at their existing revisions without posting a mutation', async () => {
