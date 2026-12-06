@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import nacl from 'tweetnacl';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -477,9 +478,16 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     v: 1, encryptionMode: 'plain', nativeEmail: null,
     password: { status: 'not_enrolled', revision: null },
   }));
-  app.get('/v1/machines/:id', { preHandler: app.authenticate }, async request => ({
-    machine: { id: (request.params as { id: string }).id },
-  }));
+  // Home's Machine route applies the requester's own access: this Account's one
+  // Machine is published, any other id is not found.
+  app.get('/v1/machines/:id', { preHandler: app.authenticate }, async (request, reply) =>
+    (request.params as { id: string }).id !== storage.state.machineId
+      ? reply.code(404).send({ error: 'Machine not found' })
+      : { machine: MachinePublishedRowV1Schema.parse({ id: storage.state.machineId,
+        installationId: storage.state.installationId, managedMachineRef: null, metadata: null, metadataVersion: 0,
+        kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        daemonState: null, daemonStateVersion: 0, access: { custodian: { accountId: storage.account.id, displayName: 'Owner' },
+          role: 'manage', resourceMode: 'plain', accessState: 'ready' } }) });
   const authoredAccount = accountRelease ? await registerAuthoredAccountActionRelease(app, storage.account.id) : null;
   if (registerArtifacts) registerArtifacts(app);
   else if (!authoredAccount) app.get('/v1/artifacts', { preHandler: app.authenticate }, async () => []);
@@ -664,12 +672,6 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
     await writeStoredCredentialsForServerId(serverId, terminalCredentials);
     const credentials = await readStoredCredentialsForServerId(serverId);
     if (!credentials) throw new Error('Expected the persisted owner sign-in');
-    f.app.addHook('onSend', async (request, _reply, payload) => request.url === `/v1/machines/${storage.state.machineId}`
-      ? JSON.stringify({ machine: MachinePublishedRowV1Schema.parse({ id: storage.state.machineId,
-        installationId: storage.state.installationId, managedMachineRef: null, metadata: null, metadataVersion: 0,
-        kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-        daemonState: null, daemonStateVersion: 0, access: { custodian: { accountId: storage.account.id, displayName: 'Owner' },
-          role: 'manage', resourceMode: 'plain', accessState: 'ready' } }) }) : payload);
     f.app.get('/v1/artifacts/missing-review', { preHandler: f.app.authenticate }, async (_request, reply) =>
       reply.code(404).send({ error: 'not_found' }));
     f.app.get('/v1/account/encryption', { preHandler: f.app.authenticate }, async () => ({ mode: 'plain', updatedAt: 1 }));
@@ -791,8 +793,8 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
           effectActionId: 'review.apply', target: { kind: 'machine', machineId: storage.state.machineId },
           installationId: storage.state.installationId, privateKey: installation.secretKey,
           method: 'GET', path: foreignMachinePath }) });
-      expect(foreignMachineRead.statusCode).toBe(401);
-      expect(foreignMachineRead.json()).toMatchObject({ error: 'invalid_token' });
+      // Home admits the requester's own inventory read (#1060); the route still hides another Machine.
+      expect(foreignMachineRead.statusCode).toBe(404);
       const restrictedCredential = { accountId: storage.account.id, principalId: storage.account.id,
         credentialId: '00000000-0000-4000-8000-000000000001',
         grant: ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['reviews.comments.list'] },
@@ -1428,6 +1430,11 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
   stubUndiciFetch(async (_url: unknown, init?: RequestInit) => {
     const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
     expect(request.context).toEqual({ token: 'C'.repeat(43), sessionId });
+    if (request.operation.kind === 'agent_start.policy.read') {
+      // A restricted runner MCP reads the requester's Agent policy from the daemon before a cross-Session drive.
+      return Response.json({ ok: true, result: { kind: 'agent_start.policy',
+        policy: projectRequesterAgentStartPolicyV1(accountSettingsParse({})) } });
+    }
     if (request.operation.kind !== 'action.execute') throw new Error('Expected Action envelope');
     expect(request.operation.toolCallId).toBe('native-manager-answer');
     const outcome = await f.execute(request.operation, { sessionId, isCurrent: async () => true });
@@ -2144,10 +2151,8 @@ it('admits cont6 inherited spawn through MCP, daemon custody and signed Home min
     expect(request.context).toEqual({ token: 'B'.repeat(43), sessionId });
     if (request.operation.kind === 'agent_start.policy.read') {
       // The runner-hosted MCP reads the requester's Account start policy from the daemon.
-      const settings = accountSettingsParse({});
-      return Response.json({ ok: true, result: { kind: 'agent_start.policy', policy: { workDepthLimit: settings.workDepthLimit,
-        sessionAgentStartAllowListsV1: settings.sessionAgentStartAllowListsV1,
-        sessionAgentSpawnPolicyV1: settings.sessionAgentSpawnPolicyV1 } } });
+      return Response.json({ ok: true, result: { kind: 'agent_start.policy',
+        policy: projectRequesterAgentStartPolicyV1(accountSettingsParse({})) } });
     }
     if (request.operation.kind !== 'action.execute') throw new Error('Expected Action envelope');
     const outcome = await execute(request.operation, { sessionId, isCurrent: async () => true });
@@ -2797,7 +2802,7 @@ it.each(['session.status.get', 'session.messages.recent.get', 'session.stop', 's
         return f.app.inject({ method: 'GET', url: path, headers });
       };
       expect((await readMachine(storage.state.machineId)).statusCode, JSON.stringify(f.observations)).toBe(200);
-      expect((await readMachine('another-machine')).statusCode).toBe(401);
+      expect((await readMachine('another-machine')).statusCode).toBe(404);
       storage.state.bound = false;
       expect((await readMachine(storage.state.machineId)).statusCode).toBe(401);
       storage.state.bound = true;
