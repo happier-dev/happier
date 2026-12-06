@@ -49,12 +49,12 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
     });
 
     if (sqlTelemetryEnabled) {
-        app.addHook('onSend', async (_request, reply, payload) => {
+        app.addHook('onSend', async (request, reply, payload) => {
             const summary = readSqlTelemetrySummary();
             if (summary) {
                 reply.header('x-happier-sql-stats', formatSqlTelemetryHeader(summary));
                 if (summary.n1.length) reply.header('x-happier-sql-n1', formatSqlTelemetryN1Header(summary));
-                try { log({ level: 'trace', module: 'sql-telemetry', ...summary }, '[sql-telemetry]'); } catch { /* Preserve the HTTP response if logging fails. */ }
+                try { log({ level: 'trace', module: 'sql-telemetry', requestId: request.id, ...summary }, '[sql-telemetry]'); } catch { /* Preserve the HTTP response if logging fails. */ }
             }
             return payload;
         });

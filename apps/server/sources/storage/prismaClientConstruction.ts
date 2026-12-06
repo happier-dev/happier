@@ -66,7 +66,7 @@ export function loadDefaultPrismaClientModule(): typeof import("@prisma/client")
 export type PrismaClientConstructionOptions = Readonly<{
     log?: DbClientLog;
     onDriverStatement?: DriverStatementObserver;
-    onSqliteStatementAttempt?: () => void;
+    onSqliteStatementAttempt?: (sql: string) => void;
     postgresApplicationName?: string;
     observeStatementDurationMs?: (durationMs: number) => void;
     postgresTrace?: PostgresDriverTrace;

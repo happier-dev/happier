@@ -15,7 +15,7 @@ import { createWebLatencyTransactionAttempt, readWebLatencyRequestId, settleWebL
     timeWebLatencyPhase, type WebLatencyTransactionAttempt } from '@/utils/webLatencyTrace';
 import { flushAccountChangesInTx } from '@/app/changes/markAccountChanged';
 
-import { isSqlTelemetryEnabled, recordSqlTransaction } from "@/utils/sqlTelemetry";
+import { isSqlTelemetryEnabled, recordSqlTransaction, withSqlOperationSite } from "@/utils/sqlTelemetry";
 
 export type Tx = TransactionClient;
 const transactionResultSymbol = Symbol('transaction-result');
@@ -309,7 +309,11 @@ function readTransactionCallSite(stack: string | undefined): string | undefined 
     return undefined;
 }
 
-export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions): Promise<ResolvedTransactionResult<T>> {
+export function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions): Promise<ResolvedTransactionResult<T>> {
+    return withSqlOperationSite(() => runTransaction(fn, options));
+}
+
+async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions): Promise<ResolvedTransactionResult<T>> {
     const signal = options?.signal;
     signal?.throwIfAborted();
     const startedAtMs = Date.now();
@@ -346,7 +350,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptions)
     }
     const requestId = readWebLatencyRequestId();
     const invocation: { stack?: string } = {};
-    Error.captureStackTrace(invocation, inTx);
+    Error.captureStackTrace(invocation, runTransaction);
     const transactionConfig = readDatabaseTransactionConfigFromEnv(process.env, provider);
     const configuredMaxWaitMs = options?.maxWaitMs ?? transactionConfig.maxWaitMs;
     const configuredTimeoutMs = options?.timeoutMs ?? transactionConfig.timeoutMs;

@@ -1,11 +1,22 @@
-import { readWebLatencySqlTelemetry, runWithWebLatencySqlTelemetry } from "@/utils/webLatencyTrace";
+import { createHmac, randomBytes } from "node:crypto";
+
+import { readWebLatencySqlOperationSite, readWebLatencySqlTelemetry, runWithWebLatencySqlOperationSite, runWithWebLatencySqlTelemetry } from "@/utils/webLatencyTrace";
 
 const N1_THRESHOLD = 3;
 
 type Model = Readonly<{
     name: string;
+    dbName?: string | null;
     fields: readonly Readonly<{ name: string; kind: string; type: string }>[];
 }>;
+
+type StatementFingerprint = {
+    verb: string;
+    table: string | null;
+    fingerprint: string;
+    callSite: string | null;
+    count: number;
+};
 
 type ShapeCount = { count: number; callSite?: string };
 
@@ -14,6 +25,8 @@ export type SqlTelemetryAccumulator = {
     sqlCount: number;
     txCount: number;
     shapes: Map<string, ShapeCount>;
+    fingerprints?: Map<string, StatementFingerprint>;
+    models?: readonly Model[];
 };
 
 type SqlTelemetrySummary = Readonly<{
@@ -21,6 +34,7 @@ type SqlTelemetrySummary = Readonly<{
     sqlCount: number;
     txCount: number;
     n1: readonly Readonly<{ shape: string } & ShapeCount>[];
+    sqlFingerprints?: readonly StatementFingerprint[];
 }>;
 
 export function isSqlTelemetryEnabled(): boolean {
@@ -29,7 +43,9 @@ export function isSqlTelemetryEnabled(): boolean {
 
 export function withSqlTelemetryScope<T>(run: () => T): T {
     return isSqlTelemetryEnabled()
-        ? runWithWebLatencySqlTelemetry({ ormCount: 0, sqlCount: 0, txCount: 0, shapes: new Map() }, run)
+        ? runWithWebLatencySqlTelemetry({ ormCount: 0, sqlCount: 0, txCount: 0, shapes: new Map(),
+            ...(process.env.HAPPIER_SQL_TELEMETRY_FINGERPRINTS === "1" ? { fingerprints: new Map() } : {}),
+        }, run)
         : run();
 }
 
@@ -93,7 +109,7 @@ function captureCallSite(): string | undefined {
     // Capture only a source-relative frame. Never emit the raw stack or absolute paths.
     for (const frame of new Error().stack?.split("\n") ?? []) {
         const site = frame.match(/[/\\]server[/\\]sources[/\\]([\w./\\-]+:\d+:\d+)\)?$/u)?.[1];
-        if (site && !/^(?:utils[/\\]sqlTelemetry|storage[/\\]prisma)\.ts:/u.test(site)) return site.replaceAll("\\", "/");
+        if (site && !/^(?:utils[/\\]sqlTelemetry|storage[/\\](?:prisma|prismaDriverAdapters|sqliteDriverAdapter|inTx))\.ts:/u.test(site)) return site.replaceAll("\\", "/");
     }
     return undefined;
 }
@@ -113,9 +129,50 @@ export function recordSqlOrmOperation(
     current.shapes.set(shape, entry);
 }
 
-export function recordSqlPhysicalStatement(): void {
+export function withSqlOrmOperationSite<T>(models: readonly Model[], run: () => T): T {
+    const telemetry = readWebLatencySqlTelemetry();
+    if (!telemetry?.fingerprints) return run();
+    telemetry.models ??= models;
+    return withSqlOperationSite(run);
+}
+
+export function withSqlOperationSite<T>(run: () => T): T {
+    if (!readWebLatencySqlTelemetry()?.fingerprints) return run();
+    const site = captureCallSite();
+    return site ? runWithWebLatencySqlOperationSite(site, run) : run();
+}
+
+// The digest is useful for grouping within a Home run. A process-local key
+// also keeps inline/raw literals and identifiers out of guessable digests.
+const statementVerbs = new Set([
+    "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "REPLACE", "MERGE", "UPSERT",
+    "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "SET", "PRAGMA", "EXPLAIN",
+    "CREATE", "ALTER", "DROP", "TRUNCATE",
+]);
+let fingerprintKey: Buffer | undefined;
+export function recordSqlPhysicalStatement(sql: string | undefined): void {
     const current = readWebLatencySqlTelemetry();
-    if (current) current.sqlCount++;
+    if (!current) return;
+    current.sqlCount++;
+    if (!current.fingerprints || !sql) return;
+
+    const shape = sql.replace(/'(?:''|[^'])*'|\$\d+|\?\d*|\b\d+(?:\.\d+)?\b|\/\*[\s\S]*?\*\/|--[^\r\n]*/gu, token =>
+        token.startsWith("/*") || token.startsWith("--") ? " " : "?",
+    ).trim().replace(/\s+/gu, " ");
+    const command = /^[a-z]+/iu.exec(shape)?.[0].toUpperCase();
+    const verb = command && statementVerbs.has(command) ? command : "UNKNOWN";
+    const relation = /\b(?:from|into|update|join)\s+(?:(?:"\w+"|`\w+`|\w+)\.)?["`]?([a-z_]\w*)/iu.exec(shape)?.[1];
+    // Emit only schema identifiers; SQL can contain user-controlled aliases
+    // and inline literals, so the complete SQL shape is never logged.
+    const model = relation && current.models?.find(model => (model.dbName ?? model.name) === relation);
+    const table = model ? (model.dbName ?? model.name) : null;
+    const callSite = readWebLatencySqlOperationSite() ?? captureCallSite() ?? null;
+    fingerprintKey ??= randomBytes(32);
+    const fingerprint = createHmac("sha256", fingerprintKey).update(shape).digest("hex").slice(0, 24);
+    const key = JSON.stringify([fingerprint, callSite]);
+    const entry = current.fingerprints.get(key);
+    if (entry) entry.count++;
+    else current.fingerprints.set(key, { verb, table, fingerprint, callSite, count: 1 });
 }
 
 export function recordSqlTransaction(): void {
@@ -130,7 +187,9 @@ export function readSqlTelemetrySummary(): SqlTelemetrySummary | undefined {
     const n1 = [...current.shapes].filter(([, entry]) => entry.count >= N1_THRESHOLD)
         .map(([shape, { count, callSite }]) => ({ shape, count, ...(callSite ? { callSite } : {}) }))
         .sort((left, right) => right.count - left.count || left.shape.localeCompare(right.shape));
-    return { ormCount, sqlCount, txCount, n1 };
+    return { ormCount, sqlCount, txCount, n1,
+        ...(current.fingerprints ? { sqlFingerprints: [...current.fingerprints.values()] } : {}),
+    };
 }
 
 export function formatSqlTelemetryHeader({ ormCount, sqlCount, txCount }: SqlTelemetrySummary): string {

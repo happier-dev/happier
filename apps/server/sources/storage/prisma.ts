@@ -21,7 +21,7 @@ import {
 } from "./prismaClientConstruction";
 import { isPrismaErrorCode, readPrismaDriverErrorCause, readSharedQaSchemaMismatchDiagnostic, withPrismaQueryValidationDiagnostic } from './prismaErrors';
 import { annotateWebLatencyQuery, hasWebLatencyDriverStatements, recordWebLatencySqliteStatementAttempt, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
-import { isSqlTelemetryEnabled, recordSqlOrmOperation, recordSqlTransaction } from "@/utils/sqlTelemetry";
+import { isSqlTelemetryEnabled, recordSqlOrmOperation, recordSqlTransaction, withSqlOrmOperationSite } from "@/utils/sqlTelemetry";
 import { notifySqliteCommittedWrite } from './sqliteCommittedWrites';
 import { resolvePostgresServerApplicationName } from "./postgresApplicationName";
 import { createPrismaDriverAdapter, type PostgresDriverTrace } from "./prismaDriverAdapters";
@@ -88,10 +88,11 @@ function withRuntimeQueryDiagnostics(client: PrismaClientType): PrismaClientType
     return forwardExtendedClient(diagnosed, diagnosed.$extends({
         query: {
             $allOperations({ args, query, model, operation }) {
+                const models = getActivePrismaRuntime().dmmf.datamodel.models;
                 try {
-                    recordSqlOrmOperation(model, operation, args, getActivePrismaRuntime().dmmf.datamodel.models);
+                    recordSqlOrmOperation(model, operation, args, models);
                 } catch { /* Diagnostics cannot change the operation's result. */ }
-                return query(args);
+                return withSqlOrmOperationSite(models, () => query(args));
             },
         },
     }));

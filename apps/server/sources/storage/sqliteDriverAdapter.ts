@@ -130,7 +130,7 @@ export interface SqliteConnectionOptions {
     readonly connectionLimit: number;
     /** How long a statement waits for a busy database before failing (the `busy_timeout` contract). */
     readonly busyTimeoutMs: number;
-    readonly onSqliteStatementAttempt?: () => void;
+    readonly onSqliteStatementAttempt?: (sql: string) => void;
 }
 
 /** Parses a Prisma SQLite `file:` URL into its path and `connection_limit` (default 1). */
@@ -444,15 +444,15 @@ class SqliteConnectionPool {
     }
 }
 
-function observeSqliteStatementAttempts(db: SqliteBindingDatabase, onAttempt: () => void): SqliteBindingDatabase {
+function observeSqliteStatementAttempts(db: SqliteBindingDatabase, onAttempt: (sql: string) => void): SqliteBindingDatabase {
     return {
         ...db,
         exec(sql) {
-            onAttempt();
+            onAttempt(sql);
             db.exec(sql);
         },
         prepare(sql) {
-            onAttempt();
+            onAttempt(sql);
             return db.prepare(sql);
         },
     };

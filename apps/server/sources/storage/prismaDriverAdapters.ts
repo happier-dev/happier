@@ -140,7 +140,7 @@ function createObservedPostgresClient(
                 const [config, values] = args;
                 const text = typeof config === "string" ? config : (config as { text?: unknown } | null)?.text;
                 if (typeof text === "string") {
-                    if (sqlTelemetry) recordSqlPhysicalStatement();
+                    if (sqlTelemetry) recordSqlPhysicalStatement(text);
                     if (onDriverStatement) {
                         const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
                         onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
@@ -240,7 +240,10 @@ function observeMysqlStatements(client: {
     for (const method of ["query", "execute"] as const) {
         const run = client[method].bind(client);
         client[method] = (...args) => {
-            recordSqlPhysicalStatement();
+            const [statement]: readonly unknown[] = args;
+            const sql = typeof statement === "string" ? statement
+                : statement && typeof statement === "object" ? Reflect.get(statement, "sql") : undefined;
+            recordSqlPhysicalStatement(typeof sql === "string" ? sql : undefined);
             return run(...args);
         };
     }
@@ -289,7 +292,7 @@ function createMysqlAdapter(databaseUrl: string, sqlTelemetry: boolean): PrismaD
 type PrismaDriverAdapterOptions = Readonly<{
     sqliteBusyTimeoutMs: number;
     onDriverStatement?: DriverStatementObserver;
-    onSqliteStatementAttempt?: () => void;
+    onSqliteStatementAttempt?: (sql: string) => void;
     postgresApplicationName?: string;
     postgresTrace?: PostgresDriverTrace;
 }>;
@@ -305,7 +308,7 @@ export function createPrismaDriverAdapter(
     if (provider === "mysql") return createMysqlAdapter(databaseUrl, sqlTelemetry);
     const existingObserver = options.onSqliteStatementAttempt;
     const onSqliteStatementAttempt = sqlTelemetry
-        ? (existingObserver ? () => { existingObserver(); recordSqlPhysicalStatement(); } : recordSqlPhysicalStatement)
+        ? (existingObserver ? (sql: string) => { existingObserver(sql); recordSqlPhysicalStatement(sql); } : recordSqlPhysicalStatement)
         : existingObserver;
     const factory = new SqliteDriverAdapterFactory({
         ...parseSqliteDatabaseUrl(databaseUrl),

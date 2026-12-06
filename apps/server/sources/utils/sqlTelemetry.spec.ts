@@ -128,6 +128,29 @@ describe("request SQL telemetry", () => {
         }
     });
 
+    it("logs physical SQLite fingerprints with a source site and no SQL operands", async () => {
+        vi.stubEnv("HAPPIER_SQL_TELEMETRY_FINGERPRINTS", "1");
+        const app = await createApp("1");
+        try {
+            const reply = await app.inject("/queries");
+            expect(reply.statusCode).toBe(200);
+            const record = vi.mocked(log).mock.calls.map(([fields]) => fields)
+                .find(fields => fields?.module === "sql-telemetry" && fields.sqlCount === 7);
+            expect(record).toMatchObject({
+                sqlFingerprints: expect.arrayContaining([
+                    expect.objectContaining({ verb: "SELECT", table: "Session", count: 3,
+                        callSite: expect.stringMatching(/^utils\/sqlTelemetry\.spec\.ts:/u),
+                        fingerprint: expect.stringMatching(/^[a-f0-9]{24}$/u) }),
+                    expect.objectContaining({ verb: "BEGIN", table: null, count: 1 }),
+                    expect.objectContaining({ verb: "COMMIT", table: null, count: 1 }),
+                ]),
+            });
+            expect(JSON.stringify(record)).not.toMatch(/session-secret|raw-secret/);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("counts ORM operations, physical statements and interactive transactions, isolated by request", async () => {
         const app = await createApp("1");
         try {

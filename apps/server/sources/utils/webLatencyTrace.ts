@@ -14,6 +14,7 @@ const context = new AsyncLocalStorage<Readonly<{
     attempt?: WebLatencyTransactionAttempt;
     driverStatements?: true;
     sqlTelemetry?: SqlTelemetryAccumulator;
+    sqlOperationSite?: string;
 }>>();
 
 export function runWithWebLatencySqlTelemetry<T>(sqlTelemetry: SqlTelemetryAccumulator, run: () => T): T {
@@ -23,6 +24,15 @@ export function runWithWebLatencySqlTelemetry<T>(sqlTelemetry: SqlTelemetryAccum
 
 export function readWebLatencySqlTelemetry(): SqlTelemetryAccumulator | undefined {
     return context.getStore()?.sqlTelemetry;
+}
+
+export function runWithWebLatencySqlOperationSite<T>(sqlOperationSite: string | undefined, run: () => T): T {
+    const parent = context.getStore();
+    return parent ? context.run({ ...parent, sqlOperationSite }, run) : run();
+}
+
+export function readWebLatencySqlOperationSite(): string | undefined {
+    return context.getStore()?.sqlOperationSite;
 }
 
 type WebLatencyPhaseDetails = Readonly<{
