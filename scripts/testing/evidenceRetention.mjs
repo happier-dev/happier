@@ -10,21 +10,27 @@ function entries(path) {
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
 }
 
+function isRetainedRunEntry(name) {
+  return /^(\.codex|\.claude|sessions?|transcripts?|PG_VERSION|CURRENT|MANIFEST-\d+)$/i.test(name)
+    || /\.(?:jsonl|sqlite[23]?|db|ldb)(?:-(?:wal|shm|journal))?$/i.test(name)
+    || /(?:session|transcript|agent|provider|codex|claude).*\.log(?:\.\d+)?$/i.test(name);
+}
+
 function isExpiredTree(path, cutoff) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat || stat.mtimeMs >= cutoff) return false;
   if (!stat.isDirectory() || stat.isSymbolicLink()) return true;
-  return entries(path).every(entry => isExpiredTree(join(path, entry.name), cutoff));
+  return entries(path).every(entry => !isRetainedRunEntry(entry.name) && isExpiredTree(join(path, entry.name), cutoff));
 }
 
 /** Run roots are produced by the heartbeat writer or createRunDirs. A nested
- * recent write keeps a long-running capture; symlink targets are never visited. */
+ * recent write or protected state keeps a capture; symlink targets are never visited. */
 export function sweepE2eRunLogs(root, { now = Date.now(), dryRun = false } = {}) {
   const removed = [];
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return { removed };
   const cutoff = now - EVIDENCE_RETENTION_MS;
   for (const entry of entries(root)) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    if (!entry.isDirectory() || entry.isSymbolicLink() || isRetainedRunEntry(entry.name)) continue;
     const path = join(root, entry.name);
     if (!isExpiredTree(path, cutoff)) continue;
     if (!dryRun) rmSync(path, { recursive: true, force: true });
@@ -35,7 +41,7 @@ export function sweepE2eRunLogs(root, { now = Date.now(), dryRun = false } = {})
 
 function isPreservedScratchName(name) {
   return /\.md$/i.test(name) || /^(BOARD|TRACKING)/i.test(name)
-    || /^(lanes|reports|parked|\.git)$/i.test(name)
+    || /^(briefs|lanes|reports|parked|\.git)$/i.test(name)
     || /session|transcript/i.test(name)
     || /^worktree-archive-/i.test(name);
 }

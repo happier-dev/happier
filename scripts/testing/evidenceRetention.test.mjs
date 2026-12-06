@@ -41,12 +41,31 @@ test('48-hour run retention observes nested writes, keeps the boundary and never
   assert.deepEqual(sweepE2eRunLogs(join(root, 'linked'), { now }).removed, []);
 });
 
+test('expired E2E runs retain databases and agent transcripts', t => {
+  const { root, put } = fixture(t);
+  const protectedPaths = [
+    'with-db/data/state.sqlite-wal', 'with-db/data/state.sqlite',
+    'with-postgres/data/PG_VERSION', 'with-transcript/home/.codex/sessions/rollout-1.jsonl',
+    'with-session-log/logs/session.log',
+  ];
+  for (const path of [...protectedPaths, 'test-only/results.log']) {
+    let directory = dirname(put(path));
+    while (directory !== root) {
+      utimesSync(directory, old, old);
+      directory = dirname(directory);
+    }
+  }
+  assert.deepEqual(sweepE2eRunLogs(root, { now, dryRun: true }).removed, [join(root, 'test-only')]);
+  assert.deepEqual(sweepE2eRunLogs(root, { now }).removed, [join(root, 'test-only')]);
+  for (const path of protectedPaths) assert.ok(existsSync(join(root, path)), path);
+});
+
 test('scratch sweep only removes old generated artifacts and preserves records, archives, data and live writes', t => {
   const { root, put } = fixture(t);
   const kept = [
     'area/report.md', 'area/REPORT.MD', 'area/BOARD.old.log', 'area/TRACKING.json',
     'area/lanes/OWNER.log', 'area/parked/changes.log', 'worktree-archive-1114/screenshot.png',
-    'area/reports/OWNER.log', 'area/session/transcript.log', 'area/data.sqlite',
+    'area/reports/OWNER.log', 'area/session/transcript.log', 'area/data.sqlite', 'area/briefs/old-vitest.log',
     'area/state.json', 'area/source.ts', 'area/unknown.log', 'area/session.stdout.log', 'worktree/.git/config', 'worktree/output.log',
     'postgres/PG_VERSION', 'postgres/log.png', 'area/fresh.png',
   ];
