@@ -313,8 +313,9 @@ export async function invalidatePresetsInTx(tx: Tx, rows: readonly Pick<StoredPr
     const accounts = new Set<string>();
     const teamIds = new Set<string>();
     for (const row of rows) {
-        if (row.teamId !== null) teamIds.add(row.teamId);
-        else accounts.add(row.custodianAccountId);
+        const owner = ownerOf(row);
+        if (owner.kind === 'team') teamIds.add(owner.teamId);
+        else accounts.add(owner.accountId);
     }
     if (teamIds.size > 0) {
         const teamAudiences = await Promise.all([...teamIds].map(teamId => readTeamResourcePublicationAudienceInTx(tx, teamId)));
