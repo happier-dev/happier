@@ -8,12 +8,12 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { buildPlanLadder, cheapestPackPlan, formatMinorAmount, formatPinLimit, formatPlanDate, formatPrice, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, joinPlanNames, billedByLabel, monthlyPrice, nextPlanUp } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterCodeSheet } from '@/components/plans/offer/SupporterCodeSheet';
-import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
+import { RingMark, showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { PlanTextLink } from '@/components/plans/PlanTextLink';
 import { TickRibbon } from '@/components/plans/TickRibbon';
 import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
-import { SUPPORTER_PACK_PERKS, SupporterOfferBlock } from '@/components/plans/offer/SupporterOfferBlock';
+import { CONTRIBUTOR_PERKS, SUPPORTER_PACK_PERKS, SupporterOfferBlock, SupporterPackPerkGrid } from '@/components/plans/offer/SupporterOfferBlock';
 import { useSupporterNumberPreview } from '@/components/plans/offer/useSupporterNumberPreview';
 import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } from '@/components/plans/pass/SupporterPass';
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
@@ -42,12 +42,14 @@ import { storage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { readHostWindowFocus } from '@/utils/runtime/readHostWindowFocus';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 
 import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 
 const COMPACT_BELOW_PX = 620;
+const CONTRIBUTORS_PAGE_URL = 'https://happier.dev/contributors';
 const RIBBON_INSET = 20;
 
 const selectEntry = (entry: AccountPlanEntry) => entry;
@@ -310,6 +312,28 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         ? { number: data.contributor.number, name: firstName ?? null, sinceMs: parseSinceMs(data.contributor.since) }
         : null;
     const passWidth = compact ? 220 : 230;
+    const showSupportOffer = Boolean(supporterOffer && !isMember && !isSupporter);
+    const passBlockAbove = isMember || isSupporter || showSupportOffer;
+    // The style picker sits on an owned pass: the plan or Supporter block when there is one, else the
+    // Contributor card (never the unowned Support Happier preview beside it).
+    const contributorPicker = contributorIdentity !== null && !isMember && !isSupporter;
+    // A merged-PR pass with no financial one wears the silver Contributor ring instead of the gold.
+    const contributorRing = contributorIdentity !== null && !data.supporter.active;
+    const supportOfferGroup = supporterOffer && showSupportOffer ? (
+        <ItemGroup title={t('planSurface.supportTitle')}>
+            <SupporterOfferBlock
+                compact={compact}
+                previewNumber={previewNumber}
+                primary={!cloudPlans}
+                fromLabel={t('planSurface.fromAmount', { amount: formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) })}
+                cloudPlanLine={packPlan && packPlanPrice
+                    ? t('planSurface.cloudPlanIncludesPack', { plan: packPlan.name, price: formatPrice(packPlanPrice) })
+                    : null}
+                onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
+                showStylePicker={!contributorPicker}
+            />
+        </ItemGroup>
+    ) : null;
     const sessionsPeriod = data.limits.sessionRetentionDays;
     const paidPlanNames = joinPlanNames(ladder.filter((column) => column.price).map((column) => column.name));
 
@@ -495,15 +519,18 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                 </ItemGroup>
             ) : null}
 
-            {/* A Contributor pass is its own block, beside a Supporter or plan pass when someone holds both. */}
+            {/* A contributor sees the Supporter pass first and their own pass right under it. */}
+            {contributorIdentity ? supportOfferGroup : null}
+
+            {/* A Contributor pass is its own block, under the Supporter, plan or Support Happier one. */}
             {contributorIdentity ? (
                 <ItemGroup title={t('planSurface.passContributorEdition')}>
                     {/*
-                      * Under a Supporter or plan block the wide layout mirrors, so the two passes zigzag
+                      * Under another pass block the wide layout mirrors, so the two passes zigzag
                       * (Supporter left, Contributor right); a narrow screen keeps the pass on top.
                       */}
                     <View
-                        style={[styles.offerRow, compact ? styles.offerRowCompact : (isMember || isSupporter ? styles.offerRowMirrored : null)]}
+                        style={[styles.offerRow, compact ? styles.offerRowCompact : (passBlockAbove ? styles.offerRowMirrored : null)]}
                         testID="plan-contributor-block"
                     >
                         <PassColumn
@@ -516,15 +543,20 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                             walletAvailable={data.walletAvailable}
                         />
                         <View style={styles.memberContent}>
-                            {/* The block above already says thank you, and its picker styles both passes. */}
-                            {isMember || isSupporter ? null : (
-                                <Text style={styles.headline}>
-                                    {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
-                                </Text>
-                            )}
-                            <Text style={styles.body}>{t('planSurface.contributorThanksBody', { number: formatSupporterNumber(contributorIdentity.number) })}</Text>
+                            <Text style={styles.headline}>{t('planSurface.contributorHeadline')}</Text>
+                            <Text style={styles.body}>{t('planSurface.contributorBody')}</Text>
+                            <SupporterPackPerkGrid stacked={compact} perks={CONTRIBUTOR_PERKS} />
+                            {/* Picker and link sit at the column's foot, level with the pass's export row. */}
                             <View style={styles.grow} />
-                            {isMember || isSupporter ? null : <SupporterPassStylePicker />}
+                            {/* The picker styles both passes; under an owned pass block it lives there. */}
+                            {contributorPicker ? <SupporterPassStylePicker align="start" /> : null}
+                            <View style={styles.ctaRow}>
+                                <PlanTextLink
+                                    label={t('planSurface.viewContributorsPage')}
+                                    onPress={() => void openExternalUrl(CONTRIBUTORS_PAGE_URL)}
+                                    testID="plan-contributors-page"
+                                />
+                            </View>
                         </View>
                     </View>
                 </ItemGroup>
@@ -583,11 +615,12 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                 <ItemGroup>
                     <Item
                         testID="plan-supporter-ring"
-                        title={t('planSurface.ringTitle')}
+                        title={t(contributorRing ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')}
+                        icon={<RingMark color={contributorRing ? theme.colors.contributor.accent : undefined} />}
                         subtitle={t('planSurface.ringSubtitle')}
                         subtitleLines={0}
                         showChevron={false}
-                        rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t('planSurface.ringTitle')} />}
+                        rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t(contributorRing ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')} />}
                     />
                     {/* The wall lists financial supporters; contributors are credited on /contributors. */}
                     {identity && accountBilling ? <SupporterCreditsRow number={identity.number} /> : null}
@@ -598,20 +631,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                 </ItemGroup>
             ) : null}
 
-            {supporterOffer && !isMember && !isSupporter ? (
-                <ItemGroup title={t('planSurface.supportTitle')}>
-                    <SupporterOfferBlock
-                        compact={compact}
-                        previewNumber={previewNumber}
-                        primary={!cloudPlans}
-                        fromLabel={t('planSurface.fromAmount', { amount: formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) })}
-                        cloudPlanLine={packPlan && packPlanPrice
-                            ? t('planSurface.cloudPlanIncludesPack', { plan: packPlan.name, price: formatPrice(packPlanPrice) })
-                            : null}
-                        onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
-                    />
-                </ItemGroup>
-            ) : null}
+            {contributorIdentity ? null : supportOfferGroup}
 
             {/*
               * Ways in for someone who already supports, without the purchase sheet. Web and desktop

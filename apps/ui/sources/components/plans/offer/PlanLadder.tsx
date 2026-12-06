@@ -7,6 +7,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { PurchaseLegalLinks } from '../PurchaseLegalLinks';
 
 import {
     formatPinLimit,
@@ -49,10 +50,9 @@ export type PlanLadderProps = Readonly<{
 }>;
 
 /** The ladder's footnote, shown as its group's footer. */
-export function planLadderFootnote(params: Readonly<{ purchasable: boolean; graceDays: number }>): string {
-    return params.purchasable
-        ? t('planSurface.billedMonthly', { days: params.graceDays })
-        : t('planSurface.storePurchaseUnavailable');
+export function planLadderFootnote(params: Readonly<{ purchasable: boolean; graceDays: number }>): React.ReactNode {
+    if (!params.purchasable) return t('planSurface.storePurchaseUnavailable');
+    return <>{t('planSurface.billedMonthly', { days: params.graceDays })} <PurchaseLegalLinks /></>;
 }
 
 /**
