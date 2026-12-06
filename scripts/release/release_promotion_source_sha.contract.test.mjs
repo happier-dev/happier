@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,26 +19,37 @@ for (const [environment, confirm, sourceSha] of [
   ['production', 'release preview to main', '3'.repeat(40)],
   ['preview-and-production', 'release dev to preview and main', '2'.repeat(40)],
 ]) {
-  test(`hosted ${environment} release forwards exact authority to the canonical workflow`, () => {
+  test(environment === 'production'
+    ? 'hosted production release forwards exact authority to the canonical workflow'
+    : `hosted ${environment} release refuses the retired preview target before dispatch`, () => {
     const stub = createReleaseCliDryRunEnv(process.env, { captureWorkflowDispatch: true });
     try {
-      execFileSync(process.execPath, [
+      const args = [
         pipelineCli, 'release', '--confirm', confirm,
         '--repository', 'happier-dev/happier', '--deploy-environment', environment,
         '--source-sha', sourceSha, '--operation-id', 'rel_dispatch_20261002',
         '--release-notes-id', '2026-10-02.1', '--ui-expo-action', 'full',
         '--plugin-sdk-ready', 'true', '--plugin-sdk-api-classification', 'compatible',
-      ], {
+      ];
+      const options = {
         cwd: repoRoot,
         env: { ...stub.env, GH_TOKEN: '', GH_REPO: '', GITHUB_REPOSITORY: '' },
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
         timeout: RELEASE_CLI_DRY_RUN_TIMEOUT_MS,
-      });
-      const args = JSON.parse(readFileSync(stub.workflowDispatchArgsPath, 'utf8'));
-      assert.deepEqual(args.slice(0, 3), ['workflow', 'run', 'release.yml']);
-      const fields = Object.fromEntries(args.flatMap((value, index) => {
+      };
+      if (environment !== 'production') {
+        const result = spawnSync(process.execPath, args, options);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /preview/i);
+        assert.equal(existsSync(stub.workflowDispatchArgsPath), false, 'retired targets must not dispatch publication');
+        return;
+      }
+      execFileSync(process.execPath, args, options);
+      const dispatchedArgs = JSON.parse(readFileSync(stub.workflowDispatchArgsPath, 'utf8'));
+      assert.deepEqual(dispatchedArgs.slice(0, 3), ['workflow', 'run', 'release.yml']);
+      const fields = Object.fromEntries(dispatchedArgs.flatMap((value, index) => {
         if (value !== '-f') return [];
-        const field = args[index + 1];
+        const field = dispatchedArgs[index + 1];
         const equals = field.indexOf('=');
         return [[field.slice(0, equals), field.slice(equals + 1)]];
       }));
@@ -130,7 +141,7 @@ test('release dry-run JSON resolves the actual promotion source independently of
   }
 });
 
-test('combined preview and production dry-run binds one exact v0.3 source and stable validation profile', () => {
+test('production dry-run from development binds one exact v0.3 source and stable validation profile', () => {
   const stub = createReleaseCliDryRunEnv();
   try {
     const raw = execFileSync(
@@ -139,11 +150,11 @@ test('combined preview and production dry-run binds one exact v0.3 source and st
         pipelineCli,
         'release',
         '--confirm',
-        'release dev to preview and main',
+        'release dev to main',
         '--repository',
         'happier-dev/happier',
         '--deploy-environment',
-        'preview-and-production',
+        'production',
         '--dry-run',
         '--json',
         '--operation-id',
@@ -271,8 +282,9 @@ test('channel promotion consumes the admitted source branch and syncs the named 
   assert.equal(channel.jobs.sync_dev.with.confirm, 'promote v0.3 from main');
 });
 
-test('a selected release candidate stays pinned after its source branch advances', () => {
+test('a selected release candidate stays pinned after its source branch advances', (t) => {
   const root = mkdtempSync(resolve(tmpdir(), 'happier-release-pinned-candidate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git(root, ['init', '-q', 'work']);
   const work = resolve(root, 'work');
@@ -288,8 +300,8 @@ test('a selected release candidate stays pinned after its source branch advances
   git(work, ['remote', 'add', 'origin', resolve(root, 'remote.git')]);
   git(work, ['push', '-q', 'origin', 'HEAD:refs/heads/v0.3']);
   const plan = () => JSON.parse(execFileSync(process.execPath, [
-    pipelineCli, 'release', '--confirm', 'release dev to preview and main',
-    '--repository', 'happier-dev/happier', '--deploy-environment', 'preview-and-production', '--dry-run', '--json',
+    pipelineCli, 'release', '--confirm', 'release dev to main',
+    '--repository', 'happier-dev/happier', '--deploy-environment', 'production', '--dry-run', '--json',
     '--operation-id', 'rel_pinned_candidate', '--release-notes-id', '2026-10-08.1', '--source-sha', candidate,
   ], { cwd: work, env: { ...process.env, HAPPIER_PIPELINE_REPO_ROOT: work }, encoding: 'utf8', timeout: RELEASE_CLI_DRY_RUN_TIMEOUT_MS }));
   assert.equal(plan().authorizedPromotionSourceSha, candidate);
