@@ -9,6 +9,7 @@ import { buildUsageJourney, usageJourneys } from './usage.mjs';
 import providersMinimum from './providers.minimum.json' with { type: 'json' };
 import providersIdleMinimum from './providersIdle.minimum.json' with { type: 'json' };
 import providerEditorMinimum from './providerEditor.minimum.json' with { type: 'json' };
+import providerModelContextWindowMinimum from './providerModelContextWindow.minimum.json' with { type: 'json' };
 import newSessionBorrowedModelPickerMinimum from './newSessionBorrowedModelPicker.minimum.json' with { type: 'json' };
 import connectedAccountsMinimum from './connectedAccounts.minimum.json' with { type: 'json' };
 import pluginsSettingsMinimum from './pluginsSettings.minimum.json' with { type: 'json' };
@@ -151,6 +152,7 @@ export const journeys = Object.freeze({
     ade: { metric: 'provider-editor-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   providerModelContextWindow: {
+    justification: providerModelContextWindowMinimum,
     browser: { definition: true, fixtureOverride: true, measureAde: true, capturesAde: true },
     steps: ['open and refresh the fixture Provider catalog with a cold or warm owned daemon',
       'verify the exact model and its catalog context window in the Agent model manager'],
