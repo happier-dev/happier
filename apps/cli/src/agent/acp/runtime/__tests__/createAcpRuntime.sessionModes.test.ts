@@ -403,6 +403,31 @@ describe('createAcpRuntime (session modes)', () => {
     expect(metadata.acpSessionModesV1).toBeUndefined();
   });
 
+  it.each([false, true])('completes applied Plan without replacing a newer override (%s)', async (hasNewerOverride) => {
+    const backend = createFakeAcpRuntimeBackend();
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: createTestMetadata({
+        sessionModesV1: {
+          v: 1, provider: 'kimi', updatedAt: 20, currentModeId: 'plan',
+          availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }],
+        },
+        sessionModeOverrideV1: { v: 1, updatedAt: 10, modeId: 'plan' },
+        acpSessionModeOverrideV1: { v: 1, updatedAt: hasNewerOverride ? 30 : 10, modeId: 'plan' },
+      }),
+    });
+    const runtime = createAcpRuntime({
+      provider: 'kimi', directory: '/tmp', session, messageBuffer: new MessageBuffer(), mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    backend.emit({ type: 'event', name: 'current_mode_update', payload: { currentModeId: 'default', completedModeId: 'plan' } });
+
+    expect(getMetadata().sessionModesV1?.currentModeId).toBe('default');
+    expect(getMetadata().acpSessionModeOverrideV1?.modeId).toBe(hasNewerOverride ? 'plan' : null);
+    expect(getMetadata().sessionModeOverrideV1?.modeId).toBe(hasNewerOverride ? 'plan' : null);
+  });
+
   it('publishes session modes derived from ACP mode config options', async () => {
     const backend = createFakeAcpRuntimeBackend();
     const { session, getMetadata } = createSessionClientWithMetadata({
@@ -570,6 +595,23 @@ describe('createAcpRuntime (session modes)', () => {
     await runtime.drainPendingAfterStartOrLoad();
 
     expect(calls).toEqual(['start', 'config:mode:plan', 'drain']);
+  });
+
+  it('surfaces a Kimi mode write failure without repeating the native operation through config', async () => {
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionMode() { throw new Error('Mode acknowledgment unavailable'); },
+      async setSessionConfigOption() { throw new Error('Mode config alias repeated the write'); },
+    });
+    const { session } = createSessionClientWithMetadata({ initialMetadata: createTestMetadata() });
+    const runtime = createAcpRuntime({
+      provider: 'kimi', directory: '/tmp', session, messageBuffer: new MessageBuffer(), mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
+    });
+    const fallback = vi.spyOn(backend, 'setSessionConfigOption');
+    await runtime.startOrLoad({ resumeId: null });
+
+    await expect(runtime.setSessionMode('plan')).rejects.toThrow('Mode acknowledgment unavailable');
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it.each([

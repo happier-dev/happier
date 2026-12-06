@@ -13,6 +13,11 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 const modal = vi.hoisted(() => ({ show: null as null | ((...args: unknown[]) => unknown) }));
 vi.mock('@/modal', async () => {
@@ -376,6 +381,33 @@ describe('PlanSupporterScreen', () => {
         // A contributor can still back Happier and get a Supporter number of their own.
         expect(screen.findAllByTestId('supporter-offer-block').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
+
+        // Supporter offer first, the Contributor pass under it, the perks' settings below both.
+        const firstIndex = (testID: string) => screen.root.findAll(() => true).findIndex((node) => node.props.testID === testID);
+        const order = ['supporter-offer-block', 'plan-contributor-block', 'plan-supporter-ring'].map(firstIndex);
+        expect(order.every((index) => index >= 0)).toBe(true);
+        expect([...order].sort((left, right) => left - right)).toEqual(order);
+        // One style picker on the page, on the pass they own, never on the unowned Supporter preview.
+        const pickers = (node: typeof block) => node.findAll((candidate) => candidate.props.accessibilityRole === 'radiogroup');
+        expect(pickers(block).length).toBeGreaterThan(0);
+        expect(pickers(screen.root.find((node) => node.props.testID === 'supporter-offer-block'))).toHaveLength(0);
+        // With no financial pass, the ring they can turn on is the Contributor one.
+        expect(texts(screen.root.findAll((node) => node.props.testID === 'plan-supporter-ring')[0] as never)).toContain('Contributor ring');
+
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-contributors-page');
+        expect(openBrowser).toHaveBeenCalledWith('https://happier.dev/contributors');
+    });
+
+    it('keeps the style picker on a Contributor pass shown on its own', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' } });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        // No Supporter offer on this page, so the Contributor block is the only pass block.
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter={false} />);
+        await flush();
+
+        const block = screen.root.find((node) => node.props.testID === 'plan-contributor-block');
+        expect(block.findAll((candidate) => candidate.props.accessibilityRole === 'radiogroup').length).toBeGreaterThan(0);
     });
 
     it('gives a supporter who also contributed their own Contributor block beside the Supporter one', async () => {
@@ -399,8 +431,9 @@ describe('PlanSupporterScreen', () => {
         // Each card carries its own export row.
         expect(screen.findAllByTestId('plan-pass-save-png').length).toBeGreaterThanOrEqual(2);
         expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
-        // Both sequences stay theirs: the financial supporter keeps the wall row.
+        // Both sequences stay theirs: the financial supporter keeps the wall row and the Supporter ring.
         expect(screen.findAllByTestId('plan-supporter-credits-switch').length).toBeGreaterThan(0);
+        expect(texts(screen.root.findAll((node) => node.props.testID === 'plan-supporter-ring')[0] as never)).toContain('Supporter ring');
     });
 
     it('saves the shown card as an SVG on the web and adds it to Google Wallet through the save link', async () => {
@@ -697,6 +730,22 @@ describe('PlanSupporterScreen', () => {
         const opened = shows.slice(before).map(([config]) => config.props);
         expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
     });
+    it('links the privacy policy and the terms of sale in the plans\' fine print', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        respond = () => Response.json(freeOnCloud([lite]));
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        await flush();
+        openBrowser.mockClear();
+
+        await screen.pressByTestIdAsync('purchase-legal-privacy');
+        await screen.pressByTestIdAsync('purchase-legal-terms');
+        expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
+            'https://docs.happier.dev/legal/privacy',
+            'https://docs.happier.dev/legal/terms-of-sale',
+        ]);
+    });
+
     describe('a GitHub claim from a self-hosted server', () => {
         const code = 'c'.repeat(32);
         const contributorSince = '2026-11-30T09:00:00.000Z';

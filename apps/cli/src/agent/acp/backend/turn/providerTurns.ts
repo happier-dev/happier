@@ -24,6 +24,8 @@ export type AcpProviderTurnSourceHost = Readonly<{
 
 export type AcpProviderTurnSource = Readonly<{
   catchUp(input?: Readonly<{ permissionToolCallId?: string; foregroundActive?: boolean; signal?: AbortSignal }>): Promise<void>;
+  /** This peer sends foreground updates before its prompt response on stdio and the source publishes later turn updates. */
+  foregroundUpdatesEndAtPromptResponse?: boolean;
   /**
    * Offer a live, non-replayed ACP update for the active session before generic turn filtering.
    * Returning true transfers it to the source, which must publish it through an admitted continuation sink

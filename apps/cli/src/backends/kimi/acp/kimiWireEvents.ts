@@ -33,7 +33,7 @@ const contentSchema = lazySchema(() => z.object({
 const tokenCountSchema = lazySchema(() => z.number().finite().nonnegative());
 const stepUsageSchema = lazySchema(() => z.object({ uuid: identifier, turnId: turnIdSchema, usage: z.object({
   inputOther: tokenCountSchema, output: tokenCountSchema,
-  inputCacheRead: tokenCountSchema, inputCacheCreation: tokenCountSchema,
+  inputCacheRead: tokenCountSchema.optional(), inputCacheCreation: tokenCountSchema,
 }) }));
 const toolCallSchema = lazySchema(() => z.object({ turnId: turnIdSchema, uuid: identifier, toolCallId: identifier, name: identifier, args: z.unknown(), display: z.unknown().optional() }));
 const toolResultSchema = lazySchema(() => z.object({
@@ -77,8 +77,12 @@ function decodeLoopEvent(event: Record<string, unknown>): KimiWireEvent | null {
     const { uuid, turnId, usage } = parsed.data;
     // Usage reports replace by key: the persisted native step identity survives replay and resume.
     return { kind: 'update', turnId, updates: [{ sessionUpdate: 'usage_update', key: `kimi-step:${uuid}`,
-      inputTokens: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation,
-      outputTokens: usage.output, cacheReadTokens: usage.inputCacheRead, cacheWriteTokens: usage.inputCacheCreation,
+      // Kimi leaves its inclusive input total unknown when the cache-read counter is absent.
+      ...(usage.inputCacheRead === undefined ? {} : {
+        inputTokens: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation,
+        cacheReadTokens: usage.inputCacheRead,
+      }),
+      outputTokens: usage.output, cacheWriteTokens: usage.inputCacheCreation,
     }] };
   }
   if (event.type === 'tool.call') {

@@ -9,6 +9,7 @@ import type { AcpProviderTurnSourceFactory, AcpProviderTurnSink } from '@/agent/
 import { createJsonlFollowController } from '@/agent/localControl/jsonlFollowController';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { decodeKimiWireRecord } from './kimiWireEvents';
+import { isKimiAcpReleaseAtLeast } from './kimiAcpVersion';
 
 function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -244,6 +245,8 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         if (failure) { await follower.stop(); throw failure; }
         host.signal.addEventListener('abort', wake, { once: true });
         return {
+            // Since 2.9 the peer also streams continuations, without text or plan turn IDs.
+            foregroundUpdatesEndAtPromptResponse: isKimiAcpReleaseAtLeast(host.agentVersion, '2.9.0'),
             /** Drain journal evidence before permission admission and wait for the exact native turn or an ownership failure. */
             async catchUp(input) {
                 await follower.drainNow();

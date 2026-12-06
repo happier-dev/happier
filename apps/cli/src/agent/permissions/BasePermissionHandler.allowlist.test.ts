@@ -443,6 +443,23 @@ describe('BasePermissionHandler allowlist', () => {
     await expect(pending).resolves.toMatchObject({ answers: { 'Which branch?': ['main'] } });
   });
 
+  it('settles a plan review only with a choice bound to its live occurrence', async () => {
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as unknown as ApiSessionClient);
+    const pending = handler.request('review', 'ExitPlanMode', { choices: [
+      { id: 'approve', label: 'Approve', approved: true },
+      { id: 'reject', label: 'Reject and Exit', approved: false },
+    ] });
+    const occurrenceId = session.agentState.requests.review.occurrenceId;
+    const legacy = session.rpcHandlerManager.handlers.get(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY)!;
+    const rpc = session.rpcHandlerManager.handlers.get(SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_TO_OCCURRENCE_V1)!;
+
+    await expect(legacy({ id: 'review', approved: false, optionId: 'reject' })).resolves.toMatchObject({ ok: false });
+    await expect(rpc({ id: 'review', occurrenceId, approved: false, optionId: 'approve' })).resolves.toMatchObject({ ok: false });
+    await expect(rpc({ id: 'review', occurrenceId, approved: false, optionId: 'reject' })).resolves.toEqual({ ok: true });
+    await expect(pending).resolves.toEqual({ decision: 'denied', optionId: 'reject' });
+  });
+
   it('returns structured answers for AskUserQuestion responses', async () => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);

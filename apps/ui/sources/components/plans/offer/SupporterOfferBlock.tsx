@@ -24,6 +24,19 @@ export const SUPPORTER_PACK_PERKS: ReadonlyArray<Readonly<{
     { id: 'credits', icon: 'list', short: 'planSurface.perkCreditsShort', title: 'planSurface.perkCredits' },
 ];
 
+/** What a merged pull request earns: its own permanent number and every Supporter perk. */
+export const CONTRIBUTOR_PERKS: ReadonlyArray<PassPerk> = [
+    { id: 'number', icon: 'medal', short: 'planSurface.contributorPerkNumber' },
+    { id: 'ring', icon: 'user-circle', short: 'planSurface.contributorPerkRing' },
+    { id: 'icons', icon: 'squares-four', short: 'planSurface.contributorPerkIcons' },
+    { id: 'listed', icon: 'link', short: 'planSurface.contributorPerkListed' },
+    // Contributors only: the paid Supporter pack never lists a Discord role (Polar's acceptable use policy).
+    { id: 'discord', icon: 'discord-logo', short: 'planSurface.contributorPerkDiscord' },
+    { id: 'export', icon: 'download', short: 'planSurface.contributorPerkExport' },
+];
+
+type PassPerk = Readonly<{ id: string; icon: IconName; short: TranslationKeyNoParams }>;
+
 export type SupporterOfferBlockProps = Readonly<{
     compact: boolean;
     /** The Supporter number joining now would give (`nextSupporterNumber`); null previews a blank one. */
@@ -36,14 +49,19 @@ export type SupporterOfferBlockProps = Readonly<{
     cloudPlanLine: string | null;
     /** Null where the pack cannot be bought on this platform yet. */
     onSupport: (() => void) | null;
+    /** False where an owned pass on the page already carries the style picker (a Contributor pass). */
+    showStylePicker?: boolean;
 }>;
 
-/** The pack's four items in their short words: two columns, or one per line when `stacked`. */
-export function SupporterPackPerkGrid(props: Readonly<{ stacked: boolean }>) {
+/**
+ * A pass's perks in their short words (the Supporter pack's by default): two columns, or one per
+ * line when `stacked`.
+ */
+export function SupporterPackPerkGrid(props: Readonly<{ stacked: boolean; perks?: ReadonlyArray<PassPerk> }>) {
     const { theme } = useUnistyles();
     return (
         <View style={styles.perks}>
-            {SUPPORTER_PACK_PERKS.map((perk) => (
+            {(props.perks ?? SUPPORTER_PACK_PERKS).map((perk) => (
                 <View key={perk.id} style={[styles.perk, props.stacked ? styles.perkStacked : null]}>
                     <Icon name={perk.icon} size={16} color={theme.colors.text.secondary} />
                     <Text style={styles.perkText}>{t(perk.short)}</Text>
@@ -64,7 +82,7 @@ export const SupporterOfferBlock = React.memo(function SupporterOfferBlock(props
                     <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={props.previewNumber} width={passWidth} />
                     <Text style={[styles.previewCaption, { maxWidth: passWidth }]}>{t('planSurface.passPreviewCaption')}</Text>
                 </View>
-                {props.compact ? <SupporterPassStylePicker /> : null}
+                {props.compact && props.showStylePicker !== false ? <SupporterPassStylePicker /> : null}
             </View>
             <View style={styles.content}>
                 <Text style={styles.headline}>{t('planSurface.packHeadline')}</Text>
@@ -77,7 +95,7 @@ export const SupporterOfferBlock = React.memo(function SupporterOfferBlock(props
                     </View>
                 ) : null}
                 {/* Beside the pass, the switcher follows the perks; on a phone it sits under the pass. */}
-                {props.compact ? null : <View style={styles.pickerGap}><SupporterPassStylePicker align="start" /></View>}
+                {props.compact || props.showStylePicker === false ? null : <View style={styles.pickerGap}><SupporterPassStylePicker align="start" /></View>}
                 <View style={[styles.ctaRow, styles.ctaGap, props.compact ? styles.ctaRowCompact : null]}>
                     {props.onSupport ? (
                         <RoundButton

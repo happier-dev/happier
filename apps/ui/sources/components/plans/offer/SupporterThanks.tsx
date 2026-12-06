@@ -176,11 +176,11 @@ const AssemblingFlight = React.memo(function AssemblingFlight(props: Readonly<{ 
     );
 });
 
-/** The ring as it will read on an avatar: a small disc inside a gold circle. */
-function RingMark() {
+/** The ring as it will read on an avatar: a small disc inside a circle, Supporter gold by default. */
+export function RingMark(props: Readonly<{ color?: string }>) {
     const { theme } = useUnistyles();
     return (
-        <View style={[stylesheet.ringMark, { borderColor: theme.colors.supporter.accent }]}>
+        <View style={[stylesheet.ringMark, { borderColor: props.color ?? theme.colors.supporter.accent }]}>
             <View style={[stylesheet.ringMarkDisc, { backgroundColor: theme.colors.text.secondary }]} />
         </View>
     );
