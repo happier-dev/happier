@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import axios from "axios";
 import tweetnacl from "tweetnacl";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -68,6 +69,7 @@ import { decodePluginCollectionLogicalRowV1 } from "@happier-dev/protocol/plugin
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { createAccountPluginDataStorageHost } from "../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
+import { ingestBundledPluginManifest, readBundledPluginManifest } from "../../../../../cli/src/plugins/projection/registry/builtIn/manifestFile";
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
@@ -2015,6 +2017,72 @@ describe("plugin Availability operations", () => {
                 expect(rejoin.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }] });
                 const duplicate = await send({ claims: [{ manifest }, { pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
                 expect(duplicate.statusCode, duplicate.body).toBe(400);
+            });
+        });
+
+        it("publishes the first signed bundled declarations from a freshly enrolled daemon despite an incompatible peer", async () => {
+            await seedAccountAndMachine();
+            const installationId = "machine-installation-availability";
+            const keyPair = tweetnacl.sign.keyPair();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const cliRoot = new URL("../../../../../cli/", import.meta.url);
+            const manifests = new Map(["machine-services", "machine-vercel", "machine-railway"].map(name => {
+                const locator = { manifestRelativePath: `assets/bundled-plugin-manifests/${name}.json` };
+                const result = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, fileURLToPath(cliRoot)));
+                if (!result.ok) throw new Error(`Bundled declaration failed admission: ${name}`);
+                return [result.manifest.id, result.manifest] as const;
+            }));
+            const newer = { ...manifests.get("happier.machine.railway")!,
+                // A newer daemon can publish a field this Home's closed manifest schema has never seen.
+                newerDeclarationField: true };
+            manifests.set(newer.id, newer);
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const responses: Array<{ status: number; data: unknown }> = [];
+                const host = createAccountPluginDataStorageHost({
+                    contracts: [],
+                    readCredentials: async () => ({ token: "fresh-daemon", encryption: null }),
+                    isCurrentAccount: () => true,
+                    resolveAccountScopeKey: () => ACCOUNT_ID,
+                    resolveBaseUrl: () => "http://fresh-daemon.test",
+                    resolveReleaseLessDeclaration: pluginId => manifests.get(pluginId) ?? null,
+                    http: {
+                        get: async () => { throw new Error("Unexpected startup GET"); },
+                        post: async (url, body) => {
+                            const path = new URL(url).pathname;
+                            const payload: unknown = JSON.parse(body);
+                            const signature = createSignedPluginInstallationPublisherHeader({
+                                machineId: MACHINE_ID, installationId, keyPair, path, body: payload,
+                            });
+                            const response = await app.inject({ method: "POST", url: path, payload: body,
+                                headers: { "content-type": "application/json", "x-test-user-id": ACCOUNT_ID,
+                                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signature } });
+                            const result = { status: response.statusCode, data: response.json() };
+                            responses.push(result);
+                            return result;
+                        },
+                    },
+                });
+                const bindings = [...manifests.keys()].map(pluginId => ({
+                    pluginId, occurrenceId: "fresh-daemon", signal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true,
+                }));
+                await host.claimReleaseLessDeclarations(bindings);
+                const [digestResponse, publicationResponse] = responses;
+                expect(digestResponse).toEqual({ status: 200, data: { results: [...manifests.keys()].map(pluginId =>
+                    ({ pluginId, error: "plugin_declaration_not_found" })) } });
+                expect(publicationResponse).toEqual({ status: 200, data: { results: [
+                    { pluginId: "happier.machine.services" },
+                    { pluginId: "happier.machine.vercel" },
+                    { pluginId: newer.id, error: "plugin_availability_invalid_request" },
+                ] } });
+                const refused = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: newer.id } });
+                expect(refused.intent).toBeNull();
+                for (const pluginId of [...manifests.keys()].filter(pluginId => pluginId !== newer.id)) {
+                    const read = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId } });
+                    expect(read.intent).toMatchObject({ pluginId, desiredVersion: null });
+                    expect(read.machineDeclarations).toEqual([expect.objectContaining({ machineId: MACHINE_ID,
+                        machineInstallationId: installationId })]);
+                }
             });
         });
 

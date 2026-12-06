@@ -77,7 +77,8 @@ it('admits a repeated exact wire schema once and keeps each declaration output i
     const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(wire, async () => {}, { decodedJson: true });
     expect(result?.claims).toHaveLength(2);
     expect(run.mock.calls.filter(([payload]) => payload.value === 'shared fixture')).toHaveLength(1);
-    const schemas = result?.claims.map(entry => 'manifest' in entry && entry.manifest.contributes.actions[0]?.inputSchema);
+    const schemas = result?.claims.map(({ input }) =>
+      input && 'manifest' in input && input.manifest.contributes.actions[0]?.inputSchema);
     expect(schemas).toEqual([schema, schema]);
     expect(schemas?.[0]).not.toBe(schemas?.[1]);
 
@@ -86,7 +87,11 @@ it('admits a repeated exact wire schema once and keeps each declaration output i
     const lossyWire = JSON.parse(JSON.stringify({
       claims: [claim('com.acme.first', { default: null }), claim('com.acme.second', { default: 'overflow' })],
     }).replace('"overflow"', '1e999'));
-    expect(await parsePluginAvailabilityCollectionWritersClaimBatchV1(lossyWire, async () => {}, { decodedJson: true })).toBeNull();
+    const lossy = await parsePluginAvailabilityCollectionWritersClaimBatchV1(lossyWire, async () => {}, { decodedJson: true });
+    expect(lossy?.claims).toEqual([
+      { pluginId: 'com.acme.first', input: expect.objectContaining({ manifest: expect.any(Object) }) },
+      { pluginId: 'com.acme.second', input: null },
+    ]);
   } finally {
     run.mockRestore();
   }
@@ -109,7 +114,7 @@ it('allows other work between schema documents in one decoded declaration', asyn
         payload.value === 'first' || payload.value === 'second' ? [payload.value] : []));
     }, { decodedJson: true });
 
-    expect(result?.claims).toHaveLength(1);
+    expect(result?.claims[0]?.input).toMatchObject({ manifest: { id: 'com.acme.fixture' } });
     expect(observed).toContainEqual(['first']);
   } finally {
     parse.mockRestore();
@@ -138,11 +143,11 @@ it('allows other work between Deployment role checks and still rejects mismatche
           'title' in value && (value.title === 'first role' || value.title === 'second role') ? [value.title] : []));
       }, { decodedJson: true },
     );
-    expect(result?.claims).toHaveLength(1);
+    expect(result?.claims[0]?.input).toMatchObject({ manifest: { id: 'com.acme.fixture' } });
     expect(observations).toContainEqual(['first role']);
     await expect(parsePluginAvailabilityCollectionWritersClaimBatchV1(
       claimWithLinkSchema(closed), async () => {}, { decodedJson: true },
-    )).resolves.toBeNull();
+    )).resolves.toEqual({ claims: [{ pluginId: 'com.acme.fixture', input: null }] });
   } finally {
     normalize.mockRestore();
   }
@@ -159,10 +164,19 @@ it('admits targeted Surface maps in decoded writer declarations', async () => {
   const parse = (role: string) => parsePluginAvailabilityCollectionWritersClaimBatchV1(
     claimWithSurface(role), async () => {}, { decodedJson: true },
   );
-  const [claim] = (await parse('detail'))?.claims ?? [];
+  const claim = (await parse('detail'))?.claims[0]?.input;
   expect(claim && 'manifest' in claim && claim.manifest.contributes.pluginContributionPoints[0]?.protocols[0]?.surfaces)
     .toEqual({ detail: surface });
-  expect(await parse('INVALID')).toBeNull();
+  expect(await parse('INVALID')).toEqual({ claims: [{ pluginId: 'com.acme.fixture', input: null }] });
+});
+
+it('rejects batches whose refused manifest would make receipt attribution ambiguous', async () => {
+  const invalid = { manifest: manifest({ version: 'invalid' }) };
+  const parse = (claims: unknown[]) =>
+    parsePluginAvailabilityCollectionWritersClaimBatchV1({ claims }, async () => {}, { decodedJson: true });
+  await expect(parse([invalid, { manifest: manifest() }])).resolves.toBeNull();
+  await expect(parse([{ ...invalid, prepare: true }])).resolves.toBeNull();
+  await expect(parse([{ manifest: manifest({ id: 7 }) }])).resolves.toBeNull();
 });
 
 it('reads per-Machine declaration identities without inventing an Account-selected declaration', () => {

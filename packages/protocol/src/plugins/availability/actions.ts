@@ -215,11 +215,18 @@ export const PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 =
 const CollectionWritersClaimBatchEnvelopeV1Schema = lazyZodSchema(() =>
   z.strictObject({ claims: z.array(z.unknown()).check(z.minLength(1)) }));
 
-function findInvalidCollectionWritersClaimIndex(claims: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[]) {
+// A rejected manifest can still identify its receipt. The outer claim must be unambiguous.
+const CollectionWritersClaimManifestIdentityV1Schema = lazyZodSchema(() =>
+  z.strictObject({ manifest: z.object({ id: asProtocolZod(PluginIdSchema) }) }));
+
+function collectionWritersClaimPluginId(claim: PluginAvailabilityCollectionWritersClaimActionInputV1): string {
+  return 'manifest' in claim ? claim.manifest.id : claim.pluginId;
+}
+
+function findInvalidCollectionWritersClaimIndex(claims: readonly { pluginId: string; prepare?: true | undefined }[]) {
   const seen = new Set<string>();
-  return claims.findIndex((claim) => {
-    const pluginId = 'manifest' in claim ? claim.manifest.id : claim.pluginId;
-    if (claim.prepare || seen.has(pluginId)) return true;
+  return claims.findIndex(({ pluginId, prepare }) => {
+    if (prepare || seen.has(pluginId)) return true;
     seen.add(pluginId);
     return false;
   });
@@ -229,11 +236,17 @@ export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZo
   z.extend(CollectionWritersClaimBatchEnvelopeV1Schema, {
     claims: z.array(PluginAvailabilityCollectionWritersClaimActionInputV1Schema).check(z.minLength(1)),
   }).check(z.superRefine(({ claims }, context) => {
-    const index = findInvalidCollectionWritersClaimIndex(claims);
+    const index = findInvalidCollectionWritersClaimIndex(claims.map(claim =>
+      ({ pluginId: collectionWritersClaimPluginId(claim), prepare: claim.prepare })));
     if (index >= 0) context.addIssue({ code: 'custom', path: ['claims', index], message: 'Expected one publication per plugin' });
   })));
 
-/** Validate the whole publication before side effects, yielding between declarations and decoded schema documents. */
+type CollectionWritersClaimBatchEntry = Readonly<{
+  pluginId: string;
+  input: PluginAvailabilityCollectionWritersClaimActionInputV1 | null;
+}>;
+
+/** Validate claims independently and reject ambiguous batches before side effects. */
 export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
   input: unknown,
   yieldToHost: () => Promise<void>,
@@ -241,23 +254,30 @@ export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
     decodedJson: true;
     onManifestAdmitted?: (wireManifest: unknown, claim: Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { manifest: unknown }>) => void;
   }>,
-): Promise<z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchInputV1Schema> | null> {
+): Promise<{ claims: CollectionWritersClaimBatchEntry[] } | null> {
   const envelope = CollectionWritersClaimBatchEnvelopeV1Schema.safeParse(input);
   if (!envelope.success) return null;
   const schemaAdmission = options?.decodedJson ? createDecodedPluginJsonSchemaAdmissionContext(yieldToHost) : undefined;
-  const claims: PluginAvailabilityCollectionWritersClaimActionInputV1[] = [];
+  const claims: CollectionWritersClaimBatchEntry[] = [];
   for (const raw of envelope.data.claims) {
     await yieldToHost();
     const claim = await PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParseAsync(raw, schemaAdmission);
-    if (!claim.success) return null;
+    if (!claim.success) {
+      const identity = CollectionWritersClaimManifestIdentityV1Schema.safeParse(raw);
+      if (!identity.success) return null;
+      claims.push({ pluginId: identity.data.manifest.id, input: null });
+      continue;
+    }
     if (options?.onManifestAdmitted && 'manifest' in claim.data && raw !== null
       && typeof raw === 'object' && 'manifest' in raw) {
       await yieldToHost();
       options.onManifestAdmitted(raw.manifest, claim.data);
     }
-    claims.push(claim.data);
+    claims.push({ pluginId: collectionWritersClaimPluginId(claim.data), input: claim.data });
   }
-  return findInvalidCollectionWritersClaimIndex(claims) < 0 ? { claims } : null;
+  const index = findInvalidCollectionWritersClaimIndex(claims.map(({ pluginId, input }) =>
+    ({ pluginId, prepare: input?.prepare })));
+  return index < 0 ? { claims } : null;
 }
 
 export const PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema = lazyZodSchema(() =>

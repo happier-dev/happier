@@ -2682,13 +2682,21 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 } : {}),
             } : undefined);
         if (!batch) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
-        const carriesBodies = batch.claims.some(input => "manifest" in input);
+        const complete = (results: ClaimBatchResult[]): PluginAvailabilityCollectionWritersClaimBatchOutputV1 => {
+            if (results.length === batch.claims.length) return { results };
+            const admitted = new Map(results.map(result => [result.pluginId, result]));
+            return { results: batch.claims.map(({ pluginId, input }) => input
+                ? admitted.get(pluginId)!
+                : { pluginId, error: "plugin_availability_invalid_request" }) };
+        };
+        const carriesBodies = batch.claims.some(({ input }) => input !== null && "manifest" in input);
         if (carriesBodies) manifestClaimsInFlight += 1;
         try {
             // Complete identity preparation before SQLite takes the writer. Retry
             // and mixed-result recovery share these exact admitted inputs.
             const claims: AdmittedCollectionWriterClaim[] = [];
-            for (const input of batch.claims) {
+            for (const { input } of batch.claims) {
+                if (!input) continue;
                 await yieldToEventLoop();
                 claims.push(admitCollectionWriterClaim(input, digests.get(input)));
             }
@@ -2732,13 +2740,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         if (batch.declarationWrites.length > 0) await yieldToEventLoop();
                         return results;
                     }, { transactionClass: "plugin-availability.collection-writers-claim-batch" });
-                    return { results };
+                    return complete(results);
                 } catch (error) {
                     // Only a failure inside a claim is attributable. Let the
                     // transaction roll back before preserving independent results.
                     // A begin/flush/commit failure belongs to the whole attempt.
                     if (failedClaim?.error !== error) {
-                        return { results: claims.map(claim => collectionWriterClaimFailure(claim.pluginId, error)) };
+                        return complete(claims.map(claim => collectionWriterClaimFailure(claim.pluginId, error)));
                     }
                 }
             }
@@ -2752,13 +2760,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     return collectionWriterClaimFailure(claim.pluginId, error);
                 }
             };
-            if (!sqlite) return { results: await Promise.all(claims.map(settle)) };
+            if (!sqlite) return complete(await Promise.all(claims.map(settle)));
             const results: ClaimBatchResult[] = [];
             for (const claim of claims) {
                 await yieldToEventLoop();
                 results.push(await settle(claim));
             }
-            return { results };
+            return complete(results);
         } finally {
             if (carriesBodies && --manifestClaimsInFlight === 0) trimNativeHeap();
         }

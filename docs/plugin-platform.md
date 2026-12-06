@@ -7191,7 +7191,10 @@ declarations per authenticated Machine installation in the existing intent
 record. In unreleased 0.3 source, the host first claims the exact canonical
 manifest digest. The server resolves a held declaration only within that Account
 and plugin; `plugin_declaration_not_found` asks the host to send its full admitted
-manifest through the same claim and publisher-proof path. Bundled summaries carry
+manifest through the same claim and publisher-proof path. A startup batch with
+valid plugin identities returns a refusal for each invalid manifest and still
+admits compatible declarations. Ambiguous batches and invalid publisher proofs
+are rejected before any declaration is written. Bundled summaries carry
 the exact publisher-computed canonical digest in host-only metadata; byte-preserving
 normalization keeps it, while declaration projections drop it and hash their actual
 values. A digest hit therefore materializes no deferred Action schemas. An unchanged
