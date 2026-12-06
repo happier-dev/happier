@@ -79,6 +79,8 @@ const PolarOrderSchema = z.object({
     paid: z.optional(z.boolean()),
     product_id: z.nullish(z.string()),
     net_amount: z.optional(z.int()),
+    refundable_amount: z.optional(z.int().check(z.minimum(0))),
+    refundable_tax_amount: z.optional(z.int().check(z.minimum(0))),
     applied_balance_amount: z.optional(z.int()),
     refunded_amount: z.optional(z.int().check(z.minimum(0))),
     currency: z.optional(z.string()),
@@ -128,6 +130,12 @@ export type PolarClient = Readonly<{
     revokeSubscription?(subscriptionId: string): Promise<void>;
 }>;
 
+export type PolarRefundClient = Readonly<{
+    getOrder(orderId: string): Promise<PolarOrder>;
+    listRefundsForOrder(orderId: string): Promise<PolarRefund[]>;
+    createRefund(input: Readonly<{ orderId: string; amountCents: number }>): Promise<PolarRefund>;
+}>;
+
 export type PolarTeamClient = Readonly<{
     listSubscriptionsForTeam(teamId: string): Promise<PolarUnitSubscription[]>;
     listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
@@ -144,7 +152,7 @@ type PolarAccountSessionClient = Readonly<{
     revokeSubscription(subscriptionId: string): Promise<void>;
 }>;
 
-export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient & PolarTeamClient & PolarAccountSessionClient {
+export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient {
     async function request(path: string, options: Readonly<{
         version?: string;
         method?: "POST" | "PATCH" | "DELETE";
@@ -217,6 +225,15 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         async getOrder(orderId: string): Promise<PolarOrder> {
             const parsed = PolarOrderSchema.safeParse(await request(`/v1/orders/${encodeURIComponent(orderId)}`, { version: POLAR_API_VERSION }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar order response", null);
+            return parsed.data;
+        },
+        listRefundsForOrder: async (orderId) => await listAll("/v1/refunds/", [["order_id", orderId]], PolarRefundSchema, POLAR_API_VERSION),
+        async createRefund({ orderId, amountCents }) {
+            const parsed = PolarRefundSchema.safeParse(await request("/v1/refunds", {
+                version: POLAR_API_VERSION, method: "POST",
+                body: { order_id: orderId, reason: "customer_request", amount: amountCents },
+            }));
+            if (!parsed.success) throw new PolarRequestError("Invalid Polar refund response", null);
             return parsed.data;
         },
         listDisputesForOrders: async (orderIds: readonly string[]) => orderIds.length === 0 ? []
