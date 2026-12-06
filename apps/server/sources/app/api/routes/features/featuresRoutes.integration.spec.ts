@@ -373,10 +373,7 @@ describe("featuresRoutes", () => {
     });
 
     it('keeps public features available and omits auth methods when the policy store is unavailable', async () => {
-        const originalTransaction = db.$transaction;
-        db.$transaction = (async () => {
-            throw new Error('database unavailable');
-        }) as typeof db.$transaction;
+        await db.$executeRawUnsafe('ALTER TABLE "HomeGovernancePolicy" RENAME TO "HomeGovernancePolicy_offline"');
         try {
             const priorSignup = resolveFeaturesFromEnv(process.env).capabilities.auth.signup;
             const { featuresRoutes } = await import('./featuresRoutes');
@@ -391,7 +388,7 @@ describe("featuresRoutes", () => {
                 expect(logError).toHaveBeenCalledOnce();
             });
         } finally {
-            db.$transaction = originalTransaction;
+            await db.$executeRawUnsafe('ALTER TABLE "HomeGovernancePolicy_offline" RENAME TO "HomeGovernancePolicy"');
         }
     });
 

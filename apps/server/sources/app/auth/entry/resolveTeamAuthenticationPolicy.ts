@@ -4,6 +4,7 @@ import { captureHomeAuthenticationAvailabilityInTx, type HomeAuthenticationAvail
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { listProviderDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { readIdentityProviderInstancePresentationsByIdsInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { readTeamIdentityConnectionsByIdInTx, teamIdentityConnectionReferenceKey } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import type { Tx } from "@/storage/inTx";
 
@@ -157,20 +158,36 @@ export type ResolvedTeamAuthenticationPolicyInTx = Readonly<{
     activationReadiness: TeamAuthenticationPolicyActivationReadiness;
 }>;
 
-export async function resolveTeamAuthenticationPolicyInTx(
+export type CapturedTeamAuthenticationPolicyFacts =
+    | Readonly<{ kind: "fixed"; result: ResolvedTeamAuthenticationPolicyInTx }>
+    | Readonly<{
+        kind: "restricted";
+        policy: unknown;
+        homeMethodAvailability: readonly (readonly [string, TeamAcceptedChoiceAvailability])[];
+        teamConnectionAvailability: readonly (readonly [string, TeamAcceptedChoiceAvailability])[];
+        qualifiedReferences: readonly TeamAcceptedAuthenticationV1[];
+    }>;
+
+/**
+ * Captures the database-backed Home/Team provider & connection availability for one Team
+ * authentication policy once inside a transaction, so callers evaluating multiple hypothetical
+ * `accountFacts` (such as linked-identity removal checks) avoid repeating DB queries per identity.
+ */
+export async function captureTeamAuthenticationPolicyFactsInTx(
     tx: Tx,
     input: Readonly<{
         env: NodeJS.ProcessEnv;
         teamId: string;
         policy: unknown;
-        accountFacts?: TeamAuthenticationPolicyAccountFacts;
         /** Share one Home availability capture across current/after-removal comparisons. */
         homeAvailability?: HomeAuthenticationAvailabilityCapture;
+        /** Already captured Home governance policy to avoid re-reading the singleton row. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
         /** A server-validated invitation may activate Home provisioning choices. */
         admission?: Readonly<{ kind: "team_invitation" }>;
         emailDeliveryReady?: boolean;
     }>,
-): Promise<ResolvedTeamAuthenticationPolicyInTx> {
+): Promise<CapturedTeamAuthenticationPolicyFacts> {
     const structural = resolveTeamAuthenticationPolicy({
         policy: input.policy,
         homeMethods: [],
@@ -178,8 +195,11 @@ export async function resolveTeamAuthenticationPolicyInTx(
     });
     if (structural.status !== "restricted") {
         return {
-            resolution: structural,
-            activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(structural, []),
+            kind: "fixed",
+            result: {
+                resolution: structural,
+                activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(structural, []),
+            },
         };
     }
 
@@ -190,6 +210,7 @@ export async function resolveTeamAuthenticationPolicyInTx(
     const [homeAvailability, connectionReads, teamDescriptors, instances] = await Promise.all([
         input.homeAvailability ?? captureHomeAuthenticationAvailabilityInTx(tx, {
             env: input.env,
+            ...(input.homeGovernancePolicy === undefined ? {} : { homeGovernancePolicy: input.homeGovernancePolicy }),
             ...(input.admission ? { admission: input.admission } : {}),
             ...(input.emailDeliveryReady === undefined
                 ? {}
@@ -198,24 +219,21 @@ export async function resolveTeamAuthenticationPolicyInTx(
         readTeamIdentityConnectionsByIdInTx(tx, {
             references: acceptedConnectionIds.map((id) => ({ id, teamId: input.teamId })),
         }),
-        listProviderDescriptorsInTx(tx, input.env, { kind: "team", teamId: input.teamId }),
+        listProviderDescriptorsInTx(tx, input.env, { kind: "team", teamId: input.teamId }, input.homeGovernancePolicy),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: acceptedHomeMethodIds }),
     ]);
     const { effectiveHome, providerDescriptors: homeDescriptors } = homeAvailability;
     if (effectiveHome.status !== "ready") {
         const resolution: ResolvedTeamAuthenticationPolicy = { status: "unavailable" };
         return {
-            resolution,
-            activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
+            kind: "fixed",
+            result: {
+                resolution,
+                activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
+            },
         };
     }
 
-    const accountHomeMethods = input.accountFacts
-        ? new Set(input.accountFacts.usableHomeMethodIds.map(normalizeAuthMethodId))
-        : null;
-    const accountConnections = input.accountFacts
-        ? new Set(input.accountFacts.usableTeamConnectionIds)
-        : null;
     const nativeMethodIds = new Set(resolveAuthMethodRegistry(input.env).map((method) => normalizeAuthMethodId(method.id)));
     const homeDescriptorById = new Map(homeDescriptors.map((descriptor) => [
         normalizeAuthMethodId(descriptor.reference.id),
@@ -254,23 +272,14 @@ export async function resolveTeamAuthenticationPolicyInTx(
     ).status === "unreadable") {
         const resolution: ResolvedTeamAuthenticationPolicy = { status: "unavailable" };
         return {
-            resolution,
-            activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
+            kind: "fixed",
+            result: {
+                resolution,
+                activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, []),
+            },
         };
     }
-    const homeMethods = homeMethodAvailability.map(([id, availability]) => ({
-        id,
-        available: availability === "usable" && (accountHomeMethods === null || accountHomeMethods.has(id)),
-    }));
-    const teamConnections = teamConnectionAvailability.map(([id, availability]) => ({
-        id,
-        available: availability === "usable" && (accountConnections === null || accountConnections.has(id)),
-    }));
-    const resolution = resolveTeamAuthenticationPolicy({
-        policy: input.policy,
-        homeMethods,
-        teamConnections,
-    });
+
     const qualifiedReferences: TeamAcceptedAuthenticationV1[] = [];
     for (const id of acceptedHomeMethodIds) {
         if (nativeMethodIds.has(id)) {
@@ -305,9 +314,63 @@ export async function resolveTeamAuthenticationPolicyInTx(
         }
     }
     return {
-        resolution,
-        activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, qualifiedReferences),
+        kind: "restricted",
+        policy: input.policy,
+        homeMethodAvailability,
+        teamConnectionAvailability,
+        qualifiedReferences,
     };
+}
+
+/** Pure projection over captured Team policy facts for a specific set of Account facts. */
+export function evaluateCapturedTeamAuthenticationPolicy(
+    captured: CapturedTeamAuthenticationPolicyFacts,
+    accountFacts?: TeamAuthenticationPolicyAccountFacts,
+): ResolvedTeamAuthenticationPolicyInTx {
+    if (captured.kind === "fixed") return captured.result;
+    const accountHomeMethods = accountFacts
+        ? new Set(accountFacts.usableHomeMethodIds.map(normalizeAuthMethodId))
+        : null;
+    const accountConnections = accountFacts
+        ? new Set(accountFacts.usableTeamConnectionIds)
+        : null;
+    const homeMethods = captured.homeMethodAvailability.map(([id, availability]) => ({
+        id,
+        available: availability === "usable" && (accountHomeMethods === null || accountHomeMethods.has(id)),
+    }));
+    const teamConnections = captured.teamConnectionAvailability.map(([id, availability]) => ({
+        id,
+        available: availability === "usable" && (accountConnections === null || accountConnections.has(id)),
+    }));
+    const resolution = resolveTeamAuthenticationPolicy({
+        policy: captured.policy,
+        homeMethods,
+        teamConnections,
+    });
+    return {
+        resolution,
+        activationReadiness: resolveTeamAuthenticationPolicyActivationReadiness(resolution, captured.qualifiedReferences),
+    };
+}
+
+export async function resolveTeamAuthenticationPolicyInTx(
+    tx: Tx,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        teamId: string;
+        policy: unknown;
+        accountFacts?: TeamAuthenticationPolicyAccountFacts;
+        /** Share one Home availability capture across current/after-removal comparisons. */
+        homeAvailability?: HomeAuthenticationAvailabilityCapture;
+        /** Already captured Home governance policy to avoid re-reading the singleton row. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
+        /** A server-validated invitation may activate Home provisioning choices. */
+        admission?: Readonly<{ kind: "team_invitation" }>;
+        emailDeliveryReady?: boolean;
+    }>,
+): Promise<ResolvedTeamAuthenticationPolicyInTx> {
+    const captured = await captureTeamAuthenticationPolicyFactsInTx(tx, input);
+    return evaluateCapturedTeamAuthenticationPolicy(captured, input.accountFacts);
 }
 
 export function resolveTeamAuthenticationPolicyActivationReadiness(

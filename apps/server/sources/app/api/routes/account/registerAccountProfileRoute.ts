@@ -6,7 +6,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { buildAccountConnectedServicesProjection } from "./connectedServicesProjection";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { buildLinkedIdentityManagementProjectionInTx } from "@/app/auth/providers/accountLinkedIdentityManagement";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from "@/app/home/settings/requestHomeEnv";
 import { AccountNameUpdateRequestV1Schema, AccountNameUpdateResponseV1Schema, type AccountEnvelopeRepairCandidatesV1 } from "@happier-dev/protocol/account/profile";
 import { projectAccountNameToLegacyFieldsV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -84,10 +84,15 @@ export function registerAccountProfileRoute(app: Fastify): void {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.profile"),
         },
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
+        const [requestHomeEnv, homeGovernancePolicy] = await Promise.all([
+            readRequestHomeEnv(request),
+            readRequestHomeGovernancePolicy(request),
+        ]);
         const userId = request.userId;
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
         const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
+            // Load Account and AccountIdentity once in this snapshot so linked-provider
+            // presentation and linked-identity management share the same rows.
             const user = await tx.account.findUniqueOrThrow({
                 where: { id: userId },
                 select: {
@@ -96,7 +101,20 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     lastName: true,
                     username: true,
                     avatar: true,
-                }
+                    status: true,
+                    publicKey: true,
+                    encryptionMode: true,
+                    AccountIdentity: {
+                        orderBy: { provider: "asc" },
+                        select: {
+                            provider: true,
+                            providerLogin: true,
+                            profile: true,
+                            showOnProfile: true,
+                            eligibilityStatus: true,
+                        },
+                    },
+                },
             });
 
             const connectedServiceProjection = await buildAccountConnectedServicesProjection({
@@ -106,8 +124,18 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 env: requestHomeEnv,
             });
             const [currentLinkedProviders, currentManagement, deploymentArrival, repairCandidates] = await Promise.all([
-                fetchLinkedProvidersForAccount({ tx, accountId: userId }),
-                buildLinkedIdentityManagementProjectionInTx(tx, { accountId: userId, env: requestHomeEnv }),
+                fetchLinkedProvidersForAccount({
+                    tx,
+                    accountId: userId,
+                    preloadedIdentities: user.AccountIdentity,
+                    homeGovernancePolicy,
+                }),
+                buildLinkedIdentityManagementProjectionInTx(tx, {
+                    accountId: userId,
+                    env: requestHomeEnv,
+                    preloadedAccount: user,
+                    homeGovernancePolicy,
+                }),
                 request.query.includeDeploymentArrival === '1'
                     ? readDeploymentArrivalInTx(tx, userId, readTeamOperationAuthenticationFromRequest(request)) : undefined,
                 request.query.includeRepairCandidates === '1' ? readEnvelopeRepairCandidatesInTx(tx, userId) : undefined,

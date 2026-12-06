@@ -387,7 +387,7 @@ export type SessionAccessOperationInput = Readonly<{
          * The canonical access projection the caller already loaded for this
          * exact Session, so a released reader still pays for one row read.
          */
-        row?: SessionAccessProjectionRow;
+        row?: SessionAccessProjectionRow | null;
     }>;
 export type SessionAccessCapabilityRequest = Pick<SessionAccessOperationInput, 'capability' | 'accessMode'>;
 type SessionAccessActor = Omit<SessionAccessOperationInput, 'capability' | 'accessMode'>;

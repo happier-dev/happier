@@ -4,6 +4,7 @@ import type { ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serve
 import { buildHomeConfigEnvFromRecord, buildHomeLoginEligibilityEnv, isHomeSettingSecretUnreadable, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
 import { readHomeConfigFlag, composeHomeConfigEnv, readHomeConfigEnvOrigin } from './homeConfigOverlay';
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
+import type { HomeGovernancePolicyRecord } from '@/app/home/governance/governancePolicy';
 
 /**
  * The request-scoped configuration overlay (plan `2026-09-26-home-owner-console` §3.1
@@ -99,6 +100,11 @@ export function readRequestHomeEnv(
         if (captures.get(request) === capture && capture.overlay === overlay) captures.delete(request);
     });
     return overlay;
+}
+
+/** Reuses the request's captured Home governance policy row without opening another read. */
+export async function readRequestHomeGovernancePolicy(request: object): Promise<HomeGovernancePolicyRecord> {
+    return (await captureRequestHomeConfig(request).snapshot).homeGovernancePolicy;
 }
 
 /** The SMTP password's redacted posture and effective environment come from the same stored rows. */

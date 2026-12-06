@@ -351,7 +351,7 @@ export function projectSessionMessagePage(input: Readonly<{
                             : {})
                     : {}),
                 ...(exactToolOutput?.id === v.id ? { toolOutputPart: exactToolOutput.part } : {}),
-                ...(!sessionListPreviewProjection ? (() => {
+                ...(!sessionListPreviewProjection && v.deliveryResolution != null ? (() => {
                     const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(v.deliveryResolution);
                     return deliveryResolution ? { deliveryResolution } : {};
                 })() : {}),
@@ -366,7 +366,7 @@ export function projectSessionMessagePage(input: Readonly<{
                 ...(!sessionListPreviewProjection && v.sourceUpdatedAt
                     ? { sourceUpdatedAt: v.sourceUpdatedAt.getTime() }
                     : {}),
-                ...(!sessionListPreviewProjection ? (() => {
+                ...(!sessionListPreviewProjection && v.transcriptObservationProvenance != null ? (() => {
                     const provenance = SessionTranscriptObservationProvenanceV1Schema.safeParse(v.transcriptObservationProvenance);
                     return provenance.success ? { transcriptObservationProvenance: provenance.data } : {};
                 })() : {}),

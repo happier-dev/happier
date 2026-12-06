@@ -93,11 +93,6 @@ function assembleServerFeaturePayload(
         }));
     }
 
-    const parsedFeatureGates = FeatureGatesSchema.safeParse(mergedFeatures);
-    if (!parsedFeatureGates.success) {
-        throw new Error(`Invalid /v1/features feature gates: ${parsedFeatureGates.error.message}`);
-    }
-
     const parsed = featuresSchema.safeParse({
         features: mergedFeatures,
         capabilities: mergedCapabilities,
@@ -106,6 +101,12 @@ function assembleServerFeaturePayload(
         ...(homeDisplayName ? { homePresentation: { v: 1, displayName: homeDisplayName } } : {}),
     });
     if (!parsed.success) {
+        // Only run the focused feature-gates check on failure to preserve the
+        // specific gate error diagnostic without double-parsing on every request.
+        const parsedFeatureGates = FeatureGatesSchema.safeParse(mergedFeatures);
+        if (!parsedFeatureGates.success) {
+            throw new Error(`Invalid /v1/features feature gates: ${parsedFeatureGates.error.message}`);
+        }
         throw new Error(`Invalid /v1/features payload: ${parsed.error.message}`);
     }
 

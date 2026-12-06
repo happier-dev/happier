@@ -1,6 +1,7 @@
 import type { Socket } from 'socket.io';
 import { isSessionListPreviewMessage } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { buildSessionMessageObservationFactsV1, classifySessionEventDelivery, type SessionMessageV1 } from '@happier-dev/protocol';
+import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';
 import { readAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
@@ -12,6 +13,10 @@ import type { SocketRoomEventName } from './socketRoomEmitter';
 // projection share one object and Socket.IO encodes it once.
 const hintProjectionByDelivery = new WeakMap<object, unknown>();
 const omittedMetadataProjectionByDelivery = new WeakMap<object, unknown>();
+const deltaProjectionByDelivery = new WeakMap<object, unknown>();
+const strippedAppendProjectionByDelivery = new WeakMap<object, unknown>();
+const apiTokenViewerProjectionByDelivery = new WeakMap<object, unknown>();
+const turnWaitingProjectionByDelivery = new WeakMap<object, unknown>();
 
 function projectOncePerDelivery(
     projections: WeakMap<object, unknown>,
@@ -25,15 +30,22 @@ function projectOncePerDelivery(
 }
 
 function projectPayloadForSocket(data: Socket['data'], payload: unknown): unknown {
-    payload = projectSessionTurnWaitingCompatibility(payload, readAccountStoredContentCompatibilityForSocket({ data }));
+    if (!payload || typeof payload !== 'object') return payload;
+    const compatibility = readAccountStoredContentCompatibilityForSocket({ data });
+    if ((compatibility.declaration?.protocolVersion ?? 0) < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION) {
+        payload = projectOncePerDelivery(turnWaitingProjectionByDelivery, payload, () =>
+            projectSessionTurnWaitingCompatibility(payload, compatibility));
+    }
     if (data.authTokenKind !== 'api_token' || !payload || typeof payload !== 'object') return payload;
     const container = payload as Readonly<Record<string, unknown>>;
     const body = container.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) return payload;
     const update = body as Readonly<Record<string, unknown>>;
     if (update.t !== 'update-session' || !('access' in update)) return payload;
-    const { access: _access, ...viewerBody } = update;
-    return { ...container, body: viewerBody };
+    return projectOncePerDelivery(apiTokenViewerProjectionByDelivery, container, () => {
+        const { access: _access, ...viewerBody } = update;
+        return { ...container, body: viewerBody };
+    });
 }
 
 /** Live transcript segments: delivered to UI consumers only through admitted live demand. */
@@ -115,11 +127,15 @@ export function projectSessionDeliveryForSocket(
                 // it against the named base; every other full-body consumer keeps the full row.
                 if (appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
                     const { base, content } = append;
-                    return projectPayloadForSocket(data, { ...record, body: {
-                        ...fullBody, delivery: 'delta', message: { ...(body.message as Record<string, unknown>), content }, base,
-                    } });
+                    return projectPayloadForSocket(data, projectOncePerDelivery(deltaProjectionByDelivery, record, () => ({
+                        ...record, body: {
+                            ...fullBody, delivery: 'delta', message: { ...(body.message as Record<string, unknown>), content }, base,
+                        },
+                    })));
                 }
-                return projectPayloadForSocket(data, { ...record, body: fullBody });
+                return projectPayloadForSocket(data, projectOncePerDelivery(strippedAppendProjectionByDelivery, record, () => (
+                    { ...record, body: fullBody }
+                )));
             }
         }
     }

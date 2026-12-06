@@ -27,7 +27,7 @@ import { deriveLegacySignupMethodsFromAuthMethods } from '@/app/features/authFea
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
 import { isRestrictedAuthTokenKind } from '@/app/api/utils/apiTokenRouteAdmission';
 import { captureFastifyExceptionForSentry } from '@/app/monitoring/sentry';
-import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from '@/app/home/settings/requestHomeEnv';
 import { registerServerGuestCliPayloadRoutes } from '@/app/runtime/serverGuestCliPayload';
 import { readFileStorageAvailability } from '@/storage/blob/files';
 
@@ -54,16 +54,33 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         reply: FastifyReply,
         descriptorVisibility: 'public' | 'authenticated',
     ) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
+        let requestHomeEnv = process.env;
+        let homeGovernancePolicy: Awaited<ReturnType<typeof readRequestHomeGovernancePolicy>> | undefined;
+        let homeConfigSnapshotError: unknown;
+        try {
+            [requestHomeEnv, homeGovernancePolicy] = await Promise.all([
+                readRequestHomeEnv(request),
+                readRequestHomeGovernancePolicy(request),
+            ]);
+        } catch (error: unknown) {
+            homeConfigSnapshotError = error;
+        }
         const environmentPayload = resolveFeaturesFromEnv(requestHomeEnv);
-        const effectiveHomeMethods = await resolveEffectiveHomeAuthMethods({
-            env: requestHomeEnv,
-            emailDeliveryReady: await isAuthEmailDeliveryReady({ env: requestHomeEnv }),
-        }).catch((error: unknown) => {
-            app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
-            captureFastifyExceptionForSentry(error, request);
-            return { status: 'unavailable' as const };
-        });
+        const effectiveHomeMethods = homeConfigSnapshotError !== undefined
+            ? (() => {
+                app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(homeConfigSnapshotError, request);
+                return { status: 'unavailable' as const };
+            })()
+            : await resolveEffectiveHomeAuthMethods({
+                env: requestHomeEnv,
+                emailDeliveryReady: await isAuthEmailDeliveryReady({ env: requestHomeEnv }),
+                homeGovernancePolicy,
+            }).catch((error: unknown) => {
+                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(error, request);
+                return { status: 'unavailable' as const };
+            });
         const effectiveDecisions = effectiveHomeMethods.status === 'ready'
             ? effectiveHomeMethods.decisions
             : [];

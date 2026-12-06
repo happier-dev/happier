@@ -12,6 +12,7 @@ import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/home
 import { findRetentionPolicyEnvProblem } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
+import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
@@ -159,6 +160,7 @@ export type HomeConfigSnapshot = Readonly<{
     base: ServerConfigEnv;
     record: HomeSettingsRecord;
     policyValues: PersistedPolicyValues;
+    homeGovernancePolicy: HomeGovernancePolicyRecord;
 }>;
 
 /** Capture both rows coherently without opening secrets or constructing their full env overlay. */
@@ -178,19 +180,61 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
             revision: number | null;
             values: unknown;
             encryptedSecrets: Uint8Array | null;
+            policyRevision: number | null;
+            teamCreationPolicy: string | null;
+            teamsVisibleToMembers: boolean | null;
             authenticationPolicy: unknown;
-        }>>(`SELECT settings."revision", settings."values", settings."encryptedSecrets", policy."authenticationPolicy"
+            teamProviderPolicy: unknown;
+            identityNetworkPolicy: unknown;
+            sessionDefaults: unknown;
+        }>>(`SELECT settings."revision", settings."values", settings."encryptedSecrets",
+                policy."revision" AS "policyRevision",
+                policy."teamCreationPolicy", policy."teamsVisibleToMembers",
+                policy."authenticationPolicy", policy."teamProviderPolicy",
+                policy."identityNetworkPolicy", policy."sessionDefaults"
             FROM (SELECT 1) AS singleton
             LEFT JOIN "HomeSettings" AS settings ON settings."id" = $1
             LEFT JOIN "HomeGovernancePolicy" AS policy ON policy."id" = $1`, HOME_SETTINGS_ID);
+        const homeGovernancePolicy = projectHomeGovernancePolicyRow(
+            row.policyRevision === null ? null : {
+                revision: row.policyRevision,
+                teamCreationPolicy: row.teamCreationPolicy!,
+                teamsVisibleToMembers: row.teamsVisibleToMembers!,
+                authenticationPolicy: row.authenticationPolicy,
+                teamProviderPolicy: row.teamProviderPolicy,
+                identityNetworkPolicy: row.identityNetworkPolicy,
+                sessionDefaults: row.sessionDefaults,
+            },
+        );
         return {
             base,
             record: toRecord(row.revision === null ? null : { revision: row.revision, values: row.values, encryptedSecrets: row.encryptedSecrets }),
-            policyValues: homeAuthenticationPolicyConfigValues(readHomeAuthenticationPolicyV1(row.authenticationPolicy)),
+            policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
+            homeGovernancePolicy,
         };
     }
-    const [record, policyValues] = await Promise.all([readHomeSettingsInTx(tx), readHomeAuthenticationPolicyValues(tx)]);
-    return { base, record, policyValues };
+    const [record, policyRow] = await Promise.all([
+        readHomeSettingsInTx(tx),
+        tx.homeGovernancePolicy.findUnique({
+            where: { id: HOME_SETTINGS_ID },
+            select: {
+                revision: true,
+                teamCreationPolicy: true,
+                teamsVisibleToMembers: true,
+                authenticationPolicy: true,
+                teamProviderPolicy: true,
+                identityNetworkPolicy: true,
+                sessionDefaults: true,
+            },
+        }),
+    ]);
+    const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
+    return {
+        base,
+        record,
+        policyValues: homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication),
+        homeGovernancePolicy,
+    };
 }
 
 /** Eligibility consumes live policy and settings, plus deployment and startup provider configuration. */

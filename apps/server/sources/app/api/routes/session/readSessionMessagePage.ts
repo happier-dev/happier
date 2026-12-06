@@ -1,3 +1,4 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
 import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
@@ -11,7 +12,7 @@ import { parseStoredSessionTurns } from "@/app/session/turns/parseSessionTurnSta
 import { isSessionTurnTranscriptAnchorProjectionCurrent } from "@/app/session/turns/sessionTurnTranscriptAnchorProjection";
 import { ensureSessionTurnTranscriptAnchorProjection } from "@/app/session/turns/sessionTurnTranscriptAnchorProjectionBackfill";
 import { resolveSessionTurnProjectionSeqs, type SessionTurnProjectionSeqs } from "./resolveSessionTurnProjectionSeqs";
-import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
+import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
@@ -89,13 +90,24 @@ export async function readSessionMessagePage(input: Readonly<{
         await ensureSessionTurnTranscriptAnchorProjection(sessionId);
     }
     const readPageInTx = async (tx: Tx) => {
+        // The access projection already selects all transcript publication columns;
+        // load the Session row once in this snapshot instead of querying it twice.
+        const sessionAccessRow = admittedAccessDecision === undefined
+            ? await tx.session.findUnique({
+                where: { id: sessionId },
+                select: withSessionContentSelect(buildSessionAccessProjectionSelect(
+                    userId,
+                    await readSessionAccessProjectionContextInTx(tx, [userId]),
+                )),
+            }).then(decodeSessionStoredContent)
+            : undefined;
         const accessDecision = admittedAccessDecision ?? await resolveSessionAccessForOperation(tx, { accountId: userId,
-            sessionId, authentication, capability: 'readTranscript' });
+            sessionId, authentication, capability: 'readTranscript', row: sessionAccessRow });
         if (accessDecision.status !== 'allowed')
             return { messages: [], hasMore: false,
                 publicationBlocked: false, externalShareableSnapshot: undefined, accessDecision,
                 turnProjectionNextBeforeSeq: null, pageAccountActors: [], activity: undefined, pendingOwnsTranscriptLocalIds: undefined };
-        const publication = await loadSessionTranscriptPublication(tx, sessionId);
+        const publication = sessionAccessRow ?? await loadSessionTranscriptPublication(tx, sessionId);
         const currentParticipantWhere = { id: sessionId };
         // TURN PROJECTION: each prompt plus that turn's final reply, read from the anchors
         // `SessionTurn` already materialises. Constraining `where` HERE (rather than

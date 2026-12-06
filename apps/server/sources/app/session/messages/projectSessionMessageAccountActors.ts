@@ -56,9 +56,14 @@ export async function projectAuthenticatedAccountActorsById(
     accountIds: readonly (string | null)[],
     accessibility: readonly (SessionMessageAccountActorV1['accessibility'])[] = [],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
+    const validatedByRawId = new Map<string, string | null>();
     const validAccountIds = accountIds.map((value) => {
+        if (value === null) return null;
+        if (validatedByRawId.has(value)) return validatedByRawId.get(value)!;
         const parsed = SessionMessageAccountActorV1Schema.shape.accountId.safeParse(value);
-        return parsed.success ? parsed.data : null;
+        const result = parsed.success ? parsed.data : null;
+        validatedByRawId.set(value, result);
+        return result;
     });
     const uniqueAccountIds = [...new Set(validAccountIds.filter((id): id is string => id !== null))];
     if (uniqueAccountIds.length === 0) return validAccountIds.map(() => null);
@@ -74,9 +79,22 @@ export async function projectAuthenticatedAccountActorsById(
     const profilesByAccountId = new Map(
         accounts.map((account) => [account.id, projectAccountDisplayProfileV1(account)] as const),
     );
-    return validAccountIds.map((accountId, index) => accountId === null
-        ? null
-        : projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null, accessibility[index]));
+    // Transcript pages frequently repeat the same author across dozens of rows;
+    // validate and construct one actor projection per unique accountId when accessibility is absent.
+    const defaultActorByAccountId = new Map<string, SessionMessageAccountActorV1>();
+    return validAccountIds.map((accountId, index) => {
+        if (accountId === null) return null;
+        const rowAccessibility = accessibility[index];
+        if (rowAccessibility === undefined) {
+            let cached = defaultActorByAccountId.get(accountId);
+            if (!cached) {
+                cached = projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null);
+                defaultActorByAccountId.set(accountId, cached);
+            }
+            return cached;
+        }
+        return projectAccountActor(accountId, profilesByAccountId.get(accountId) ?? null, rowAccessibility);
+    });
 }
 
 function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {

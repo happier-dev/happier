@@ -462,6 +462,37 @@ export async function listProviderDescriptors(
     return await inReadSnapshot(tx => listProviderDescriptorsInTx(tx, env, context, undefined, undefined, snapshot));
 }
 
+/**
+ * Returns the complete Home provider descriptors without database access when
+ * neither deployment-managed collision checks nor managed Home providers apply.
+ */
+export function listStaticHomeProviderDescriptorsIfComplete(
+    env: NodeJS.ProcessEnv,
+    snapshot: DeploymentProviderSnapshot = resolveDeploymentProviderSnapshot(env),
+): readonly ProviderDescriptorResolution[] | null {
+    if (resolveConfiguredPublicServerUrl(env)) return null;
+    for (const module of snapshot.modules) {
+        const id = normalizeProviderId(module.id);
+        if (snapshot.references.get(id)?.source === "deployment") return null;
+    }
+    const policy = resolveAuthPolicyFromEnv(env);
+    return Object.freeze(snapshot.modules.flatMap((module) => {
+        const id = normalizeProviderId(module.id);
+        const runtime = snapshot.references.get(id);
+        if (!id || !runtime || !module.auth) return [];
+        return [{
+            descriptor: module.auth.resolveFeatures({ env, policy }),
+            reference: {
+                id,
+                source: runtime.source,
+                runtimeFingerprint: runtime.runtimeFingerprint,
+                context: HOME_PROVIDER_CONTEXT,
+            },
+            ...(module.auth.providerKind ? { providerKind: module.auth.providerKind } : {}),
+        }];
+    }));
+}
+
 export async function listProviderDescriptorsInTx(
     tx: Tx,
     env: NodeJS.ProcessEnv,
@@ -1250,6 +1281,7 @@ export async function describeLinkedIds(input: {
 export async function describeLinkedIdsInTx(tx: Tx, input: {
     env: NodeJS.ProcessEnv;
     providerIds: readonly string[];
+    homeGovernancePolicy?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
 }, deploymentSnapshot?: DeploymentProviderSnapshot): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
     const wanted = new Set(input.providerIds.map(normalizeProviderId).filter(Boolean));
     const presentation = new Map<AuthProviderId, ProviderPresentation>();
@@ -1257,7 +1289,7 @@ export async function describeLinkedIdsInTx(tx: Tx, input: {
 
     const snapshot = deploymentSnapshot ?? resolveDeploymentProviderSnapshot(input.env);
     const [descriptors, managed] = await Promise.all([
-        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, undefined, undefined, snapshot),
+        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, undefined, snapshot),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] }),
     ]);
     for (const { reference } of descriptors) {
