@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { SURFACE_CONTEXT_THEME_FIXTURE } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -14,6 +14,24 @@ import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 const query = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 describe('neutral intervals and outcomes', () => {
+  it('keeps separation work linear when many scatter marks share coordinates', () => {
+    const points = Array.from({ length: 240 }, (_, index) => ({
+      id: `cost-count-${index}`, label: `Sample ${index}`, x: index % 20, y: Math.floor(index / 20),
+    }));
+    const allPoints = [...points, ...points.map(point => ({ ...point, id: `${point.id}-duplicate` })),
+      { id: 'isolated', label: 'Isolated', x: 25, y: 0 }];
+    const abs = vi.spyOn(Math, 'abs');
+    let comparisons = 0;
+    let mount: ReturnType<typeof mountThroughReactNativeWeb> | undefined;
+    try {
+      mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE}
+        testID="cost-count" label="Samples" xLabel="Cost" yLabel="Merged" geometry={{ width: 1200, height: 800 }} points={allPoints} />);
+      comparisons = abs.mock.calls.length;
+      expect(query(mount.container, 'cost-count-select-cost-count-0')).toBeNull();
+      expect(query(mount.container, 'cost-count-select-isolated')).toBeTruthy();
+      expect(comparisons).toBeLessThanOrEqual(allPoints.length * 18);
+    } finally { abs.mockRestore(); mount?.unmount(); }
+  });
   it.each(['full', 'tile'] as const)('uses admitted domain precision without changing visible date wording at %s', size => {
     const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID, renderTrigger) =>
       <span data-testid={testID} title={datum.value}>{renderTrigger ? renderTrigger({ onHoverChange() {}, onFocusChange() {}, onPress() {} }) : visual}</span>}>
