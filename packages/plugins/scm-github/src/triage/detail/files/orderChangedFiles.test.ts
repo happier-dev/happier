@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { GITHUB_DETAIL_BOUNDS_V1, projectGithubChangedFileRows, type GithubProjectedChangedFileRowV1 } from '../projection.js';
 import { GithubChangedFilesResultV1Schema } from '../contracts.js';
@@ -204,5 +204,66 @@ describe('GitHub changed-file reading order', () => {
       .toEqual({ additions: 8, deletions: 1 });
     expect(groupGithubChangedFiles(ordered, { projectionTruncated: true, omittedRowCount: 0 }).partial).toBe(true);
     expect(groupGithubChangedFiles(ordered, { projectionTruncated: false, omittedRowCount: 1 }).partial).toBe(true);
+  });
+
+  it('preserves deterministic lexical tie-breaking in Kahn topological sort across diamond and chain graphs', () => {
+    const withImports = (path: string, importSpecifiers: readonly string[]): GithubProjectedChangedFileRowV1 => Object.freeze({
+      ...row(path),
+      importSpecifiers,
+    });
+    // d -> b, d -> c; b -> a; c -> a; e (independent); a -> z
+    // Ready initially: e, z. Lexical min is e, then z -> unlocks a -> unlocks b, c -> lexical min b, then c -> unlocks d.
+    const rows = [
+      withImports('src/d.ts', ['./b', './c']),
+      withImports('src/b.ts', ['./a']),
+      withImports('src/c.ts', ['./a']),
+      withImports('src/a.ts', ['./z']),
+      withImports('src/e.ts', []),
+      withImports('src/z.ts', []),
+    ];
+    expect(orderGithubChangedFiles(rows).map((entry) => entry.row.path)).toEqual([
+      'src/e.ts',
+      'src/z.ts',
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      'src/d.ts',
+    ]);
+    expect(orderGithubChangedFiles([...rows].reverse()).map((entry) => entry.row.path)).toEqual([
+      'src/e.ts',
+      'src/z.ts',
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      'src/d.ts',
+    ]);
+  });
+
+  it('orders 400 source + 400 test files in O((F+E) log F + S + T) without O(T*S) toLowerCase scans', () => {
+    const count = 400;
+    const rows: GithubProjectedChangedFileRowV1[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const id = String(i).padStart(4, '0');
+      const nextId = String(i + 1).padStart(4, '0');
+      rows.push(Object.freeze({
+        ...row(`src/pkg${i % 10}/mod_${id}.ts`),
+        ...(i + 1 < count && (i + 1) % 10 === i % 10 ? { importSpecifiers: [`./mod_${nextId}`] } : {}),
+      }));
+      rows.push(row(`src/pkg${i % 10}/mod_${id}.test.ts`));
+    }
+
+    const toLowerSpy = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const ordered = orderGithubChangedFiles(rows);
+      expect(ordered.length).toBe(count * 2);
+      // Every test pairs with its exact same-directory source.
+      const pairedTests = ordered.filter((entry) => entry.band === 'test');
+      expect(pairedTests.length).toBe(count);
+      expect(pairedTests.every((entry) => entry.pairedSourcePath !== null)).toBe(true);
+      // Without pre-indexed Map<loweredStem, candidates>, 400x400 runs 161,601 toLowerCase() calls.
+      expect(toLowerSpy.mock.calls.length).toBeLessThan(10_000);
+    } finally {
+      toLowerSpy.mockRestore();
+    }
   });
 });

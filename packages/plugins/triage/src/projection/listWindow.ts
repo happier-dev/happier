@@ -16,7 +16,6 @@ import { deriveDisplayedAttention, type CorpusDisplayedAttentionV1 } from '../co
 import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import { CORPUS_LANE, laneForSnapshot, sortAtMsFor, type CorpusLaneV1 } from '../corpus/fold/lane.js';
 import { rollUpPresence, type CorpusPresenceV1 } from '../corpus/fold/presence.js';
-import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { rankCorpusWindow } from '../corpus/query/rankWindow.js';
 import {
     CORPUS_DEFAULT_SMART_POLICY_V1,
@@ -194,6 +193,7 @@ export type TriageListFoldBaselineV1 = {
     /** Null when seeded from a row without the preceding configured-source set (an exact reread). */
     activeSourceInstanceIds: Set<string> | null;
     window: TriageListWindowV1 | null;
+    unfilteredRows?: readonly TriageListRowV1[] | null;
 };
 
 export function createTriageListFoldBaselineV1(rows: readonly TriageListRowV1[] = []): TriageListFoldBaselineV1 {
@@ -203,6 +203,7 @@ export function createTriageListFoldBaselineV1(rows: readonly TriageListRowV1[] 
         }])),
         activeSourceInstanceIds: null,
         window: null,
+        unfilteredRows: null,
     };
 }
 
@@ -406,65 +407,186 @@ type TriageListFilterFactsV1 = Readonly<{
     attention?: CorpusDisplayedAttentionV1 | null;
 }>;
 
-function matchesState(row: TriageListFilterFactsV1, states: readonly CorpusStateFilterValueV1[]): boolean {
-    if (states.length === 0) return true;
-    for (const state of states) {
-        if (state === 'absent' && row.presence?.kind === 'absent') return true;
-        if (state === 'unresolved' && row.presence?.kind === 'unresolved') return true;
-        if (row.presence?.kind !== 'present') continue;
-        if (state === 'open' && row.lane === CORPUS_LANE.open) return true;
-        if (state === 'done' && row.lane === CORPUS_LANE.done) return true;
-    }
-    return false;
-}
+type CompiledScopeSourceMatcherV1 = {
+    anyWithoutUnitOrInstance: boolean;
+    collisionScopesWithoutUnitOrInstance: Set<string>;
+    anyByInstance: Set<string>;
+    collisionScopesByInstance: Map<string, Set<string>>;
+    unitsAnyInstance: Set<string>;
+    unitsByInstance: Map<string, Set<string>>;
+    unitFallbackCollisionScopesAnyInstance: Set<string>;
+    unitFallbackCollisionScopesByInstance: Map<string, Set<string>>;
+};
 
-function matchesAttention(
-    row: TriageListFilterFactsV1,
-    attention: readonly CorpusAttentionFilterValueV1[],
-): boolean {
-    if (attention.length === 0) return true;
-    if (row.attention === undefined) return false;
-    const level = row.attention?.level ?? 'none';
-    return attention.includes(level);
+function addToNestedMapSet(target: Map<string, Set<string>>, key: string, value: string): void {
+    let bucket = target.get(key);
+    if (bucket === undefined) {
+        bucket = new Set();
+        target.set(key, bucket);
+    }
+    bucket.add(value);
 }
 
 function typeFilterKey(value: CorpusTypeFilterValueV1): string {
     return `${JSON.stringify([value.source.pluginId, value.source.localId])}:${JSON.stringify(value.kindId)}`;
 }
 
-function matchesFilters(row: TriageListFilterFactsV1, filters: SurfaceFilterSelectionV1): boolean {
-    if (filters.sources.length > 0
-        && !filters.sources.some((value) => sameTriageSourceIdentity(value.source, row.entryRef.source)
-            && (value.sourceInstanceId === undefined
-                || row.observations?.some((observation) => observation.sourceInstanceId === value.sourceInstanceId)))) {
-        return false;
+function compileTriageListFilterMatcherV1(
+    filters: SurfaceFilterSelectionV1,
+): (row: TriageListFilterFactsV1) => boolean {
+    let sourceMatcher: Map<string, Map<string, Set<string> | null>> | null = null;
+    if (filters.sources.length > 0) {
+        sourceMatcher = new Map();
+        for (const value of filters.sources) {
+            let byLocal = sourceMatcher.get(value.source.pluginId);
+            if (byLocal === undefined) {
+                byLocal = new Map();
+                sourceMatcher.set(value.source.pluginId, byLocal);
+            }
+            const existing = byLocal.get(value.source.localId);
+            if (value.sourceInstanceId === undefined) {
+                byLocal.set(value.source.localId, null);
+            } else if (existing !== null) {
+                if (existing === undefined) byLocal.set(value.source.localId, new Set([value.sourceInstanceId]));
+                else existing.add(value.sourceInstanceId);
+            }
+        }
     }
-    if (filters.types.length > 0 && !filters.types.some(
-        (value) => sameTriageSourceIdentity(value.source, row.entryRef.source) && value.kindId === row.entryRef.kindId,
-    )) {
-        return false;
+
+    let typeMatcher: Map<string, Map<string, Set<string>>> | null = null;
+    if (filters.types.length > 0) {
+        typeMatcher = new Map();
+        for (const value of filters.types) {
+            let byLocal = typeMatcher.get(value.source.pluginId);
+            if (byLocal === undefined) {
+                byLocal = new Map();
+                typeMatcher.set(value.source.pluginId, byLocal);
+            }
+            addToNestedMapSet(byLocal, value.source.localId, value.kindId);
+        }
     }
-    if (filters.scopes.length > 0 && !filters.scopes.some(
-        (value) => sameTriageSourceIdentity(value.source, row.entryRef.source)
-            && (row.observations === undefined
-                ? value.sourceInstanceId === undefined && value.unitId === undefined
-                    && (value.collisionScope === undefined || value.collisionScope === row.entryRef.collisionScope)
-                : row.observations.some((observation) => {
-                    if (value.sourceInstanceId !== undefined && value.sourceInstanceId !== observation.sourceInstanceId) return false;
-                    if (value.unitId !== undefined) {
-                        const unitId = observation.outcome.kind === 'present' ? observation.outcome.snapshot.scopeUnitId : undefined;
-                        return unitId === undefined
-                            ? value.collisionScope !== undefined && value.collisionScope === row.entryRef.collisionScope
-                            : unitId === value.unitId;
+
+    let scopeMatcher: Map<string, Map<string, CompiledScopeSourceMatcherV1>> | null = null;
+    if (filters.scopes.length > 0) {
+        scopeMatcher = new Map();
+        for (const value of filters.scopes) {
+            let byLocal = scopeMatcher.get(value.source.pluginId);
+            if (byLocal === undefined) {
+                byLocal = new Map();
+                scopeMatcher.set(value.source.pluginId, byLocal);
+            }
+            let compiled = byLocal.get(value.source.localId);
+            if (compiled === undefined) {
+                compiled = {
+                    anyWithoutUnitOrInstance: false,
+                    collisionScopesWithoutUnitOrInstance: new Set(),
+                    anyByInstance: new Set(),
+                    collisionScopesByInstance: new Map(),
+                    unitsAnyInstance: new Set(),
+                    unitsByInstance: new Map(),
+                    unitFallbackCollisionScopesAnyInstance: new Set(),
+                    unitFallbackCollisionScopesByInstance: new Map(),
+                };
+                byLocal.set(value.source.localId, compiled);
+            }
+            if (value.unitId !== undefined) {
+                if (value.sourceInstanceId === undefined) {
+                    compiled.unitsAnyInstance.add(value.unitId);
+                    if (value.collisionScope !== undefined) {
+                        compiled.unitFallbackCollisionScopesAnyInstance.add(value.collisionScope);
                     }
-                    return value.collisionScope === undefined || value.collisionScope === row.entryRef.collisionScope;
-                })),
-    )) {
-        return false;
+                } else {
+                    addToNestedMapSet(compiled.unitsByInstance, value.sourceInstanceId, value.unitId);
+                    if (value.collisionScope !== undefined) {
+                        addToNestedMapSet(compiled.unitFallbackCollisionScopesByInstance, value.sourceInstanceId, value.collisionScope);
+                    }
+                }
+            } else if (value.sourceInstanceId === undefined) {
+                if (value.collisionScope === undefined) compiled.anyWithoutUnitOrInstance = true;
+                else compiled.collisionScopesWithoutUnitOrInstance.add(value.collisionScope);
+            } else if (value.collisionScope === undefined) {
+                compiled.anyByInstance.add(value.sourceInstanceId);
+            } else {
+                addToNestedMapSet(compiled.collisionScopesByInstance, value.sourceInstanceId, value.collisionScope);
+            }
+        }
     }
-    if (filters.labels?.length && (row.presence?.kind !== 'present'
-        || !filters.labels.some(label => row.content?.outcome.snapshot.labels?.includes(label)))) return false;
-    return matchesState(row, filters.states) && matchesAttention(row, filters.attention);
+
+    const labelSet = filters.labels?.length ? new Set(filters.labels) : null;
+    const stateSet = filters.states.length > 0 ? new Set(filters.states) : null;
+    const attentionSet = filters.attention.length > 0 ? new Set(filters.attention) : null;
+
+    return (row: TriageListFilterFactsV1): boolean => {
+        if (sourceMatcher !== null) {
+            const instances = sourceMatcher.get(row.entryRef.source.pluginId)?.get(row.entryRef.source.localId);
+            if (instances === undefined) return false;
+            if (instances !== null && !row.observations?.some((observation) => instances.has(observation.sourceInstanceId))) {
+                return false;
+            }
+        }
+        if (typeMatcher !== null) {
+            if (!typeMatcher.get(row.entryRef.source.pluginId)?.get(row.entryRef.source.localId)?.has(row.entryRef.kindId)) {
+                return false;
+            }
+        }
+        if (scopeMatcher !== null) {
+            const compiled = scopeMatcher.get(row.entryRef.source.pluginId)?.get(row.entryRef.source.localId);
+            if (compiled === undefined) return false;
+            const collisionScope = row.entryRef.collisionScope;
+            if (row.observations === undefined) {
+                if (!compiled.anyWithoutUnitOrInstance
+                    && !compiled.collisionScopesWithoutUnitOrInstance.has(collisionScope)) {
+                    return false;
+                }
+            } else {
+                const matchedObservation = row.observations.some((observation) => {
+                    const inst = observation.sourceInstanceId;
+                    if (compiled.anyWithoutUnitOrInstance
+                        || compiled.collisionScopesWithoutUnitOrInstance.has(collisionScope)
+                        || compiled.anyByInstance.has(inst)
+                        || compiled.collisionScopesByInstance.get(inst)?.has(collisionScope) === true) {
+                        return true;
+                    }
+                    const unitId = observation.outcome.kind === 'present' ? observation.outcome.snapshot.scopeUnitId : undefined;
+                    if (unitId !== undefined) {
+                        return compiled.unitsAnyInstance.has(unitId)
+                            || compiled.unitsByInstance.get(inst)?.has(unitId) === true;
+                    }
+                    return compiled.unitFallbackCollisionScopesAnyInstance.has(collisionScope)
+                        || compiled.unitFallbackCollisionScopesByInstance.get(inst)?.has(collisionScope) === true;
+                });
+                if (!matchedObservation) return false;
+            }
+        }
+        if (labelSet !== null) {
+            if (row.presence?.kind !== 'present') return false;
+            const rowLabels = row.content?.outcome.snapshot.labels;
+            if (rowLabels === undefined || !rowLabels.some((label) => labelSet.has(label))) return false;
+        }
+        if (stateSet !== null) {
+            const kind = row.presence?.kind;
+            if (kind === 'absent') {
+                if (!stateSet.has('absent')) return false;
+            } else if (kind === 'unresolved') {
+                if (!stateSet.has('unresolved')) return false;
+            } else if (kind === 'present') {
+                if (row.lane === CORPUS_LANE.open) {
+                    if (!stateSet.has('open')) return false;
+                } else if (row.lane === CORPUS_LANE.done) {
+                    if (!stateSet.has('done')) return false;
+                } else {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if (attentionSet !== null) {
+            if (row.attention === undefined) return false;
+            if (!attentionSet.has(row.attention?.level ?? 'none')) return false;
+        }
+        return true;
+    };
 }
 
 /** Pins retain identity and display text, but cannot claim unread status, attention or connection facts. */
@@ -473,9 +595,10 @@ export function createTriageListLensMatcherV1(
     notReadyReasonCounts?: { blocker_not_terminal: number; blocker_unreadable: number },
 ) {
     const terms = parseTriageSearchQuery(lens.query);
+    const matchesCompiledFilters = compileTriageListFilterMatcherV1(lens.filters);
     return (entry: TriageListRowV1 | TriageListPinnedEntriesResultV1['pins'][number],
         searchText?: TriageEntrySearchTextV1): boolean => {
-        if (!matchesFilters(entry, lens.filters)) return false;
+        if (!matchesCompiledFilters(entry)) return false;
         const text = searchText ?? ('observations' in entry
             ? projectTriageEntrySearchText(entry.observations)
             : [entry.displayAtMark.title, entry.displayAtMark.scopeLabel].map(foldTriageSearchValue));
@@ -709,52 +832,63 @@ export function foldTriageListWindow(input: Readonly<{
         && bounded.length === ordered.length;
 
     const previousCensus = previousWindow?.facetCensus;
-    const previousTypes = new Map(previousCensus?.types.map(value => [typeFilterKey(value), value]));
-    const previousScopes = new Map(previousCensus?.scopes.map(value => [triageScopeFilterKeyV1(value), value]));
-    const typeValues = new Map<string, CorpusTypeFilterValueV1>();
-    const scopeValues = new Map<string, CorpusScopeFilterValueV1>();
-    const labelValues = new Set<string>();
-    const scopeNames: Record<string, string> = {};
-    for (const row of unfilteredRows) {
-        const snapshot = row.content?.outcome.snapshot;
-        if (row.presence.kind === 'present') {
-            for (const label of snapshot?.labels ?? []) if (label.length > 0) labelValues.add(label);
-        }
-        const scopeName = snapshot?.scopeLabel;
-        if (scopeName !== undefined && scopeName.length > 0) {
-            scopeNames[triageFacetScopeKeyV1(row.entryRef.source, row.entryRef.collisionScope)] ??= scopeName;
-        }
-        const type = {
-            source: row.entryRef.source,
-            kindId: row.entryRef.kindId,
-        };
-        const typeKey = typeFilterKey(type);
-        typeValues.set(typeKey, previousTypes.get(typeKey) ?? Object.freeze(type));
-        for (const observation of row.observations) {
-            const snapshot = observation.outcome.kind === 'present' ? observation.outcome.snapshot : undefined;
-            const scope: CorpusScopeFilterValueV1 = snapshot?.scopeUnitId === undefined
-                ? { source: row.entryRef.source, collisionScope: row.entryRef.collisionScope }
-                : { source: row.entryRef.source, sourceInstanceId: observation.sourceInstanceId, unitId: snapshot.scopeUnitId };
-            const key = triageScopeFilterKeyV1(scope);
-            scopeValues.set(key, retainTriageProjectionValue(previousScopes.get(key), Object.freeze(scope)));
-            const name = snapshot?.scopeLabel;
-            if (name) scopeNames[key] ??= name;
-        }
-    }
-    const types = retainTriageProjectionArray(previousCensus?.types,
-        [...typeValues.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, value]) => value));
-    const scopes = retainTriageProjectionArray(previousCensus?.scopes,
-        [...scopeValues.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, value]) => value));
-    const retainedScopeNames = retainTriageProjectionValue(previousCensus?.scopeNames, Object.freeze(scopeNames));
-    const labels = labelValues.size === 0 ? undefined : retainTriageProjectionArray(previousCensus?.labels, [...labelValues].sort());
     const censusCoverage = censusComplete ? 'complete' : 'partial';
-    const facetCensus: TriageListFacetCensusV1 = previousCensus !== undefined && previousCensus.types === types
-        && previousCensus.scopes === scopes && previousCensus.scopeNames === retainedScopeNames
-        && previousCensus.labels === labels
-        && previousCensus.coverage === censusCoverage ? previousCensus : Object.freeze({
-            types, scopes, scopeNames: retainedScopeNames, coverage: censusCoverage,
-            ...(labels === undefined ? {} : { labels }),
-        });
+    const previousUnfilteredRows = baseline?.unfilteredRows;
+    const canReuseCensus = previousCensus !== undefined
+        && previousCensus.coverage === censusCoverage
+        && previousUnfilteredRows != null
+        && previousUnfilteredRows.length === unfilteredRows.length
+        && previousUnfilteredRows.every((row, index) => row === unfilteredRows[index]);
+    let facetCensus: TriageListFacetCensusV1;
+    if (canReuseCensus) {
+        facetCensus = previousCensus;
+    } else {
+        const previousTypes = new Map(previousCensus?.types.map(value => [typeFilterKey(value), value]));
+        const previousScopes = new Map(previousCensus?.scopes.map(value => [triageScopeFilterKeyV1(value), value]));
+        const typeValues = new Map<string, CorpusTypeFilterValueV1>();
+        const scopeValues = new Map<string, CorpusScopeFilterValueV1>();
+        const labelValues = new Set<string>();
+        const scopeNames: Record<string, string> = {};
+        for (const row of unfilteredRows) {
+            const snapshot = row.content?.outcome.snapshot;
+            if (row.presence.kind === 'present') {
+                for (const label of snapshot?.labels ?? []) if (label.length > 0) labelValues.add(label);
+            }
+            const scopeName = snapshot?.scopeLabel;
+            if (scopeName !== undefined && scopeName.length > 0) {
+                scopeNames[triageFacetScopeKeyV1(row.entryRef.source, row.entryRef.collisionScope)] ??= scopeName;
+            }
+            const type = {
+                source: row.entryRef.source,
+                kindId: row.entryRef.kindId,
+            };
+            const typeKey = typeFilterKey(type);
+            typeValues.set(typeKey, previousTypes.get(typeKey) ?? Object.freeze(type));
+            for (const observation of row.observations) {
+                const snapshot = observation.outcome.kind === 'present' ? observation.outcome.snapshot : undefined;
+                const scope: CorpusScopeFilterValueV1 = snapshot?.scopeUnitId === undefined
+                    ? { source: row.entryRef.source, collisionScope: row.entryRef.collisionScope }
+                    : { source: row.entryRef.source, sourceInstanceId: observation.sourceInstanceId, unitId: snapshot.scopeUnitId };
+                const key = triageScopeFilterKeyV1(scope);
+                scopeValues.set(key, retainTriageProjectionValue(previousScopes.get(key), Object.freeze(scope)));
+                const name = snapshot?.scopeLabel;
+                if (name) scopeNames[key] ??= name;
+            }
+        }
+        const types = retainTriageProjectionArray(previousCensus?.types,
+            [...typeValues.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, value]) => value));
+        const scopes = retainTriageProjectionArray(previousCensus?.scopes,
+            [...scopeValues.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, value]) => value));
+        const retainedScopeNames = retainTriageProjectionValue(previousCensus?.scopeNames, Object.freeze(scopeNames));
+        const labels = labelValues.size === 0 ? undefined : retainTriageProjectionArray(previousCensus?.labels, [...labelValues].sort());
+        facetCensus = previousCensus !== undefined && previousCensus.types === types
+            && previousCensus.scopes === scopes && previousCensus.scopeNames === retainedScopeNames
+            && previousCensus.labels === labels
+            && previousCensus.coverage === censusCoverage ? previousCensus : Object.freeze({
+                types, scopes, scopeNames: retainedScopeNames, coverage: censusCoverage,
+                ...(labels === undefined ? {} : { labels }),
+            });
+    }
 
     // The producer knows which rows, order and coverage changed. It never serializes a rebuilt window.
     const retainedRows = retainTriageProjectionArray(previousWindow?.rows, bounded);
@@ -787,6 +921,7 @@ export function foldTriageListWindow(input: Readonly<{
         }
         baseline.activeSourceInstanceIds = active;
         baseline.window = next;
+        baseline.unfilteredRows = canReuseCensus ? previousUnfilteredRows : unfilteredRows;
     }
     return next;
 }

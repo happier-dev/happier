@@ -667,8 +667,12 @@ export function createTriageListWindowStore(deps: Readonly<{
                     || previousWindow.facetCensus !== nextWindow.facetCensus
                     || previousWindow.notReadyReasonCounts !== nextWindow.notReadyReasonCounts
                     || previousWindow.rows.length !== nextWindow.rows.length
-                    || previousWindow.rows.some((row, index) => triageEntryRowKey(row.entryRef)
-                        !== triageEntryRowKey(nextWindow.rows[index]!.entryRef));
+                    || previousWindow.rows.some((row, index) => {
+                        const nextRow = nextWindow.rows[index]!;
+                        return row !== nextRow
+                            && row.entryRef !== nextRow.entryRef
+                            && triageEntryRowKey(row.entryRef) !== triageEntryRowKey(nextRow.entryRef);
+                    });
             const metadataChanged = previousWindow?.previewMembers !== nextWindow?.previewMembers
                 || !sameTriageListWindowSnapshot(snapshot, { ...next, window: snapshot.window });
             snapshot = next;
@@ -1586,6 +1590,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         foldBaseline.entries.clear();
         foldBaseline.activeSourceInstanceIds?.clear();
         foldBaseline.window = null;
+        foldBaseline.unfilteredRows = null;
     }
 
     publish();

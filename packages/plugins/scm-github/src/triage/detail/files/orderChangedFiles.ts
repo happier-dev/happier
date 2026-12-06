@@ -225,29 +225,126 @@ function importedSourcePath(importer: string, specifier: string, sourcePaths: Re
   return matches.length === 1 ? matches[0]! : null;
 }
 
+function pushMinHeap(heap: number[], value: number): void {
+  heap.push(value);
+  let index = heap.length - 1;
+  while (index > 0) {
+    const parent = (index - 1) >> 1;
+    if (heap[parent]! <= heap[index]!) break;
+    const tmp = heap[parent]!;
+    heap[parent] = heap[index]!;
+    heap[index] = tmp;
+    index = parent;
+  }
+}
+
+function popMinHeap(heap: number[]): number {
+  const min = heap[0]!;
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    let index = 0;
+    const length = heap.length;
+    while (true) {
+      const left = (index << 1) + 1;
+      const right = left + 1;
+      let smallest = index;
+      if (left < length && heap[left]! < heap[smallest]!) smallest = left;
+      if (right < length && heap[right]! < heap[smallest]!) smallest = right;
+      if (smallest === index) break;
+      const tmp = heap[index]!;
+      heap[index] = heap[smallest]!;
+      heap[smallest] = tmp;
+      index = smallest;
+    }
+  }
+  return min;
+}
+
 function orderSourcePaths(rows: readonly GithubProjectedChangedFileRowV1[]): readonly string[] {
   const lexical = rows.map((row) => row.path).sort(comparePaths);
-  const normalizedPaths = new Set(lexical.map(normalizePath));
-  const dependencies = new Map(rows.map((row) => [row.path, new Set(
-    (row.importSpecifiers ?? []).flatMap((specifier) => {
-      const path = importedSourcePath(row.path, specifier, normalizedPaths);
-      return path === null || path === normalizePath(row.path) ? [] : [path];
-    }),
-  )]));
-  const remaining = new Set(lexical);
-  const ordered: string[] = [];
-  const emitted = new Set<string>();
-  while (remaining.size > 0) {
-    const next = lexical.find((path) => remaining.has(path)
-      && [...dependencies.get(path)!].every((dependency) => emitted.has(dependency)));
-    // A cycle cannot supply a truthful dependency order; retain the stable
-    // lexical band rather than let provider arrival order break the tie.
-    if (next === undefined) return lexical;
-    remaining.delete(next);
-    emitted.add(normalizePath(next));
-    ordered.push(next);
+  const normalizedByIndex = lexical.map(normalizePath);
+  const normalizedPaths = new Set(normalizedByIndex);
+  const specifiersByPath = new Map(rows.map((row) => [row.path, row.importSpecifiers]));
+
+  const inDegree = new Int32Array(lexical.length);
+  const dependentsByNormPath = new Map<string, number[]>();
+  const readyHeap: number[] = [];
+
+  for (let index = 0; index < lexical.length; index += 1) {
+    const path = lexical[index]!;
+    const normPath = normalizedByIndex[index]!;
+    const specifiers = specifiersByPath.get(path);
+    if (specifiers !== undefined && specifiers.length > 0) {
+      const uniqueDeps = new Set<string>();
+      for (const specifier of specifiers) {
+        const dep = importedSourcePath(path, specifier, normalizedPaths);
+        if (dep !== null && dep !== normPath) uniqueDeps.add(dep);
+      }
+      inDegree[index] = uniqueDeps.size;
+      for (const dep of uniqueDeps) {
+        let dependents = dependentsByNormPath.get(dep);
+        if (dependents === undefined) {
+          dependents = [];
+          dependentsByNormPath.set(dep, dependents);
+        }
+        dependents.push(index);
+      }
+    }
+    if (inDegree[index] === 0) {
+      // Indices arrive in strictly ascending lexical order, so append preserves min-heap order.
+      readyHeap.push(index);
+    }
   }
-  return ordered;
+
+  const ordered: string[] = [];
+  const emittedNorm = new Set<string>();
+  while (readyHeap.length > 0) {
+    const index = popMinHeap(readyHeap);
+    ordered.push(lexical[index]!);
+    const norm = normalizedByIndex[index]!;
+    if (!emittedNorm.has(norm)) {
+      emittedNorm.add(norm);
+      const dependents = dependentsByNormPath.get(norm);
+      if (dependents !== undefined) {
+        for (const dependentIndex of dependents) {
+          const nextDegree = inDegree[dependentIndex]! - 1;
+          inDegree[dependentIndex] = nextDegree;
+          if (nextDegree === 0) pushMinHeap(readyHeap, dependentIndex);
+        }
+      }
+    }
+  }
+  // A cycle cannot supply a truthful dependency order; retain the stable
+  // lexical band rather than let provider arrival order break the tie.
+  return ordered.length === lexical.length ? ordered : lexical;
+}
+
+type IndexedSourceCandidateV1 = Readonly<{
+  path: string;
+  normalizedPath: string;
+  directory: string;
+}>;
+
+function indexSourceCandidatesByStem(
+  sourcePaths: readonly string[],
+): ReadonlyMap<string, readonly IndexedSourceCandidateV1[]> {
+  const byStem = new Map<string, IndexedSourceCandidateV1[]>();
+  for (const path of sourcePaths) {
+    const normalizedPath = normalizePath(path);
+    const segments = normalizedPath.split('/').filter((segment) => segment.length > 0);
+    const baseName = segments[segments.length - 1] ?? '';
+    const loweredStem = withoutExtension(baseName).toLowerCase();
+    const candidate: IndexedSourceCandidateV1 = {
+      path,
+      normalizedPath,
+      directory: segments.slice(0, -1).join('/'),
+    };
+    const bucket = byStem.get(loweredStem);
+    if (bucket === undefined) byStem.set(loweredStem, [candidate]);
+    else bucket.push(candidate);
+  }
+  return byStem;
 }
 
 /**
@@ -261,17 +358,17 @@ function orderSourcePaths(rows: readonly GithubProjectedChangedFileRowV1[]): rea
  */
 function findPairedSourcePath(
   testPath: string,
-  sourcePaths: readonly string[],
+  sourceCandidatesByStem: ReadonlyMap<string, readonly IndexedSourceCandidateV1[]>,
 ): string | null {
   const stem = sourceStemOfTest(testPath);
   if (stem === null || stem === '') return null;
-  const loweredStem = stem.toLowerCase();
+  const candidates = sourceCandidatesByStem.get(stem.toLowerCase());
+  if (candidates === undefined) return null;
   const testDirectory = directoryOf(testPath);
 
-  let best: Readonly<{ path: string; distance: number }> | null = null;
-  for (const candidate of sourcePaths) {
-    if (withoutExtension(baseNameOf(candidate)).toLowerCase() !== loweredStem) continue;
-    const candidateDirectory = directoryOf(candidate);
+  let best: Readonly<{ path: string; normalizedPath: string; distance: number }> | null = null;
+  for (const candidate of candidates) {
+    const candidateDirectory = candidate.directory;
     const distance = candidateDirectory === testDirectory
       ? 0
       : testDirectory.startsWith(`${candidateDirectory}/`) || candidateDirectory === ''
@@ -280,9 +377,9 @@ function findPairedSourcePath(
     if (
       best === null
       || distance < best.distance
-      || (distance === best.distance && comparePaths(candidate, best.path) < 0)
+      || (distance === best.distance && candidate.normalizedPath < best.normalizedPath)
     ) {
-      best = Object.freeze({ path: candidate, distance });
+      best = { path: candidate.path, normalizedPath: candidate.normalizedPath, distance };
     }
   }
   return best?.path ?? null;
@@ -309,6 +406,7 @@ export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileR
   const sourceRank = new Map<string, number>(
     sourcePaths.map((path, index) => [path, index] as const),
   );
+  const sourceCandidatesByStem = indexSourceCandidatesByStem(sourcePaths);
 
   const source: GithubOrderedChangedFileV1<TRow>[] = [];
   const tests: Array<GithubOrderedChangedFileV1<TRow> & Readonly<{ rank: number }>> = [];
@@ -330,7 +428,7 @@ export function orderGithubChangedFiles<TRow extends GithubProjectedChangedFileR
       }));
       continue;
     }
-    const pairedSourcePath = findPairedSourcePath(entry.row.path, sourcePaths);
+    const pairedSourcePath = findPairedSourcePath(entry.row.path, sourceCandidatesByStem);
     tests.push(Object.freeze({
       row: entry.row,
       band: 'test' as const,
