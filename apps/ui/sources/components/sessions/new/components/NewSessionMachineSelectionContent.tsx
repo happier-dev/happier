@@ -241,9 +241,9 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
             // menu height), as the composer's other pickers draw theirs. The picker page keeps list rows.
             optionPresentation={maxHeight === undefined ? undefined : 'menu'}
             maxHeight={maxHeight}
-            // A roster of machines: one hairline parts each group (machine-pick-1204 p-cols).
-            sectionRules
-            inputSuffix={showKindFilter ? kindHeader.filterButton : undefined}
+            // A roster of machines: one hairline parts each group and the columns align (machine-pick-1204 p-cols).
+            roster
+            inputSuffix={showKindFilter ? <View style={styles.filterSlot}>{kindHeader.filterButton}</View> : undefined}
             inputAccessoryRow={showKindFilter && kindHeader.tokenRow ? <View style={styles.tokenRow}>{kindHeader.tokenRow}</View> : undefined}
             bodyFooter={props.bodyFooter}
             heightBehavior={
@@ -279,6 +279,10 @@ function useMachinePickerKindHeader(input: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
+    // The funnel overhangs the field's line instead of growing the search row (machine-pick-1204 p-cols: 38 px).
+    filterSlot: {
+        marginVertical: -theme.space.s4,
+    },
     // The token line stands on the search field's edge, a rhythm step above the hairline that closes the header
     // (machine-pick-1204 p-filter); the tokens keep their own vertical padding.
     tokenRow: {

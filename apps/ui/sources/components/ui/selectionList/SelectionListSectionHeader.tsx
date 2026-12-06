@@ -7,21 +7,17 @@ import { View, Platform, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolveItemGroupHeaderHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
-import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionAction } from './_types';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-/**
- * A list that parts its sections with a hairline (a roster of records, machine-pick-1204 p-cols): each section after
- * the first, titled or not, opens with one rule. Off by default: a command-bar list groups by type and rhythm (R13).
- */
-export const SelectionListSectionRulesContext = React.createContext(false);
 
 /**
  * R6 — Premium UI design polish (Fix 1): a lighter, command-bar-style section
@@ -57,7 +53,7 @@ export type SelectionListSectionHeaderProps = Readonly<{
     action?: SelectionListSectionAction;
     /** Stable testID anchor (e.g. `<sectionTestId>:header`). */
     testID?: string;
-    /** A section is drawn before this one: under {@link SelectionListSectionRulesContext} it opens with the rule. */
+    /** A section is drawn before this one: in a {@link SelectionListRosterContext} roster it opens with the rule. */
     followsSection?: boolean;
     /** Optional host-owned layout override; typography and accessory behavior remain canonical here. */
     containerStyle?: StyleProp<ViewStyle>;
@@ -145,15 +141,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginRight: theme.space.s6,
         marginLeft: theme.space.s6,
     },
-    // The rule a section opens with (machine-pick-1204 p-cols): the rows above end the rhythm's half-step over it, and
-    // the title stands the full step under it.
+    // The rule a section opens with (machine-pick-1204 p-cols): the rows above end the rhythm's half-step over it.
     rule: {
         height: StyleSheet.hairlineWidth,
         marginTop: theme.space.s6,
         backgroundColor: theme.colors.border.default,
     },
-    ruledContainer: {
-        paddingTop: theme.space.s12,
+    // A roster's titles stand the same step under the line above them, the search field's or a section's rule.
+    rosterContainer: {
+        paddingTop: theme.space.s14,
+    },
+    markReserve: {
+        width: ICON_SIZE.sm + SELECTION_LIST_SELECTED_MARK_GAP_PX,
     },
     count: {
         color: theme.colors.text.tertiary,
@@ -175,8 +174,8 @@ export function SelectionListSectionHeader(
     const surface = React.useContext(SelectionListThemeSurfaceContext)?.sectionTitle;
     const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const isCard = presentation === 'card';
-    const rules = React.useContext(SelectionListSectionRulesContext);
-    const rule = rules && props.followsSection === true ? <View style={styles.rule} /> : null;
+    const roster = React.useContext(SelectionListRosterContext);
+    const rule = roster && props.followsSection === true ? <View style={styles.rule} /> : null;
     if (props.title === undefined || props.title.length === 0) return rule;
     const title = props.title;
     // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·
@@ -209,7 +208,7 @@ export function SelectionListSectionHeader(
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, rule ? styles.ruledContainer : null, props.containerStyle]}
+            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
             <Text
@@ -222,6 +221,7 @@ export function SelectionListSectionHeader(
             {trailing ? action : null}
             {trailing ? <View style={styles.trailingGap} /> : null}
             {props.rightAccessory}
+            {roster && trailing ? <View style={styles.markReserve} /> : null}
             {trailing ? null : action}
         </View>
     );

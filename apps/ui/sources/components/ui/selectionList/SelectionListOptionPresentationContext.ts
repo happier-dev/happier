@@ -48,3 +48,12 @@ export const SelectionListSelectedFillContext = React.createContext(true);
  * a wider screen a row with a description truncates its name, as Search's palette draws it (KIT-PALETTE-ACCEPT 5).
  */
 export const SelectionListMenuTitleOneLineContext = React.createContext(false);
+
+/**
+ * A roster of records with trailing columns (machine-pick-1204 p-cols): each section after the first, titled or not,
+ * opens with one hairline, and every row and header keeps the selected check's slot so the columns stand on one
+ * edge. Off by default: a command-bar list groups by type and rhythm (R13) and its trailing facts end at the edge.
+ */
+export const SelectionListRosterContext = React.createContext(false);
+/** The selected check's slot: its glyph and the gap before it (`SelectionListOptionRow`'s accessory with mark). */
+export const SELECTION_LIST_SELECTED_MARK_GAP_PX = 8;

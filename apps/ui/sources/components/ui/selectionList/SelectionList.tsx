@@ -25,7 +25,7 @@ import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
 import { SelectionListExplicitRowFocusContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
-import { SelectionListSectionRulesContext } from './SelectionListSectionHeader';
+import { SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
 import { SelectionListMeasureHost } from './SelectionListMeasureHost';
@@ -1614,7 +1614,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         {commandScope ? <SelectionListCommandHost commands={localCommands} contextKey={`${commandScope}:${currentStep.id}`}
             foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
-        <SelectionListSectionRulesContext.Provider value={props.sectionRules === true}>
+        <SelectionListRosterContext.Provider value={props.roster === true}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id}>
@@ -1668,7 +1668,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
-        </SelectionListSectionRulesContext.Provider>
+        </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
         </SelectionListActivationCommandContext.Provider>
         </SelectionListThemeSurfaceContext.Provider>

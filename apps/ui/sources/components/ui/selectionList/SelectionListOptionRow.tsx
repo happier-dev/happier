@@ -37,7 +37,7 @@ import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwi
 
 import { activateSelectionListRow } from './SelectionListRowActivation';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
-import { SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import {
   SELECTION_LIST_CARD_ACCESSORY_BOX_PX,
@@ -91,7 +91,10 @@ const selectedMarkStyles = StyleSheet.create(() => ({
   accessoryWithMark: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SELECTION_LIST_SELECTED_MARK_GAP_PX,
+  },
+  markReserve: {
+    width: ICON_SIZE.sm,
   },
 }));
 
@@ -523,9 +526,16 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       )}
     </View>
   ) : null;
+  // In a roster every row keeps the check's slot, so a row's trailing columns stand where the chosen row's do.
+  const roster = React.useContext(SelectionListRosterContext);
   const rowRightAccessory =
     selectedMark === null ? (
-      rightAccessory
+      roster && rowMark === 'check' && rightAccessory !== undefined ? (
+        <View style={selectedMarkStyles.accessoryWithMark}>
+          {rightAccessory}
+          <View style={selectedMarkStyles.markReserve} />
+        </View>
+      ) : rightAccessory
     ) : rightAccessory === undefined ? (
       selectedMark
     ) : (
