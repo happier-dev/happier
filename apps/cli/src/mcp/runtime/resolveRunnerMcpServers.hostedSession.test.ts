@@ -88,7 +88,7 @@ it('materializes the retained requester MCP catalog revision instead of a stale 
         catalog: { ...catalog, servers: catalog.servers.map(server => ({ ...server, name: 'stale' })) } } };
       const result = await resolveRunnerMcpServers({
         session: createMutableApiSessionClientFixture({ serverBinding: { serverId: 'home', serverUrl } }),
-        accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
+        accountSettings: null, accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
         includeHappierMcpServer: false, localWorkflow: true, tmpDir: directory,
       });
       try {
@@ -96,7 +96,7 @@ it('materializes the retained requester MCP catalog revision instead of a stale 
       } finally { await result.happierMcpServer.stop(); }
       await expect(resolveRunnerMcpServers({
         session: createMutableApiSessionClientFixture({ serverBinding: { serverId: 'other', serverUrl: 'https://other-mcp.test' } }),
-        accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
+        accountSettings: null, accountSettingsSnapshot: stale, credentials, operationContext, machineId: 'machine', directory,
         includeHappierMcpServer: false, localWorkflow: true, tmpDir: directory,
       }).then(async unrelated => { await unrelated.happierMcpServer.stop(); }))
         .rejects.toMatchObject({ reason: 'scope-retired' });

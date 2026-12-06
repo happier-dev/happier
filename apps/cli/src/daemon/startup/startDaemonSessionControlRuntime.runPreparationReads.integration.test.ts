@@ -15,7 +15,7 @@ it('admits Run authority once, reuses it at commit, and refuses an explicitly wi
       return { status: 'current', executionRunId: request.executionRunId, occurrenceId: request.expectedOccurrenceId!,
         parentSessionId: 'parent-session', intent: 'review', runtimeState: 'idle', teamCredentialProviderModel: null };
     },
-    browserStartup: { resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+    browserStartup: { getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
       features: { providers: { enabled: true } }, capabilities: {},
     }) }) } });
   let snapshotId: string | undefined;
@@ -122,7 +122,7 @@ it('keeps Run Provider preparation closed while its installed Home feature owner
     resolveRunAuthority: request => ({ status: 'current', executionRunId: request.executionRunId,
       occurrenceId: request.expectedOccurrenceId!, parentSessionId: 'parent-session', intent: 'review',
       runtimeState: 'idle', teamCredentialProviderModel: null }),
-    browserStartup: { resolveServerFeaturesSnapshot: () => { ownerReads++; return undefined; } },
+    browserStartup: { getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: () => { ownerReads++; return undefined; } },
   });
   let snapshotId: string | undefined;
   const originalFetch = globalThis.fetch;
