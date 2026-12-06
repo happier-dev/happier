@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 
@@ -264,15 +265,12 @@ for (const [workflowName, leafScript] of [
     const parsed = workflow(workflowName);
     assert.ok(parsed.on.workflow_dispatch.inputs.retry_version);
     assert.ok(parsed.on.workflow_call.inputs.retry_version);
-    if (workflowName === 'publish-ui-web.yml') {
-      assert.equal(parsed.jobs.publish.if, "${{ inputs.retry_version == '' && inputs.resume_version == '' }}");
-    } else {
-      for (const jobName of ['build_candidate', 'finalize_darwin', 'finalize_publish']) {
-        assert.equal(
-          parsed.jobs[jobName].if,
-          "${{ inputs.retry_version == '' && inputs.resume_version == '' }}",
-          `${workflowName} ${jobName} must be unreachable during rolling recovery`,
-        );
+    const buildJobs = workflowName === 'publish-ui-web.yml' ? ['publish'] : ['build_candidate', 'finalize_darwin', 'finalize_publish'];
+    const needs = Object.fromEntries(Object.keys(parsed.jobs).map(id => [id, { result: 'success', outputs: {} }]));
+    for (const jobName of buildJobs) {
+      for (const [retry_version, resume_version, expected] of [['', '', true], ['1.2.3', '', false], ['', '1.2.3', false]]) {
+        assert.equal(Boolean(evaluate(parsed.jobs[jobName].if, { retry_version, resume_version }, needs)), expected,
+          `${workflowName} ${jobName} builds only fresh releases`);
       }
     }
     assert.match(parsed.jobs.promote_existing.if, /inputs\.retry_version != '' && inputs\.resume_version == ''/);
