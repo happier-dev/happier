@@ -2,16 +2,13 @@ name: CI — Performance regressions
 on:
   schedule:
     - cron: '37 1 * * *'
-  push:
-    branches: [dev, main, v0.3]
-  pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
   group: performance-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
+  cancel-in-progress: false
 jobs:
   performance:
     runs-on: ubuntu-24.04
@@ -20,7 +17,7 @@ jobs:
       - name: Checkout performance candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha || (github.event_name == 'push' && github.sha) || 'dev' }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Setup Node

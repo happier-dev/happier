@@ -856,23 +856,13 @@ jobs:
 
   finalize_darwin:
     if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_run_id == '' }}
-    name: Sign and notarize CLI (${{ matrix.platform_key }})
+    name: Sign and notarize CLI (both architectures)
     needs: [prepare, build_native, attest_native]
     timeout-minutes: 240
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     environment: release-shared
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform_key: darwin-x64
-            runner: macos-15-intel
-            cli_target: darwin-x64
-          - platform_key: darwin-arm64
-            runner: macos-15
-            cli_target: darwin-arm64
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -888,14 +878,8 @@ jobs:
           node-version-file: .node-version
 
 
-      - name: Install trusted workflow control dependencies
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: 'true'
-
-      - name: Build CLI common runtime
-        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/cli-common
-
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Require Apple signing and notarization credentials
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -919,21 +903,23 @@ jobs:
           certificate: ${{ secrets.APPLE_CERTIFICATE }}
           certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
+      - name: Ensure x64 archive smoke execution through Rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
       - name: Download exact unsigned Darwin leaf
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: cli-native-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: ${{ runner.temp }}/cli-unsigned-${{ matrix.platform_key }}
+          name: cli-native-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-arm64
 
       - name: Sign, notarize, and verify exact native CLI archive
         env:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-${{ matrix.platform_key }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-arm64
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CLI_TARGET: ${{ matrix.cli_target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
         run: |
           set -euo pipefail
@@ -970,21 +956,11 @@ jobs:
             ' "$ARCHIVE"
           done
 
-      - name: Clean Apple signing material
-        if: always()
-        env:
-          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
-          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
-        run: |
-          set -euo pipefail
-          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          rm -f "$APPLE_CERTIFICATE_PATH"
-
       - name: Assemble exact signed Darwin leaf handoff
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          CLI_TARGET: ${{ matrix.cli_target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          CLI_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
         run: |
           set -euo pipefail
           rm -rf dist/signed-leaf
@@ -1001,10 +977,96 @@ jobs:
       - name: Upload exact signed Darwin leaf and evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: cli-signed-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          name: cli-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
           if-no-files-found: error
           retention-days: 7
+      - name: Download exact unsigned Darwin leaf
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cli-native-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: ${{ runner.temp }}/cli-unsigned-darwin-x64
+
+      - name: Sign, notarize, and verify exact native CLI archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          CANDIDATE_DATA_DIR: ${{ runner.temp }}/cli-unsigned-darwin-x64
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/dist/release-assets/cli" "${GITHUB_WORKSPACE}/dist/notary"
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            archive_name="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz"
+            matches=()
+            while IFS= read -r match; do matches+=("$match"); done < <(
+              find "$CANDIDATE_DATA_DIR" -type f -name "$archive_name" -print
+            )
+            test "${#matches[@]}" = "1"
+            ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/cli/${archive_name}"
+            cp "${matches[0]}" "$ARCHIVE"
+            PAYLOAD="${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}"
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.${SUFFIX}.json"
+            NOTARIZE_ARGS=(--archive "$ARCHIVE" --expected-payload "$PAYLOAD" --identity "$APPLE_SIGNING_IDENTITY" --out "$EVIDENCE")
+            if [ "$PRODUCT" = happier ]; then
+              NOTARIZE_ARGS+=(--refresh-cli-runtime-asset-manifest)
+            fi
+            node scripts/pipeline/release/notarize-standalone-binary.mjs "${NOTARIZE_ARGS[@]}"
+            VERIFY_DIR="${RUNNER_TEMP}/${PRODUCT}-verify-${PLATFORM_KEY}"
+            node scripts/pipeline/release/node-archive.mjs \
+              --extract-archive-path "$ARCHIVE" \
+              --extract-dir "$VERIFY_DIR"
+            node scripts/pipeline/release/notarize-standalone-binary.mjs \
+              --verify-evidence \
+              --payload "${VERIFY_DIR}/${PAYLOAD}" \
+              --evidence "$EVIDENCE"
+            node --input-type=module -e '
+              import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
+              await smokeTestArchive({ archivePath: process.argv[1] });
+            ' "$ARCHIVE"
+          done
+
+      - name: Assemble exact signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CLI_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          for PRODUCT in happier happier-memory-runtime happier-voice-runtime happier-difftastic; do
+            SUFFIX="$PRODUCT"
+            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
+            cp "dist/release-assets/cli/${PRODUCT}-v${RELEASE_VERSION}-${CLI_TARGET}.tar.gz" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json" dist/signed-leaf/
+            cp "dist/notary/${PLATFORM_KEY}.${SUFFIX}.json.notary-log.json" dist/signed-leaf/
+          done
+          test "$(find dist/signed-leaf -maxdepth 1 -type f | wc -l | tr -d ' ')" = "12"
+
+      - name: Upload exact signed Darwin leaf and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 7
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          set -euo pipefail
+          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$APPLE_CERTIFICATE_PATH"
+
 
   finalize_candidate:
     if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only == true }}

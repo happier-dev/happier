@@ -1,0 +1,11 @@
+name: Install signing dependencies
+description: Install only the trusted signing tools and release-runtime compiler closure
+runs:
+  using: composite
+  steps:
+    - name: Set up pinned build package manager
+      shell: bash
+      run: node scripts/ci/setup-pnpm.mjs
+    - name: Install isolated signing dependencies
+      shell: bash
+      run: node scripts/pipeline/release/install-signing-dependencies.mjs

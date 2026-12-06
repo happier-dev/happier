@@ -430,24 +430,14 @@ jobs:
           retention-days: 2
 
   finalize_darwin:
-    name: Sign and notarize HStack (${{ matrix.platform_key }})
+    name: Sign and notarize HStack (both architectures)
     if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
     needs: [prepare, build_candidate]
     timeout-minutes: 240
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     environment: release-shared
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform_key: darwin-x64
-            runner: macos-15-intel
-            target: darwin-x64
-          - platform_key: darwin-arm64
-            runner: macos-15
-            target: darwin-arm64
     steps:
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -460,10 +450,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Install dependencies
-        uses: ./.github/actions/install-pnpm-dependencies
-        with:
-          release-tooling: 'true'
+      - name: Install isolated signing dependencies
+        uses: ./.github/actions/install-signing-dependencies
       - name: Require Apple signing and notarization credentials
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -496,8 +484,8 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          HSTACK_TARGET: ${{ matrix.target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          HSTACK_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
         run: |
           set -euo pipefail
@@ -517,19 +505,11 @@ jobs:
             --verify-evidence \
             --payload "${VERIFY_DIR}/${PAYLOAD}" \
             --evidence "${EVIDENCE}"
-      - name: Clean Apple signing material
-        if: always()
-        env:
-          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
-          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
-        run: |
-          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          rm -f "$APPLE_CERTIFICATE_PATH"
       - name: Assemble signed Darwin leaf handoff
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          HSTACK_TARGET: ${{ matrix.target }}
-          PLATFORM_KEY: ${{ matrix.platform_key }}
+          HSTACK_TARGET: darwin-arm64
+          PLATFORM_KEY: darwin-arm64
         run: |
           set -euo pipefail
           rm -rf dist/signed-leaf
@@ -540,10 +520,64 @@ jobs:
       - name: Upload signed Darwin leaf and evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: hstack-signed-${{ matrix.platform_key }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          name: hstack-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
           path: dist/signed-leaf
           if-no-files-found: error
           retention-days: 2
+      - name: Sign, notarize, and verify exact HStack archive
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          HSTACK_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="${GITHUB_WORKSPACE}/dist/release-assets/stack/hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}.tar.gz"
+          PAYLOAD="hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}"
+          EVIDENCE="${GITHUB_WORKSPACE}/dist/notary/${PLATFORM_KEY}.hstack.json"
+          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+            --archive "${ARCHIVE}" \
+            --expected-payload "${PAYLOAD}" \
+            --identity "${APPLE_SIGNING_IDENTITY}" \
+            --out "${EVIDENCE}"
+          VERIFY_DIR="${RUNNER_TEMP}/hstack-verify-${PLATFORM_KEY}"
+          node scripts/pipeline/release/node-archive.mjs \
+            --extract-archive-path "${ARCHIVE}" \
+            --extract-dir "${VERIFY_DIR}"
+          node scripts/pipeline/release/notarize-standalone-binary.mjs \
+            --verify-evidence \
+            --payload "${VERIFY_DIR}/${PAYLOAD}" \
+            --evidence "${EVIDENCE}"
+      - name: Assemble signed Darwin leaf handoff
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          HSTACK_TARGET: darwin-x64
+          PLATFORM_KEY: darwin-x64
+        run: |
+          set -euo pipefail
+          rm -rf dist/signed-leaf
+          mkdir -p dist/signed-leaf
+          cp "dist/release-assets/stack/hstack-v${RELEASE_VERSION}-${HSTACK_TARGET}.tar.gz" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.hstack.json" dist/signed-leaf/
+          cp "dist/notary/${PLATFORM_KEY}.hstack.json.notary-log.json" dist/signed-leaf/
+      - name: Upload signed Darwin leaf and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hstack-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
+          path: dist/signed-leaf
+          if-no-files-found: error
+          retention-days: 2
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          APPLE_KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          APPLE_CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          security delete-keychain "$APPLE_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$APPLE_CERTIFICATE_PATH"
 
   finalize_publish:
     name: Finalize and publish exact HStack candidate
