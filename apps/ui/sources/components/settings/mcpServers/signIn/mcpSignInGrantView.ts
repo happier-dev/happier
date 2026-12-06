@@ -36,6 +36,10 @@ export type McpSignInGrantDiagnostics = Readonly<{
   unavailable?: boolean;
 }>;
 
+type McpSignInServer = Pick<McpServerCatalogEntryV1, 'id' | 'transport'> & Readonly<{
+  remote?: Pick<NonNullable<McpServerCatalogEntryV1['remote']>, 'url' | 'auth'>;
+}>;
+
 /** Who the sign-in is, in words a person knows (an email or a name); a provider's opaque account id is not one. */
 export function mcpSignInGrantIdentity(grant: QualifiedConnectedAccountProfileV4): string | null {
   return grant.providerIdentity?.email ?? grant.displayName ?? null;
@@ -51,13 +55,13 @@ export function aggregateMcpMachineOnline(machines: readonly Readonly<{ online: 
   return unknown ? null : false;
 }
 
-export function isMcpServerSignInAvailable(server: McpServerCatalogEntryV1 | null, authenticationRequired = false): server is McpServerCatalogEntryV1 & { remote: NonNullable<McpServerCatalogEntryV1['remote']> } {
+export function isMcpServerSignInAvailable(server: McpSignInServer | null, authenticationRequired = false): server is McpSignInServer & { remote: NonNullable<McpSignInServer['remote']> } {
   return server !== null && server.transport !== 'stdio' && server.remote !== undefined
     && (server.remote.auth?.kind === 'oauth' || authenticationRequired);
 }
 
 /** The ONE projection of grant facts for the detail page, homepage and session sheet. */
-export function mcpSignInGrantView(server: McpServerCatalogEntryV1, grant: QualifiedConnectedAccountProfileV4 | null, anyMachineOnline: boolean | null, diagnostics?: McpSignInGrantDiagnostics): McpSignInView | null {
+export function mcpSignInGrantView(server: McpSignInServer, grant: QualifiedConnectedAccountProfileV4 | null, anyMachineOnline: boolean | null, diagnostics?: McpSignInGrantDiagnostics): McpSignInView | null {
   if (!isMcpServerSignInAvailable(server, diagnostics?.authenticationRequired)) return null;
   const matches = (ref: QualifiedConnectedAccountProfileV4['ref']) => isMcpSignInService(ref.service) && ref.accountId === server.id;
   if (diagnostics?.revoked && matches(diagnostics.revoked.account)) return { state: 'revoked' };

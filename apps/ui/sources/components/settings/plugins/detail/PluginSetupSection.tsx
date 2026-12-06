@@ -106,7 +106,7 @@ export function PluginSetupSection(
 ) {
   const { theme } = useUnistyles();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const { rows, steps, progress, settingsPending, open, skip, recipeScope } = useInstalledPluginSetup({
+  const { rows, steps, progress, observationsPending, open, skip, recipeScope } = useInstalledPluginSetup({
     pluginId: props.pluginId,
     host: props.host,
     projection: props.projection,
@@ -158,7 +158,7 @@ export function PluginSetupSection(
   const testID = props.testID ?? `settings.plugins.detail.${props.pluginId}.setup`;
   const settled = steps.filter((step) => step.status !== 'pending');
   if (rows.length === 0) {
-    if (settingsPending) return null;
+    if (observationsPending) return null;
     return (
       <View testID={`${testID}.complete`} style={styles.complete}>
         <Icon name="check-circle" color={theme.colors.state.success.foreground} />

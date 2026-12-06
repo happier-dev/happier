@@ -7,6 +7,9 @@ import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plug
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { findMcpSignInGrant } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
+import { useMcpSignInGrantDiagnostics } from '@/components/settings/mcpServers/signIn/useMcpSignInGrantDiagnostics';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
@@ -59,8 +62,9 @@ export function useInstalledPluginSetup(input: Readonly<{
 }>) {
     const { pluginId, projection, machineId, serverId, host, settings } = input;
     const router = useRouter();
+    const presented = useLayoutPresentationActive();
     const declarations = React.useMemo(() => readInstalledPluginSetupDeclarations(pluginId, projection), [pluginId, projection]);
-    const needsConnections = declarations.connections.length > 0;
+    const needsConnections = declarations.connections.length > 0 || declarations.mcpServers.length > 0;
     const needsMachineSetup = declarations.recipes.length > 0;
     const hasSettingsSteps = settings?.some(({ field }) => requiresPluginSettingSetup(field)) === true;
     const lifetime = useActiveServerAccountScopeLifetime(needsConnections || needsMachineSetup || hasSettingsSteps);
@@ -74,6 +78,14 @@ export function useInstalledPluginSetup(input: Readonly<{
             ? { profiles: profile.connectedAccountsV4, groups: profile.connectedAccountGroupsV4 }
             : null;
     }, observeConnections ? { profileScope: true, profile: ['id', 'connectedAccountsV4', 'connectedAccountGroupsV4'] } : {}, shallow);
+    const profiles = connections?.profiles;
+    const mcpGrants = React.useMemo(() => new Map(declarations.mcpServers.flatMap(server => {
+        const grant = findMcpSignInGrant(profiles, server.id);
+        return grant ? [[server.id, grant] as const] : [];
+    })), [declarations.mcpServers, profiles]);
+    const requestedGrants = React.useMemo(() => presented && mcpGrants.size > 0 ? [...mcpGrants.values()] : null,
+        [mcpGrants, presented]);
+    const mcpDiagnostics = useMcpSignInGrantDiagnostics(requestedGrants, requestedGrants ? lifetime?.scope : null);
     const machineSetup = useMachineField(machineId ?? '', 'daemonState', 'setup', {
         enabled: needsMachineSetup && machineId !== null && serverId !== null, serverId,
     });
@@ -83,11 +95,13 @@ export function useInstalledPluginSetup(input: Readonly<{
         pluginId,
         projection,
         connections,
+        mcpGrants,
+        mcpDiagnostics,
         settings,
         machineId,
         machineSetup,
         skippedStepIds,
-    }, declarations), [connections, declarations, pluginId, projection, settings, machineId, machineSetup, skippedStepIds]);
+    }, declarations), [connections, declarations, pluginId, projection, mcpGrants, mcpDiagnostics, settings, machineId, machineSetup, skippedStepIds]);
     const skip = React.useCallback((row: InstalledPluginSetupRow) => {
         if (dismissalKey === null || lifetime?.isCurrent() !== true) return;
         skipInstalledPluginSetupStep(dismissalKey, row.id);

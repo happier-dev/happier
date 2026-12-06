@@ -5,9 +5,9 @@ import type { MachineRecipeV1 } from '@happier-dev/protocol/machines/setup/machi
 import type { MachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readMcpPluginItemMetadataFromProjectionV1 } from '@happier-dev/protocol/mcp/servers/pluginItemsV1';
-import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { mcpPluginItemIdV1, type McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
-import { findMcpSignInGrant } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
+import { mcpSignInGrantView, type McpSignInGrantDiagnostics } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { isConnectedAccountSignedOut } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 
@@ -30,13 +30,14 @@ export type InstalledPluginSetup = Readonly<{
     rows: readonly InstalledPluginSetupRow[];
     steps: readonly InstalledPluginSetupStep[];
     progress: Readonly<{ done: number; total: number }>;
-    settingsPending: boolean;
+    observationsPending: boolean;
 }>;
 
-type ConnectionStep = Extract<SetupStepDetails, { kind: 'connectedAccount' | 'mcpSignIn' }>;
+type ConnectionStep = Extract<SetupStepDetails, { kind: 'connectedAccount' }>;
 
 export function readInstalledPluginSetupDeclarations(pluginId: string, projection: PluginProjectionV2 | null) {
     const connections: (ConnectionStep & Readonly<{ key: string }>)[] = [];
+    const mcpServers: McpPluginItemMetadataV1[] = [];
     if (projection) {
         const requiredServices = new Map<string, PluginContributionIdentityV1>();
         for (const agent of Object.values(projection.agentsById)) {
@@ -54,13 +55,12 @@ export function readInstalledPluginSetupDeclarations(pluginId: string, projectio
             if (entry.pluginId !== pluginId || entry.contributionKind !== 'server' || typeof entry.localId !== 'string') continue;
             const id = mcpPluginItemIdV1({ pluginId, localId: entry.localId });
             const [item] = readMcpPluginItemMetadataFromProjectionV1(projection, id);
-            if (!item?.remote) continue;
-            connections.push({ kind: 'mcpSignIn', key: id, serverId: id, title: item.title ?? item.name });
+            if (item?.remote) mcpServers.push(item);
         }
     }
     const recipes = Object.values(projection?.familiesById.machineRecipes?.entriesById ?? {})
         .filter(entry => entry.pluginId === pluginId);
-    return { connections, recipes };
+    return { connections, mcpServers, recipes };
 }
 
 /** Project settled observations only. Completed and skipped steps count toward progress. */
@@ -71,6 +71,8 @@ export function projectInstalledPluginSetup(input: Readonly<{
         profiles: readonly QualifiedConnectedAccountProfileV4[];
         groups: readonly QualifiedConnectedAccountGroupV4[];
     }> | null;
+    mcpGrants?: ReadonlyMap<string, QualifiedConnectedAccountProfileV4>;
+    mcpDiagnostics?: Readonly<Record<string, McpSignInGrantDiagnostics | undefined>>;
     settings: readonly PluginSettingSetupObservation[] | null;
     machineId: string | null;
     machineSetup: MachineSetupObservationV1 | null;
@@ -87,22 +89,29 @@ export function projectInstalledPluginSetup(input: Readonly<{
         if (status === 'pending') rows.push(observed);
     };
     const { pluginId, connections } = input;
-    if (connections) for (const { key, ...step } of declarations.connections) {
-        if (step.kind === 'connectedAccount') {
+    let observationsPending = input.settings === null || (connections === null && declarations.mcpServers.length > 0);
+    if (connections) {
+        for (const { key, ...step } of declarations.connections) {
             const targets = connectedAccountPurposeServiceTargets(connections.profiles, connections.groups, step.service);
             addStep(step, [step.kind, key], targets.groups.length > 0
                 || targets.accounts.some(account => !isConnectedAccountSignedOut(account.status)));
-        } else {
-            const grant = findMcpSignInGrant(connections.profiles, step.serverId);
-            addStep(step, [step.kind, key], grant !== null && !isConnectedAccountSignedOut(grant.status));
+        }
+        for (const server of declarations.mcpServers) {
+            const grant = input.mcpGrants?.get(server.id) ?? null;
+            const signIn = mcpSignInGrantView(server, grant, null, input.mcpDiagnostics?.[server.id]);
+            if (signIn?.state === 'starting') {
+                observationsPending = true;
+                continue;
+            }
+            addStep({ kind: 'mcpSignIn', serverId: server.id, title: server.title ?? server.name },
+                ['mcpSignIn', server.id], signIn?.state === 'connected');
         }
     }
 
-    let settingsPending = input.settings === null;
     for (const { field, status } of input.settings ?? []) {
         if (!requiresPluginSettingSetup(field)) continue;
         if (status === 'unknown') {
-            settingsPending = true;
+            observationsPending = true;
             continue;
         }
         const kind = field.secretCustody === null ? 'setting' : 'secret';
@@ -125,5 +134,5 @@ export function projectInstalledPluginSetup(input: Readonly<{
             ['machineRecipe', input.machineId, ref.recipeId, ref.revision], satisfiedRecipes.get(ref.recipeId) === ref.revision);
     }
 
-    return { rows, steps, progress: { done: steps.length - rows.length, total: steps.length }, settingsPending };
+    return { rows, steps, progress: { done: steps.length - rows.length, total: steps.length }, observationsPending };
 }

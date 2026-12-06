@@ -60,7 +60,7 @@ function isCacheableGrant(scope: AccountSettingsScope, grant: QualifiedConnected
  */
 export function useMcpSignInGrantDiagnostics(profiles: readonly QualifiedConnectedAccountProfileV4[] | null | undefined,
   scope: AccountSettingsScope | null | undefined): Diagnostics {
-  const activeLifetime = useActiveServerAccountScopeLifetime();
+  const activeLifetime = useActiveServerAccountScopeLifetime(Boolean(scope));
   const lifetime = activeLifetime && scope && areAccountSettingsScopesEqual(activeLifetime.scope, scope)
     ? activeLifetime : null;
   const partition = React.useMemo(() => (lifetime ? partitionFor(lifetime) : null), [lifetime]);
