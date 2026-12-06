@@ -743,11 +743,21 @@ describe("plugin webhook durable delivery admission", () => {
         }
     });
 
-    it("reads and updates a Linear sender policy over HTTP on a fresh SQLite database", async () => {
-        const { account, endpoint } = await seedCurrentTarget("linear_hmac_sha256_v1");
-        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://happier.example";
+    it("reads, updates, and enforces a Linear sender policy over HTTP on fresh SQLite", async () => {
+        const { account, route, endpoint } = await seedCurrentTarget("linear_hmac_sha256_v1");
+        await seedStoppedWakeTarget(account.id);
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const signingSecret = "linear-qa-secret";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id,
+            credentialVersionId: "linear-credential", secret: signingSecret });
+        Object.assign(process.env, { HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         const app = createAuthenticatedTestApp();
         registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
         const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
         const call = async (actionId: "plugin.webhook.endpoint.read" | "plugin.webhook.endpoint.routingPolicy.update", payload: object) => {
             const response = await fetch(`${baseUrl}${PluginWebhookActionHttpPathsV1[actionId]}`, {
@@ -756,17 +766,36 @@ describe("plugin webhook durable delivery admission", () => {
             });
             return { status: response.status, body: await response.json() };
         };
+        const deliver = async (actorId: string) => {
+            const payload = JSON.stringify({ type: "Issue", actor: { type: "user", id: actorId },
+                webhookTimestamp: Date.now() });
+            const signature = createHmac("sha256", signingSecret).update(payload).digest("hex");
+            return await fetch(`${baseUrl}/v1/plugins/webhooks/${route.opaqueRouteId}`, {
+                method: "POST", headers: { "content-type": "application/json", "linear-signature": signature,
+                    "linear-delivery": randomUUID(), "linear-event": "Issue" }, body: payload,
+            });
+        };
         try {
+            const allowedActor = "11111111-1111-4111-8111-111111111111";
+            expect((await deliver(allowedActor)).status).toBe(404);
             const unset = await call("plugin.webhook.endpoint.read", { webhookEndpointId: endpoint.id });
             expect(unset.status).toBe(200);
             expect(unset.body).toMatchObject({ senderPolicyKind: "linearActorAllowListV1" });
-            const policy = { kind: "linearActorAllowListV1", allowedSenderIds: ["01234567-89ab-cdef-0123-456789abcdef"] };
+            const policy = { kind: "linearActorAllowListV1", allowedSenderIds: [allowedActor] };
             const added = await call("plugin.webhook.endpoint.routingPolicy.update", {
                 webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision, routingPolicy: policy,
             });
             expect(added.status).toBe(200);
             const inspected = await call("plugin.webhook.endpoint.read", { webhookEndpointId: endpoint.id });
             expect(inspected.body).toMatchObject({ senderPolicyKind: policy.kind, routingPolicy: policy });
+            expect((await deliver(allowedActor)).status).toBe(202);
+            expect((await deliver("22222222-2222-4222-8222-222222222222")).status).toBe(401);
+            const removed = await call("plugin.webhook.endpoint.routingPolicy.update", {
+                webhookEndpointId: endpoint.id, expectedRevision: added.body.revision,
+                routingPolicy: { kind: policy.kind, allowedSenderIds: [] },
+            });
+            expect(removed.status).toBe(200);
+            expect((await deliver(allowedActor)).status).toBe(401);
         } finally { await app.close(); }
     });
 

@@ -70,9 +70,9 @@ CREATE TABLE "new_PluginWebhookDelivery" (
     "routeId" TEXT NOT NULL,
     "deliveryIdentityDigest" TEXT COLLATE BINARY NOT NULL,
     "verifierKind" TEXT COLLATE BINARY NOT NULL,
-    "targetMachineId" TEXT COLLATE BINARY NOT NULL,
-    "targetMachineInstallationId" TEXT COLLATE BINARY NOT NULL,
-    "targetMaterializationId" TEXT COLLATE BINARY NOT NULL,
+    "targetMachineId" TEXT COLLATE BINARY,
+    "targetMachineInstallationId" TEXT COLLATE BINARY,
+    "targetMaterializationId" TEXT COLLATE BINARY,
     "targetPluginId" TEXT COLLATE BINARY NOT NULL,
     "targetPluginVersion" TEXT COLLATE BINARY NOT NULL,
     "endpointRevision" INTEGER NOT NULL,
@@ -98,6 +98,11 @@ CREATE TABLE "new_PluginWebhookDelivery" (
     "revision" INTEGER NOT NULL DEFAULT 0,
     "lastErrorCode" TEXT COLLATE BINARY,
     "automationAdmissionUnresolved" JSONB,
+    "executionTarget" JSONB,
+    "statusNoticeSentAt" DATETIME,
+    "statusNoticeOutcome" TEXT,
+    "automationRunId" TEXT,
+    "repliedAt" DATETIME,
     "terminalDisposition" TEXT COLLATE BINARY,
     "succeededAt" DATETIME,
     "deadLetteredAt" DATETIME,
@@ -143,8 +148,8 @@ CREATE TABLE "new_PluginWebhookDelivery" (
         FOREIGN KEY ("routeId") REFERENCES "PluginWebhookRoute" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
-INSERT INTO "new_PluginWebhookDelivery" ("id", "endpointId", "accountId", "routeId", "deliveryIdentityDigest", "verifierKind", "targetMachineId", "targetMachineInstallationId", "targetMaterializationId", "targetPluginId", "targetPluginVersion", "endpointRevision", "endpointWebhookContributionId", "endpointHandlerActionId", "endpointSourceInstanceId", "payloadKind", "payload", "payloadBytes", "wireVersion", "payloadVersion", "state", "attemptCount", "replayCount", "nextAttemptAt", "offlineSinceAt", "leaseId", "claimedByMachineId", "claimedByMachineInstallationId", "firstClaimAt", "executionStartedAt", "leaseExpiresAt", "revision", "lastErrorCode", "automationAdmissionUnresolved", "terminalDisposition", "succeededAt", "deadLetteredAt", "discardedAt", "discardedByUserId", "discardReasonCode", "payloadPurgeAt", "metadataDeleteAt", "receivedAt", "createdAt", "updatedAt")
-SELECT "id", "endpointId", "accountId", "routeId", "deliveryIdentityDigest", "verifierKind", "targetMachineId", "targetMachineInstallationId", "targetMaterializationId", "targetPluginId", "targetPluginVersion", "endpointRevision", "endpointWebhookContributionId", "endpointHandlerActionId", "endpointSourceInstanceId", "payloadKind", "payload", "payloadBytes", "wireVersion", "payloadVersion", "state", "attemptCount", "replayCount", "nextAttemptAt", "offlineSinceAt", "leaseId", "claimedByMachineId", "claimedByMachineInstallationId", "firstClaimAt", "executionStartedAt", "leaseExpiresAt", "revision", "lastErrorCode", "automationAdmissionUnresolved", "terminalDisposition", "succeededAt", "deadLetteredAt", "discardedAt", "discardedByUserId", "discardReasonCode", "payloadPurgeAt", "metadataDeleteAt", "receivedAt", "createdAt", "updatedAt" FROM "PluginWebhookDelivery";
+INSERT INTO "new_PluginWebhookDelivery" ("id", "endpointId", "accountId", "routeId", "deliveryIdentityDigest", "verifierKind", "targetMachineId", "targetMachineInstallationId", "targetMaterializationId", "targetPluginId", "targetPluginVersion", "endpointRevision", "endpointWebhookContributionId", "endpointHandlerActionId", "endpointSourceInstanceId", "payloadKind", "payload", "payloadBytes", "wireVersion", "payloadVersion", "state", "attemptCount", "replayCount", "nextAttemptAt", "offlineSinceAt", "leaseId", "claimedByMachineId", "claimedByMachineInstallationId", "firstClaimAt", "executionStartedAt", "leaseExpiresAt", "revision", "lastErrorCode", "automationAdmissionUnresolved", "executionTarget", "statusNoticeSentAt", "statusNoticeOutcome", "automationRunId", "repliedAt", "terminalDisposition", "succeededAt", "deadLetteredAt", "discardedAt", "discardedByUserId", "discardReasonCode", "payloadPurgeAt", "metadataDeleteAt", "receivedAt", "createdAt", "updatedAt")
+SELECT "id", "endpointId", "accountId", "routeId", "deliveryIdentityDigest", "verifierKind", "targetMachineId", "targetMachineInstallationId", "targetMaterializationId", "targetPluginId", "targetPluginVersion", "endpointRevision", "endpointWebhookContributionId", "endpointHandlerActionId", "endpointSourceInstanceId", "payloadKind", "payload", "payloadBytes", "wireVersion", "payloadVersion", "state", "attemptCount", "replayCount", "nextAttemptAt", "offlineSinceAt", "leaseId", "claimedByMachineId", "claimedByMachineInstallationId", "firstClaimAt", "executionStartedAt", "leaseExpiresAt", "revision", "lastErrorCode", "automationAdmissionUnresolved", "executionTarget", "statusNoticeSentAt", "statusNoticeOutcome", "automationRunId", "repliedAt", "terminalDisposition", "succeededAt", "deadLetteredAt", "discardedAt", "discardedByUserId", "discardReasonCode", "payloadPurgeAt", "metadataDeleteAt", "receivedAt", "createdAt", "updatedAt" FROM "PluginWebhookDelivery";
 
 DROP TABLE "PluginWebhookDelivery";
 ALTER TABLE "new_PluginWebhookDelivery" RENAME TO "PluginWebhookDelivery";
@@ -167,5 +172,8 @@ CREATE INDEX "PluginWebhookDelivery_payloadPurgeAt_idx"
 ON "PluginWebhookDelivery"("payloadPurgeAt");
 CREATE INDEX "PluginWebhookDelivery_metadataDeleteAt_idx"
 ON "PluginWebhookDelivery"("metadataDeleteAt");
+
+CREATE INDEX "plugin_webhook_delivery_account_run_idx"
+ON "PluginWebhookDelivery"("accountId", "automationRunId");
 
 PRAGMA foreign_keys=ON;
