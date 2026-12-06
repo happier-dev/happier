@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginProjectionV2Schema, DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema,
+    DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiDestinationBindingV1, computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -20,9 +21,9 @@ import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/react
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), tab: 'plugin' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 'owner-machine', serverId: 'srv_machine_plugin_use', tab: 'plugin', pluginId: 'acme.machine-use', localId: 'status' },
+    params: () => ({ id: 'owner-machine', serverId: 'srv_machine_plugin_use', tab: boundary.tab, pluginId: 'acme.machine-use', localId: 'status' }),
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -65,17 +66,23 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it('opens the addressed owner installed materialization Machine page for a Use viewer without Account installation census', async () => {
-    installReactDomPortalBoundaryForTests();
-    // Metro's call-time host require and the mounted provider use one real plugin-ui instance.
-    // Resolve the Node require here and bridge it to the same Vite-transformed package instance.
-    const { createRequire } = getVitestNodeBuiltin<typeof import('node:module')>('node:module');
-    const { pathToFileURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
-    const requireFromUi = createRequire(import.meta.url);
-    const bridge = await loadVitestModuleForNodeRequire(
-        pathToFileURL(requireFromUi.resolve('@happier-dev/plugin-ui')), () => import('@happier-dev/plugin-ui'),
-    );
-    disposePluginUiBridge = bridge.dispose;
+it.each([
+    { title: 'opens the addressed owner installed materialization Machine page for a Use viewer without Account installation census', tab: 'plugin' },
+    { title: 'limits the Machine Overview projection to the tab catalog and its translation resources', tab: 'overview' },
+])('$title', async ({ tab }) => {
+    boundary.tab = tab;
+    if (tab === 'plugin') {
+        installReactDomPortalBoundaryForTests();
+        // Metro's call-time host require and the mounted provider use one real plugin-ui instance.
+        // Resolve the Node require here and bridge it to the same Vite-transformed package instance.
+        const { createRequire } = getVitestNodeBuiltin<typeof import('node:module')>('node:module');
+        const { pathToFileURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
+        const requireFromUi = createRequire(import.meta.url);
+        const bridge = await loadVitestModuleForNodeRequire(
+            pathToFileURL(requireFromUi.resolve('@happier-dev/plugin-ui')), () => import('@happier-dev/plugin-ui'),
+        );
+        disposePluginUiBridge = bridge.dispose;
+    }
     await prepareSessionDraftPersistenceStorage();
     const serverIdentityId = 'srv_machine_plugin_use';
     const pluginId = 'acme.machine-use';
@@ -179,9 +186,11 @@ it('opens the addressed owner installed materialization Machine page for a Use v
         files: graph.files.map(file => ({ ...file, bytesBase64: Buffer.from(bytes).toString('base64') })),
     }));
     const described: string[] = [];
+    const sectionDemands: (readonly string[] | undefined)[] = [];
     boundary.rpc.mockImplementation(async (request: { method: string; machineId: string; payload: unknown }) => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             described.push(request.machineId);
+            sectionDemands.push(DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload).sectionDemand);
             return { protocolVersion: 1, projection };
         }
         if (artifacts.handles(request.method)) return artifacts.request(request);
@@ -206,6 +215,15 @@ it('opens the addressed owner installed materialization Machine page for a Use v
     await flushHookEffects();
     expect(described).toEqual([]);
     await screen.update(content(true));
+    if (tab === 'overview') {
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain('Owner status');
+        });
+        expect(described).toEqual([machine.id]);
+        expect(sectionDemands).toEqual([['familiesById.pluginUi', 'resourcesById']]);
+        return;
+    }
     await vi.waitFor(async () => {
         await flushHookEffects();
         expect(screen.getTextContent(), JSON.stringify(screen.findAllByType(PluginSurfaceFallback).map(node => node.props.reasonCode))).toContain('owner-installed-ready');

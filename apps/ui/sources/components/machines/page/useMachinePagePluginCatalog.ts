@@ -12,6 +12,9 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 
 import type { MachinePageTarget } from './useMachinePageTarget';
 
+// Tab placements and labels use the UI family and its translation Resources.
+const MACHINE_PAGE_CATALOG_SECTIONS = ['familiesById.pluginUi', 'resourcesById'] as const;
+
 export type MachinePagePluginCatalog = Readonly<{
     target: Extract<PluginPageTarget, { kind: 'machine' }>;
     pluginPages: ReturnType<typeof usePluginPages>;
@@ -43,7 +46,9 @@ export function useMachinePagePluginCatalog(
     const demandTarget = React.useMemo(() => ready && sameAccountHome && presented && serverIdentityId
         ? { serverIdentityId, machineId: target.machineId } : null,
     [presented, ready, sameAccountHome, serverIdentityId, target.machineId]);
-    usePluginExecutionOriginProjectionDemand(demandTarget, { accountLifetime: declarations.accountLifetime, observe: false });
+    usePluginExecutionOriginProjectionDemand(demandTarget, {
+        accountLifetime: declarations.accountLifetime, sections: MACHINE_PAGE_CATALOG_SECTIONS, observe: false,
+    });
     const placements = React.useMemo(() => ready && sameAccountHome
         ? selectPluginPagePlacements(declarations.projection, { container: 'appPage', targetKind: 'machine' })
         : [], [ready, sameAccountHome, declarations.projection]);
