@@ -59,26 +59,31 @@ function paintRibbon(cv) {
 }
 
 /* ── Teams: the stepper counts active owners, admins and members who use seats. ── */
-const SEATS = $('[data-seats]').dataset;
-const FREE_SEATS = Number(SEATS.freeMembers); const SEAT_MINOR = Number(SEATS.seatPriceMinor);
-const GUESTS_PER_SEAT = Number(SEATS.guestsPerSeat);
-const usd = (minor) => `$${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: minor % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
-let people = FREE_SEATS + 2; let prevPeople = 0;
-function seatCanvas(i) { const c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); paintBadge(c, 'own', { size: 48, number: i * 11 + 2, pitch: 1.7 }); if (i >= prevPeople) c.classList.add('seat-in'); return c; }
-function renderSeats() {
-  const row = $('[data-seat-row]'); row.innerHTML = '';
-  const group = (from, to, label) => { const g = document.createElement('div'); g.className = 'bracket'; const p = document.createElement('div'); p.className = 'bracket__ppl'; for (let i = from; i < to; i++) p.append(seatCanvas(i)); g.append(p); const l = document.createElement('div'); l.className = 'bracket__label'; l.textContent = label; g.append(l); row.append(g); };
-  const paid = people > FREE_SEATS ? people : 0;
-  group(0, people, paid ? SEATS.seatLabel : 'Team Free');
-  $('[data-seat-count]').textContent = `${people} ${people === 1 ? 'active member' : 'active members'}`;
-  $('[data-seat-bill]').textContent = usd(paid * SEAT_MINOR);
-  $('[data-seat-note]').textContent = paid ? `a month: ${paid} seats at ${usd(SEAT_MINOR)}, each with ${SEATS.paidPlan}; up to ${paid * GUESTS_PER_SEAT} free guests` : `a month on Team Free, up to ${FREE_SEATS} people including guests`;
-  $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
-  prevPeople = people;
+const seats = $('[data-seats]');
+if (seats) {
+  const SEATS = seats.dataset;
+  const FREE_SEATS = Number(SEATS.freeMembers); const SEAT_MINOR = Number(SEATS.seatPriceMinor);
+  const GUESTS_PER_SEAT = Number(SEATS.guestsPerSeat);
+  const usd = (minor) => `$${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: minor % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+  let people = FREE_SEATS + 2; let prevPeople = 0;
+  function seatCanvas(i) { const c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); paintBadge(c, 'own', { size: 48, number: i * 11 + 2, pitch: 1.7 }); if (i >= prevPeople) c.classList.add('seat-in'); return c; }
+  function renderSeats() {
+    const row = $('[data-seat-row]'); row.innerHTML = '';
+    const group = (from, to, label) => { const g = document.createElement('div'); g.className = 'bracket'; const p = document.createElement('div'); p.className = 'bracket__ppl'; for (let i = from; i < to; i++) p.append(seatCanvas(i)); g.append(p); const l = document.createElement('div'); l.className = 'bracket__label'; l.textContent = label; g.append(l); row.append(g); };
+    const paid = people > FREE_SEATS ? people : 0;
+    group(0, people, paid ? SEATS.seatLabel : 'Team Free');
+    $('[data-seat-count]').textContent = `${people} ${people === 1 ? 'active member' : 'active members'}`;
+    $('[data-seat-bill]').textContent = usd(paid * SEAT_MINOR);
+    $('[data-seat-note]').textContent = paid ? `a month: ${paid} seats at ${usd(SEAT_MINOR)}, each with ${SEATS.paidPlan}; up to ${paid * GUESTS_PER_SEAT} free guests` : `a month on Team Free, up to ${FREE_SEATS} people including guests`;
+    $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
+    prevPeople = people;
+  }
+  $('[data-seat-less]').innerHTML = ICON.minus; $('[data-seat-more]').innerHTML = ICON.plus;
+  $('[data-seat-less]').addEventListener('click', () => { people = Math.max(1, people - 1); renderSeats(); });
+  $('[data-seat-more]').addEventListener('click', () => { people = Math.min(12, people + 1); renderSeats(); });
+  world.onRepaint(() => { prevPeople = people; renderSeats(); });
+  renderSeats();
 }
-$('[data-seat-less]').innerHTML = ICON.minus; $('[data-seat-more]').innerHTML = ICON.plus;
-$('[data-seat-less]').addEventListener('click', () => { people = Math.max(1, people - 1); renderSeats(); });
-$('[data-seat-more]').addEventListener('click', () => { people = Math.min(12, people + 1); renderSeats(); });
 
 /* ── Paint ── */
 const phone = matchMedia('(max-width: 620px)');
@@ -89,9 +94,8 @@ const paintMarks = () => {
   $$('canvas[data-badge-mark]').forEach((c) => paintBadge(c, 'smile', { size: 64, lit: 0.2 }));
 };
 const paintRibbons = () => $$('canvas[data-ribbon]').forEach(paintRibbon);
-world.onRepaint(paintMarks); world.onRepaint(paintRibbons); world.onRepaint(() => { prevPeople = people; renderSeats(); });
+world.onRepaint(paintMarks); world.onRepaint(paintRibbons);
 phone.addEventListener('change', paintMarks);
-renderSeats();
 armAlphaControls();
 mountPlanetStage($('[data-stage]'));
 document.fonts?.ready.then(paintRibbons);
