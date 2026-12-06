@@ -688,7 +688,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const creationChange = await db.accountChange.findUnique({
             where: { accountId_kind_entityId: { accountId: owner.id, kind: "session", entityId: created.session.id } },
         });
-        expect(creationChange).toMatchObject({ sessionId: created.session.id });
+        expect(creationChange).toMatchObject({ sessionId: created.session.id, hint: { transcriptSeq: 0 } });
 
         const rejoined = await inTx(async (tx) => createOrRejoinLayout1SessionByTagInTx(
             tx,

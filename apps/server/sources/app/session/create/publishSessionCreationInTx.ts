@@ -49,6 +49,7 @@ export async function publishSessionCreationInTx(
         accountId: session.accountId,
         kind: "session",
         entityId: session.id,
+        hint: { transcriptSeq: session.seq },
     });
     afterTx(tx, () => {
         eventRouter.emitUpdate({
