@@ -779,7 +779,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     const liveAddressDomains: ReturnType<typeof projectDeploymentDomainHeader>[] = [];
     const runtimeTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
     const receiptLinkGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds: selected.flatMap(row => {
-        if (admissionForRow(row)!.canDeployMember) return [];
+        if (admissionForRow(row)!.canDeployMember || grantedLinkIdsByEnvironment.has(row.id)) return [];
         return [...row.deployments ?? [], ...(row.runtimeTargetLink?.activeDeployment ? [row.runtimeTargetLink.activeDeployment] : [])]
             .map(receipt => receipt.targetLinkId);
     }) }, actorAccountId, authentication);
@@ -788,7 +788,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         const source = admissionForRow(row)!;
         const grantedLinkIds = grantedLinkIdsByEnvironment.get(row.id);
         const mayReadReceipt = (targetLinkId: string) => source.canDeployMember
-            || receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId);
+            || (grantedLinkIds?.has(targetLinkId) ?? receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId));
         if (row.runtimeTargetLink && row.runtimeTargetLink.environmentId !== row.id) { coverage = 'partial'; continue; }
         const hidePreviewRelation = Boolean(grantedLinkIds && row.previewTargetLinkId && !grantedLinkIds.has(row.previewTargetLinkId));
         const visibleRow = grantedLinkIds
