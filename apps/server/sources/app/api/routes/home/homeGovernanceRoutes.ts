@@ -40,6 +40,7 @@ const ERROR_RESPONSES = {
     403: HomeGovernanceErrorV1Schema,
     404: HomeGovernanceErrorV1Schema,
     409: HomeGovernanceErrorV1Schema,
+    503: HomeGovernanceErrorV1Schema,
 } as const;
 
 /**
