@@ -7,9 +7,7 @@ import { readManagedWakeTargetBindingsInTx } from '@/app/machines/managed/manage
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
-import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
-import { getDbProviderFromEnv } from '@/storage/prisma';
-import { TeamMembershipStatus, TeamRole } from '@/storage/enums.generated';
+import { storageSql } from '@/storage/storageSql';
 import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 
@@ -29,11 +27,11 @@ import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEff
     reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 import { SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { paidTeamGraceCutoff, readAccountEntitlementSqlRowsInTx } from './accountEntitlementSql';
 
 export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucketMetric, type HostedUsageBucketRecord } from './hostedUsageBucket';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
-const DAY_MS = 86_400_000;
 
 function paidTeamWhere(table: ResolvedLimitTable, now: Date): Prisma.TeamWhereInput {
     return {
@@ -41,18 +39,6 @@ function paidTeamWhere(table: ResolvedLimitTable, now: Date): Prisma.TeamWhereIn
         paidSeats: { gt: 0 },
         OR: [{ planEndsAt: null }, { planEndsAt: { gt: paidTeamGraceCutoff(table, now) } }],
     };
-}
-
-function paidTeamGraceCutoff(table: ResolvedLimitTable, now: Date): Date {
-    return new Date(now.getTime() - table.graceDays * DAY_MS);
-}
-
-function personalPlanOutranksTeam(accountPlan: string | null, resolved: ReturnType<typeof resolveAccountPlan>,
-    table: ResolvedLimitTable, teamTier: PlanDefinitionV1): boolean {
-    if (accountPlan !== null && !table.plans.has(accountPlan)) return true;
-    const teamTierRank = table.planOrder.indexOf(teamTier.id);
-    const personalRank = resolved.plan && resolved.graceEndsAt === null ? table.planOrder.indexOf(resolved.plan.id) : -1;
-    return personalRank >= teamTierRank;
 }
 
 export type TeamLimitScalingDimension = 'personal' | 'workspace_base' | 'pooled_per_seat' | 'purchased_slot';
@@ -118,32 +104,26 @@ export function poolTeamLimitsBySeats(limits: AccountLimitsV1, paidSeats: number
     };
 }
 
+export function withTeamAnalyticsPoolLimit(table: ResolvedLimitTable, limits: AccountLimitsV1): AccountLimitsV1 {
+    const pooled = table.config?.teams?.hostedAnalyticsEventsPerMonthPooled;
+    return pooled === undefined ? limits : { ...limits, hostedAnalyticsEventsPerMonth: pooled };
+}
+
 export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
     options: Readonly<{ includeVoiceBilling?: boolean }> = {},
 ) {
-    const voiceBilling = options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: true } as const;
-    const account = await tx.account.findUnique({
-        where: { id: accountId },
-        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, supporterRing: true, ...voiceBilling },
-    });
-    if (!account) return null;
+    const [row] = await readAccountEntitlementSqlRowsInTx(tx, { table, now, accountId, take: 1 });
+    if (!row) return null;
+    const account = { plan: row.plan, planSource: row.planSource, planEndsAt: row.planEndsAt,
+        planRenews: row.planRenews, supporterRing: row.supporterRing,
+        ...(options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: row.planVoiceBillingBlocked }) };
     const resolved = resolveAccountPlan({ account, table, now });
     const teamTier = table.ok && table.config?.teams ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
-    if (!table.ok || !teamTier) {
-        return { account, resolved, team: null };
-    }
-    // Unknown personal plan ID stays unresolved (fail-safe for retention, fail-closed for hosted spend).
-    // Highest operationally live plan wins; grace never shadows an active Team.
-    if (personalPlanOutranksTeam(account.plan, resolved, table, teamTier)) {
-        return { account, resolved, team: null };
-    }
-    const membership = await tx.teamMembership.findFirst({
-        where: { accountId, status: 'active', ...SEATED_TEAM_ROLE_WHERE, team: paidTeamWhere(table, now) },
-        orderBy: [{ team: { paidSeats: 'desc' } }, { teamId: 'asc' }],
-        select: { team: { select: { id: true, paidSeats: true, planEndsAt: true, ...voiceBilling } } },
-    });
-    if (!membership) return { account, resolved, team: null };
-    const { team } = membership;
+    if (!teamTier || !row.teamId || row.teamPaidSeats === null) return { account, resolved, team: null };
+    const team = { id: row.teamId, paidSeats: row.teamPaidSeats, planEndsAt: row.teamPlanEndsAt,
+        ...(options.includeVoiceBilling === false ? {} : {
+            planVoiceBillingBlocked: row.teamPlanVoiceBillingBlocked ?? false,
+        }) };
     const teamResolved = resolveAccountPlan({
         account: { plan: teamTier.id, planEndsAt: team.planEndsAt },
         table,
@@ -165,48 +145,15 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
     const table = resolveLimitTable(input.env);
     if (!table.ok) throw new Error(table.error);
     const teamTier = table.config?.teams ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
-    const { sql, identifier: id } = storageSql();
-    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
-    const teamCutoff = paidTeamGraceCutoff(table, input.now);
-    const storedCutoff = sqlite ? teamCutoff.getTime() : teamCutoff;
-    const teamJoin = teamTier ? sql.sql`
-        LEFT JOIN ${id('Team')} candidate ON candidate.${id('id')} = (
-            SELECT member.${id('teamId')} FROM ${id('TeamMembership')} member
-            JOIN ${id('Team')} eligible ON eligible.${id('id')} = member.${id('teamId')}
-            WHERE member.${id('accountId')} = account.${id('id')}
-              AND member.${id('status')} = ${TeamMembershipStatus.active}
-              AND member.${id('role')} <> ${TeamRole.guest}
-              AND eligible.${id('archivedAt')} IS NULL
-              AND eligible.${id('paidSeats')} > 0
-              AND (eligible.${id('planEndsAt')} IS NULL OR eligible.${id('planEndsAt')} > ${storedCutoff})
-            ORDER BY eligible.${id('paidSeats')} DESC, member.${id('teamId')} ASC
-            LIMIT 1
-        )` : sql.sql``;
-    const rows = await tx.$queryRaw<Array<{
-        accountId: string; plan: string | null; planSource: string | null; planEndsAt: Date | bigint | number | string | null;
-        teamId: string | null; teamPlanEndsAt: Date | bigint | number | string | null;
-    }>>(sql.sql`
-        SELECT account.${id('id')} AS ${id('accountId')}, account.${id('plan')},
-            account.${id('planSource')}, account.${id('planEndsAt')},
-            ${teamTier ? sql.sql`candidate.${id('id')}` : sql.sql`NULL`} AS ${id('teamId')},
-            ${teamTier ? sql.sql`candidate.${id('planEndsAt')}` : sql.sql`NULL`} AS ${id('teamPlanEndsAt')}
-        FROM ${id('Account')} account ${teamJoin}
-        WHERE 1 = 1
-          ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND account.${id('plan')} = ${input.planId}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND account.${id('planSource')} = ${input.source}`}
-        ORDER BY account.${id('id')} ASC LIMIT ${input.take}
-    `);
+    const rows = await readAccountEntitlementSqlRowsInTx(tx, { table, ...input });
     return rows.map(row => {
-        const accountPlanEndsAt = row.planEndsAt === null ? null : new Date(storedDateTimestamp(row.planEndsAt));
         const personal = resolveAccountPlan({ account: {
-            plan: row.plan, planSource: row.planSource, planEndsAt: accountPlanEndsAt,
+            plan: row.plan, planSource: row.planSource, planEndsAt: row.planEndsAt,
         }, table, now: input.now });
-        const useTeam = Boolean(teamTier && row.teamId
-            && !personalPlanOutranksTeam(row.plan, personal, table, teamTier));
+        const useTeam = Boolean(teamTier && row.teamId);
         const winner = useTeam && teamTier ? resolveAccountPlan({ account: {
             plan: teamTier.id,
-            planEndsAt: row.teamPlanEndsAt === null ? null : new Date(storedDateTimestamp(row.teamPlanEndsAt)),
+            planEndsAt: row.teamPlanEndsAt,
         }, table, now: input.now }) : personal;
         return { accountId: row.accountId, ownerKind: useTeam ? 'team' as const : 'account' as const,
             ownerId: useTeam ? row.teamId! : row.accountId,
@@ -505,7 +452,7 @@ export async function readTeamLimitsInTx(
     if (!team || team.archivedAt !== null) return null;
     const selfHosted = table.plans.size === 0;
     const teamTier = table.config?.teams ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
-    const graceCutoff = new Date(now.getTime() - table.graceDays * DAY_MS);
+    const graceCutoff = paidTeamGraceCutoff(table, now);
     const hasPaidSeats = team.paidSeats > 0 && (team.planEndsAt === null || team.planEndsAt > graceCutoff);
     if (!teamTier || !hasPaidSeats) {
         const allowances = resolveAccountAllowances(table.base, { selfHosted });
@@ -520,9 +467,7 @@ export async function readTeamLimitsInTx(
         };
     }
     const resolved = resolveAccountPlan({ account: { plan: teamTier.id, planEndsAt: team.planEndsAt }, table, now });
-    const teamLimits = table.config?.teams?.hostedAnalyticsEventsPerMonthPooled === undefined
-        ? resolved.limits
-        : { ...resolved.limits, hostedAnalyticsEventsPerMonth: table.config.teams.hostedAnalyticsEventsPerMonthPooled };
+    const teamLimits = withTeamAnalyticsPoolLimit(table, resolved.limits);
     const pooledLimits = poolTeamLimitsBySeats(teamLimits, team.paidSeats);
     return {
         teamId: team.id,
@@ -999,7 +944,7 @@ export async function endTeamPlanForMemberInTx(tx: Tx, accountId: string, teamId
 
 /** SQL projection of the plan precedence, used to select eligible sweep rows in bounded batches. */
 export function accountTierWhere(tier: string | null, table: ResolvedLimitTable, now: Date): Prisma.AccountWhereInput {
-    const graceCutoff = new Date(now.getTime() - table.graceDays * DAY_MS);
+    const graceCutoff = paidTeamGraceCutoff(table, now);
     const inheritedPlanId = table.config?.teams?.limitsFromPlanId;
     const inheritedRank = inheritedPlanId ? table.planOrder.indexOf(inheritedPlanId) : -1;
     const paidMembership = inheritedPlanId && inheritedRank >= 0

@@ -4,21 +4,29 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
 import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
-import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx } from './accountPlanEntitlement';
+import { readHostedAccountLimitsInTx, readHostedTeamLimitsInTx,
+    TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
 type BucketMetric = typeof RESETTABLE_HOSTED_USAGE_BUCKET_METRICS[number];
 
-function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
+const BUCKET_LIMIT_KEYS = {
+    hosted_ingress_events: 'hostedIngressEventsPerMonth',
+    growth_crawl_pages: 'growthCrawlPagesPerMonth',
+    growth_gsc_syncs: 'growthGscSyncsPerMonth',
+    growth_social_jobs: 'growthSocialJobsPerMonth',
+    analytics_events: 'hostedAnalyticsEventsPerMonth',
+} as const satisfies Record<BucketMetric, keyof AccountLimitsV1>;
+
+export function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
     if (selfHosted) return null;
-    switch (metric) {
-        case 'hosted_ingress_events': return limits.hostedIngressEventsPerMonth ?? limits.webhookDeliveriesPerMonth ?? 0;
-        case 'growth_crawl_pages': return limits.growthCrawlPagesPerMonth ?? 0;
-        case 'growth_gsc_syncs': return limits.growthGscSyncsPerMonth ?? 0;
-        case 'growth_social_jobs': return limits.growthSocialJobsPerMonth ?? 0;
-        case 'analytics_events': return limits.hostedAnalyticsEventsPerMonth ?? 0;
-    }
+    return limits[BUCKET_LIMIT_KEYS[metric]]
+        ?? (metric === 'hosted_ingress_events' ? limits.webhookDeliveriesPerMonth : undefined) ?? 0;
+}
+
+export function bucketLimitIsPooledPerSeat(metric: BucketMetric): boolean {
+    return TEAM_LIMIT_SCALING_DIMENSION[BUCKET_LIMIT_KEYS[metric]] === 'pooled_per_seat';
 }
 
 async function readBucketMetersInTx(tx: Tx, input: Readonly<{

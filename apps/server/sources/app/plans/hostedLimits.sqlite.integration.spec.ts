@@ -320,6 +320,16 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(guestEntitlement?.resolved.plan?.id).toBe("lite");
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(0);
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] } })).toBe(1);
+
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: account.id } },
+            data: { role: "member" } });
+        await db.account.update({ where: { id: account.id }, data: {
+            plan: "pro", planEndsAt: new Date(now.getTime() - DAY_MS),
+        } });
+        const graceEntitlement = await inTx(tx => readAccountPlanEntitlementInTx(tx, account.id, table, now));
+        expect(graceEntitlement?.team?.id).toBe(team.id);
+        expect(graceEntitlement?.resolved.plan?.id).toBe("pro");
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(1);
     });
 
     it("pages grant owners and grace from one bounded entitlement SELECT", async () => {
@@ -389,11 +399,33 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             }));
             expect(unknownPlan).toEqual([{ accountId: accounts[6]!.id, ownerKind: "account",
                 ownerId: accounts[6]!.id, inGrace: false, graceEndsAt: null, planConfigAvailable: false }]);
+            // Retention's nested Prisma predicate must agree with the SQL winner for known plans.
+            const table = resolveLimitTable(CLOUD_ENV);
+            if (!table.ok) throw new Error(table.error);
+            const knownAccounts = accounts.slice(0, 6);
+            const effectivePlans = await Promise.all(knownAccounts.map(async account => {
+                const entitlement = await client.$transaction(tx => readAccountPlanEntitlementInTx(
+                    tx, account.id, table, now, { includeVoiceBilling: false }));
+                return { id: account.id, tier: entitlement?.resolved.plan?.id ?? null };
+            }));
+            for (const tier of [null, ...table.planOrder]) {
+                const matched = await client.account.findMany({
+                    where: { id: { in: knownAccounts.map(account => account.id) }, ...accountTierWhere(tier, table, now) },
+                    select: { id: true },
+                });
+                expect(matched.map(account => account.id).sort()).toEqual(
+                    effectivePlans.filter(account => account.tier === tier).map(account => account.id).sort());
+            }
             statements.length = 0;
             const filtered = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
                 env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "lite", source: "polar",
             }));
             expect(filtered.map(row => row.accountId)).toEqual([accounts[1]!.id, accounts[3]!.id]);
+            expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
+            statements.length = 0;
+            const individual = await client.$transaction(tx => readAccountPlanEntitlementInTx(
+                tx, accounts[1]!.id, table, now, { includeVoiceBilling: false }));
+            expect(individual?.team?.id).toBe(team.id);
             expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);
         } finally { await client.$disconnect(); }
     });
