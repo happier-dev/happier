@@ -2954,10 +2954,12 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "teams": {
     "hasRootCommand": false,
     "secondWords": [
+      "billing",
       "credentials",
       "list",
       "get",
       "seats",
+      "usage",
       "shared-resources",
       "create",
       "update",
