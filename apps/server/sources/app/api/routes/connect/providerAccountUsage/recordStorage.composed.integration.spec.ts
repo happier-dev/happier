@@ -12,6 +12,8 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { buildProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { serializeProviderAccountUsageHistoryMaterialV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { createHash } from 'node:crypto';
 import { readProviderAccountUsagePageProjection, writeProviderAccountUsagePageProjection } from './pageProjectionStorage';
 import { buildProviderAccountUsageMaterialChangesV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 
@@ -832,6 +834,40 @@ describe("provider account usage record storage (integration)", () => {
         })).resolves.toBe(0);
     });
 
+    it.each(['plain', 'e2ee'] as const)('coalesces subscription freshness at the same quota clock in %s history', async encryptionMode => {
+        const account = await db.account.create({
+            data: encryptionMode === 'e2ee' ? { ...createSignedAccountContentBinding(), encryptionMode }
+                : { publicKey: null, encryptionMode },
+        });
+        const first = createUsageSnapshot({ fetchedAt: Date.now() - 3000 });
+        const key = { accountId: account.id, recordId: first.recordId };
+        const subscription = { status: 'subscribed' as const, renewal: 'on' as const,
+            observedAtMs: first.fetchedAtMs, staleAfterMs: 60_000 };
+        const write = async (value: typeof subscription, ciphertext: string) => {
+            const snapshot = { ...first, subscription: value };
+            const materialFingerprint = createHash('sha256')
+                .update(serializeProviderAccountUsageHistoryMaterialV1(snapshot)).digest('hex');
+            return writeProviderAccountUsageRecordWithPolicy({
+                ...key, recordKey: first.recordKey, status: 'ok', fetchedAt: first.fetchedAtMs, staleAfterMs: first.staleAfterMs,
+                materialFingerprint, ...(encryptionMode === 'plain' ? { payloadMode: 'plain_json_v1', snapshot } : {
+                    payloadMode: 'sealed_account_scoped_v1',
+                    sealedPayload: { format: 'account_scoped_v1', ciphertext: 'quota',
+                        subscription: { observedAtMs: value.observedAtMs, ciphertext } },
+                }),
+            });
+        };
+        const history = () => readProviderAccountUsageHistory({ ...key,
+            history: { range: { startAtMs: first.fetchedAtMs, endAtMs: first.fetchedAtMs + 1 }, pageSize: 10 } });
+        await expect(write(subscription, 'first-seal')).resolves.toBe('written');
+        const witness = (await history()).entries[0]!;
+        const refreshed = { ...subscription, observedAtMs: subscription.observedAtMs + 1000 };
+        await expect(write(refreshed, 'new-seal-same-material')).resolves.toBe('written');
+        const current = await readProviderAccountUsageRecord(key);
+        expect((current?.snapshot?.subscription ?? current?.sealedPayload?.subscription)?.observedAtMs)
+            .toBe(refreshed.observedAtMs);
+        expect((await history()).entries.map(entry => entry.id)).toEqual([witness.id]);
+    });
+
     it('publishes changed sealed subscription material at the same quota clock for an inclusive reread', async () => {
         const account = await db.account.create({
             data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' }, select: { id: true },
@@ -851,7 +887,8 @@ describe("provider account usage record storage (integration)", () => {
         // The new generated ID sorts before the cursor's opaque ID at this clock.
         const held = await db.providerAccountUsageHistory.update({ where: { id: first.id }, data: { id: 'zzzz-held' } });
         const subscription = { observedAtMs: write.fetchedAt, ciphertext: 'new-subscription' };
-        await expect(writeProviderAccountUsageRecordWithPolicy({ ...write, sealedPayload: { ...quota, subscription } }))
+        await expect(writeProviderAccountUsageRecordWithPolicy({ ...write, materialFingerprint: 'changed-subscription',
+            sealedPayload: { ...quota, subscription } }))
             .resolves.toBe('written');
         const change = await db.accountChange.findFirstOrThrow({ where: changeKey });
         expect(change.cursor).toBeGreaterThan(before.cursor);

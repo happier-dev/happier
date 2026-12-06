@@ -124,12 +124,14 @@ function sameProviderAccountUsageHistoryMaterial(next: UsageHistoryMaterial, pre
     if (!next.sealedPayload || !previous.sealedPayload) return false;
     const fingerprint = next.metadata?.materialFingerprint;
     const sealedFacets = (payload: SealedProviderAccountUsageSnapshotV1) => [
-        payload.format, payload.refreshErrorAt, payload.subscription, payload.recoveryCreditDetails,
+        payload.format, payload.refreshErrorAt, payload.recoveryCreditDetails,
     ];
-    // The accepted write can retain the quota fingerprint while advancing a separately sealed facet.
-    return isDeepStrictEqual(sealedFacets(next.sealedPayload), sealedFacets(previous.sealedPayload))
-        && (next.sealedPayload.ciphertext === previous.sealedPayload.ciphertext
-            || (fingerprint !== undefined && fingerprint === previous.metadata?.materialFingerprint));
+    if (!isDeepStrictEqual(sealedFacets(next.sealedPayload), sealedFacets(previous.sealedPayload))) return false;
+    // The accepted fingerprint covers the whole snapshot, including subscription
+    // material. Its observation clock and randomized seal do not affect equality.
+    return (fingerprint !== undefined && fingerprint === previous.metadata?.materialFingerprint)
+        || (next.sealedPayload.ciphertext === previous.sealedPayload.ciphertext
+            && next.sealedPayload.subscription?.ciphertext === previous.sealedPayload.subscription?.ciphertext);
 }
 
 /** Only the accepted-write policy invokes this inside the same transaction as its CAS. */

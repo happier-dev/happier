@@ -284,6 +284,11 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         const errorSnapshot = advancesFailure ? params.snapshot : existing.snapshot;
         const acceptsIncomingPayload = isNewer || (advancesFailure && params.fetchedAt === existingFetchedAt);
         const basePayload = acceptsIncomingPayload ? params.sealedPayload : existing.sealedPayload;
+        // A composed sealed record can claim a full fingerprint only when it
+        // preserves the fingerprint's facets, or the producer witnessed equality.
+        const materialFingerprint = basePayload && !sameFingerprint
+            && mergedSealedSubscription !== basePayload.subscription ? undefined
+            : acceptsIncomingPayload ? incomingFingerprint : existingFingerprint;
         let nextWrite: UpsertProviderAccountUsageRecordParams = buildWriteParams(params, {
             status: nextErrorAt !== undefined ? "error"
                 : isNewer || existing.status === "refresh_requested" ? params.status : existing.status,
@@ -300,7 +305,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
                 ...basePayload, refreshErrorAt: nextErrorAt,
                 ...(mergedSealedSubscription ? { subscription: mergedSealedSubscription } : {}),
             } : undefined,
-            materialFingerprint: acceptsIncomingPayload ? incomingFingerprint : existingFingerprint,
+            materialFingerprint,
             legacyQuotaCompatibilityProjections: nextLegacyQuotaProjections,
             ...(preservesRefreshRequest ? { refreshRequestedAt: existing.refreshRequestedAt } : {}),
         });
