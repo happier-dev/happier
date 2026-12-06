@@ -54,6 +54,23 @@ async function hasNativeBuild(directory, platform) {
   return true;
 }
 
+export async function ensurePinnedAndroidNdk(sdkHome, options) {
+  const ndkHome = join(sdkHome, 'ndk', NDK_VERSION);
+  const ndkProperties = join(ndkHome, 'source.properties');
+  if (!await pathExists(ndkProperties)) {
+    const installedSdkManager = join(sdkHome, 'cmdline-tools', 'latest', 'bin', 'sdkmanager');
+    const sdkManager = await pathExists(installedSdkManager) ? installedSdkManager : 'sdkmanager';
+    await run(sdkManager, [`--sdk_root=${sdkHome}`, '--install', `ndk;${NDK_VERSION}`], {
+      ...options, captureFailureDiagnostic: true,
+    });
+  }
+  if (!await pathExists(ndkProperties)
+    || !(await readFile(ndkProperties, 'utf8')).split(/\r?\n/).includes(`Pkg.Revision = ${NDK_VERSION}`)) {
+    throw new Error(`[native] libsodium Android build requires Android NDK ${NDK_VERSION} at ${ndkHome}`);
+  }
+  return ndkHome;
+}
+
 async function buildFromSignedSource({ cwd, env, platform, quiet }) {
   const buildEnv = { ...env };
   for (const variable of ['LIBSODIUM_MINIMAL_BUILD', 'LIBSODIUM_SKIP_SIMULATORS', 'CC', 'CXX', 'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LIBS']) {
@@ -75,12 +92,7 @@ async function buildFromSignedSource({ cwd, env, platform, quiet }) {
   }
   const sdkHome = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
     || join(homedir(), process.platform === 'darwin' ? 'Library/Android/sdk' : 'Android/Sdk');
-  const ndkHome = join(sdkHome, 'ndk', NDK_VERSION);
-  const ndkProperties = join(ndkHome, 'source.properties');
-  if (!await pathExists(ndkProperties)
-    || !(await readFile(ndkProperties, 'utf8')).split(/\r?\n/).includes(`Pkg.Revision = ${NDK_VERSION}`)) {
-    throw new Error(`[native] libsodium Android build requires Android NDK ${NDK_VERSION} at ${ndkHome}`);
-  }
+  const ndkHome = await ensurePinnedAndroidNdk(sdkHome, options);
   const host = process.platform === 'darwin' ? 'darwin-x86_64' : 'linux-x86_64';
   const llvm = join(ndkHome, 'toolchains', 'llvm', 'prebuilt', host, 'bin');
   buildEnv.ANDROID_NDK_HOME = ndkHome;

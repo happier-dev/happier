@@ -4096,7 +4096,6 @@ jobs:
           test -d "$ANDROID_HOME"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
-          sdkmanager --install "ndk;27.1.12297006"
 
       - name: Setup Xcode (pin)
         if: ${{ matrix.platform == 'ios' }}
