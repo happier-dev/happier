@@ -252,7 +252,7 @@ export async function getMachinePool(params: Readonly<{
         const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolAggregate });
         if (!stored) return null;
         const access = await resolveMachinePoolAccessInTx(tx, params, stored);
-        if (access && 'error' in access && access.error === 'team_seat_required') return { error: access.error };
+        if (access && 'error' in access) return { error: access.error };
         return access ? { stored, access } : null;
     });
     if (result && 'error' in result) return { ok: false, error: { code: result.error } };
