@@ -1,5 +1,7 @@
 import { router, Slot } from 'expo-router';
-import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { readCurrentRouteAddress, useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { isHomeInventoryDemandOnlyDestination } from '@/components/appShell/workspace/workspaceRoutes';
+import { useLaunchUsable } from '@/boot/launchCurtain';
 import { WorkspaceRootStack as Stack } from '@/components/appShell/workspace/WorkspaceRootStack';
 import type { ExtendedStackNavigationOptions } from 'expo-router/build/layouts/StackClient';
 import { getFocusedRouteNameFromRoute, type ParamListBase, type RouteProp } from '@react-navigation/native';
@@ -24,7 +26,7 @@ import { PresentationNoticeHost } from '@/components/sessions/presentation/Prese
 import { DesktopMainWindowRuntimes } from '@/desktop/DesktopMainWindowRuntimes';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useSetting } from '@/sync/domains/state/storage';
 import {
     isNewSessionFloatingComposerPresentation,
     resolveNewSessionRoutePresentation,
@@ -84,6 +86,12 @@ function AuthenticatedAppRuntimeMountsGate({
     isDesktopShell: boolean;
 }>): React.ReactElement | null {
     const pathname = useCurrentRoutePathname();
+    const launchUsable = useLaunchUsable();
+    const needsLegacyInventoryAdmission = Platform.OS === 'web' && windowRole === 'primary' && isAuthenticated
+        && launchUsable && !isTerminalConnectWebPathname(pathname)
+        && !isHomeInventoryDemandOnlyDestination(readCurrentRouteAddress()?.pathname ?? pathname);
+    // Leaving independent Settings opens the existing fallback for destinations that rely on it.
+    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], needsLegacyInventoryAdmission);
     if (windowRole === 'presenter' || isTerminalConnectWebPathname(pathname)) {
         return null;
     }

@@ -142,6 +142,12 @@ export function matchWorkspaceDestinationRoute(pathname: string) {
     return matchDestinationRoute(pathname);
 }
 
+/** These Settings destinations can paint and settle independently of Home inventories. */
+export function isHomeInventoryDemandOnlyDestination(pathname: string): boolean {
+    const route = matchWorkspaceDestinationRoute(pathname)?.routeKey;
+    return route === 'settings' || route === 'settings/account/security';
+}
+
 /** A plugin's root and local locations render the same retained app page. */
 export function workspacePluginAppPageRouteKey(routeKey: string): string | null {
     return routeKey === 'plugins/[pluginId]/[localId]' || routeKey === 'plugins/[pluginId]/[localId]/[...subPath]'

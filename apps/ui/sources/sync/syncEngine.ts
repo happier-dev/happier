@@ -12,6 +12,8 @@ import { requireSessionOrganizationMutationScope, writeSessionOrganizationWorksp
 import { registerSyncRuntime } from './sync';
 import { ViewDemandSync, type PeripheralFeed } from './engine/viewDemandSync';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
+import { isHomeInventoryDemandOnlyDestination } from '@/components/appShell/workspace/workspaceRoutes';
 import { readAutomationCatalogDemand, readAutomationRunHistoryDemand, readAutomationDefinitionDetailsDemand, retainAutomationDefinitionDetailsDemand } from './domains/automations/automationReadDemand';
 import { markWorkflowRunIdsDeferred, readWorkflowRunReadDemand } from './domains/workflows/workflowRunReadDemand';
 import { workflowRunStoreKey } from './store/domains/workflowRuns';
@@ -3785,6 +3787,8 @@ class Sync {
     private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
         this.bootstrapPauseWaitController?.abort();
         this.bootstrapForegroundReady = null;
+        for (const demand of this.accountInventoryDemands.values()) demand.admit();
+        this.accountInventoryDemands.clear();
         this.bootstrapEnvelopeRepairProfile = null;
         this.pendingResourceEnvelopeRepair = undefined;
         this.appliedPendingQueueOwner = null;
@@ -9311,8 +9315,8 @@ class Sync {
 
       /**
        * The Account inventories are the Session list, the Machines roster and the Project rows. Bootstrap
-       * reads each once the launch destination is usable, so a destination that draws none of them paints
-       * first. A surface that is waiting for some of them reads those at once, and only those.
+       * waits for the destination or an active reader. A surface that is waiting for some of them
+       * reads those at once, and only those.
        */
       public acquireAccountInventories = (inventories: readonly AccountInventory[]): (() => void) => {
           for (const inventory of inventories) {
@@ -9339,7 +9343,12 @@ class Sync {
               demand = { demanded, admit };
               this.accountInventoryDemands.set(inventory, demand);
           }
-          return Promise.race([whenLaunchUsable(), demand.demanded]);
+          const readDemand = demand.demanded;
+          const launchFallback = whenLaunchUsable().then(() => {
+              const pathname = typeof window !== 'undefined' && window.location ? readCurrentRouteAddress()?.pathname : undefined;
+              return pathname && isHomeInventoryDemandOnlyDestination(pathname) ? readDemand : undefined;
+          });
+          return Promise.race([launchFallback, readDemand]);
       }
 
       /** Bootstrap's Project rows follow the routed Session, then wait for a reader or a usable destination. */

@@ -77,8 +77,6 @@ async function coldLaunch(surface?: React.ReactNode, sessionHttp?: (url: string,
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
-            if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
-            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
             return createEmptyAccountBootstrapHttpResponse(path, init);
         },
     });
@@ -272,5 +270,19 @@ describe('launch Account inventories', () => {
         await vi.waitFor(() => expect(discovered.at(-1)).toEqual([]));
         expect(sessionStore.writes.toSorted()).toEqual(legacyIds);
         expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
+    });
+
+    it.each(['/settings', '/settings/account/security'])('does not open Home inventory at a usable %s deep link', async pathname => {
+        const previousPath = window.location.href;
+        window.history.replaceState(null, '', pathname);
+        try {
+            const launch = await coldLaunch();
+            finishLaunchCurtain();
+            await launch.bootReachedInventories();
+            expect.soft(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
+            window.history.replaceState(null, '', '/');
+            await launch.mount(<LoadingSessionList />);
+            await launch.sessionListRead();
+        } finally { window.history.replaceState(null, '', previousPath); }
     });
 });
