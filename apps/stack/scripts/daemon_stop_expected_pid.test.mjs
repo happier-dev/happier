@@ -14,6 +14,15 @@ import { writeStubHappierCliFiles } from './testkit/core/stub_happier_cli_files.
 import { resolvePreferredStackDaemonStatePaths } from './utils/auth/credentials_paths.mjs';
 import { recordStackRuntimeStart } from './utils/stack/runtime_state.mjs';
 
+// These cases call the real stopLocalDaemon. Inside a Happier Session the runner env names the
+// host stack (HAPPIER_STACK_*, HAPPIER_HOME_DIR, HAPPIER_SERVER_URL), and spreading it let a case
+// stop the host's own daemon. Scrub it once, before any case runs, and give the file its own HOME.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('HAPPIER_')) delete process.env[key];
+}
+process.env.HAPPIER_STACK_CLI_ROOT_DISABLE = '1';
+process.env.HOME = await mkdtemp(join(tmpdir(), 'hstack-stop-isolated-home-'));
+
 
 for (const publication of ['env-discovery', 'state', 'all']) {
   test(`stopLocalDaemon logs supplying PID sources and identity (${publication})`, async (t) => {
