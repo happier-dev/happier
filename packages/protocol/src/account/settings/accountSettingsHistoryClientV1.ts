@@ -1,6 +1,8 @@
 import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema,
   AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2HistoryMutationResponseSchema,
-  AccountSettingsHistoryLegacyRoleArtifactTransferV1Schema } from './accountSettingsApiV2.js';
+  AccountSettingsHistoryLegacyRoleArtifactTransferV1Schema, AccountSettingsV2HistoryMutationBatchResponseSchema,
+  ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS, ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+  type AccountSettingsV2HistoryMutationEntry, type AccountSettingsV2HistoryMutationResponse } from './accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_HISTORY_ROOTS_V1, normalizeTransferredAccountSettingsHistoryV1, readAccountSettingsHistorySavedSecretIdV1, type AccountSettingsHistoryDestinationAuthorityV1 } from './accountSettingsHistoryRestoreV1.js';
 import { deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretImportSourceV1 } from './savedSecretMutationOwner.js';
 import type { SavedSecretCatalogResourceV1 } from './savedSecretCatalogV1.js';
@@ -168,6 +170,67 @@ type CapturePorts = Pick<AccountSettingsHistoryClientPortsV1, 'request' | 'readC
 
 async function assertCurrent(ports: CapturePorts): Promise<void> {
   if (!await ports.isCurrent()) ports.unavailable(0, 'Captured Account Settings scope retired');
+}
+
+/** Dispatch independently guarded rewrites in bounded requests. A missing batch endpoint keeps the point-write path. */
+export async function mutateAccountSettingsHistoryVersionsV1(
+  ports: Pick<CapturePorts, 'request' | 'isCurrent'>,
+  entries: readonly AccountSettingsV2HistoryMutationEntry[],
+): Promise<ReadonlyMap<number, AccountSettingsV2HistoryMutationResponse['status']>> {
+  const results = new Map<number, AccountSettingsV2HistoryMutationResponse['status']>();
+  let batchAvailable = true;
+  const encoder = new TextEncoder();
+  const framingBytes = encoder.encode(JSON.stringify({ mutations: [] })).byteLength;
+  let page: AccountSettingsV2HistoryMutationEntry[] = [];
+  let pageBytes = framingBytes;
+
+  const writePage = async (mutations: readonly AccountSettingsV2HistoryMutationEntry[]) => {
+    if (!await ports.isCurrent()) return;
+    if (mutations.length > 1 && batchAvailable) {
+      try {
+        const response = await ports.request(ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, { method: 'POST', body: { mutations } });
+        if (!await ports.isCurrent()) return;
+        if (response.status !== 404 && response.status !== 405) {
+          const parsed = AccountSettingsV2HistoryMutationBatchResponseSchema.safeParse(response.data);
+          if (response.status >= 200 && response.status < 300 && parsed.success) {
+            const requested = new Set(mutations.map(mutation => mutation.version));
+            for (const result of parsed.data.results) {
+              if (requested.has(result.version)) results.set(result.version, result.status);
+            }
+          }
+          return;
+        }
+        batchAvailable = false;
+      } catch {
+        return;
+      }
+    }
+    for (const { version, mutation } of mutations) {
+      if (!await ports.isCurrent()) return;
+      try {
+        const response = await ports.request(`/v2/account/settings/history/${version}/mutate`, { method: 'POST', body: mutation });
+        if (!await ports.isCurrent()) return;
+        const parsed = AccountSettingsV2HistoryMutationResponseSchema.safeParse(response.data);
+        if (response.status >= 200 && response.status < 300 && parsed.success) results.set(version, parsed.data.status);
+      } catch {
+        // Missing outcomes remain pending. A writer may have committed before the transport failed.
+      }
+    }
+  };
+
+  for (const entry of entries) {
+    const bytes = encoder.encode(JSON.stringify(entry)).byteLength;
+    if (page.length && (page.length === ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS
+      || pageBytes + bytes + 1 > ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES)) {
+      await writePage(page);
+      page = [];
+      pageBytes = framingBytes;
+    }
+    pageBytes += bytes + (page.length ? 1 : 0);
+    page.push(entry);
+  }
+  if (page.length) await writePage(page);
+  return results;
 }
 
 /**
@@ -404,6 +467,7 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
     verified = verdicts.get(verdictKey) ?? new Set();
     verdicts.set(verdictKey, verified);
   }
+  const mutations: AccountSettingsV2HistoryMutationEntry[] = [];
   for (const snapshot of inventory) {
     if (verified?.has(snapshot.version)) continue;
     let decidedByRecordedBytes = false;
@@ -445,16 +509,18 @@ export async function normalizeAccountSettingsHistoryClientV1(input: Readonly<{
           ...(authority.activePrivateCatalogRevisions === undefined ? {} : {
             transferredPrivateCatalogRevisions: authority.activePrivateCatalogRevisions }) },
       });
-      await assertCurrent(ports);
-      const response = await ports.request(`/v2/account/settings/history/${snapshot.version}/mutate`, { method: 'POST', body: mutation });
-      const result = AccountSettingsV2HistoryMutationResponseSchema.safeParse(response.data);
-      if (response.status < 200 || response.status >= 300 || !result.success
-        || (result.data.status !== 'applied' && result.data.status !== 'unchanged')) pending.add(snapshot.version);
+      mutations.push({ version: snapshot.version, mutation });
     } catch {
       await assertCurrent(ports);
       if (!decidedByRecordedBytes) settled = false;
       pending.add(snapshot.version);
     }
+  }
+  const results = await mutateAccountSettingsHistoryVersionsV1(ports, mutations);
+  await assertCurrent(ports);
+  for (const { version } of mutations) {
+    const status = results.get(version);
+    if (status !== 'applied' && status !== 'unchanged') pending.add(version);
   }
   // One admitted capture: every mutation above carried it as CAS, so a moved head,
   // key or transfer refused its write. A Settings write during the scan can only

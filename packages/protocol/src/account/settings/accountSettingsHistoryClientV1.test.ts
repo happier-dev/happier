@@ -84,6 +84,56 @@ describe('Account Settings history destination capture', () => {
     expect(openedSnapshots).toBe(1);
   });
 
+  it('submits retained row rewrites in one request and preserves each version conflict', async () => {
+    const versions = [6, 5];
+    const mutations: string[] = [];
+    const content = { t: 'plain' as const, v: { providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1 } };
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });
+    const result = await normalizeAccountSettingsHistoryClientV1({ destinationAuthority: { activeTransferredRoots: [] }, ports: {
+      isCurrent: () => true,
+      readCurrentness: async () => currentness,
+      resolveTransferMaterial: () => null,
+      unavailable: (_status: number, message: string): never => { throw new Error(message); },
+      openSnapshot: (snapshot) => {
+        if (snapshot.t !== 'plain') throw new Error('Expected Plain snapshot');
+        return snapshot.v;
+      },
+      resealSnapshot: raw => ({ t: 'plain', v: raw }),
+      request: async (path, request) => {
+        if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: versions.map(version => ({
+          version, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 20,
+        })) } };
+        if (path === '/v2/account/settings/history/mutate-batch') {
+          mutations.push(path);
+          const body = request.body as { mutations: { version: number; mutation: unknown }[] };
+          expect(body.mutations.map(item => item.version)).toEqual(versions);
+          for (const item of body.mutations) {
+            expect(AccountSettingsV2HistoryMutationRequestSchema.parse(item.mutation).expectedSettingsVersion).toBe(7);
+          }
+          return { status: 200, data: { results: [
+            { version: 6, status: 'applied' }, { version: 5, status: 'conflict' },
+          ] } };
+        }
+        if (/^\/v2\/account\/settings\/history\/\d+\/mutate$/.test(path)) {
+          mutations.push(path);
+          return { status: 200, data: { status: 'applied' } };
+        }
+        if (/^\/v2\/account\/settings\/history\/\d+$/.test(path)) {
+          return { status: 200, data: { version: Number(path.split('/').at(-1)), createdAt: '2026-01-01T00:00:00.000Z', content } };
+        }
+        if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
+        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
+        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 3,
+          content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+        if (privateAuthorityPaths.has(path)) return { status: 404, data: { error: 'not_found' } };
+        throw new Error(`Unexpected history request: ${path}`);
+      },
+    } });
+    expect(mutations).toEqual(['/v2/account/settings/history/mutate-batch']);
+    expect(result).toEqual({ status: 'cleanup-pending', versions: [5] });
+  });
+
   it('borrows the observed Settings head for a read-only scan and rechecks it before altering history', async () => {
     const witness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, settingsVersion: 7 });

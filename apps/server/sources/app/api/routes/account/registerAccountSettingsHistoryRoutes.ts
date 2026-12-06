@@ -2,13 +2,16 @@ import { z } from "zod/mini";
 
 import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema, AccountSettingsV2HistoryRestoreClientUpdateRequiredResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
-    ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES,
+    ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH,
+    ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+    AccountSettingsV2HistoryMutationBatchRequestSchema,
+    AccountSettingsV2HistoryMutationBatchResponseSchema,
+    type AccountSettingsV2HistoryMutationBatchRequest,
     AccountSettingsV2HistoryMutationRequestSchema,
     AccountSettingsV2HistoryMutationResponseSchema,
     type AccountSettingsV2HistoryMutationRequest,
 } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
 import { listAccountSettingsSnapshotMetadataInTx, mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
-import { ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES } from "@/app/accountSettings/accountSettingsHistoryConfig";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 
@@ -42,7 +45,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
     app.post("/v2/account/settings/history/:version/mutate", {
         preHandler: [app.authenticate, requirePresentUser],
         // One retained envelope plus one admitted replacement; reuse their owning budgets.
-        bodyLimit: ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES + ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES,
+        bodyLimit: ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
         schema: {
             params: AccountSettingsHistoryVersionParamsSchema,
@@ -66,6 +69,38 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (unavailable) return reply.code(unavailable.statusCode).send(unavailable.body);
             log({ module: "api", level: "error" }, "Failed to mutate exact account settings history snapshot");
+            return reply.code(500).send({ error: "internal" });
+        }
+    });
+    app.post(ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        bodyLimit: ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
+        schema: {
+            body: AccountSettingsV2HistoryMutationBatchRequestSchema,
+            response: {
+                200: AccountSettingsV2HistoryMutationBatchResponseSchema,
+                403: PresentUserRequiredResponseSchema,
+                503: AccountSettingsStorageUnavailableResponseSchema,
+                500: AccountSettingsHistoryErrorResponseSchema,
+            },
+        },
+    }, async (request, reply) => {
+        try {
+            const { mutations } = request.body as AccountSettingsV2HistoryMutationBatchRequest;
+            const results = [];
+            for (const { version, mutation } of mutations) {
+                // Use the exact-version transaction and status, including conflict and retention.
+                const result = await inTx(tx => mutateAccountSettingsHistorySnapshotInTx({
+                    tx, accountId: request.userId, version, mutation,
+                }));
+                results.push({ version, ...result });
+            }
+            return reply.send({ results });
+        } catch (error) {
+            const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
+            if (unavailable) return reply.code(unavailable.statusCode).send(unavailable.body);
+            log({ module: "api", level: "error" }, "Failed to mutate account settings history snapshot batch");
             return reply.code(500).send({ error: "internal" });
         }
     });

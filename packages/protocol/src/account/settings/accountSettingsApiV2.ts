@@ -192,10 +192,37 @@ export const AccountSettingsV2HistoryMutationRequestSchema = lazyZodSchema(() =>
   ]);
 });
 export type AccountSettingsV2HistoryMutationRequest = z.infer<typeof AccountSettingsV2HistoryMutationRequestSchema>;
+const AccountSettingsV2HistoryMutationStatusSchema = lazyZodSchema(() =>
+  z.enum(['applied', 'unchanged', 'conflict', 'not_found', 'invalid_content', 'storage_unavailable']));
 export const AccountSettingsV2HistoryMutationResponseSchema = lazyZodSchema(() => z.strictObject({
-    status: z.enum(['applied', 'unchanged', 'conflict', 'not_found', 'invalid_content', 'storage_unavailable']),
+    status: AccountSettingsV2HistoryMutationStatusSchema,
 }));
 export type AccountSettingsV2HistoryMutationResponse = z.infer<typeof AccountSettingsV2HistoryMutationResponseSchema>;
+
+export const ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS = 250;
+export const ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES = 16 * 1024 * 1024;
+export const ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH = '/v2/account/settings/history/mutate-batch';
+// Use the incumbent single-version request limit. Larger passes are split across requests.
+export const ACCOUNT_SETTINGS_V2_HISTORY_MUTATION_MAX_UTF8_BYTES =
+  ACCOUNT_SETTINGS_HISTORY_MAX_AGGREGATE_BYTES + ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES;
+
+const AccountSettingsV2HistoryVersionSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+const AccountSettingsV2HistoryMutationEntrySchema = lazyZodSchema(() => z.strictObject({
+    version: AccountSettingsV2HistoryVersionSchema,
+    mutation: AccountSettingsV2HistoryMutationRequestSchema,
+}));
+export type AccountSettingsV2HistoryMutationEntry = z.infer<typeof AccountSettingsV2HistoryMutationEntrySchema>;
+export const AccountSettingsV2HistoryMutationBatchRequestSchema = lazyZodSchema(() => z.strictObject({
+    mutations: z.array(AccountSettingsV2HistoryMutationEntrySchema).check(z.minLength(1),
+        z.maxLength(ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS),
+        z.refine(entries => new Set(entries.map(entry => entry.version)).size === entries.length)),
+}));
+export type AccountSettingsV2HistoryMutationBatchRequest = z.infer<typeof AccountSettingsV2HistoryMutationBatchRequestSchema>;
+export const AccountSettingsV2HistoryMutationBatchResponseSchema = lazyZodSchema(() => z.strictObject({
+    results: z.array(z.strictObject({ version: AccountSettingsV2HistoryVersionSchema, status: AccountSettingsV2HistoryMutationStatusSchema }))
+        .check(z.maxLength(ACCOUNT_SETTINGS_HISTORY_MAX_SNAPSHOTS),
+            z.refine(entries => new Set(entries.map(entry => entry.version)).size === entries.length)),
+}));
 
 /**
  * The retired exact-content restore operation. The server cannot classify

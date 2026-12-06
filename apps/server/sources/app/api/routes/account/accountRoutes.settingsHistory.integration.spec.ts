@@ -160,12 +160,26 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
             expect((await app.inject({ method: "POST", url: "/v2/account/settings/history/1/mutate", headers,
                 payload: { ...mutation, operation: { ...mutation.operation, transferredProfileIds: [] } } })).json())
                 .toEqual({ status: "invalid_content" });
+            const recorded = await db.accountSettingsSnapshot.findUniqueOrThrow({
+                where: { accountId_version: { accountId: account.id, version: 1 } },
+                select: { contentKind: true, encryptionMode: true, settingsDbValue: true, settingsDbValueBytes: true },
+            });
+            await db.accountSettingsSnapshot.upsert({
+                where: { accountId_version: { accountId: account.id, version: 0 } },
+                create: { accountId: account.id, version: 0, ...recorded },
+                update: recorded,
+            });
             const result = await app.inject({ method: "POST", url: "/v2/account/settings/history/1/mutate", headers, payload: mutation });
             expect(result.statusCode).toBe(200);
             expect(result.json()).toEqual({ status: "applied" });
             expect((await app.inject({ method: "GET", url: "/v2/account/settings/history/1", headers })).json().content).toEqual(cleaned);
             // A second exact-content mutation cannot replace newer normalized history.
             expect((await app.inject({ method: "POST", url: "/v2/account/settings/history/1/mutate", headers, payload: mutation })).json()).toEqual({ status: "conflict" });
+            const batch = await app.inject({ method: "POST", url: "/v2/account/settings/history/mutate-batch", headers,
+                payload: { mutations: [{ version: 1, mutation }, { version: 0, mutation }] } });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect(batch.json()).toEqual({ results: [{ version: 1, status: "conflict" }, { version: 0, status: "applied" }] });
+            expect((await app.inject({ method: "GET", url: "/v2/account/settings/history/0", headers })).json().content).toEqual(cleaned);
             expect((await app.inject({ method: "POST", url: "/v2/account/settings", headers,
                 payload: { content: { t: "plain", v: { preferredLanguage: "fr" } }, expectedVersion: 2,
                     expectedProfileTransferRevision: 1 } })).json()).toEqual({ success: true, version: 3 });

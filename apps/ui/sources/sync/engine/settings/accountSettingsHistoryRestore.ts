@@ -1,7 +1,7 @@
-import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2HistoryMutationResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { applyAccountSettingsHistoryRestoreV1, type AccountSettingsHistoryDestinationAuthorityV1, type AccountSettingsHistoryRestoreInvalidReasonV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
 import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSettingsHistoryClientV1,
-    areAccountSettingsHistoryRecoveryInputsEqualV1,
+    areAccountSettingsHistoryRecoveryInputsEqualV1, mutateAccountSettingsHistoryVersionsV1,
     type AccountSettingsHistoryClientPortsV1, type AccountSettingsHistoryCleanupResultV1,
     type AccountSettingsHistoryNormalizationCheckpointV1,
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
@@ -402,15 +402,19 @@ export async function purgeAccountSettingsHistoryVersions(params: Readonly<{
             expectedProfileTransferRevision: control.status === 'absent' ? 'absent' : control.revision,
             expectedEncryptionCurrentness: { mode: currentness.mode, signingKeyFingerprint: currentness.signingKeyFingerprint,
                 contentKeyFingerprint: currentness.contentKeyFingerprint }, operation: { kind: 'purge' } });
-        for (const version of new Set(admitted.versions)) {
-            try {
-                if (!captured.isCurrent() || params.signal?.aborted) { pending.add(version); continue; }
-                const response = await captured.request(`/v2/account/settings/history/${version}/mutate`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation), signal: params.signal,
+        const versions = [...new Set(admitted.versions)];
+        const results = await mutateAccountSettingsHistoryVersionsV1({
+            isCurrent: () => captured.isCurrent() && !params.signal?.aborted,
+            request: async (path, { method, body }) => {
+                const response = await captured.request(path, {
+                    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: params.signal,
                 }, { retry: 'none' });
-                const result = AccountSettingsV2HistoryMutationResponseSchema.safeParse(await response.json());
-                if (!response.ok || !result.success || (result.data.status !== 'applied' && result.data.status !== 'not_found')) pending.add(version);
-            } catch { pending.add(version); }
+                return { status: response.status, data: await response.json().catch(() => null) };
+            },
+        }, versions.map(version => ({ version, mutation })));
+        for (const version of versions) {
+            const status = results.get(version);
+            if (status !== 'applied' && status !== 'not_found') pending.add(version);
         }
         return pending.size ? { status: 'cleanup-pending', versions: [...pending] } : { status: 'complete' };
     } finally { captured.dispose?.(); }
