@@ -1063,7 +1063,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
   publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
 
   const ready = (async (): Promise<string> => {
-    let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = undefined;
+    let encryption: Awaited<ReturnType<Awaited<ReturnType<typeof captureLazyActionAccountContext>>['resolveAccountEncryption']>>['encryption'] = null;
     let nextAccountId = initialAccountId;
     let resolvedHomeId = homeId;
     let resolvedEndpointUrl = endpointUrl;
