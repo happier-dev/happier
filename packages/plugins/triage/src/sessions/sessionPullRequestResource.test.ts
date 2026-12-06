@@ -72,6 +72,7 @@ function boundary(settings: { nativeObserverUnavailable?: boolean; metadataObser
     let invalidations = 0;
     let metadataReads = 0;
     let relationReads = 0;
+    let relationWatches = 0;
     let nativeInput: unknown;
     const observers = new Map<string, Set<() => void>>();
     let relationChanged: (() => void) | undefined;
@@ -92,6 +93,7 @@ function boundary(settings: { nativeObserverUnavailable?: boolean; metadataObser
             if (id !== 'session-links-v1') throw new PluginError({
                 code: 'plugin_resource_not_found', message: 'Own-plugin Resources are addressed by declared local id',
             });
+            relationWatches += 1;
             if (settings.relationObserverUnavailable) throw new PluginError({
                 code: 'plugin_resource_unavailable', message: 'Relation dependency unavailable',
             });
@@ -160,6 +162,7 @@ function boundary(settings: { nativeObserverUnavailable?: boolean; metadataObser
         dispose() { controller.abort(); return observation?.dispose(); },
         observerCount: () => [...observers.values()].reduce((sum, listeners) => sum + listeners.size, 0),
         hasRelationObservation: () => relationChanged !== undefined,
+        relationWatchCount: () => relationWatches,
     };
 }
 
@@ -1012,13 +1015,14 @@ describe('the composed Session PR Resource', () => {
         } finally { host.dispose(); }
     });
 
-    it('propagates relation watch admission failure before attaching metadata or acquiring native status', async () => {
+    it('propagates relation watch admission failure once a PR binding is admitted without acquiring native status', async () => {
         const host = boundary({ relationObserverUnavailable: true });
         try {
-            await expect(host.ready).rejects.toMatchObject({ code: 'plugin_resource_unavailable' });
-            expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 0, relationReads: 0 });
-            expect(host.observerCount()).toBe(0);
-        } finally { host.dispose(); }
+            await host.ready;
+            await expect(host.read()).rejects.toMatchObject({ code: 'plugin_resource_unavailable' });
+            expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 1, relationReads: 0 });
+            expect(host.hasRelationObservation()).toBe(false);
+        } finally { await host.dispose(); }
     });
 
     it('disposes a relation watch resolving after cancellation without attaching the next dependency', async () => {
@@ -1026,12 +1030,15 @@ describe('the composed Session PR Resource', () => {
         const relationAttachment = new Promise<Disposable>(resolve => { attach = resolve; });
         const host = boundary({ relationAttachment });
         let lateDisposals = 0;
-        host.dispose();
-        attach?.({ dispose() { lateDisposals += 1; } });
         await host.ready;
+        const reading = host.read().catch(() => undefined);
+        await vi.waitFor(() => { expect(host.relationWatchCount()).toBe(1); });
+        const disposing = Promise.resolve(host.dispose());
+        attach?.({ dispose() { lateDisposals += 1; } });
+        await Promise.all([reading, disposing]);
         expect(lateDisposals).toBe(1);
         expect(host.observerCount()).toBe(0);
-        expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 0, relationReads: 0 });
+        expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 1, relationReads: 0 });
     });
 
     it('retires demand synchronously while public disposal awaits all asynchronous dependency cleanup', async () => {
@@ -1073,7 +1080,7 @@ describe('the composed Session PR Resource', () => {
         await Promise.resolve();
         await Promise.resolve();
         expect(attached).toBe(false);
-        expect(host.hasRelationObservation()).toBe(true);
+        expect(host.hasRelationObservation()).toBe(false);
         expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 0, relationReads: 0 });
         host.dispose();
         expect(host.hasRelationObservation()).toBe(false);
@@ -1127,5 +1134,40 @@ describe('the composed Session PR Resource', () => {
             await host.read();
             expect(host.counts()).toEqual({ nativeReads: 3, metadataReads: 1, relationReads: 1 });
         } finally { host.dispose(); }
+    });
+
+    it('gates session-links-v1 observation on admitted PR bindings across empty -> bound -> empty transitions', async () => {
+        let relationDisposals = 0;
+        const host = boundary({ relationDispose: async () => { relationDisposals += 1; } });
+        host.setMetadata(SessionPullRequestWatchReadResultV1Schema.parse({ kind: 'ready', sessionId: 'session-a', bindings: [] }));
+        try {
+            // Unbound Session: observe() keeps Channels metadata observation alive but never touches session-links-v1.
+            expect(await host.read()).toEqual({ kind: 'ready', sessionId: 'session-a', pullRequests: [] });
+            expect(host.relationWatchCount()).toBe(0);
+            expect(host.hasRelationObservation()).toBe(false);
+            expect(host.observerCount()).toBe(1);
+            expect(host.counts()).toEqual({ nativeReads: 0, metadataReads: 1, relationReads: 0 });
+
+            // empty -> bound: first added binding wakes the resource and attaches session-links-v1 + native status.
+            host.setMetadata(metadata(1));
+            host.changed('metadata');
+            const bound = await host.read();
+            expect(bound).toMatchObject({ kind: 'ready', sessionId: 'session-a', pullRequests: [{
+                bindingId: 'binding-a',
+                nativeStatus: { kind: 'current' },
+            }] });
+            expect(host.relationWatchCount()).toBe(1);
+            expect(host.hasRelationObservation()).toBe(true);
+            expect(host.counts()).toEqual({ nativeReads: 1, metadataReads: 2, relationReads: 1 });
+
+            // bound -> empty: removing the last binding disposes session-links-v1 and native observation while retaining metadata watch.
+            host.setMetadata(SessionPullRequestWatchReadResultV1Schema.parse({ kind: 'ready', sessionId: 'session-a', bindings: [] }));
+            host.changed('metadata');
+            expect(await host.read()).toEqual({ kind: 'ready', sessionId: 'session-a', pullRequests: [] });
+            expect(host.hasRelationObservation()).toBe(false);
+            expect(relationDisposals).toBe(1);
+            expect(host.observerCount()).toBe(1);
+            expect(host.counts()).toEqual({ nativeReads: 1, metadataReads: 3, relationReads: 1 });
+        } finally { await host.dispose(); }
     });
 });

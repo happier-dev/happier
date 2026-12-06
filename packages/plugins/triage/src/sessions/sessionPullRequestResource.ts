@@ -39,10 +39,17 @@ type NativeDemand = {
     cleanup?: Promise<void>;
     refreshTimer?: ReturnType<typeof setTimeout>;
 };
+type RelationObservation = {
+    handle?: Disposable;
+    watching?: Promise<void>;
+    controller: AbortController;
+    cleanup?: Promise<void>;
+};
 type State = {
     metadata?: WatchResult;
     relations?: ReturnType<typeof decodeTriageSessionLinksResource>;
     relationFailure?: TriageSourceFailureV1;
+    relationObservation?: RelationObservation;
     metadataDirty: boolean;
     relationsDirty: boolean;
     native: Map<string, NativeDemand>;
@@ -177,11 +184,56 @@ function scheduleNativeRefresh(state: State, demand: NativeDemand, refreshAfterM
     }, refreshAfterMs);
 }
 
+function disposeRelationObservation(state: State): Promise<void> {
+    const current = state.relationObservation;
+    if (!current) return Promise.resolve();
+    state.relationObservation = undefined;
+    current.controller.abort();
+    if (current.cleanup === undefined) {
+        const handle = current.handle;
+        const watching = current.watching;
+        current.handle = undefined;
+        current.cleanup = Promise.all([disposeObservation(handle), watching]).then(() => {});
+    }
+    return current.cleanup;
+}
+
+function observeRelations(state: State): Promise<void> | undefined {
+    const owner = state.observer;
+    if (!owner || owner.controller.signal.aborted) return;
+    const existing = state.relationObservation;
+    if (existing && !existing.controller.signal.aborted) return existing.watching;
+    const controller = new AbortController();
+    const entry: RelationObservation = { controller };
+    state.relationObservation = entry;
+    const abort = () => controller.abort();
+    owner.controller.signal.addEventListener('abort', abort, { once: true });
+    entry.watching = owner.options.resources.watch(relationResource, () => {
+        if (controller.signal.aborted) return;
+        state.relationsDirty = true;
+        owner.invalidate();
+    }).then(async (handle) => {
+        if (controller.signal.aborted) {
+            await handle.dispose();
+            return;
+        }
+        entry.handle = handle;
+    }, (error) => {
+        if (state.relationObservation === entry) state.relationObservation = undefined;
+        if (!controller.signal.aborted) throw error;
+    }).finally(() => {
+        owner.controller.signal.removeEventListener('abort', abort);
+        entry.watching = undefined;
+    });
+    return entry.watching;
+}
+
 function clearAdmitted(state: State) {
     state.metadata = undefined;
     state.relations = undefined;
     state.relationFailure = undefined;
-    const cleanup = [...state.native.values()].map(disposeDemand);
+    state.relationsDirty = true;
+    const cleanup = [disposeRelationObservation(state), ...[...state.native.values()].map(disposeDemand)];
     state.native.clear();
     return Promise.all(cleanup).then(() => {});
 }
@@ -279,19 +331,30 @@ async function read(state: State, options: PluginDynamicResourceInvocationOption
             : metadata?.kind === 'unavailable' && metadata.reason === 'sessionUnavailable'
                 ? { class: 'permission', code: 'sessionUnavailable' } : transportFailure('watchUnavailable') };
     }
-    if ((relationsDirty || state.relations === undefined || retryingObservation) && metadata.bindings.length > 0) {
-        try {
-            const result = await options.resources.read(relationResource, { signal: options.signal });
-            state.relations = decodeTriageSessionLinksResource(result.bytes);
-            const failure = state.relations.sourceReadError;
-            state.relationFailure = failure === undefined ? undefined : {
-                class: 'transient', code: failure.code,
-                ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
-            };
-        } catch (error) {
-            if (options.signal.aborted) throw error;
-            state.relations = undefined;
-            state.relationFailure = transportFailure(isPluginError(error) ? error.code : 'sessionLinksReadFailed', error);
+    if (metadata.bindings.length === 0) {
+        state.relations = undefined;
+        state.relationFailure = undefined;
+        state.relationsDirty = true;
+        await disposeRelationObservation(state);
+    } else {
+        if (state.observer) {
+            await observeRelations(state);
+            throwIfAborted(options.signal);
+        }
+        if (relationsDirty || state.relations === undefined || retryingObservation) {
+            try {
+                const result = await options.resources.read(relationResource, { signal: options.signal });
+                state.relations = decodeTriageSessionLinksResource(result.bytes);
+                const failure = state.relations.sourceReadError;
+                state.relationFailure = failure === undefined ? undefined : {
+                    class: 'transient', code: failure.code,
+                    ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
+                };
+            } catch (error) {
+                if (options.signal.aborted) throw error;
+                state.relations = undefined;
+                state.relationFailure = transportFailure(isPluginError(error) ? error.code : 'sessionLinksReadFailed', error);
+            }
         }
     }
     const wanted = new Map<string, NativeDemand>();
@@ -371,14 +434,7 @@ export const TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_RUNTIME: PluginDynamicR
         if (options.signal.aborted) { await dispose(); return { dispose }; }
         options.signal.addEventListener('abort', onAbort, { once: true });
         try {
-            const watchRelation = options.resources.watch(relationResource, () => { state.relationsDirty = true; notify(); }).then(async (relation) => {
-                if (controller.signal.aborted) {
-                    await relation.dispose();
-                    return;
-                }
-                handles.push(relation);
-            });
-            const observeMetadata = options.observeAction(watchAction, { kind: 'get', sessionId: id }, () => {
+            await options.observeAction(watchAction, { kind: 'get', sessionId: id }, () => {
                 state.metadataDirty = true;
                 notify();
             }, { signal: controller.signal }).then(async (handle) => {
@@ -388,7 +444,10 @@ export const TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_RUNTIME: PluginDynamicR
                 }
                 handles.push(handle);
             });
-            await Promise.all([watchRelation, observeMetadata]);
+            if (controller.signal.aborted) return { dispose };
+            if (state.metadata?.kind === 'ready' && state.metadata.bindings.length > 0) {
+                await observeRelations(state);
+            }
             if (controller.signal.aborted) return { dispose };
             await Promise.all([...state.native.values()].map(demand => observeNative(state, demand)));
             return { dispose };
