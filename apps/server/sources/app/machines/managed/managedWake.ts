@@ -635,8 +635,28 @@ export async function publishManagedReplyHandoffWakeInTx(tx: Tx, input: Readonly
 }
 
 /** Real queued assignment is the durable origin; guest claims remain at the incumbent claim owner. */
-export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
-    const run = await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
+export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    runId: string;
+    cursor: AccountChangePublication;
+    prefetchedRun?: Readonly<{
+        id: string;
+        accountId: string;
+        state: string;
+        claimedByMachineId: string | null;
+        revision: number;
+        automationId: string | null;
+        triggerId: string | null;
+        causeKind: string | null;
+        scheduledAt: Date;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+        updatedAt: Date;
+        attempt: number;
+        assignments: readonly Readonly<{ machineId: string }>[];
+    }>;
+}>): Promise<void> {
+    const run = input.prefetchedRun ?? await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
     if (!run || run.accountId !== input.accountId || run.state !== 'queued' || run.claimedByMachineId !== null) return;
     const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
         actorAccountId: run.accountId, machineId,

@@ -872,6 +872,7 @@ export function registerAutomationV3Routes(
         if (!publisher || publisher.kind !== "publisherProof") {
             return reply.code(401).send(null);
         }
+        const includeWorkflowSnapshot = request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
             accountId: request.userId,
             machineId: body.machineId,
@@ -879,6 +880,7 @@ export function registerAutomationV3Routes(
             recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
+            ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
             claimRequest: {
                 machineInstallationId: publisher.machineInstallationId,
                 nonce: publisher.requestNonce,
@@ -886,8 +888,13 @@ export function registerAutomationV3Routes(
             },
         });
         const claim = toAutomationV3WorkerClaimResponse(result, request.userId);
-        if (request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] !== '1'
+        if (!includeWorkflowSnapshot
             || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;
+        if (result.workflowSnapshot
+            && result.workflowSnapshot.run.revision === claim.run.revision
+            && result.workflowSnapshot.run.state === 'claimed') {
+            return { ...claim, workflowSnapshot: result.workflowSnapshot };
+        }
         try {
             const snapshot = await getWorkflowRun({ accountId: request.userId, runId: claim.run.id });
             if (snapshot.run.revision === claim.run.revision && snapshot.run.state === 'claimed'

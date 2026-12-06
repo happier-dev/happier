@@ -29,6 +29,9 @@ type FencedAccountCurrentness = Readonly<{
     version: number;
     accountScopedWriteV2At: number | null;
     publicKey: string | null;
+    encryptionMode: string | null;
+    contentPublicKey: Uint8Array | null;
+    contentPublicKeySig: Uint8Array | null;
     signingKeyFingerprint: string | null;
     contentKeyFingerprint: string | null;
     currentness: Readonly<AccountEncryptionCurrentness>;
@@ -112,6 +115,9 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
             version: account.seq,
             accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
             publicKey: account.publicKey,
+            encryptionMode: account.encryptionMode,
+            contentPublicKey: account.contentPublicKey,
+            contentPublicKeySig: account.contentPublicKeySig,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
             ...(settingsAccount ? {
                 settings: settingsAccount.settings,

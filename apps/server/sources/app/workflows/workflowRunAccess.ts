@@ -372,14 +372,47 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
         recipients };
 }
 
-async function projectKeysInTx(tx: Tx, input: Readonly<{ actorAccountId: string; runId: string }>, row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">, access: WorkflowRunAccess): Promise<WorkflowRunRecipientCensusResponseV1> {
+async function projectKeysInTx(
+    tx: Tx,
+    input: Readonly<{ actorAccountId: string; runId: string }>,
+    row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">,
+    access: WorkflowRunAccess,
+    prefetchedOwnerAccount?: (RecipientReadinessRow & Readonly<{ seq: number }>) | null,
+): Promise<WorkflowRunRecipientCensusResponseV1> {
     // A read projects a witness; only mutations acquire the Account writer fence.
     const audience = await audienceFromFactsInTx(tx, row);
-    const [accounts, envelopes] = await Promise.all([
-        tx.account.findMany({ where: { id: { in: audience } }, select: { ...RECIPIENT_READINESS_SELECT, seq: true }, orderBy: { id: "asc" } }),
-        tx.workflowRunDataKeyEnvelope.findMany({ where: { runId: input.runId } }),
-    ]);
-    return projectKeys(input, access, accounts.find(account => account.id === access.ownerAccountId), accounts, envelopes);
+    const ownerOnlyPrefetched = prefetchedOwnerAccount
+        && prefetchedOwnerAccount.id === access.ownerAccountId
+        && audience.length === 1
+        && audience[0] === access.ownerAccountId;
+    const accounts = ownerOnlyPrefetched
+        ? [prefetchedOwnerAccount]
+        : await tx.account.findMany({ where: { id: { in: audience } }, select: { ...RECIPIENT_READINESS_SELECT, seq: true }, orderBy: { id: "asc" } });
+    const ownerAccount = accounts.find(account => account.id === access.ownerAccountId);
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount);
+    const envelopes = ownerAccountCurrentness.mode === "plain"
+        ? []
+        : await tx.workflowRunDataKeyEnvelope.findMany({ where: { runId: input.runId } });
+    return projectKeys(input, access, ownerAccount, accounts, envelopes);
+}
+
+/** Projects key census for a caller that already owns and fenced the Run's owner Account. */
+export async function projectWorkflowRunKeysFromOwnerInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        runId: string;
+        row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">;
+        ownerAccount: RecipientReadinessRow & Readonly<{ seq: number }>;
+    }>,
+): Promise<WorkflowRunRecipientCensusResponseV1> {
+    return projectKeysInTx(
+        tx,
+        { actorAccountId: input.actorAccountId, runId: input.runId },
+        input.row,
+        { ownerAccountId: input.row.accountId, level: "owner", visibleTeamId: input.row.visibleTeamId },
+        input.ownerAccount,
+    );
 }
 
 /** Read one page's keys together, retaining each Run's canonical live audience admission. */
@@ -463,8 +496,11 @@ export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.Auto
     input: Readonly<{ actorAccountId: string; runId: string; requireAcceptedSnapshot?: true }>,
     select: S,
 ) {
-    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
-    return { run, keyCensus: await projectKeysInTx(tx, input, run, access) };
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, {
+        ...select,
+        account: { select: runControlAccessAccountSelect },
+    });
+    return { run, keyCensus: await projectKeysInTx(tx, input, run, access, run.account) };
 }
 
 /** Control/revision reads verify the same live Run access and fail-closed owner currentness without a recipient key census. */

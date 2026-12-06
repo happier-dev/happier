@@ -3,7 +3,7 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
-import { isPrismaErrorCode } from "@/storage/prisma";
+import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { db } from "@/storage/db";
 import type { AutomationV3WorkerAssignmentsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -11,6 +11,10 @@ import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGua
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
+import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
+import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
+import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -78,6 +82,12 @@ type ProjectedAutomationV3ClaimReceiptResult = Readonly<{
 type AutomationClaimResult = Readonly<{
     run: AutomationClaimRun | null;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1 | null;
+    workflowSnapshot?: Readonly<{
+        run: WorkflowRunSummaryV1;
+        keyCensus: WorkflowRunRecipientCensusResponseV1;
+        checkpointEnvelope: null;
+        resultEnvelope: null;
+    }>;
     /** Exact frozen V3 wire payload when this result rejoins a receipt. */
     receiptReplay?: Readonly<{
         run: AutomationV3WorkerClaimedRun;
@@ -448,28 +458,35 @@ function hasExactDerivedAssignmentIndex(
 }
 
 /**
- * The claim-candidate read: exactly the frozen state, immutable cause, and
- * recipe-derived assignment facts the claim decision consumes. The claimed
- * Run's full shape is re-read through the canonical Run select after the CAS.
+ * The claim-candidate read: frozen state, immutable cause, assignment facts, and
+ * canonical Run projection columns so the winning CAS needs no post-update re-read.
  */
 const automationClaimCandidateSelect = {
-    ...automationRunCauseSelect,
-    id: true,
-    automationId: true,
-    originKind: true,
-    workflowAcceptedSnapshotEnvelope: true,
-    workflowResumeRequestedRevision: true,
-    state: true,
-    revision: true,
-    attempt: true,
-    executionDispatchState: true,
-    executionAttempt: true,
-    executionInputEnvelope: true,
-    workflowCustodyState: true,
-    automation: { select: { scopeSessionId: true, maxConcurrentRuns: true } },
-    leaseExpiresAt: true,
-    dueAt: true,
-    assignments: { select: { machineId: true, admittedMachineInstallationId: true, admittedMachineRole: true } },
+    ...automationRunWithAutomationSelect,
+    managedCreationId: true,
+    sourceArtifactId: true,
+    visibleTeamId: true,
+    automationScopeCaptured: true,
+    automationScopeSessionId: true,
+    originDeliveryAckRevision: true,
+    attentionSeenFailureAt: true,
+    workflowCheckpointEnvelope: true,
+    workflowCheckpointEnvelopeBytes: true,
+    automation: {
+        select: {
+            ...automationRunWithAutomationSelect.automation.select,
+            maxConcurrentRuns: true,
+        },
+    },
+    assignments: {
+        select: {
+            machineId: true,
+            priority: true,
+            admittedMachineInstallationId: true,
+            admittedMachineRole: true,
+        },
+        orderBy: [{ priority: "desc" as const }, { machineId: "asc" as const }],
+    },
 } satisfies Prisma.AutomationRunSelect;
 
 type ClaimCandidateRow = Prisma.AutomationRunGetPayload<{
@@ -555,16 +572,6 @@ async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
         }) !== null;
     if (!available) return null;
     return frozen;
-}
-
-async function fetchClaimedRun(tx: Tx, runId: string): Promise<AutomationClaimRun | null> {
-    const row = await tx.automationRun.findUnique({
-        where: { id: runId },
-        select: automationRunWithAutomationSelect,
-    });
-
-    if (!row) return null;
-    return { ...row, resultEnvelope: decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes), resultEnvelopeBytes: null };
 }
 
 async function projectClaimedRunWithTriggerCurrentness(
@@ -881,6 +888,8 @@ export async function claimAutomationRun(params: {
     }>;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     scope?: "session_scoped" | "workflow" | "execution";
+    /** Project the initial attempt-1 Workflow snapshot inside the same claim transaction. */
+    includeInitialWorkflowSnapshot?: boolean;
 }): Promise<AutomationClaimResult> {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const execute = async (): Promise<AutomationClaimResult> => await inTx(async (tx) => {
@@ -934,11 +943,21 @@ export async function claimAutomationRun(params: {
             admittedMachineInstallationId: machineInstallationId,
             allowUnboundMachineAssignment: machineCustodianAccountId === params.accountId,
         };
-        // Discover the finite eligible cohort before locking its complete
-        // publication audience. Invalid candidates cannot impose a semantic
-        // page ceiling on this request's one Run/receipt outcome.
-        const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date(), idsOnly: true });
-        const candidateRunIds = discovered.map(candidate => candidate.id);
+        // SQLite serializes writers at BEGIN IMMEDIATE and acquireWorkflowPublicationLocksInTx
+        // is a no-op, so one full candidate read suffices without a second post-lock pass.
+        const singlePassDiscovery = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
+        let preloadedCandidates: ClaimCandidateRow[] | undefined;
+        let candidateRunIds: string[];
+        if (singlePassDiscovery) {
+            preloadedCandidates = await findClaimCandidates({ ...candidateSearch, now: initialClaimTime });
+            candidateRunIds = preloadedCandidates.map(candidate => candidate.id);
+        } else {
+            // Discover the finite eligible cohort before locking its complete
+            // publication audience. Invalid candidates cannot impose a semantic
+            // page ceiling on this request's one Run/receipt outcome.
+            const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date(), idsOnly: true });
+            candidateRunIds = discovered.map(candidate => candidate.id);
+        }
         const claimRequestNonceDigest = params.claimRequest
             ? deriveClaimRequestNonceDigest({
                 machineId: params.machineId,
@@ -1002,10 +1021,9 @@ export async function claimAutomationRun(params: {
         }
         const leaseExpiresAt = resolveClaimLeaseExpiresAt({ now, leaseDurationMs: params.leaseDurationMs });
 
-        // Discovery preceded the publication and Account-mode fences. Re-read
-        // eligibility under those locks, using only the captured IDs: a new
-        // page could introduce an audience that this transaction never locked.
-        const candidates = await findClaimCandidates({
+        // Discovery preceded the publication and Account-mode fences on row-locking
+        // providers. Re-read eligibility under those locks, using only the captured IDs.
+        const candidates = preloadedCandidates ?? await findClaimCandidates({
             ...candidateSearch,
             admittedMachineInstallationId: machineInstallationId,
             now,
@@ -1184,10 +1202,20 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            const run = await fetchClaimedRun(tx, candidate.id);
-            if (!run) {
-                continue;
-            }
+            const nextState = candidateState === "pause_requested" ? "pause_requested" : "claimed";
+            const run: AutomationClaimRun = {
+                ...candidate,
+                state: nextState,
+                workflowResumeRequestedRevision: null,
+                claimedAt: now,
+                claimedByMachineId: params.machineId,
+                leaseExpiresAt,
+                attempt: candidate.attempt + 1,
+                revision: candidate.revision + 1,
+                updatedAt: now,
+                resultEnvelope: decodeStoredText(candidate.resultEnvelope, candidate.resultEnvelopeBytes),
+                resultEnvelopeBytes: null,
+            };
             const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run, preclaimCurrentness);
 
             let cursor: AccountChangePublication;
@@ -1243,6 +1271,63 @@ export async function claimAutomationRun(params: {
                     machineId: params.machineId, installationId: machineInstallationId,
                     role: role.data, encryptionMode: machineEncryptionMode,
                 } : undefined;
+            let workflowSnapshot: AutomationClaimResult["workflowSnapshot"];
+            if (
+                params.includeInitialWorkflowSnapshot === true
+                && run.attempt === 1
+                && run.state === "claimed"
+                && run.workflowCustodyState !== null
+                && run.workflowAcceptedSnapshotEnvelope !== null
+                && candidate.workflowCheckpointEnvelope === null
+                && run.resultEnvelope === null
+            ) {
+                const existingInvocation = await tx.workflowRunInvocation.findFirst({
+                    where: { runId: run.id },
+                    select: { id: true },
+                });
+                if (!existingInvocation) {
+                    const keyCensus = await projectWorkflowRunKeysFromOwnerInTx(tx, {
+                        actorAccountId: params.accountId,
+                        runId: run.id,
+                        row: {
+                            accountId: run.accountId,
+                            sourceArtifactId: candidate.sourceArtifactId,
+                            visibleTeamId: candidate.visibleTeamId,
+                        },
+                        ownerAccount: {
+                            id: params.accountId,
+                            publicKey: accountFence.account.publicKey,
+                            encryptionMode: accountFence.account.encryptionMode,
+                            contentPublicKey: accountFence.account.contentPublicKey,
+                            contentPublicKeySig: accountFence.account.contentPublicKeySig,
+                            seq: accountFence.account.version,
+                        },
+                    });
+                    const ascAssignments = [...candidate.assignments]
+                        .sort((left, right) => left.priority - right.priority)
+                        .slice(0, 1)
+                        .map((item) => ({ machineId: item.machineId }));
+                    const summary = projectWorkflowRunSummary({
+                        ...candidate,
+                        state: "claimed",
+                        revision: run.revision,
+                        attempt: run.attempt,
+                        claimedByMachineId: run.claimedByMachineId,
+                        updatedAt: run.updatedAt,
+                        assignments: ascAssignments,
+                        workflowInvocations: [],
+                        _count: { workflowInvocations: 0 },
+                        invocationAttentionRequired: false,
+                        frontierContinuationAvailable: false,
+                    }, params.accountId);
+                    workflowSnapshot = {
+                        run: summary,
+                        keyCensus,
+                        checkpointEnvelope: null,
+                        resultEnvelope: null,
+                    };
+                }
+            }
             const settled = await settleClaimRequest({
                 run: { ...projectedRun, recipeKind, ...(machineAdmission ? { machineAdmission } : {}),
                     // The CAS consumed this request. Keep it only in this exact
@@ -1250,6 +1335,7 @@ export async function claimAutomationRun(params: {
                     workflowResumeRequestedRevision: candidate.workflowResumeRequestedRevision,
                     ...(causeWorkDepth?.kind === "available" ? { causeWorkDepth: causeWorkDepth.workDepth } : {}) },
                 accountCurrentness,
+                ...(workflowSnapshot ? { workflowSnapshot } : {}),
             });
             return settled;
         }
