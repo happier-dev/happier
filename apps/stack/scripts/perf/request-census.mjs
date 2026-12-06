@@ -686,15 +686,19 @@ async function runAttached(options, cdp) {
   });
   await measure('revisit', load);
   await measure('idle60', async () => { await push(cdp, '/'); await delay(60000); return {}; });
+  const waitForRouteReadiness = async browser => {
+    if (!browser.readiness) return {};
+    const readyMs = await waitFor(cdp, `[...document.querySelectorAll(${JSON.stringify(browser.readiness)})].some(e => e.getClientRects().length > 0)`, maxMs);
+    if (readyMs === null) throw new Error('flow readiness element did not render');
+    return { readyMs };
+  };
   const measureRoutes = async home => {
     for (const [flow, { browser }] of Object.entries(journeys)) {
       const path = browserJourneyPath(browser, options);
-      if (!path || (browser.path === '/') !== home) continue;
+      if (!path || browser.operation || (browser.path === '/') !== home) continue;
       await measure(flow, async () => {
         await push(cdp, path);
-        const readyMs = browser.readiness && await waitFor(cdp, `[...document.querySelectorAll(${JSON.stringify(browser.readiness)})].some(e => e.getClientRects().length > 0)`, maxMs);
-        if (readyMs === null) throw new Error('flow readiness element did not render');
-        return { ...(browser.readiness ? { readyMs } : {}), ...(await settle()) };
+        return { ...(await waitForRouteReadiness(browser)), ...(await settle()) };
       });
     }
   };
@@ -768,13 +772,17 @@ async function runAttached(options, cdp) {
     await measure('sendAfterStop', async () => { await send(cdp, SHORT_PROMPT); return turnEnd(180000); });
   }
   const idleMs = Number(options['idle-ms'] ?? controlledIdleWindowMs);
-  await measure('idleVisible', async () => {
-    await push(cdp, '/');
-    await rec.quiet(quietMs, maxMs);
-    await rec.start();
-    await delay(idleMs);
-    return { idleMs };
-  });
+  for (const [flow, { browser }] of Object.entries(journeys)) {
+    if (browser?.operation !== 'idleVisible') continue;
+    await measure(flow, async () => {
+      await push(cdp, browser.path ?? '/');
+      await waitForRouteReadiness(browser);
+      await rec.quiet(quietMs, maxMs);
+      await rec.start();
+      await delay(idleMs);
+      return { idleMs };
+    });
+  }
   // Hidden, as when the user switches away from the app.
   await measure('idleHidden', async () => {
     await push(cdp, '/');

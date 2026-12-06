@@ -14,7 +14,7 @@ const string = { type: 'string' };
 const options = Object.fromEntries([
   'journey',
   'suite', 'flow', 'compare', 'out', 'observations', 'samples', 'platform', 'fixture', 'revision', 'budgets',
-  'cdp', 'page-id', 'ui', 'server', 'session', 'session-2', 'session-short',
+  'cdp', 'page-id', 'ui', 'server', 'session', 'session-2', 'session-short', 'provider-connection',
   'workflow', 'workflow-run', 'triage-entry', 'machine', 'quiet-ms', 'max-ms', 'boot-ms', 'sql-header',
 ].map(name => [name, string]));
 const load = async path => JSON.parse(await readFile(path, 'utf8'));

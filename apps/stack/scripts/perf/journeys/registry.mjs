@@ -75,6 +75,16 @@ export const journeys = Object.freeze({
     steps: ['open Providers', 'observe the Account Provider list settle'],
     ade: { metric: 'providers-list-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
+  providersIdle: {
+    browser: { ...route('/settings/providers', '[data-testid="settings-providers-screen"]'), operation: 'idleVisible' },
+    budget: { idleMs: controlledIdleWindowMs },
+  },
+  providerEditor: {
+    browser: { ...route('/settings/providers/', '[data-testid="settings-provider-authoring-name"]'),
+      option: 'provider-connection', query: '?edit=1' },
+    steps: ['open the saved Provider editor with the fixture model catalog available', 'observe the saved configuration'],
+    ade: { metric: 'provider-editor-open', ...phases('navigationStartMs', 'readyAtMs') },
+  },
   providerModelContextWindow: {
     browser: { definition: true, fixtureOverride: true },
     steps: ['open the fixture Kimi model catalog with a cold or warm owned daemon', 'select the exact fixture model',
@@ -96,11 +106,6 @@ export const journeys = Object.freeze({
     browser: { definition: true, fixtureOverride: true },
     steps: ['open New Session for the fixture Agent', 'open its Model picker', 'observe the borrowed Team model offer'],
     ade: { metric: 'borrowed-model-picker-open', ...phases('navigationStartMs', 'readyAtMs') },
-  },
-  borrowedPoolQuota: {
-    browser: { definition: true, fixtureOverride: true },
-    steps: ['open Usage and Plans for the borrowed Team pool', 'select the exact fixture pool offer', 'observe its quota and usage'],
-    ade: { metric: 'borrowed-pool-quota-ready', ...phases('navigationStartMs', 'readyAtMs') },
   },
   pluginsSettings: {
     browser: route('/settings/plugins', '[data-testid="settings.plugins.page"]'),
