@@ -6,11 +6,11 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
     ProviderConnectionsRowMutationV1Schema, ProviderConnectionsRowMutationResponseV1Schema, sealProviderConnectionsContentV1,
     type ProviderConnectionsCatalogV1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsRowMutationV1,
     type ProviderConnectionsCatalogRowReadResultV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderCatalogCryptoAdmission } from '@/sync/store/settings/providerCatalogSnapshot';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
@@ -30,8 +30,11 @@ export class ProviderCatalogOperationError extends Error {
 }
 async function admit<T>(context: LazyActionAccountContext, usage: 'identity' | 'fresh-authority',
     operation: (mode: 'plain' | 'e2ee', material: AccountScopedCryptoMaterial | null) => Promise<T>): Promise<T> {
-    const { encryption } = await context.resolveAccountEncryption();
-    const storage = await resolveAccountStorageContext(context.credentials, { encryption, request: context.request, usage });
+    const { encryption, identity } = await context.resolveAccountEncryption();
+    const storage = await resolveAccountStorageContext(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId, usage,
+        ...(identity ? { readIdentity: async () => identity } : {}),
+    });
     context.assertCurrent();
     return operation(storage.mode, storage.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(context.credentials));
 }
@@ -50,7 +53,9 @@ async function projectCatalogForCurrentMode<TCatalog extends ProviderConnections
     context: LazyActionAccountContext, catalog: TCatalog, mode: 'plain' | 'e2ee',
 ) {
     const { encryption } = await context.resolveAccountEncryption();
-    const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+    const current = await resolveAccountStorageContextForDisclosure(context.credentials, {
+        encryption, request: context.request, serverId: context.serverId,
+    });
     context.assertCurrent();
     return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' } as const;
 }
@@ -89,8 +94,8 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
     publication?: ReadPublication | ProviderCatalogImportOptions): Promise<ProviderConnectionsCatalogSnapshotV1 | ProviderConnectionsCatalogImportResultV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
-            publication?.onCryptoAdmission?.(mode === 'e2ee' && material ? {
-                contentPublicKeyFingerprint: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material }).contentPublicKeyFingerprint,
+            publication?.onCryptoAdmission?.(mode === 'e2ee' ? {
+                contentPublicKeyFingerprint: deriveAccountScopedCryptoMaterialSnapshot(context.credentials, context.serverId).contentPublicKeyFingerprint,
             } : null);
             const scope = { serverId: context.serverId, accountId: context.accountId };
             const project = <TCatalog extends ProviderConnectionsCatalogSnapshotV1>(catalog: TCatalog) =>
@@ -235,10 +240,11 @@ export async function writeProviderCatalogInContext(context: LazyActionAccountCo
     if (!result.success) throw new ProviderCatalogOperationError(response.ok ? 'outcome_unknown' : `provider_catalog_http_${response.status}`);
     if (result.data.status === 'updated') {
         try {
-            const admission = mutation.content?.t === 'encrypted' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-                material: resolveAccountScopedCryptoMaterialFromCredentials(context.credentials) }) : null;
+            const admission = mutation.content?.t === 'encrypted'
+                ? { contentPublicKeyFingerprint: deriveAccountScopedCryptoMaterialSnapshot(context.credentials, context.serverId).contentPublicKeyFingerprint }
+                : null;
             applyAcknowledgedProviderCatalog(context.accountLifetime.scope, input.catalog, result.data.revision,
-                context.accountLifetime.isCurrent(), admission?.contentPublicKeyFingerprint ? { contentPublicKeyFingerprint: admission.contentPublicKeyFingerprint } : null);
+                context.accountLifetime.isCurrent(), admission);
         } catch { /* Display publication cannot retract the durable row receipt. */ }
     }
     return result.data;

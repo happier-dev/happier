@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -111,14 +112,19 @@ describe('Provider catalog captured Account HTTP', () => {
             expect(settingsWrites).toBe(0);
         } finally { context.dispose(); }
     });
-    it('does not redisclose an opened E2EE catalog to a returning Provider reader after material loss, but preserves ordinary refresh continuity', async () => {
-        const accountId = 'account-provider-key-withdrawal';
+    it.each(['legacy', 'dataKey'] as const)('preserves %s E2EE catalog continuity and withdraws it when Account material is lost', async type => {
+        const accountId = `account-provider-key-withdrawal-${type}`;
         const secret = new Uint8Array(32).fill(11);
-        const material = { type: 'legacy' as const, secret };
+        const { publicKey, secretKey: machineKey } = tweetnacl.box.keyPair.fromSecretKey(secret);
+        const material = type === 'legacy' ? { type, secret } : { type, machineKey };
         const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint,
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
+                ...(type === 'dataKey' ? { dataKeyPublicKey: publicKey } : {}),
+            }).contentPublicKeyFingerprint,
         );
-        const cipher = await Encryption.create(secret);
+        const cipher = type === 'legacy'
+            ? await Encryption.create(secret)
+            : await Encryption.createFromContentKeyPair({ publicKey, machineKey });
         const settingsContent = { t: 'encrypted', c: await cipher.encryptRaw({}) };
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_private', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
@@ -147,9 +153,13 @@ describe('Provider catalog captured Account HTTP', () => {
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
         await disconnectActiveServerConnection();
-        const home = await upsertAndActivateServer({ serverUrl: 'https://provider-key-withdrawal.example.test', name: 'Provider key withdrawal' });
+        const home = await upsertAndActivateServer({
+            serverUrl: `https://provider-${type.toLowerCase()}-key-withdrawal.example.test`, name: 'Provider key withdrawal',
+        });
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const credentials = { token, secret: encodeBase64(secret, 'base64url') };
+        const credentials = type === 'legacy' ? { token, secret: encodeBase64(secret, 'base64url') } : {
+            token, encryption: { publicKey: encodeBase64(publicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64') },
+        };
         await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
         await restoreConnectionToActiveServer(credentials);
         const scope = { serverId: home.id, accountId };
