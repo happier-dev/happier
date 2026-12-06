@@ -929,6 +929,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   /** Explicit CLI machine selector for public Action transport. */
   machineId?: string;
   readCredentials?: () => Promise<StoredCredentials | null>;
+  readOwnedMachine?: Parameters<typeof createCliActionDeps>[0]['readOwnedMachine'];
   resolveAutomationEventAdoptedDefinitionSet?: ResolveAutomationEventAdoptedDefinitionSetV1;
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
   acquireAutomationEventObservationRegistry?: Parameters<typeof CreateCliActionExecutor>[0]['acquireAutomationEventObservationRegistry'];
@@ -1361,6 +1362,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       accountServerActionDeps,
       token: credentials.token,
       credentials,
+      ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
+        ? { readOwnedMachine: params.readOwnedMachine } : {}),
       ...(params.readCredentials ? { isCredentialCurrent: async () => sameStoredCredentials(credentials, await readCurrentCredentials()) } : {}),
       ...(params.managedAcquireSignInCustody ? { managedAcquireSignInCustody: params.managedAcquireSignInCustody } : {}),
       ...(prepareApprovalExecutionOriginContext ? { prepareApprovalExecutionOriginContext } : {}),

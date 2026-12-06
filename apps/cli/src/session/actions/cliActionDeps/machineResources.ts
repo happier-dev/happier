@@ -38,7 +38,7 @@ import { MACHINE_SERVICE_LOGS_READ_ACTION_ID } from '@happier-dev/protocol/local
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CliDeploymentEnvironmentAccessRead, CliDeploymentEnvironmentAccessObserve } from '@/deployments/createCliDeploymentActionDeps';
 export function createCliMachineResourceActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'token' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'serverIdentityId' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'readOwnedMachine' | 'isCredentialCurrent' | 'token' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'serverIdentityId' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, readEnvironmentAccess, observeEnvironmentAccessChanges, executionRunActionFailure, machineRebootReferences, resolveServerRequestHeaders, usageSourceDismissalTransport }: Readonly<{
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
     callMachineAction: CliMachineActionCall;
@@ -56,6 +56,14 @@ export function createCliMachineResourceActionDeps(
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
 ): Pick<ActionExecutorDeps, 'machineScheduledAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceExec' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineReboot' | 'machineReachabilityAction' | 'machineResourcesPolicyAction' | 'machineRolesAction' | 'machineIsolationAction' | 'machineGuardAction' | 'usageSourceAction'> {
+  const resolveOwnedMachineReader = async (): Promise<NonNullable<CliActionDepsParams['readOwnedMachine']>> => {
+    if (params.readOwnedMachine) return params.readOwnedMachine;
+    if (!params.credentials) return async () => null;
+    const { ApiClient } = await import('@/api/api');
+    const api = await ApiClient.create(params.credentials);
+    return (machineId, options) => api.getMachine(machineId, options);
+  };
+
   // One requester selection for every Service effect and read on this receiver.
   // Raw Machine RPC admission decides when present. A signed original root or
   // private local custody reconciles with this receiver's held Home, its
@@ -290,12 +298,12 @@ export function createCliMachineResourceActionDeps(
         await assertCurrent();
         const inventory = await listCurrentAccountMachines({ token: params.token, ...(authorization ? { authorization } : {}),
           effectActionId: actionId, ...(signal ? { signal } : {}) });
-        const api = params.credentials ? await ApiClient.create(params.credentials) : null;
+        const readOwnedMachine = authorization ? null : await resolveOwnedMachineReader();
         const machines = await Promise.all(inventory.filter(row => row.revokedAt === null && row.replacedByMachineId === null).map(async row => {
           try {
             const opened = authorization
               ? await ApiClient.getRequesterMachine(row.id, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) })
-              : await api!.getMachine(row.id, { ...(signal ? { signal } : {}) });
+              : await readOwnedMachine?.(row.id, { ...(signal ? { signal } : {}) });
             await assertCurrent();
             return { machineId: row.id, name: opened?.metadata?.displayName ?? opened?.metadata?.host ?? row.label,
               online: row.active, resources: readMachineVitalsResourcesProjectionV1(opened?.daemonState), unavailable: !opened };
@@ -544,9 +552,8 @@ export function createCliMachineResourceActionDeps(
         const authorization = context.externalActionExecutionAuthorization;
         return readMachineResourcesPolicySnapshot({ machineId: request.machineId, isCurrent: current, readMachine: async () => {
           if (authorization) return ApiClient.getRequesterMachine(request.machineId, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) });
-          if (!params.credentials) return null;
-          const api = await ApiClient.create(params.credentials);
-          return api.getMachine(request.machineId, { ...(signal ? { signal } : {}) });
+          const readOwnedMachine = await resolveOwnedMachineReader();
+          return readOwnedMachine(request.machineId, { ...(signal ? { signal } : {}) });
         } });
       };
       return withProjectHome(execute);
@@ -580,9 +587,8 @@ export function createCliMachineResourceActionDeps(
         const authorization = context.externalActionExecutionAuthorization;
         return readMachineRolesSnapshot({ actionId, machineId: request.machineId, isCurrent: current, readMachine: async () => {
           if (authorization) return ApiClient.getRequesterMachine(request.machineId, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) });
-          if (!params.credentials) return null;
-          const api = await ApiClient.create(params.credentials);
-          return api.getMachine(request.machineId, { ...(signal ? { signal } : {}) });
+          const readOwnedMachine = await resolveOwnedMachineReader();
+          return readOwnedMachine(request.machineId, { ...(signal ? { signal } : {}) });
         } });
       });
     },
@@ -614,9 +620,8 @@ export function createCliMachineResourceActionDeps(
         const authorization = context.externalActionExecutionAuthorization;
         return readMachineIsolationSnapshot({ machineId: request.machineId, isCurrent: current, readMachine: async () => {
           if (authorization) return ApiClient.getRequesterMachine(request.machineId, { authorization, effectActionId: actionId, ...(signal ? { signal } : {}) });
-          if (!params.credentials) return null;
-          const api = await ApiClient.create(params.credentials);
-          return api.getMachine(request.machineId, { ...(signal ? { signal } : {}) });
+          const readOwnedMachine = await resolveOwnedMachineReader();
+          return readOwnedMachine(request.machineId, { ...(signal ? { signal } : {}) });
         } });
       });
     },

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ApiClient } from '@/api/api';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -19,6 +20,24 @@ import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 describe('native Action configuration discovery', () => {
+  it('reads Machine detail through the captured Account reader without creating another API client', async () => {
+    const createApi = vi.spyOn(ApiClient, 'create').mockRejectedValue(new Error('Unexpected API client construction'));
+    try {
+      const inventory = createCliActionInventoryDeps({
+        token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null },
+        sessionId: '', mode: 'plain', ctx: null,
+        readOwnedMachine: async (id: string) => ({
+          id, encryptionMode: 'plain' as const, metadata: null, metadataVersion: 4, daemonState: null, daemonStateVersion: 0,
+        }),
+      });
+      const result = await inventory.machineDetail!({ machineId: 'worker' }, { surface: 'cli' }).catch(() => null);
+      expect(createApi).toHaveBeenCalledTimes(0);
+      expect(result).toMatchObject({ status: 'ready', machineId: 'worker', metadataVersion: 4 });
+    } finally {
+      createApi.mockRestore();
+    }
+  });
+
   it('previews MCP servers in each hosted Session directory unless a directory or Session path is supplied', async () => {
     const directories: string[] = [];
     const createInventory = (path?: string) => createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '',

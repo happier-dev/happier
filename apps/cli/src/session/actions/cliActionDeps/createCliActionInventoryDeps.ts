@@ -1,11 +1,9 @@
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import type { AccountProfile, ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import axios from '@/api/client/credentialAxios';
 import type { configuration } from '@/configuration';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema,
@@ -39,7 +37,6 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { createCliConnectedMetadataStore } from '@/settings/connected/connectedMetadataStore';
 import type { refreshActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
 import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import type { fetchAccountProfile } from '@/api/accountProfile';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -343,6 +340,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
   serverIdentityId?: string;
   serverHttpBaseUrl?: string;
   credentials?: StoredCredentials;
+  readOwnedMachine?: import('./types').CliActionDepsParams['readOwnedMachine'];
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
   authorizeConnectedAccountRequest?: (context: ActionExecutorContext | undefined,
@@ -371,7 +369,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
   }>) => Promise<unknown>;
 }> & SessionStoredContentCryptoContext) {
   const metadataReaders = new Map<string, () => Promise<Record<string, unknown> | null>>();
-  let accountProfilePromise: Promise<AccountProfile | null> | null = null;
   if (params.readCurrentSessionMetadata) metadataReaders.set(params.sessionId, params.readCurrentSessionMetadata);
 
   const readSessionMetadataForId = async (sessionId: string): Promise<Record<string, unknown> | null> => {
@@ -464,32 +461,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
     return { ...captured, catalog: requireReadyAcpCatalog(captured.catalog) };
   };
 
-  const readAccountProfile = async (): Promise<AccountProfile | null> => {
-    if (!params.credentials?.token) return null;
-    if (!accountProfilePromise) {
-      accountProfilePromise = (async () => {
-        try {
-          const [{ buildCurrentAccountStoredContentCompatibilityHttpHeaders }, { resolveAccountSettingsHttpBaseUrl }] = await Promise.all([import("@/api/clientCompatibility/cliClientCompatibility"), import("@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl")]);
-          const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}/v1/account/profile`, {
-            headers: {
-              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-              Authorization: `Bearer ${params.credentials!.token}`,
-              'Content-Type': 'application/json',
-            },
-            timeout: 10_000,
-            validateStatus: () => true,
-          });
-          if (response.status < 200 || response.status >= 300) return null;
-          const parsed = AccountProfileResponseSchema.safeParse(response.data);
-          return parsed.success ? parsed.data : null;
-        } catch {
-          return null;
-        }
-      })();
-    }
-    return await accountProfilePromise;
-  };
-
   const readCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
     const rawValue = params.rawSession?.metadataLayoutVersion === undefined || params.rawSession?.metadataLayoutVersion === 0
       ? params.rawSession?.[key] : undefined;
@@ -569,12 +540,14 @@ export function createCliActionInventoryDeps(params: Readonly<{
         const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
         const authorization = context.externalActionExecutionAuthorization;
         const credentials = params.credentials;
-        if (!authorization && !credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        if (!authorization && !params.readOwnedMachine && !credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         const options = { signal: context.signal };
         try {
           const machine = authorization
             ? await ApiClient.getRequesterMachine(machineId, { ...options, authorization })
-            : credentials ? await (await ApiClient.create(credentials)).getMachine(machineId, options) : null;
+            : params.readOwnedMachine
+              ? await params.readOwnedMachine(machineId, options)
+              : credentials ? await (await ApiClient.create(credentials)).getMachine(machineId, options) : null;
           context.signal?.throwIfAborted();
           if (!machine) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
           return projectMachineDetail(machine);

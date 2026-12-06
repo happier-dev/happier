@@ -661,6 +661,9 @@ resolveServerFeaturesSnapshot?: () =>
           ...(ingress?.requesterSessionBootstrap ? { requesterSessionBootstrap: ingress.requesterSessionBootstrap } : {}),
         };
       };
+      const readOwnedMachine = !requesterAccountContext && !requesterRuntime && sameStoredCredentials(credentials, params.credentials)
+        ? params.readMachine
+        : undefined;
       let workflowTriggerList: import('@/session/actions/workflowFamily').CliWorkflowTriggerList | undefined;
       const deploymentDeps = (needsDeploymentDeps || actionId === 'approval.request.decide') && deploymentHomeId ? createRequesterBoundDeploymentActionDeps({
         ...(readRequesterDeploymentArtifactStore(executionContext?.externalActionExecutionAuthorization)
@@ -701,8 +704,7 @@ resolveServerFeaturesSnapshot?: () =>
           : requesterRuntime ? { savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext } : {}),
         serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
         machineId: params.machineId,
-        ...(params.readMachine && !requesterAccountContext && !requesterRuntime && sameStoredCredentials(credentials, params.credentials)
-          ? { readMachine: params.readMachine } : {}),
+        ...(readOwnedMachine ? { readMachine: readOwnedMachine } : {}),
         readMachineVitals: () => params.readDoctorResourceVitals?.().sample ?? null,
         ...(apiMachineForSessions ? { ensureServiceObservations: scope => apiMachineForSessions.ensureEnvironmentServices(scope) } : {}),
         runtime: createOwnServerDeploymentRuntimeForHost({
@@ -1244,6 +1246,7 @@ resolveServerFeaturesSnapshot?: () =>
             : { v: 1, ok: false, error: 'discussion_post_denied' };
         },
         credentials,
+        ...(readOwnedMachine ? { readOwnedMachine } : {}),
         clientActionExecute: createClientActionReverseDispatcher(() => params.getApiMachineForSessions()),
         executeInvokingUiAction: createClientActionMachineRpcExecutor(params.getApiMachineForSessions),
         ...(observedServerIdentityId ? { machineRecipesRead: createMachineRecipeReadAction({
