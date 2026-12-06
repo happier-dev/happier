@@ -266,7 +266,10 @@ export async function createPullRequestPreviewDataCreationJourneyFixture(options
             const owner = createWorkflowRunActionOwner({
                 // The genuine Home HTTP/storage boundary authorizes the caller's
                 // Account; this fixture has no cross-Account Run grant.
-                storage: { execute: async (operation, transportOptions) => {
+                storage: { execute: async (
+                    operation: Parameters<typeof storage.execute>[0],
+                    transportOptions?: Parameters<typeof storage.execute>[1],
+                ) => {
                     const sharedPlainRead = !key && options.readableByAccountIds?.includes(callerAccountId) === true;
                     if (callerAccountId !== accountId && !sharedPlainRead) throw Object.assign(new Error('run_not_found'), {
                         response: { status: 404, data: { error: 'run_not_found' } },
