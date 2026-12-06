@@ -185,7 +185,7 @@ export function useMachineFleetModel(owningServerId?: string) {
   // The fleet draws the active Home's roster: a launch to a surface showing it (Settings Overview, the widget)
   // reads the roster with it instead of after the destination paints (`useAccountInventoryDemand`).
   const presented = useLayoutPresentationActive();
-  useAccountInventoryDemand(presented && !explicitServerId);
+  useAccountInventoryDemand(['machines'], presented && !explicitServerId);
   const managedServerIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
   const managed = useManagedMachineInventory(managedServerIds, undefined, undefined, true);
   const managedMachines = managed.machinesByServerId[serverId];

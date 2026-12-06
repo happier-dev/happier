@@ -74,8 +74,9 @@ export function useProjectsListModel() {
     const openProject = useOpenProject();
     const activeServer = useActiveServerSnapshot();
     const allMachines = useActiveMachineFacts();
-    // A presented Projects list draws the Project rows and the roster: a launch to it reads them with it.
-    useAccountInventoryDemand(useLayoutPresentationActive());
+    // A presented Projects list draws the Project rows and the roster: a launch to it reads them with it (its
+    // Session folders are read when their menu opens).
+    useAccountInventoryDemand(['projectRows', 'machines'], useLayoutPresentationActive());
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
     // The Machine inventory has arrived (or the account is synced and genuinely has none).

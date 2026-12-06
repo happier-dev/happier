@@ -198,21 +198,30 @@ export function WorkspaceProvider(props: Readonly<{
     const hostsRoute = props.enabled || hostsMobileWeb || (entry && ownsRoute);
     const phoneTransport = phone && !hostsMobileWeb;
     const phoneTabHref = phone ? resolvePhoneWorkspaceTabHref(props.catalog, routeHref) : null;
-    const [initialTab] = React.useState(() => {
+    const [initialHref] = React.useState(() => phoneTransport ? phoneTabHref : routeHref);
+    const [initialTab, setInitialTab] = React.useState(() => ({
         // Initial URL admission is a local preview, not membership in the shared intentional tab set.
-        const href = phoneTransport ? phoneTabHref : routeHref;
-        return {
-            id: props.appWindow?.record.selectedAddress.kind === 'workspaceTab' ? props.appWindow.record.selectedAddress.tabId : randomUUID(),
-            target: props.appWindow?.initialTarget ?? (href ? resolveDestinationRefFromHref(props.catalog, href) : null) ?? { kind: 'newTab', params: {} },
-            pinned: false, preview: true,
-        };
-    });
+        id: props.appWindow?.record.selectedAddress.kind === 'workspaceTab' ? props.appWindow.record.selectedAddress.tabId : randomUUID(),
+        target: props.appWindow?.initialTarget ?? (initialHref ? resolveDestinationRefFromHref(props.catalog, initialHref) : null) ?? { kind: 'newTab', params: {} },
+        pinned: false, preview: true,
+    }));
+    // The shell mounts while the Account restores, before the catalog that names the first URL. Until the
+    // workspace restores its tabs, the first URL takes its destination once the catalog names it: restored
+    // as a blank preview instead, it would stand at '/' and present Home's column for a frame.
+    const initialTabRestored = React.useRef(false);
+    if (!initialTabRestored.current && !props.appWindow && initialTab.target.kind === 'newTab' && initialHref) {
+        const target = resolveDestinationRefFromHref(props.catalog, initialHref);
+        if (target) setInitialTab({ ...initialTab, target });
+    }
     const admissionCatalog = React.useRef(props.catalog);
     admissionCatalog.current = props.catalog;
     const singletonPolicyKey = React.useMemo(() => JSON.stringify([...workspaceSingletonDestinationIds(props.catalog)].sort()), [props.catalog]);
     const admitState = React.useCallback((state: WorkspaceState, retainedState?: WorkspaceState) => admitWorkspaceSingletonState(state, admissionCatalog.current, randomUUID, retainedState), [singletonPolicyKey]);
     const localOwner = useWorkspaceState({ initialTab, admitState, restoreRetainedHome: props.restoreRetainedHome, inputPending, windowId: props.appWindow?.record.layoutId,
         persistInitial: Boolean(props.appWindow) && !props.appWindow?.browser, persistLayout: !props.appWindow?.browser });
+    React.useLayoutEffect(() => {
+        if (localOwner.isRestored) initialTabRestored.current = true;
+    }, [localOwner.isRestored]);
     const owner = useWorkspaceTabSync({ local: localOwner, catalog: props.catalog,
         initialTab: Platform.OS === 'web' && !props.appWindow ? initialTab : undefined,
         enabled: (!props.appWindow || props.appWindow.chrome === 'full') && (props.enabled || phone) });

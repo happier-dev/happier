@@ -21,6 +21,7 @@ import { useHomeAiLaunchProfiles } from './useAiLaunchProfiles';
 export { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from './useThemeProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sync, retainArtifactBodies } from '@/sync/sync';
+import type { AccountInventory } from '@/sync/syncEngine';
 import type { PeripheralFeed } from '@/sync/engine/viewDemandSync';
 import { log } from '@/log';
 import type { AuthoringMemory } from './domains/authoringMemory';
@@ -4293,15 +4294,19 @@ export function useRetainArtifactBodies(
 }
 
 /**
- * A surface that is waiting for the Session list, the Machines roster or the Project rows reads them at
- * once; a launch otherwise reads them after its destination has painted (`sync.acquireAccountInventories`).
+ * A surface that is waiting for the Session list, the Machines roster or the Project rows names the ones it
+ * draws and reads those at once; a launch otherwise reads them after its destination has painted
+ * (`sync.acquireAccountInventories`).
  */
-export function useAccountInventoryDemand(active = true): void {
+export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true): void {
   const lifetime = useActiveServerAccountScopeLifetime(active);
+  const named = React.useRef(inventories);
+  named.current = inventories;
+  const key = inventories.join();
   React.useEffect(() => {
     if (!lifetime?.isCurrent()) return;
-    return sync.acquireAccountInventories();
-  }, [lifetime]);
+    return sync.acquireAccountInventories(named.current);
+  }, [lifetime, key]);
 }
 
 /** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */

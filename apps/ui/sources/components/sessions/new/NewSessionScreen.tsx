@@ -276,8 +276,8 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
         draftServerId?: string;
         draftAccountId?: string;
     }>();
-    // New Session picks a Machine and a Project: a launch to it reads them with it.
-    useAccountInventoryDemand();
+    // New Session picks a Machine, a Project and a recent Session folder: a launch to it reads them with it.
+    useAccountInventoryDemand(['sessions', 'machines', 'projectRows']);
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();

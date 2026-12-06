@@ -1428,6 +1428,9 @@ function throwForFailedSessionRouteHydration(result: EnsureSessionVisibleForRout
     throwForFailedSessionHydration({ ok: false, session: null, errorCode });
 }
 
+/** The Account inventories a launch reads once its destination is usable, unless a surface waits for one. */
+export type AccountInventory = 'sessions' | 'machines' | 'projectRows';
+
 class Sync {
 
         encryption: Encryption | null = null;
@@ -1522,8 +1525,8 @@ class Sync {
     /** Full Session list reads started and not yet settled; a generation bump retires them. */
     private sessionListSnapshotReadsInFlight = 0;
     private bootstrapForegroundReady: Promise<void> | null = null;
-    private accountInventoryReaders = 0;
-    private accountInventoryDemand: { demanded: Promise<void>; admit: () => void } | null = null;
+    private readonly accountInventoryReaders = new Map<AccountInventory, number>();
+    private readonly accountInventoryDemands = new Map<AccountInventory, { demanded: Promise<void>; admit: () => void }>();
     private readonly initialChangesCursor = new InitialChangesCursor();
     private managedTargetBackfillLifetime: ServerAccountScopeLifetime | null = null;
       private sessionByIdHydrationInFlight = new Map<string, SessionReadInFlightEntry>();
@@ -9276,37 +9279,43 @@ class Sync {
 
       /**
        * The Account inventories are the Session list, the Machines roster and the Project rows. Bootstrap
-       * reads them once the launch destination is usable, so a destination that draws none of them paints
-       * first. A surface that is waiting for one reads them at once.
+       * reads each once the launch destination is usable, so a destination that draws none of them paints
+       * first. A surface that is waiting for some of them reads those at once, and only those.
        */
-      public acquireAccountInventories = (): (() => void) => {
-          this.accountInventoryReaders++;
-          this.accountInventoryDemand?.admit();
-          this.accountInventoryDemand = null;
+      public acquireAccountInventories = (inventories: readonly AccountInventory[]): (() => void) => {
+          for (const inventory of inventories) {
+              this.accountInventoryReaders.set(inventory, (this.accountInventoryReaders.get(inventory) ?? 0) + 1);
+              this.accountInventoryDemands.get(inventory)?.admit();
+              this.accountInventoryDemands.delete(inventory);
+          }
           let released = false;
           return () => {
               if (released) return;
               released = true;
-              this.accountInventoryReaders--;
+              for (const inventory of inventories) {
+                  this.accountInventoryReaders.set(inventory, (this.accountInventoryReaders.get(inventory) ?? 1) - 1);
+              }
           };
       };
 
-      private whenAccountInventoriesAdmitted(): Promise<void> {
-          if (this.accountInventoryReaders > 0) return Promise.resolve();
-          if (!this.accountInventoryDemand) {
+      private whenAccountInventoryAdmitted(inventory: AccountInventory): Promise<void> {
+          if ((this.accountInventoryReaders.get(inventory) ?? 0) > 0) return Promise.resolve();
+          let demand = this.accountInventoryDemands.get(inventory);
+          if (!demand) {
               let admit = () => {};
               const demanded = new Promise<void>((resolve) => { admit = resolve; });
-              this.accountInventoryDemand = { demanded, admit };
+              demand = { demanded, admit };
+              this.accountInventoryDemands.set(inventory, demand);
           }
-          return Promise.race([whenLaunchUsable(), this.accountInventoryDemand.demanded]);
+          return Promise.race([whenLaunchUsable(), demand.demanded]);
       }
 
-      /** Bootstrap's Account inventories follow the routed Session, then wait for a reader or a usable destination. */
-      private awaitBootstrapInventoryAcquisition = async (): Promise<boolean> => {
+      /** Bootstrap's Project rows follow the routed Session, then wait for a reader or a usable destination. */
+      private awaitBootstrapProjectRowsAcquisition = async (): Promise<boolean> => {
           const generation = this.serverScopeGeneration;
           const credentials = this.credentials;
           await this.bootstrapForegroundReady;
-          await this.whenAccountInventoriesAdmitted();
+          await this.whenAccountInventoryAdmitted('projectRows');
           return this.serverScopeGeneration === generation && this.credentials === credentials;
       };
 
@@ -9438,7 +9447,7 @@ class Sync {
               await routeReady;
               if (!isCurrent()) return;
               // A destination that is not waiting for the Session list paints before this read starts.
-              await this.whenAccountInventoriesAdmitted();
+              await this.whenAccountInventoryAdmitted('sessions');
               if (!isCurrent()) return;
               await this.sessionsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
               if (isCurrent()) syncPerformanceTelemetry.recordAppPhase('sync-live');
@@ -9454,9 +9463,9 @@ class Sync {
           await routeReady;
           if (!isCurrent()) return;
 
-          // The Machines roster starts with the Session list. Peripheral views acquire
-          // their existing queues only while they consume them.
-          void this.whenAccountInventoriesAdmitted().then(() => {
+          // The Machines roster waits for its own reader or a usable destination. Peripheral
+          // views acquire their existing queues only while they consume them.
+          void this.whenAccountInventoryAdmitted('machines').then(() => {
               if (!isCurrent()) return;
               this.selectMachineRefresh();
               this.machinesSync.invalidateCoalesced();
@@ -11472,7 +11481,7 @@ class Sync {
         if (!this.embedSessionScope && !isEmbedWindowContext()) {
             fireAndForget(this.awaitBootstrapForegroundAcquisition().then(current => current
                 ? this.ensureAuthoringMemoryRuntime() : undefined), { tag: 'Sync.authoringMemory.bootstrap' });
-            fireAndForget(this.awaitBootstrapInventoryAcquisition().then(current => current
+            fireAndForget(this.awaitBootstrapProjectRowsAcquisition().then(current => current
                 ? this.ensureProjectAccountRowsRuntime() : undefined), { tag: 'Sync.projectAccountRows.bootstrap' });
         }
         const settingsScope = this.pendingSettingsScope;

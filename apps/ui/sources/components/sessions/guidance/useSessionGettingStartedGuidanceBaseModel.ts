@@ -10,8 +10,12 @@ import type { SessionGettingStartedViewModel } from './gettingStartedModel';
 import { buildSessionGettingStartedViewModel } from './gettingStartedModel';
 import { useSessionGettingStartedActiveServerProfile } from './useSessionGettingStartedActiveServerProfile';
 
-export function useSessionGettingStartedGuidanceBaseModel(): SessionGettingStartedViewModel {
-    const { selection: summarySelection, summary: sessionSummary } = useVisibleSessionListSummaryState();
+/**
+ * `drawn`: the caller draws the guidance, so guidance that cannot decide yet waits for the inventories it
+ * decides from. A reader of one of its facts (which Homes are not answering) waits for neither.
+ */
+export function useSessionGettingStartedGuidanceBaseModel(drawn = true): SessionGettingStartedViewModel {
+    const { selection: summarySelection, summary: sessionSummary } = useVisibleSessionListSummaryState('all', drawn);
     const { serverSelectionGroups } = useHomeViewSelectionSettings();
     const selectionSnapshot = React.useMemo(() => ({
         activeTarget: summarySelection.activeTarget,
@@ -49,6 +53,6 @@ export function useSessionGettingStartedGuidanceBaseModel(): SessionGettingStart
     ]);
     const model = useMachineLaunchInventorySelection(select);
     // Guidance that cannot decide yet is waiting for the Session list or the Machines roster.
-    useAccountInventoryDemand(model.kind === 'loading');
+    useAccountInventoryDemand(['sessions', 'machines'], drawn && model.kind === 'loading');
     return model;
 }

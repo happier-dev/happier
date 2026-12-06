@@ -520,7 +520,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     // Home draws the Account's Sessions, Machines and Projects: a launch to Home reads them with it.
-    useAccountInventoryDemand(focused && presented);
+    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], focused && presented);
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
     // The getting-started guidance is Home only while none of the Home's machines runs; with no machine
     // yet, Home itself is shown and its widgets carry the first steps (58d AF1).

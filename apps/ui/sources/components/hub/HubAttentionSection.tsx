@@ -198,7 +198,8 @@ function usePluginChangesAwaitingReview(): AttentionItem[] {
  */
 function useHomesNotAnswering(): AttentionItem[] {
     const { theme } = useUnistyles();
-    const { unavailableServerIds } = useSessionGettingStartedGuidanceBaseModel();
+    // A Home that is not answering is reported from what is already known: this row waits for no inventory.
+    const { unavailableServerIds } = useSessionGettingStartedGuidanceBaseModel(false);
     return React.useMemo(() => unavailableServerIds.map((serverId) => ({
         key: `home:${serverId}`,
         mark: <Icon name="cloud-slash" size={MARK_SIZE} color={theme.colors.text.secondary} />,

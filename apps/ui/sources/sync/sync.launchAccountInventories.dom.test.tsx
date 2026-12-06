@@ -101,19 +101,22 @@ async function coldLaunch(surface?: React.ReactNode, sessionHttp?: (url: string,
         });
         for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setTimeout(resolve, 0));
     };
-    const inventoriesRead = () => vi.waitFor(() => {
+    /** The Session list a waiting list demands is read (each inventory is admitted on its own). */
+    const sessionListRead = () => vi.waitFor(() => expect(readInventoryReads(counts).sessions).toBeGreaterThan(0));
+    /** Only `inventory` is read: the others still wait for the destination to be usable. */
+    const onlyRead = async (inventory: keyof ReturnType<typeof readInventoryReads>) => {
+        await vi.waitFor(() => expect(readInventoryReads(counts)[inventory]).toBeGreaterThan(0));
+        await bootReachedInventories();
         const reads = readInventoryReads(counts);
-        expect(reads.sessions).toBeGreaterThan(0);
-        expect(reads.machines).toBeGreaterThan(0);
-        expect(reads.projectRows).toBeGreaterThan(0);
-    });
+        expect(Object.entries(reads).filter(([, count]) => count > 0).map(([name]) => name)).toEqual([inventory]);
+    };
     /** Workflow and Automation attention are read (friend requests also wait for a ready friends identity). */
     const attentionRead = () => vi.waitFor(() => {
         const reads = readInboxBadgeReads(counts);
         expect(reads.workflowAttention).toBeGreaterThan(0);
         expect(reads.automationAttention).toBeGreaterThan(0);
     });
-    return { counts, mount, bootReachedInventories, inventoriesRead, attentionRead };
+    return { counts, mount, bootReachedInventories, sessionListRead, onlyRead, attentionRead };
 }
 
 /** A Session list with nothing on device yet: it is loading, so it is waiting for the Account's list. */
@@ -151,22 +154,22 @@ describe('launch Account inventories', () => {
     });
     afterEach(async () => { await dispose?.(); });
 
-    it('reads them at boot for a destination whose Session list is waiting', async () => {
+    it('reads the Session list alone at boot for a destination whose Session list is waiting', async () => {
         const launch = await coldLaunch(<LoadingSessionList />);
-        await launch.inventoriesRead();
+        await launch.onlyRead('sessions');
     });
 
-    it('reads them when a waiting Session list mounts before the destination is usable', async () => {
+    it('reads the Session list alone when a waiting Session list mounts before the destination is usable', async () => {
         const launch = await coldLaunch();
         await launch.bootReachedInventories();
         expect(readInventoryReads(launch.counts)).toEqual({ sessions: 0, machines: 0, projectRows: 0 });
         await launch.mount(<LoadingSessionList />);
-        await launch.inventoriesRead();
+        await launch.onlyRead('sessions');
     });
 
-    it('reads them at boot for a destination that draws the Machines roster', async () => {
+    it('reads the Machines roster alone at boot for a destination that draws it', async () => {
         const launch = await coldLaunch(<MachineFleet />);
-        await launch.inventoriesRead();
+        await launch.onlyRead('machines');
     });
 
     it('reads the rail Inbox badge sources at once for a surface that presents the Inbox summary', async () => {
@@ -250,7 +253,7 @@ describe('launch Account inventories', () => {
         // A foreground list can finish before the destination is usable. Its
         // repair writes must still wait for the real launch curtain.
         await launch.mount(<><LoadingSessionList /><InboxSummaryProvider><RailInboxBadge /></InboxSummaryProvider></>);
-        await launch.inventoriesRead();
+        await launch.sessionListRead();
         await launch.bootReachedInventories();
         const patchesBeforeUsable = [...sessionStore.writes];
         const discoveryBeforeUsable = discovered.length;
@@ -264,7 +267,7 @@ describe('launch Account inventories', () => {
         // Start another Sync lifetime against the persisted tuple, with no
         // device-side knowledge of the previous repair.
         const returned = await coldLaunch(<LoadingSessionList />, handleSession, home);
-        await returned.inventoriesRead();
+        await returned.sessionListRead();
         await returned.bootReachedInventories();
         await vi.waitFor(() => expect(discovered.at(-1)).toEqual([]));
         expect(sessionStore.writes.toSorted()).toEqual(legacyIds);

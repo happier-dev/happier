@@ -23,6 +23,7 @@ const RowDemandContext = React.createContext<(() => () => void) | null>(null);
 /** Whether the Inbox sources read now (`useInboxSourceReadsAdmitted`). Outside a source boundary nothing defers them. */
 const ReadsAdmittedContext = React.createContext(true);
 const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze({});
+const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
 
 function InboxNoticeAttentionRead(): null {
     useArtifactInventoryRead(true, INBOX_NOTICE_ARTIFACT_KINDS);
@@ -70,9 +71,10 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     // or at once while a surface presents Inbox rows or counts (an open Inbox, Home's attention).
     const usable = useLaunchUsable();
     const readsAdmitted = rowsWanted || usable;
+    // Until then it is not a mounted consumer either: Bootstrap reads the census for every one.
     const inventory = useArtifactInventoryRead(
         !exhausted && (rowsWanted || usable && !windowSettled && !windowSatisfied),
-        'inboxOpen',
+        readsAdmitted ? 'inboxOpen' : NO_ARTIFACT_KINDS,
         { window: countWindow, onSettled },
     );
     const noticesLoaded = useArtifactsLoaded(INBOX_NOTICE_ARTIFACT_KINDS);
