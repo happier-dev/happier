@@ -42,6 +42,15 @@ export const TeamMembershipStatus = {
 
 export type TeamMembershipStatus = (typeof TeamMembershipStatus)[keyof typeof TeamMembershipStatus];
 
+export const TeamSeatRequestStatus = {
+    pending_approval: "pending_approval",
+    pending_confirmation: "pending_confirmation",
+    confirmed: "confirmed",
+    cancelled: "cancelled",
+} as const;
+
+export type TeamSeatRequestStatus = (typeof TeamSeatRequestStatus)[keyof typeof TeamSeatRequestStatus];
+
 export const TeamSessionCreationPolicy = {
     private_default: "private_default",
     team_default: "team_default",
