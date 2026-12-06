@@ -99,6 +99,24 @@ export function ProviderConnectionModelsPage(props: Readonly<{
                             onReasoningEffortLevelsChange={models.onManualEffortLevelsChange}
                         />
                     )}
+                    <FieldItem
+                        label={t('settingsProviders.models.contextWindow')}
+                        labelNativeID="provider-manual-model-context-window-label"
+                    >
+                        <FieldTextInput
+                            testID="provider-manual-model-context-window"
+                            accessibilityLabel={t('settingsProviders.models.contextWindow')}
+                            accessibilityLabelledBy="provider-manual-model-context-window-label"
+                            value={models.manualContextWindowText}
+                            placeholder={t('settingsProviders.models.outputAllowancePlaceholder')}
+                            keyboardType="number-pad"
+                            inputMode="numeric"
+                            editable={!models.savingManualModels}
+                            error={models.editingModel ? models.editorError : undefined}
+                            onChangeText={models.onManualContextWindowTextChange}
+                            onSubmitEditing={models.onSaveManualEditor}
+                        />
+                    </FieldItem>
                 </InlineAddExpander>
             ) : models.manualModelPolicy === 'catalog-only' ? (
                 <Item

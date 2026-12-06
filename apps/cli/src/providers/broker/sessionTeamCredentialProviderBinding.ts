@@ -35,7 +35,7 @@ import { createBorrowedPoolWorkerApplication } from './borrowedPoolWorkerApplica
 import type { SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
 import { assertTeamCredentialModelAdmission, type TeamCredentialModelCompatibilityInput } from './teamCredentialModelCompatibility';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
-import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderErrorCodeV1Schema, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
 import {
   PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
   ProviderBrokerTeamPolicyRefusalV1Schema,
@@ -147,7 +147,7 @@ export async function qualifySessionTeamCredentialProviderModels(input: Readonly
     try {
       const { compatibility, descriptor } = await resolveTeamCredentialModelCompatibility({ model: { ...sourceModel,
         deliveryMode: model.selection.deliveryMode }, lease: input.lease, agentId: input.agentId, signal: input.signal });
-      const reason: ProviderErrorCodeV1 | null = compatibility.result.status === 'incompatible' ? 'provider_incompatible_with_agent' : null;
+      const reason = compatibility.result.status === 'incompatible' ? providerBindingIncompatibilityCodeV1(compatibility.result) : null;
       return { ...sourceModel, descriptor, compatibility, ...(reason ? { availability: 'policy_denied' as const,
         deliveryUnavailableReason: reason } : {}) };
     } catch (error) {

@@ -71,6 +71,7 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
     statefulResponses: z.optional(z.literal(true)),
     reasoningControls: z.optional(z.literal(true)),
   }),
+  requiresModelContextWindow: z.optional(z.literal(true)),
   credentialSupport: z.strictObject({
     supportsNoAuth: z.boolean(),
     /** The adapter consumes every independent companion secret on a transport. */
@@ -167,6 +168,7 @@ export const PROVIDER_COMPATIBILITY_REASON_CODES_V1 = [
   'capability_reasoningControls_unsupported',
   'capability_reasoningControls_unknown',
   'model_required_for_capability_resolution',
+  'model_context_window_required',
   'model_capability_toolRoundTrips_unsupported',
   'model_capability_toolRoundTrips_unknown',
   'model_capability_reasoningControls_unsupported',

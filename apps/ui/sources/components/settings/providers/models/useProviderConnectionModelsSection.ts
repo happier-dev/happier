@@ -3,7 +3,7 @@ import * as React from 'react';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
-import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
+import { projectProviderModelGenerationSettings, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
@@ -70,9 +70,10 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const [showHidden, setShowHidden] = React.useState(false);
     const [editorOpen, setEditorOpen] = React.useState(input.startAdding === true);
     const [manualModelText, setManualModelText] = React.useState('');
+    const [manualContextWindowText, setManualContextWindowText] = React.useState('');
     // Tiers the models being added declare; none declares none.
     const [manualEffortLevels, setManualEffortLevels] = React.useState<readonly ProviderReasoningEffortLevelV1[]>([]);
-    // The one manual model whose tiers the editor is changing; null while it adds new models.
+    // The one manual model being edited; null while adding new models.
     const [editingModelId, setEditingModelId] = React.useState<string | null>(null);
     // The one model whose generation settings the editor is changing, and the allowance as typed.
     const [generationModelId, setGenerationModelId] = React.useState<string | null>(input.startEditingGenerationOf ?? null);
@@ -109,6 +110,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
 
     const discardManualModelDraft = React.useCallback(() => {
         setManualModelText('');
+        setManualContextWindowText('');
         setManualEffortLevels([]);
         setEditingModelId(null);
         setGenerationModelId(null);
@@ -316,7 +318,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         );
     }, [accountStillCurrent, connectionId, groups, machineId, runModelSettingsMutation]);
 
-    const addManualModels = React.useCallback(async (): Promise<boolean> => {
+    const contextWindowText = manualContextWindowText.trim();
+    const addManualModels = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
         if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels) return false;
         const parsed = parseProviderManualModelInput(manualModelText, {
             existingIds: new Set(catalog.models.map((model) => model.id)),
@@ -340,13 +343,17 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 expectedConnectionRevision: catalog.connectionRevision,
                 models: parsed.accepted.map((id) => ({
                     id,
+                    ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
                     ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
                 })),
-            }, async () => { await addManualModels(); });
+            }, async () => { await addManualModels(contextWindowTokens); });
             if (!succeeded || !accountStillCurrent()) return false;
             const rejectedText = parsed.rejected.map((entry) => entry.value).join('\n');
             setManualModelText(rejectedText);
-            if (parsed.rejected.length === 0) setManualEffortLevels([]);
+            if (parsed.rejected.length === 0) {
+                setManualEffortLevels([]);
+                setManualContextWindowText('');
+            }
             setEditorOpen(parsed.rejected.length > 0);
             setEditorError(parsed.rejected.length > 0
                 ? t('settingsProviders.models.invalidModelIds', { ids: parsed.rejected.map((entry) => entry.value).join(', ') })
@@ -357,13 +364,12 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }
     }, [accountStillCurrent, catalog.connectionRevision, catalog.models, connectionId, machineId, manualEffortLevels, manualModelText, runModelSettingsMutation, savingManualModels]);
 
-    // Editing replaces the stored entry, so the save carries everything it already declares: the
-    // display name stays, and the tiers are the ones the editor opened with, changed as asked.
     const editingModel = editingModelId === null ? null
         : declaredManualModels?.find((model) => model.id === editingModelId) ?? null;
     const editingModelDirty = editingModel !== null
-        && manualEffortLevels.join() !== (editingModel.reasoningEffortLevels ?? []).join();
-    const updateManualModelEffort = React.useCallback(async (): Promise<boolean> => {
+        && (contextWindowText !== String(editingModel.contextWindowTokens ?? '')
+            || manualEffortLevels.join() !== (editingModel.reasoningEffortLevels ?? []).join());
+    const updateManualModel = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
         if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels || !editingModel) return false;
         setSavingManualModels(true);
         setEditorError(null);
@@ -376,9 +382,10 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 models: [{
                     id: editingModel.id,
                     ...(editingModel.name ? { name: editingModel.name } : {}),
+                    ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
                     ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
                 }],
-            }, async () => { await updateManualModelEffort(); });
+            }, async () => { await updateManualModel(contextWindowTokens); });
             if (!succeeded || !accountStillCurrent()) return false;
             discardManualModelDraft();
             return true;
@@ -433,13 +440,22 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         return writeGenerationSettings(null);
     }, [generationModel, retainedOutputAllowance, writeGenerationSettings]);
 
-    const saveManualEditor = generationModelId !== null ? saveOutputAllowance
-        : editingModelId === null ? addManualModels : updateManualModelEffort;
+    const saveManualEditor = React.useCallback(async (): Promise<boolean> => {
+        if (generationModelId !== null) return saveOutputAllowance();
+        const save = editingModelId === null ? addManualModels : updateManualModel;
+        if (!contextWindowText) return save();
+        const parsed = ProviderModelDescriptorV1Schema.shape.contextWindowTokens.safeParse(
+            /^\d+$/.test(contextWindowText) ? Number(contextWindowText) : Number.NaN,
+        );
+        if (parsed.success) return save(parsed.data);
+        setEditorError(t('settingsProviders.models.outputAllowanceInvalid'));
+        return false;
+    }, [addManualModels, contextWindowText, editingModelId, generationModelId, saveOutputAllowance, updateManualModel]);
 
     // A typed manual-model draft is unsaved work; the hosting page joins it to
     // its unsaved-changes guard.
     manualDraftDirtyRef.current = generationModelId !== null ? outputAllowanceDirty
-        : editingModelId === null ? manualModelText.trim().length > 0 : editingModelDirty;
+        : editingModelId === null ? manualModelText.trim().length > 0 || contextWindowText.length > 0 : editingModelDirty;
 
     const removeManualModel = React.useCallback(async (removeConnectionId: string, modelId: string) => {
         if (!accountStillCurrent() || catalog.connectionRevision === null || removeConnectionId !== connectionId) return;
@@ -518,6 +534,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         editorOpen: editorOpen || generationModel !== null,
         editorError,
         manualModelText,
+        manualContextWindowText,
         manualEffortLevels,
         editingModel,
         editingModelDirty,
@@ -538,10 +555,10 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setEditorOpen(open);
             if (!open) {
                 setEditorError(null);
-                // Closing leaves tier editing; the add form never inherits the edited model's tiers.
                 if (editingModelId !== null) {
                     setEditingModelId(null);
                     setManualEffortLevels([]);
+                    setManualContextWindowText('');
                 }
                 setGenerationModelId(null);
                 setOutputAllowanceText(null);
@@ -550,6 +567,11 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         onManualModelTextChange: (text: string) => {
             if (!accountStillCurrent()) return;
             setManualModelText(text);
+            setEditorError(null);
+        },
+        onManualContextWindowTextChange: (text: string) => {
+            if (!accountStillCurrent()) return;
+            setManualContextWindowText(text);
             setEditorError(null);
         },
         onManualEffortLevelsChange: (levels: ProviderReasoningEffortLevelV1[]) => {
@@ -563,12 +585,14 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setManualModelText('');
             setEditorError(null);
             setEditingModelId(modelId);
+            setManualContextWindowText(String(declared.contextWindowTokens ?? ''));
             setManualEffortLevels(declared.reasoningEffortLevels ?? []);
             setEditorOpen(true);
         },
         onEditGenerationSettings: (editConnectionId: string, modelId: string) => {
             if (!accountStillCurrent() || editConnectionId !== connectionId) return;
             setManualModelText('');
+            setManualContextWindowText('');
             setManualEffortLevels([]);
             setEditingModelId(null);
             setEditorError(null);

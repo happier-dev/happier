@@ -116,6 +116,7 @@ export function prepareProviderConnectionImportV1(catalog: ProviderConnectionsCa
       if (previous && !sameStrictJsonValue(readProviderManualModelFactsV1(previous), readProviderManualModelFactsV1({
         ...previous, ...model,
         name: model.name ?? previous.name,
+        contextWindowTokens: model.contextWindowTokens ?? previous.contextWindowTokens,
         reasoningEffortLevels: model.reasoningEffortLevels ?? previous.reasoningEffortLevels,
       }))) return { status: 'conflict' };
       if (!previous) settings = addOrUpdateProviderManualModelV1(settings, { connectionId: connection.id, model, addedAt: model.addedAt });

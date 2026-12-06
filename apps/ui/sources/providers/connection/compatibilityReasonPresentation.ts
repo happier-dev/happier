@@ -19,6 +19,7 @@ const REASON_DESCRIPTION_KEYS = Object.freeze({
     capability_reasoningControls_unsupported: 'settingsProviders.compatibility.reasons.capabilityUnsupported',
     capability_reasoningControls_unknown: 'settingsProviders.compatibility.reasons.capabilityUnknown',
     model_required_for_capability_resolution: 'settingsProviders.compatibility.reasons.modelEvidenceRequired',
+    model_context_window_required: 'settingsProviders.compatibility.reasons.modelContextWindowRequired',
     model_capability_toolRoundTrips_unsupported: 'settingsProviders.compatibility.reasons.modelCapabilityUnsupported',
     model_capability_toolRoundTrips_unknown: 'settingsProviders.compatibility.reasons.modelCapabilityUnknown',
     model_capability_reasoningControls_unsupported: 'settingsProviders.compatibility.reasons.modelCapabilityUnsupported',

@@ -193,6 +193,9 @@ function resolveProviderBindingCompatibilityV1(
   if (!hasProtocolIntersection) {
     return { status: 'incompatible', reasons: ['no_compatible_protocol'] };
   }
+  if (params.model && params.agent.requiresModelContextWindow && params.model.contextWindowTokens === undefined) {
+    return { status: 'incompatible', reasons: ['model_context_window_required'] };
+  }
   const candidates: Array<ProviderBindingCompatibilityV1 & { rank: number }> = [];
   const incompatibilityReasons: ProviderCompatibilityReasonCodeV1[] = [];
 

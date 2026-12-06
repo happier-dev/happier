@@ -1,7 +1,7 @@
 import type { ConnectedAccountSessionModelRefV2, SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerBindingIncompatibilityCodeV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
@@ -144,7 +144,11 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         agentTargetKey: agentTargetKey, agent: adapter.support, adapterVersion: adapter.adapter.adapterVersion,
         endpoints: [row.sourceFacts.endpoint], credential,
         compatibilityOverrides: row.sourceFacts.compatibilityOverrides, model: row.descriptor });
-      if (compatibility.result.status === 'incompatible') continue;
+      if (compatibility.result.status === 'incompatible') {
+        const code = providerBindingIncompatibilityCodeV1(compatibility.result);
+        if (code !== 'provider_incompatible_with_agent') catalogError ??= refuse(code).error;
+        continue;
+      }
       const confirmed = resolveProviderCompatibilityConfirmation({ compatibility,
         declaredManagedModel: group.catalogObserved === true || group.source.family.staticModels?.some(model => model.id === row.descriptor.id) === true,
         providerSettings: compatibility.result.status === 'experimental' ? await input.readProviderSettings?.() : undefined,

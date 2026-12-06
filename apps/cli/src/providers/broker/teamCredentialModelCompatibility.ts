@@ -1,6 +1,6 @@
 import type { TeamCredentialProviderModelCatalogEntryV1, TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1, ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
@@ -44,7 +44,9 @@ export async function assertTeamCredentialModelAdmission(input: Parameters<typeo
   input.signal?.throwIfAborted();
   const { compatibility, descriptor } = await resolveTeamCredentialModelCompatibility(input);
   input.signal?.throwIfAborted();
-  const code = compatibility.result.status === 'incompatible' ? 'provider_incompatible_with_agent' : null;
-  if (code) throw Object.assign(new Error(code), createProviderErrorV1(code));
+  if (compatibility.result.status === 'incompatible') {
+    const code = providerBindingIncompatibilityCodeV1(compatibility.result);
+    throw Object.assign(new Error(code), createProviderErrorV1(code));
+  }
   return descriptor;
 }

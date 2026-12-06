@@ -3,7 +3,7 @@ import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/provide
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createProviderBindingSecurityFingerprintV1, createProviderObservationAuthorizationFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderUsageRequestFingerprintV1, createProviderEndpointSetFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { isProviderDestinationGrantFingerprintV2 } from '@happier-dev/protocol/providers/fingerprints';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
 import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
@@ -1052,7 +1052,7 @@ export function resolveProviderSpawnSelection(
   });
   const compatibilityResult = compatibility.result;
   if (compatibilityResult.status === 'incompatible') {
-    return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
+    return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
   }
   if (compatibilityResult.status === 'experimental' && !compatibility.confirmed) {
     return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', errorContext) };
@@ -1173,8 +1173,10 @@ function completeProviderSpawnAuthorization(
         ...(input.teamCredentialResource ? { teamCredentialResource: input.teamCredentialResource } : {}),
         agentTargetKey: input.agentTargetKey, support: adapter.support, model: helperModel,
         adapterVersion: adapter.adapter.adapterVersion });
-      if (helperCompatibility.result.status === 'incompatible'
-        || helperCompatibility.result.selectedProtocol !== compatibilityResult.selectedProtocol) {
+      if (helperCompatibility.result.status === 'incompatible') {
+        return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(helperCompatibility.result), errorContext) };
+      }
+      if (helperCompatibility.result.selectedProtocol !== compatibilityResult.selectedProtocol) {
         return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
       }
       if (helperCompatibility.result.status === 'experimental' && !helperCompatibility.confirmed) {

@@ -227,6 +227,7 @@ export type SavedSecretSharingActionInputById = {
                             addedAt: number;
                             name?: string | undefined;
                             reasoningEffortLevels?: ('high' | 'low' | 'max' | 'medium' | 'xhigh')[] | undefined;
+                            contextWindowTokens?: number | undefined;
                         }[]>;
                         modelVisibilityByRef: Record<string, 'hidden'>;
                         experimentalBindingConfirmations: {

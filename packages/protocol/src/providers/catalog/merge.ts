@@ -226,8 +226,10 @@ export function mergeProviderCatalogV1(input: Readonly<{
       };
     }
     const upstreamRef = probeById.get(id)?.upstreamRef ?? descriptor.upstreamRef ?? staticById.get(id)?.upstreamRef;
+    const contextWindowTokens = descriptor.contextWindowTokens ?? probeById.get(id)?.contextWindowTokens ?? manual?.contextWindowTokens;
     rows.push({
       descriptor: { ...descriptor, ...(upstreamRef ? { upstreamRef } : {}),
+        ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
         name: manual?.name ?? resolveModelDisplayName(descriptor, modelNameCatalog) },
       sources: { manual: Boolean(manual), static: staticById.has(id), probe: probeById.has(id) },
       confidence,

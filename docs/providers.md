@@ -903,6 +903,14 @@ returns its typed endpoint cause even when older rows remain available for an
 ordinary catalog read. A placed gateway uses the same admitted probe and model
 reader on its hub.
 
+In unreleased 0.3, a manual Provider model can declare its context window in
+tokens through `providers.models.manual.add`. An explicit context window from
+the active catalog takes precedence. Kimi requires this fact when selecting a
+Provider model. The compatibility resolver returns `model_context_window_required`
+when it is missing, before the launch adapter writes the native config. Existing
+model entries can omit the field. Use matching 0.3 manifest, Protocol, SDK and
+client builds for the new field and refusal.
+
 In 0.3 development, draft Test admits a missing SavedSecret reference even when
 the template requires a key. The Machine draft-probe owner returns the existing
 `provider_secret_missing` / `add_secret` result before DNS or Provider dispatch.

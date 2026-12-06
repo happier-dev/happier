@@ -7176,6 +7176,7 @@ const enSettingsProviders = {
         'A required provider capability has not been verified.',
       modelEvidenceRequired:
         'Choose a model to verify its required capabilities.',
+      modelContextWindowRequired: 'This agent needs the model’s context window. Enter its token count in the model’s Provider settings or choose another model.',
       modelCapabilityUnsupported:
         'The model does not support a required capability.',
       modelCapabilityUnknown:
@@ -7595,6 +7596,7 @@ const enSettingsProviders = {
       `Choose the levels ${model} supports.`,
     generationSettings: 'Generation settings',
     generationHelp: ({ model }: { model: string }) => `Settings that apply only to ${model}.`,
+    contextWindow: 'Context window (optional)',
     outputAllowance: 'Output allowance',
     outputAllowancePlaceholder: 'Tokens',
     outputAllowanceSaved: ({ tokens }: { tokens: string }) => `Saved: ${tokens} tokens per reply.`,

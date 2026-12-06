@@ -118,6 +118,10 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'settingsProviders.errors.incompatibleTitle',
         descriptionKey: 'settingsProviders.errors.incompatibleDescription',
     },
+    model_context_window_required: {
+        titleKey: 'settingsProviders.models.contextWindow',
+        descriptionKey: 'settingsProviders.compatibility.reasons.modelContextWindowRequired',
+    },
     provider_compatibility_unverified: {
         titleKey: 'settingsProviders.errors.unverifiedTitle',
         descriptionKey: 'settingsProviders.errors.unverifiedDescription',

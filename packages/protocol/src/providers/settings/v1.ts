@@ -13,6 +13,7 @@ import { canonicalizeFingerprintValue } from '../fingerprints.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ProviderModelConfirmationSourceKeyV1Schema } from '../compatibility/sourceFacts.js';
 import { ProviderReasoningEffortLevelsV1Schema } from '../catalog/reasoningEffort.js';
+import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 export { PROVIDER_REASONING_EFFORT_LEVELS_V1, ProviderReasoningEffortLevelV1Schema, ProviderReasoningEffortLevelsV1Schema,
   type ProviderReasoningEffortLevelV1 } from '../catalog/reasoningEffort.js';
 
@@ -20,6 +21,7 @@ export const ProviderManualModelV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProviderModelIdSchema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))),
   reasoningEffortLevels: z.optional(ProviderReasoningEffortLevelsV1Schema),
+  contextWindowTokens: ProviderModelDescriptorV1Schema.shape.contextWindowTokens,
   addedAt: z.number().check(z.nonnegative()),
 }));
 export type ProviderManualModelV1 = z.infer<typeof ProviderManualModelV1Schema>;
@@ -31,8 +33,10 @@ export function readProviderManualModelFactsV1(model: ProviderManualModelV1): Re
   id: string;
   name: string | null;
   reasoningEffortLevels: ProviderManualModelV1['reasoningEffortLevels'] | null;
+  contextWindowTokens?: number;
 }> {
-  return { id: model.id, name: model.name ?? null, reasoningEffortLevels: model.reasoningEffortLevels ?? null };
+  return { id: model.id, name: model.name ?? null, reasoningEffortLevels: model.reasoningEffortLevels ?? null,
+    ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }) };
 }
 
 /** Migration addresses an existing retained identity, never a newly authored Profile. */

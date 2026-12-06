@@ -360,7 +360,7 @@ describe('ProviderConnectionModelsSection', () => {
 
             await openManualEditor(screen);
             await act(async () => {
-                screen.findByType(FieldTextInput).props.onChangeText?.('draft-model');
+                screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('draft-model');
             });
 
             const segmentsAfter = modelSegments();
@@ -491,7 +491,7 @@ describe('ProviderConnectionModelsSection', () => {
         });
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('model-a\nmodel-b\nmodel-c');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('model-a\nmodel-b\nmodel-c');
         });
         await act(async () => {
             await screen.findByType(InlineAddExpander).props.onSave?.();
@@ -518,7 +518,8 @@ describe('ProviderConnectionModelsSection', () => {
         });
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('model-a\nmodel-b');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('model-a\nmodel-b');
+            screen.findByTestId('provider-manual-model-context-window')!.props.onChangeText?.('32768');
         });
         await screen.pressByTestIdAsync('provider-manual-model-effort.high');
         await screen.pressByTestIdAsync('provider-manual-model-effort.low');
@@ -528,17 +529,17 @@ describe('ProviderConnectionModelsSection', () => {
             await vi.waitFor(() => expect(sectionState(screen).savingManualModels).toBe(false));
         });
 
-        expect(stored.catalog.manualModelsByConnectionId[connectionId]?.map(({ id, reasoningEffortLevels }) => ({ id, reasoningEffortLevels })))
+        expect(stored.catalog.manualModelsByConnectionId[connectionId]?.map(({ id, reasoningEffortLevels, contextWindowTokens }) => ({ id, reasoningEffortLevels, contextWindowTokens })))
             .toEqual([
                 { id: 'manual-a', reasoningEffortLevels: undefined },
-                { id: 'model-a', reasoningEffortLevels: ['low', 'high'] },
-                { id: 'model-b', reasoningEffortLevels: ['low', 'high'] },
+                { id: 'model-a', reasoningEffortLevels: ['low', 'high'], contextWindowTokens: 32768 },
+                { id: 'model-b', reasoningEffortLevels: ['low', 'high'], contextWindowTokens: 32768 },
             ]);
         expect(sectionState(screen).manualEffortLevels).toEqual([]);
     });
 
     it('edits a manual model\'s levels without dropping its name or the levels it already declares', async () => {
-        await restoreAccount('account-a', undefined, [{ id: 'manual-a', name: 'Acme A', reasoningEffortLevels: ['low', 'high'], addedAt: 1 }]);
+        await restoreAccount('account-a', undefined, [{ id: 'manual-a', name: 'Acme A', reasoningEffortLevels: ['low', 'high'], contextWindowTokens: 32768, addedAt: 1 }]);
         await account.selectMachine(account.serverId, 'machine-a');
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
         await act(async () => {
@@ -556,13 +557,14 @@ describe('ProviderConnectionModelsSection', () => {
         });
 
         expect(stored.catalog.manualModelsByConnectionId[connectionId]).toEqual([
-            { id: 'manual-a', name: 'Acme A', reasoningEffortLevels: ['low', 'medium', 'high'], addedAt: 1 },
+            { id: 'manual-a', name: 'Acme A', reasoningEffortLevels: ['low', 'medium', 'high'], contextWindowTokens: 32768, addedAt: 1 },
         ]);
         expect(sectionState(screen).editingModel).toBeNull();
         expect(sectionState(screen).editorOpen).toBe(false);
 
         await act(async () => { screen.findByType(ProviderModelManager).props.onEditManualModel?.('pc_a', 'manual-a'); });
         for (const level of ['low', 'medium', 'high']) await screen.pressByTestIdAsync(`provider-manual-model-effort.${level}`);
+        await act(async () => { screen.findByTestId('provider-manual-model-context-window')!.props.onChangeText?.(''); });
         await act(async () => {
             await screen.findByType(InlineAddExpander).props.onSave?.();
             await vi.waitFor(() => expect(stored.writes).toBe(2));
@@ -678,7 +680,7 @@ describe('ProviderConnectionModelsSection', () => {
         const revalidation = createDeferred<void>();
         refresh.mockImplementationOnce(() => revalidation.promise);
         await openManualEditor(screen);
-        await act(async () => screen.findByType(FieldTextInput).props.onChangeText?.('acknowledged-model'));
+        await act(async () => screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('acknowledged-model'));
         let settled = false;
         let save!: Promise<unknown>;
         await act(async () => {
@@ -707,7 +709,7 @@ describe('ProviderConnectionModelsSection', () => {
         });
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('valid-model\nbad model\nvalid-model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('valid-model\nbad model\nvalid-model');
         });
         await act(async () => {
             await screen.findByType(InlineAddExpander).props.onSave?.();
@@ -722,8 +724,8 @@ describe('ProviderConnectionModelsSection', () => {
         expect(stored.catalog.manualModelsByConnectionId[connectionId]?.map(model => model.id))
             .toEqual(['manual-a', 'valid-model']);
         expect(screen.findByType(InlineAddExpander).props.isOpen).toBe(true);
-        expect(screen.findByType(FieldTextInput).props.value).toBe('bad model');
-        expect(screen.findByType(FieldTextInput).props.error).toBeTruthy();
+        expect(screen.findByTestId('provider-manual-model-ids')!.props.value).toBe('bad model');
+        expect(screen.findByTestId('provider-manual-model-ids.error')).toBeTruthy();
         expect(refresh).toHaveBeenCalledOnce();
     });
 
@@ -923,13 +925,19 @@ describe('ProviderConnectionModelsSection', () => {
 
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('draft-model');
+            screen.findByTestId('provider-manual-model-context-window')!.props.onChangeText?.('32768');
+            await flushHookEffects({ cycles: 1, turns: 2 });
+        });
+        expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(true);
+        await act(async () => {
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('draft-model');
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
         expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(true);
         await act(async () => { sectionState(screen).manualDraft.discard(); });
         expect(sectionState(screen).manualModelText).toBe('');
+        expect(sectionState(screen).manualContextWindowText).toBe('');
         expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(false);
         expect(catalogMutations()).toEqual([]);
         expect(stored.writes).toBe(0);
@@ -942,7 +950,7 @@ describe('ProviderConnectionModelsSection', () => {
 
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('bad model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('bad model');
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
         await act(async () => {
@@ -950,8 +958,8 @@ describe('ProviderConnectionModelsSection', () => {
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
         // Account A authored both an unsaved buffer and inline validation state.
-        expect(screen.findByType(FieldTextInput).props.value).toBe('bad model');
-        expect(screen.findByType(FieldTextInput).props.error).toBeTruthy();
+        expect(screen.findByTestId('provider-manual-model-ids')!.props.value).toBe('bad model');
+        expect(screen.findByTestId('provider-manual-model-ids.error')).toBeTruthy();
         expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(true);
 
         await act(async () => { accountA.retire(); });
@@ -972,11 +980,11 @@ describe('ProviderConnectionModelsSection', () => {
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('same-account-model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('same-account-model');
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
-        expect(screen.findByType(FieldTextInput).props.value).toBe('same-account-model');
+        expect(screen.findByTestId('provider-manual-model-ids')!.props.value).toBe('same-account-model');
         expect(sectionState(screen).manualDraft.dirtyRef.current).toBe(true);
     });
 
@@ -1002,7 +1010,7 @@ describe('ProviderConnectionModelsSection', () => {
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
         await openManualEditor(screen);
         await act(async () => {
-            screen.findByType(FieldTextInput).props.onChangeText?.('new-model');
+            screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('new-model');
         });
         await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
 

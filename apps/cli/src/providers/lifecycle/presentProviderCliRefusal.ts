@@ -10,6 +10,7 @@ const MODEL_SELECTION_GUIDANCE = 'Choose an available Provider model.';
 const ERROR_SUMMARIES = {
   connected_service_credential_reconnect_required: 'The selected Connected Account needs reconnecting. Reconnect the profile, or ask its source owner to reconnect it.',
   model_not_granted: 'The selected model is not included in the access grant.',
+  model_context_window_required: 'The selected model needs a context window. Set its token count in Provider settings or choose another model.',
   model_selection_required: MODEL_SELECTION_GUIDANCE,
   permission_mode_not_granted: 'The requested permission mode is not included in the access grant.',
   provider_feature_disabled: 'Provider features are unavailable.',

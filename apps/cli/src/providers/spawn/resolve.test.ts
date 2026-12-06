@@ -7,6 +7,8 @@ import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-s
 // Composed first-party test: exercise the native materializer, not a replacement
 // for the internal binding logic. No production host/plugin import is introduced.
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../packages/plugins/codex/src/constants';
+import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
+import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../packages/plugins/kimi/src/manifest';
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '../../../../../packages/plugins/opencode/src/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
@@ -29,6 +31,7 @@ import {
   createProviderProbeRequestFingerprintV1,
   createProviderUsageRequestFingerprintV1,
   encryptSecretStringV1,
+  mergeProviderCatalogV1,
   resolveProviderManagedRuntimeFromContributionV1,
   setProviderExperimentalConfirmationV1,
   type AgentProviderRequirementsV1,
@@ -1386,6 +1389,67 @@ describe('provider spawn authorization resolver', () => {
       agent: { build: { temperature: 0.4 }, plan: { temperature: 0.4 } },
       provider: { [prepared.adapterBindingKey!]: { models: { 'model-a': { limit: { output: 2048 } } } } },
     });
+  });
+
+  it('refuses a confirmed manual Kimi Chat model without a context window and prepares native launch with one', async () => {
+    const agentTargetKey = 'agent:happier.agent.kimi/kimi';
+    const modelId = 'manual-kimi-chat';
+    const template = normalizeCustomProviderTemplateV1({ name: 'Custom Chat gateway', protocol: 'openai-chat',
+      baseUrl: 'https://gateway.example/v1', credentialStyle: 'bearer', catalog: 'manual' });
+    const base = providerSettings();
+    const initial = ProviderSettingsV1Schema.parse({ ...base, connections: [{ ...base.connections[0]!,
+      role: 'named', displayNameMode: 'custom', source: { kind: 'custom', template } }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a' } } } });
+    const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: initial, registry, dnsEvidenceByEndpointUrl: dns });
+    if (resolution.status !== 'resolved') throw new Error('Expected resolved custom connection');
+
+    const runtimeLease = lease();
+    const runtime = runtimeLease.registry.agentRuntimesByAgentId.get('codex')!;
+    if (!runtime.hasPrimaryRuntime) throw new Error('Expected executable runtime fixture');
+    const support = normalizePluginManifestV2(KIMI_PLUGIN_MANIFEST).contributes.agents![0]!.providerRequirements!;
+    const definition = runtimeLease.registry.contributes.agentDefinitionsById.get('codex')!;
+    const kimiLease: PluginRuntimeRegistryLease = { ...runtimeLease, registry: {
+      ...runtimeLease.registry,
+      contributes: { ...runtimeLease.registry.contributes, agentDefinitionsById: new Map([['kimi', {
+        ...definition, definition: { ...definition.definition, id: 'kimi', providerRequirements: support },
+      }]]) },
+      agentRuntimesByAgentId: new Map([['kimi', { ...runtime, agentId: 'kimi', pluginId: 'happier.agent.kimi',
+        providerBinding: KIMI_PROVIDER_BINDING_ADAPTER_V1 }]]),
+    } };
+    const input = { selection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+      machineId: 'machine-a', agentTargetKey, agentId: 'kimi', registry, dnsEvidenceByEndpointUrl: dns, lease: kimiLease };
+    const settingsFor = (contextWindowTokens?: number) => ProviderSettingsV1Schema.parse({ ...initial,
+      accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
+        connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint }],
+      manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1, contextWindowTokens }] },
+    });
+    const withWindow = settingsFor(32768);
+    const model = mergeProviderCatalogV1({ staticModels: [], manualModels: withWindow.manualModelsByConnectionId[connectionId]!,
+      probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
+    const compatibility = resolveProviderModelCompatibility({ record: resolution.record, providerSettings: withWindow,
+      agentTargetKey, support, adapterVersion: KIMI_PROVIDER_BINDING_ADAPTER_V1.adapterVersion, model });
+    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental compatibility');
+    const confirmation = { connectionId, agentTargetKey, modelId, confirmedAt: 1,
+      compatibilityFingerprint: compatibility.compatibilityFingerprint };
+    const authorize = (settings: ProviderSettingsV1) => {
+      const providerSettings = setProviderExperimentalConfirmationV1(settings, confirmation);
+      return resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input,
+        accountSettings: accountSettings(providerSettings), providerSettings }));
+    };
+
+    expect(authorize(settingsFor())).toMatchObject({ ok: false, error: { code: 'model_context_window_required' } });
+    const admitted = authorize(withWindow);
+    if (!admitted.ok || admitted.authorization.deployment.kind !== 'external') throw new Error('Expected exact Kimi launch binding');
+    const { binding, prepared } = admitted.authorization;
+    const endpoint = binding.endpoint;
+    if (!('normalizedUrl' in endpoint) || typeof endpoint.normalizedUrl !== 'string') throw new Error('Expected external endpoint');
+    const output = await materializeLeasedAgentProviderBinding({ lease: kimiLease, agentId: 'kimi',
+      binding: { ...binding, endpoint: { ...endpoint, normalizedUrl: endpoint.normalizedUrl } }, prepared,
+      credential: { kind: 'apiKey', transport: binding.runtimeCredentialTransport!, value: 'test-provider-key' } });
+    expect(output).toMatchObject({ kind: 'configFile', files: [expect.objectContaining({
+      relativePath: 'config.toml', utf8: expect.stringContaining('max_context_size = 32768'),
+    })] });
   });
 
   it('keeps a same-id static descriptor authoritative over a runtime probe descriptor', () => {

@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
+import type { ProviderBindingCompatibilityV1 } from './compatibility/v1.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { ConnectedServiceCredentialKindRecoverySchema, type ConnectedServiceCredentialKindRecovery } from '../connect/connectedServiceCredentialKind.js';
@@ -15,7 +16,7 @@ import {
 
 export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
-  'model_not_granted', 'model_selection_required', 'permission_mode_not_granted',
+  'model_not_granted', 'model_selection_required', 'model_context_window_required', 'permission_mode_not_granted',
   'provider_feature_disabled', 'provider_connection_not_found', 'provider_connection_changed', 'provider_contribution_unavailable', 'provider_connection_disabled',
   'provider_account_grant_stale', 'provider_account_scope_required', 'provider_not_enabled_on_machine', 'provider_machine_grant_stale',
   'provider_incompatible_with_agent', 'provider_compatibility_unverified', 'provider_secret_missing', 'provider_secret_unavailable',
@@ -61,6 +62,7 @@ const ERROR_DEFAULTS = {
   [CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]: [false, 'review_connection'],
   model_not_granted: [false, 'choose_model'],
   model_selection_required: [false, 'choose_model'],
+  model_context_window_required: [false, 'review_connection'],
   permission_mode_not_granted: [false, 'review_account_grant'],
   provider_feature_disabled: [false, 'review_features'],
   provider_connection_not_found: [false, 'choose_connection'],
@@ -156,6 +158,13 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
+
+export function providerBindingIncompatibilityCodeV1(
+  result: Extract<ProviderBindingCompatibilityV1, { status: 'incompatible' }>,
+): ProviderErrorCodeV1 {
+  return result.reasons.includes('model_context_window_required')
+    ? 'model_context_window_required' : 'provider_incompatible_with_agent';
+}
 
 export function createProviderErrorV1(
   code: ProviderErrorCodeV1,

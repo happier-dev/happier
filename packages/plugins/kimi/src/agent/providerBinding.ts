@@ -23,8 +23,6 @@ function tomlString(value: string): string {
 
 function providerConfig(input: AgentProviderBindingMaterializeInput, providerType: string): string {
   const model = input.binding.selection.model;
-  const contextWindowTokens = model.contextWindowTokens;
-  if (contextWindowTokens === undefined) throw new Error('Kimi Provider binding requires the selected model context window');
   const providerId = 'happier-provider';
   const modelId = model.id;
   const lines = [
@@ -41,7 +39,7 @@ function providerConfig(input: AgentProviderBindingMaterializeInput, providerTyp
     for (const [name, value] of headers) lines.push(`${tomlString(name)} = ${tomlString(value)}`);
   }
   lines.push('', `[models.${tomlString(modelId)}]`, `provider = ${tomlString(providerId)}`, `model = ${tomlString(modelId)}`,
-    `display_name = ${tomlString(model.name)}`, `max_context_size = ${String(contextWindowTokens)}`);
+    `display_name = ${tomlString(model.name)}`, `max_context_size = ${String(model.contextWindowTokens)}`);
   if (input.binding.endpoint.protocol === 'openai-responses') lines.push('protocol = "openai_responses"');
   return `${lines.join('\n')}\n`;
 }

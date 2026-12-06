@@ -96,6 +96,7 @@ export const KIMI_PLUGIN = definePlugin({
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
+          requiresModelContextWindow: true,
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },

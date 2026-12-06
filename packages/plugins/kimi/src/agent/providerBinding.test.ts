@@ -1,6 +1,7 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol';
+import { AgentProviderBindingMaterializationV1Schema, mergeProviderCatalogV1 } from '@happier-dev/protocol';
+import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { describe, expect, it } from 'vitest';
 
 import { activate } from '../activate.js';
@@ -29,6 +30,38 @@ async function registeredAgent() {
 }
 
 describe('registered Kimi Provider binding', () => {
+  it.each([undefined, 32768])('admits a custom Chat model only with its declared context window (%s)', async (contextWindowTokens) => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const fixture = input(adapter);
+      const { rows } = mergeProviderCatalogV1({ staticModels: [],
+        manualModels: [{ id: 'custom-chat-model', addedAt: 1, ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }) }],
+        probeState: { snapshot: null, staleProbeModels: [] },
+      });
+      const model = rows[0]!.descriptor;
+      const { result } = resolveProviderBindingCompatibilityFromSourceFactsV1({
+        agentTargetKey: fixture.binding.agentTargetKey,
+        agent: PLUGIN_MANIFEST.contributes.agents[0].providerRequirements!,
+        endpoints: [{ id: 'chat', protocol: 'openai-chat', capabilities: {
+          streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'unknown',
+        } }],
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [fixture.binding.runtimeCredentialTransport!] },
+        adapterVersion: adapter.adapterVersion, model,
+      });
+      if (contextWindowTokens === undefined) {
+        expect(result).toEqual({ status: 'incompatible', reasons: ['model_context_window_required'] });
+        return;
+      }
+      expect(result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat' });
+      const materialized = await adapter.materialize({ ...fixture, binding: { ...fixture.binding,
+        selection: { ...fixture.binding.selection, model },
+      } });
+      expect(materialized).toMatchObject({ kind: 'configFile', files: [expect.objectContaining({
+        utf8: expect.stringContaining(`max_context_size = ${contextWindowTokens}`),
+      })] });
+    } finally { await activation.dispose(); }
+  });
+
   it('materializes a streaming OpenAI-compatible provider without persisting the key', async () => {
     const { activation, adapter } = await registeredAgent();
     try {
