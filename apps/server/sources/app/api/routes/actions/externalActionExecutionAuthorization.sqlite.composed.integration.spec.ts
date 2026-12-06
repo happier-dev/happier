@@ -14870,6 +14870,17 @@ describe("external Action execution authorization", () => {
                         principal: { accountId: fixture.account.id },
                         managedContinuation: { managedId: correlation.managedId, creationRequestId: runId,
                             acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
+                    const unprojectedTarget = { ...childTarget, project: { ...target.project, machineId: guest.id } };
+                    const unprojectedEnvelope = childEnvelope.v === 1 ? { ...childEnvelope, target: unprojectedTarget }
+                        : sealExternalActionRequestV2({ binding: { ...childBinding, target: unprojectedTarget },
+                            input: childInput, material, randomBytes: tweetnacl.randomBytes,
+                            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                    const unprojectedBody = { ...childBody, envelope: unprojectedEnvelope };
+                    const unprojected = await app.inject({ method: 'POST', url: childPath, payload: unprojectedBody,
+                        headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                            method: 'POST', path: childPath, body: unprojectedBody, privateKey: fixture.keyPair.secretKey }) });
+                    expect(unprojected.statusCode, unprojected.body).not.toBe(200);
+                    expect(guestDispatches).toHaveLength(1);
                     for (const sessionPlacement of [
                         { ...childTarget.project.sessionPlacement, projectFilesSource: {
                             ...target.project.sessionPlacement.projectFilesSource, directory: '/other-checkout' } },

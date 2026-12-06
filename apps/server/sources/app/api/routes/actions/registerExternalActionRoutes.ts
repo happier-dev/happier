@@ -535,10 +535,7 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
                     ? signedProject : undefined;
             const guest = body.envelope.target?.kind === 'machine' ? body.envelope.target.project : undefined;
             const expected = projectManagedWorkflowGuestProjectV1(authored, row.homeId, body.machineId);
-            if (!guest || !signedProject) throw new ManagedMachineError('request_conflict');
-            const { workspaceRefId: _sourceWorkspace, ...legacyProject } = signedProject;
-            if (!sameManagedInput(guest, expected)
-                && !sameManagedInput(guest, { ...legacyProject, machineId: body.machineId })) {
+            if (!guest || !signedProject || !sameManagedInput(guest, expected)) {
                 throw new ManagedMachineError('request_conflict');
             }
         }
