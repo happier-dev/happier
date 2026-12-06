@@ -25,6 +25,26 @@ describe('raw Account-KV canonical cipher', () => {
     }
   });
 
+  it('keeps the predecessor key read-only for raw rows and nested Account ciphertext', async () => {
+    const value = { current: true };
+    const rotated = {
+      type: 'legacy' as const,
+      secret: new Uint8Array(32).fill(8),
+      contentRoot: new Uint8Array(32).fill(9),
+      legacyContentKey: machineKey,
+    };
+    const stale = createAccountKvCipher({ mode: 'e2ee', material: rotated,
+      accountScopedWriteV2At: null, dataKeyCipher });
+    const current = createAccountKvCipher({ mode: 'e2ee', material: rotated,
+      accountScopedWriteV2At: 1, dataKeyCipher });
+    expect(await current.open(await legacy().seal(value))).toEqual({ value });
+    const ciphertext = await current.sealEncrypted(value);
+    expect(await current.open(ciphertext)).toEqual({ value });
+    await expect(legacy().open(ciphertext)).rejects.toMatchObject({ code: 're_link_required' });
+    await expect(stale.seal(value)).rejects.toMatchObject({ code: 're_link_required' });
+    await expect(stale.sealEncrypted(value)).rejects.toMatchObject({ code: 're_link_required' });
+  });
+
   it('preserves complete authenticated JSON before projection and does not confuse falsy values with failure', async () => {
     const value = { unknownFutureField: { nested: [null, false, 0, '', 'é🚀'] }, predecessor: legacyAccountKvVectors[0].value };
     const nonce = new Uint8Array(24).fill(2);

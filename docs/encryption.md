@@ -4002,6 +4002,8 @@ switches. Already-issued bearers follow the existing expiry and revocation polic
 The CLI Account KV writer selects the ciphertext format from admitted Home
 Account currentness. When that policy switches, it writes the current Account
 envelope. The same reader can open retained predecessor Account KV rows.
+Retained predecessor custody cannot seal a new raw KV row or a nested
+Account ciphertext. Both entry points use the admitted Account write policy.
 
 Transport protection applies separately to each hop that negotiates hybrid key
 exchange. Application content protection depends on the loaded client, the Account

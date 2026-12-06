@@ -1,5 +1,6 @@
 import nacl from 'tweetnacl';
 import {
+  assertAccountScopedLegacyWriteMaterial,
   openAccountScopedJsonFrameV2,
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
@@ -21,6 +22,8 @@ export type AccountKvDataKeyCipher = Readonly<{
 }>;
 export type AccountKvCipher = Readonly<{
   seal: (value: unknown) => Promise<string>;
+  /** Ciphertext for a higher-level wire envelope, without a second KV transport wrapper. */
+  sealEncrypted: (value: unknown) => Promise<string>;
   open: (encoded: string) => Promise<Readonly<{ value: unknown }>>;
 }>;
 
@@ -61,18 +64,25 @@ export function createAccountKvCipher(params: Readonly<{
     if (!opened) throw new AccountKvCipherError('account_kv_content_unreadable');
     return opened;
   }
+  const switched = usesAccountScopedV2Writes(params);
+  async function sealEncrypted(value: unknown): Promise<string> {
+    if (!material) throw new AccountKvCipherError('account_stored_json_mode_mismatch');
+    if (!switched) {
+      assertAccountScopedLegacyWriteMaterial(material);
+      return await readAes().seal(value);
+    }
+    return sealAccountScopedJsonFrameV2({
+      kind: 'raw_kv', key: readV2Key(), serialized: serializeSessionDataKeyValue(value),
+      randomBytes: params.randomBytes ?? nacl.randomBytes,
+    });
+  }
   return {
+    sealEncrypted,
     seal: async value => {
       if (!material) return encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: value })));
-      if (usesAccountScopedV2Writes(params)) {
-        const ciphertext = sealAccountScopedJsonFrameV2({
-          kind: 'raw_kv', key: readV2Key(), serialized: serializeSessionDataKeyValue(value),
-          randomBytes: params.randomBytes ?? nacl.randomBytes,
-        });
-        // UserKVStore's transport encodes stored bytes in Base64.
-        return encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: ciphertext })));
-      }
-      return await readAes().seal(value);
+      const ciphertext = await sealEncrypted(value);
+      // UserKVStore's transport encodes stored bytes in Base64.
+      return switched ? encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: ciphertext }))) : ciphertext;
     },
     open: async encoded => {
       if (encoded.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) return openV2(encoded);
