@@ -1257,6 +1257,8 @@ export async function executeSpawnSessionRequest(
                                 sessionCreatedByCaller: true,
                                 ...(committedLaunchSession.machineAccessBindingCommittedFor
                                     ? { machineAccessBindingCommittedFor: committedLaunchSession.machineAccessBindingCommittedFor } : {}),
+                                ...(committedLaunchSession.openedBirthMetadata
+                                    ? { openedBirthMetadata: committedLaunchSession.openedBirthMetadata } : {}),
                             } : undefined) : null;
                 if (!custody) {
                     if (sessionTargetPlacementPromise) await sessionTargetPlacementPromise.catch(() => undefined);

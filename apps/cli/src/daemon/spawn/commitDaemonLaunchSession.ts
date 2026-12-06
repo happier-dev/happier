@@ -27,6 +27,7 @@ import {
 } from '../connectedServices/materialization/identity';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
+import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 
@@ -80,6 +81,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   created: boolean;
   sessionCreationOutcome?: SessionCreationOutcome;
   machineAccessBindingCommittedFor?: string;
+  openedBirthMetadata?: OpenedBirthOwnerMetadata;
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
@@ -210,6 +212,19 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   }
 
   const rejoined = !createdHere;
+  const witness = createdHere ? created.launchWitness : undefined;
+  const attached = attach.attachPayload.snapshot;
+  const openedBirthMetadata: OpenedBirthOwnerMetadata | undefined =
+    witness?.openedBirth && typeof witness.rawSession.metadata === 'string'
+      && attached?.ownerMetadata && attached.ownerMetadataEnvelope
+      ? {
+          accountEncryptionMode: witness.accountEncryptionMode,
+          sharedMetadataCiphertext: witness.rawSession.metadata,
+          sessionKeyEnvelope: witness.rawSession.dataEncryptionKey ?? null,
+          ownerMetadata: attached.ownerMetadata,
+          ownerMetadataEnvelope: attached.ownerMetadataEnvelope,
+        }
+      : undefined;
   // A rejoined Session keeps the identity its first launch persisted; without
   // one, the existing-Session identity owner repairs or refuses it.
   const identity = rejoined
@@ -231,6 +246,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         ? { sessionCreationOutcome: created.sessionCreationOutcome }
         : {}),
       attachPayload: attach.attachPayload,
+      ...(openedBirthMetadata ? { openedBirthMetadata } : {}),
       options: {
         ...optionsWithoutIdentity,
         existingSessionId: created.id,

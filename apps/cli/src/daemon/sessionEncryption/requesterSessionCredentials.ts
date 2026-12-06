@@ -27,6 +27,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttp
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
+import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readPrivateOwnerFile, writePrivateOwnerFile, replacePrivateBearerFile, removePrivateBearerFile } from '../privateBearerFile';
@@ -378,10 +379,19 @@ export async function assertRequesterSessionAccountContextCurrent(input: Readonl
   throw new Error('requester_session_not_current');
 }
 
+export type OpenedBirthOwnerMetadata = Readonly<{
+  accountEncryptionMode: 'plain' | 'e2ee';
+  sharedMetadataCiphertext: string;
+  sessionKeyEnvelope: string | null;
+  ownerMetadata: SessionOwnerMetadataV1;
+  ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1;
+}>;
+
 /** Created by the receiving host after admission; never accepted from decrypted caller input. */
 type RequesterSessionBirth = Readonly<{
   sessionCreatedByCaller: true;
   machineAccessBindingCommittedFor?: string;
+  openedBirthMetadata?: OpenedBirthOwnerMetadata;
 }>;
 
 export type AdmittedRequesterSessionBootstrap = Readonly<{
@@ -622,7 +632,9 @@ async function prepareRequesterSessionBootstrapForAccount(
       if (birth?.machineAccessBindingCommittedFor !== binding.attribution.machineId) {
         await bindRequesterSessionMachineControl({ ...binding, sessionCreatedByCaller: birth?.sessionCreatedByCaller });
       }
-      const verified = await readRequesterSessionCredentialBinding(binding, {
+      const verified = await readRequesterSessionCredentialBinding({
+        ...binding, ...(birth?.openedBirthMetadata ? { openedBirthMetadata: birth.openedBirthMetadata } : {}),
+      }, {
         caller: 'custody_after_machine_binding',
         authenticatedAccountId: attribution.accountId,
       });
@@ -1199,6 +1211,7 @@ export async function verifyRequesterSessionCredentialBinding(input: Readonly<{
   verifyMachineAdmissionCurrent(signal?: AbortSignal): Promise<boolean>;
   signal?: AbortSignal;
   expectedSessionCreationTag?: string;
+  openedBirthMetadata?: OpenedBirthOwnerMetadata;
   onSessionReadRefused?: () => void;
 }>, caller: 'direct_binding'
   | 'custody_after_machine_binding' | 'custody_recovery' = 'direct_binding'): Promise<boolean> {
@@ -1269,14 +1282,28 @@ async function readRequesterSessionCredentialBinding(
               retainCredentialReference: before === true ? undefined : true,
               ...(input.signal ? { signal: input.signal } : {}) }, async (currentness): Promise<true | null | undefined | 'session_absent'> => {
               const [accountId, session] = await correspondenceRead;
-              const owner = input.expectedSessionCreationTag !== undefined && session ? tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
-                accountEncryptionMode: currentness.mode, rawSession: session }) : null;
-              const correspondence = input.expectedSessionCreationTag === undefined ? null
-                : SessionCreationCorrespondenceV1Schema.safeParse(owner?.sessionCreationCorrespondenceV1);
+              const ownedSession = readRequesterOwnedSessionRow(session, input.sessionId);
+              let correspondence: ReturnType<typeof SessionCreationCorrespondenceV1Schema.safeParse> | undefined;
+              if (input.expectedSessionCreationTag !== undefined && ownedSession) {
+                const ownerRead = { credentials: input.credentials, accountEncryptionMode: currentness.mode, rawSession: ownedSession };
+                const birth = input.openedBirthMetadata;
+                // The authenticated row still carries the exact Session key and metadata bytes admitted at birth.
+                if (birth && ownedSession.metadataLayoutVersion === 1
+                  && birth.accountEncryptionMode === currentness.mode
+                  && ownedSession.dataEncryptionKey === birth.sessionKeyEnvelope
+                  && ownedSession.metadata === birth.sharedMetadataCiphertext
+                  && isDeepStrictEqual(ownedSession.ownerMetadata, birth.ownerMetadataEnvelope)) {
+                  correspondence = SessionCreationCorrespondenceV1Schema.safeParse(
+                    birth.ownerMetadata.system?.sessionCreationCorrespondenceV1,
+                  );
+                } else {
+                  const owner = tryDecryptSessionOwnerMetadataView(ownerRead);
+                  correspondence = SessionCreationCorrespondenceV1Schema.safeParse(owner?.sessionCreationCorrespondenceV1);
+                }
+              }
               if (!input.scope && !session && !input.signal?.aborted) {
                 recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
               }
-              const ownedSession = readRequesterOwnedSessionRow(session, input.sessionId);
               const bound = accountId === input.attribution.accountId
                 && (input.scope !== undefined || ownedSession !== null)
                 && (currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null)

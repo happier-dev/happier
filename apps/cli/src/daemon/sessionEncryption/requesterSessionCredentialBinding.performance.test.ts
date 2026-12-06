@@ -7,7 +7,9 @@ import { expect, it, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import type { Credentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -50,7 +52,10 @@ it('uses the existing binding POST directly after a proven fresh requester birth
   }
 });
 
-it('opens owner metadata only for creation correspondence while retaining fresh requester authorization', async () => {
+it.each([
+  { name: 'opens owner metadata only for creation correspondence', checkBirth: false },
+  { name: 'reuses the exact birth owner envelope', checkBirth: true },
+])('$name while retaining fresh requester authorization', async ({ checkBirth }) => {
   const app = fastify();
   const origin = 'http://requester-binding.test';
   const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
@@ -76,6 +81,7 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
       agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
   const metadata = encodeBase64(encryptLegacy({ machineId: 'machine', path: '/workspace',
     sessionCreationCorrespondenceV1: correspondence }, secret));
+  let layout1Tuple: ReturnType<typeof buildSessionMetadataEnvelopeFields> | undefined;
   app.addHook('onRequest', async request => { requests.push(request.url);
     if (request.url === '/v2/sessions/session') await heldSession?.(); });
   app.addHook('onResponse', async (request, reply) => { responses.push(`${request.url} ${reply.statusCode}`); });
@@ -102,6 +108,11 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
   app.get('/v2/sessions/session', async (_request, reply) => sessionStatus !== 200
     ? reply.code(sessionStatus).send({ error: 'private-response-body' }) : ({ session: createSessionRecordFixture({ id: 'session',
     encryptionMode: 'e2ee', metadata, dataEncryptionKey: null,
+    ...(layout1Tuple ? {
+      metadataLayoutVersion: 1,
+      metadata: layout1Tuple.sharedMetadata.ciphertext,
+      ownerMetadata: layout1Tuple.ownerMetadata,
+    } : {}),
     share: role === 'owner' ? null : { accessLevel: 'view', canApprovePermissions: false },
   }) }));
   await app.ready();
@@ -114,6 +125,32 @@ it('opens owner metadata only for creation correspondence while retaining fresh 
         sessionId: 'session', serverHttpBaseUrl: origin, boundary: { machineId: 'machine', daemonToken: 'alice-daemon',
           isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: installation.secretKey }) },
       }) };
+    if (checkBirth) {
+      const layout1Metadata = { machineId: 'machine', path: '/workspace', sessionCreationCorrespondenceV1: correspondence };
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+        storedContentMode: 'e2ee', metadata: layout1Metadata, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });
+      const ownerMetadata = createSessionOwnerMetadataV1({ metadata: layout1Metadata });
+      if (!ownerMetadata.ok) throw new Error('Expected the committed owner metadata');
+      const exactBirth = { accountEncryptionMode: 'e2ee' as const, sessionKeyEnvelope: null,
+        sharedMetadataCiphertext: layout1Tuple.sharedMetadata.ciphertext,
+        ownerMetadata: ownerMetadata.ownerMetadata, ownerMetadataEnvelope: layout1Tuple.ownerMetadata };
+      const exactBinding = { ...binding, expectedSessionCreationTag: correspondence.sessionCreationTag, openedBirthMetadata: exactBirth };
+      materialReads = 0;
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(true);
+      expect(materialReads).toBe(0);
+      role = 'view';
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      role = 'owner';
+      // Valid private facts cannot cover unreadable shared state when its bytes changed.
+      layout1Tuple = { ...layout1Tuple, sharedMetadata: { ...layout1Tuple.sharedMetadata, ciphertext: 'invalid' } };
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      layout1Tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+        storedContentMode: 'e2ee', metadata: { ...layout1Metadata, sessionCreationCorrespondenceV1: {
+          ...correspondence, sessionCreationTag: `create:v1:${'b'.repeat(43)}`,
+        } }, agentState: null, encryptionKey: secret, encryptionVariant: 'legacy' });
+      expect(await verifyRequesterSessionCredentialBinding(exactBinding)).toBe(false);
+      return;
+    }
     expect(await verifyRequesterSessionCredentialBinding(binding), JSON.stringify(responses)).toBe(true);
     console.info('single binding HTTP reads', { profile: requests.filter(path => path === '/v1/account/profile').length,
       access: requests.filter(path => path === '/v1/machines/machine').length,
