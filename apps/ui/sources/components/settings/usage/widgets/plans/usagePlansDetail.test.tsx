@@ -893,6 +893,48 @@ it('edits the same monthly price draft through mounted commands and the visible 
   expect(screen.findByTestId('price.amount')!.props.value).toBe('30');
 });
 
+it('opens provider billing from an Account declaration before the Machine plugin projection is executable', async () => {
+  const { getQualifiedConnectedServiceRegistryEntry, installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection } =
+    await import('@/sync/domains/connectedServices/connectedServiceRegistry');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const { Linking } = await import('react-native');
+  const { UsageBillingButton } = await import('./UsagePlanActions');
+  const { projectUsagePlans } = await import('./usagePlansModel');
+  const { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+  const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+  const home = mountedHome!.homes.mounted!;
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
+  const now = Date.now();
+  const machine = createMachineFixture({ id: 'billing-desk', activeAt: now });
+  const read = quotaRead('work', now, []);
+  const account = read.source.ref;
+  const plan = projectUsagePlans([read], now).accounts[0]!;
+  restoreActionModuleLoader = await installRealActionExecutorModuleLoader();
+  storage.getState().applyMachines([machine], true, { sourceServerId: home.id, sourceAccountId: mountedProfile.id });
+  recordMachineRequestSucceeded({ ...lifetime.scope, machineId: machine.id });
+  installConnectedAccountDescriptorProjection({ scopeKey: home.id, status: 'loading', descriptors: [], conflicts: [], errorReason: null }, lifetime);
+  const entry = getQualifiedConnectedServiceRegistryEntry(service)!;
+  expect(entry).toMatchObject({ executable: false, projectionStatus: 'ready' });
+  const billingUrl = 'https://provider.test/admitted-billing';
+  const descriptor = { ...BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[buildQualifiedPluginContributionKey(service)]!.descriptor, billingUrl };
+  selectionTransport.mockResolvedValue({ status: 'described', service, occurrenceId: 'billing-run',
+    sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-1' } },
+    descriptor, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'setup-token', configurationReady: true,
+      configurationRevision: null, scopes: [], revisionSemantics: 'legacy_unfenced', credentialRevision: null }] });
+  const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    const screen = await renderScreen(wrap(<UsageBillingButton account={{ ...plan, source: read.source }} serverId={home.id} testID="billing" />, credentials));
+    expect(screen.findHostByTestId('billing')?.props.accessibilityState?.disabled).toBeFalsy();
+    await screen.pressByTestIdAsync('billing');
+    await expect.poll(() => open.mock.calls.map(([url]) => url)).toEqual([billingUrl]);
+  } finally {
+    open.mockRestore();
+    retireConnectedAccountDescriptorProjection(lifetime);
+  }
+});
+
 it('opens connected account sign-in from exhausted capacity through mounted and visible commands', async () => {
   const now = Date.now();
   const reading = (usedPct: number) => quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct,

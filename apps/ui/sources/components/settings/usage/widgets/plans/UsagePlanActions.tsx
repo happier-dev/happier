@@ -77,7 +77,7 @@ export function UsageBillingButton(props: Readonly<{ account: OwnedPlanAccount; 
   const machineId = useUsageSelectorMachineId();
   const registry = useProjectedConnectedServicesRegistry();
   const destinationKnown = registry.entries.some(entry => entry.service?.pluginId === props.account.service.pluginId
-    && entry.service.localId === props.account.service.localId && entry.projectedDescriptor?.billingUrl && entry.executable === true);
+    && entry.service.localId === props.account.service.localId && entry.projectionStatus === 'ready' && entry.projectedDescriptor?.billingUrl);
   const [state, setState] = React.useState<'idle' | 'pending' | 'failed'>('idle');
   const pending = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => { pending.current?.abort(); }, []);
