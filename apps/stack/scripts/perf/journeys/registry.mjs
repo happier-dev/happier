@@ -6,6 +6,11 @@ import sessionBirthPopulatedMinimum from './sessionBirthPopulated.minimum.json' 
 import workflowCreateMinimum from './workflowCreate.minimum.json' with { type: 'json' };
 import workflowExecuteMinimum from './workflowExecute.minimum.json' with { type: 'json' };
 import { buildUsageJourney, usageJourneys } from './usage.mjs';
+import machineMinimum from './machine.minimum.json' with { type: 'json' };
+import machineProcessesMinimum from './machineProcesses.minimum.json' with { type: 'json' };
+import machineServicesMinimum from './machineServices.minimum.json' with { type: 'json' };
+import machineActivityMinimum from './machineActivity.minimum.json' with { type: 'json' };
+import machineAddMinimum from './machineAdd.minimum.json' with { type: 'json' };
 
 const phases = (start, end) => ({ start, end });
 export const controlledIdleWindowMs = 300_000;
@@ -57,13 +62,13 @@ export const journeys = Object.freeze({
   'A10-open': { browser: { definition: true } },
   A10: { browser: { definition: true, fixtureOverride: true } },
   machines: { core: true, browser: route('/machines', '[data-testid="machines.index.collection:stage"]') },
-  machine: { browser: machineTab('overview') },
-  machineProcesses: { browser: machineTab('processes') },
-  machineServices: { browser: machineTab('services') },
+  machine: { justification: machineMinimum, browser: machineTab('overview') },
+  machineProcesses: { justification: machineProcessesMinimum, browser: machineTab('processes') },
+  machineServices: { justification: machineServicesMinimum, browser: machineTab('services') },
   machineUpdates: { browser: route('/machines/updates', '[data-testid="machines.updates.list"], [data-testid="machines.updates.empty"]') },
-  machineActivity: { browser: route('/machines/activity',
+  machineActivity: { justification: machineActivityMinimum, browser: route('/machines/activity',
     '[data-testid="machines.activity.card"], [data-testid="machines.activity.empty"], [data-testid="machines.activity.partialEmpty"]') },
-  machineAdd: { browser: route('/settings/machines/add', '[data-testid="settings.machines.draft.form"]') },
+  machineAdd: { justification: machineAddMinimum, browser: route('/settings/machines/add', '[data-testid="settings.machines.draft.form"]') },
   machinePresets: { browser: route('/machines/presets', '[data-testid="machine-presets.empty"], [data-testid="machine-presets.table"]') },
   machineDoctor: { browser: machineSubPage('doctor', '[data-testid="machine-runtime-inventory-summary"]') },
   machineDetails: { browser: machineSubPage('details', '[data-testid="machine-detail-remove"]') },

@@ -271,8 +271,8 @@ test('Machine page flows open their exact tab for --machine and project through 
   const input = temp.path('capture.json');
   const out = temp.path('report.json');
   await writeFile(input, JSON.stringify({ fixture: 'small', flows: { machineProcesses: {
-    requests: [{ method: 'POST', url: '/v1/machines/m1/rpc', process: 'ui', origin: '1;ui;machines;open;MachineProcessesTab.tsx#load;',
-      trigger: 'route-open', phase: 'action', requestBytes: 10, decodedBytes: 20, encodedBytes: 30, sqlStatements: 0, durationMs: 5 }],
+    requests: [{ method: 'POST', url: '/v1/machines/read-batch', process: 'ui', origin: '1;ui;machines;open;MachineProcessesTab.tsx#load;',
+      trigger: 'route-open', phase: 'action', requestBytes: 10, decodedBytes: 20, encodedBytes: 30, sqlStatements: 0, sqlFingerprints: [], durationMs: 5 }],
     frames: [], windowMs: 30, readyMs: 12,
   } } }));
   const res = await runNodeCapture([script, 'run', '--suite', 'requests', '--flow', 'machineProcesses', '--machine', 'm1', '--observations', input, '--out', out]);
