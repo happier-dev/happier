@@ -13,6 +13,10 @@ import type {
     StorageTransaction,
 } from '@happier-dev/plugin-sdk/storage';
 
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { PluginExternalActionContext } from '../invocation/services/types';
+
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
@@ -77,6 +81,16 @@ export type CreatePluginStorageOwnerParams = Readonly<{
     ephemeralScope?: PluginStorageOwnerScope;
 }>;
 
+/** Host-private authority already attached to this invocation by its admitting owner. */
+export type PluginAccountStorageRequester = Readonly<{
+    accountId?: string;
+    approvalContext?: RpcActionExecutorContext;
+    externalActionContext?: PluginExternalActionContext;
+    sessionAccount?: SavedSecretOperationContextV1;
+    agentCaller?: boolean;
+    authority?: RpcActionExecutorContext['authority'];
+}>;
+
 /**
  * The Account Data owner supplies this port once its authenticated Protocol
  * client exists. It receives the host-stamped plugin/generation lifecycle;
@@ -88,6 +102,7 @@ export type StablePluginAccountStorageHost = Readonly<{
         pluginId: string;
         occurrenceId: string;
         consumerId?: string;
+        requester?: PluginAccountStorageRequester;
         signal: AbortSignal;
         /**
          * Resource admission currentness comes from the committed registry and
@@ -640,6 +655,7 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     accountStorageCurrentness?: () => boolean | Promise<boolean>;
+    accountStorageRequester?: PluginAccountStorageRequester;
     accountStorage?: StablePluginAccountStorageHost;
     daemonDatabase?: Pick<StablePluginDaemonDatabaseHost, 'bind'>;
 }>): StorageService {
@@ -656,6 +672,7 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
         pluginId: params.pluginId,
         occurrenceId: params.occurrenceId,
         consumerId: params.consumerId,
+        requester: params.accountStorageRequester,
         signal: params.signal,
         isOccurrenceCurrent: params.accountStorageCurrentness ?? params.isOccurrenceCurrent,
     }) ?? null;

@@ -1520,18 +1520,33 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 };
                 if (retained) binding.signal.addEventListener('abort', onAbort, { once: true });
                 try {
+                    const retainedApprovalContext = approvalContext && {
+                        ...approvalContext,
+                        ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}),
+                        signal: binding.signal,
+                    };
+                    const sessionAccount = captured?.savedSecretOperationContext;
+                    const accountStorage = bindDynamicResourceAccountStorage({
+                        ...binding,
+                        requester: {
+                            ...binding.requesterContext,
+                            accountId: binding.requesterAccountId,
+                            approvalContext: retainedApprovalContext,
+                            sessionAccount,
+                        },
+                    });
                     const services = createProjectionPluginServices({ pluginId: binding.pluginId, signal: binding.signal,
-                        ...(binding.approvalContext ? { approvalContext: { ...binding.approvalContext,
-                            ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}),
-                            signal: binding.signal } } : {}),
-                        ...(captured ? { requesterAccount: captured.savedSecretOperationContext } : {}) });
+                        ...(retainedApprovalContext ? { approvalContext: retainedApprovalContext } : {}),
+                        ...(sessionAccount ? { requesterAccount: sessionAccount } : {}) });
                     if (services?.availability('secrets').status !== 'available') {
+                        if (accountStorage) return Object.freeze({ accountStorage });
                         await release();
                         return undefined;
                     }
                     const machineId = params?.resolveCurrentMachineId?.();
                     const identity = readInstallationIdentityIfExistsSync();
                     return Object.freeze({ secrets: Object.freeze({ readSavedSecret: services.secrets.readSavedSecret }),
+                        ...(accountStorage ? { accountStorage } : {}),
                         ...(machineId && identity ? { chosenMachine: Object.freeze({ machineId, installationId: identity.installationId }) } : {}),
                         ...(services.availability('storage').status === 'available' ? { daemonStorage: services.storage.daemon } : {}),
                         ...(services.availability('deploymentDatabases').status === 'available' ? { deploymentDatabases: services.deploymentDatabases } : {}),

@@ -7,6 +7,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 
 import {
     PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE,
+    type PluginAccountStorageRequester,
     type StablePluginAccountStorageHost,
 } from '@/plugins/runtime/context/storage';
 import type { ResolvedTargetAction } from '../invocation/actionExecutor';
@@ -73,6 +74,7 @@ export type ResolvePluginResourceAccountStorage = (input: Readonly<{
     resourceId: string;
     occurrenceId: string;
     hostAccessRequests: readonly TargetActionHostAccessRequest[];
+    requester?: PluginAccountStorageRequester;
     signal: AbortSignal;
     isOccurrenceCurrent(): boolean | Promise<boolean>;
 }>) => PluginAccountStorageScope | undefined;
@@ -81,6 +83,7 @@ export function createPluginResourceAccountStorageResolver(params: Readonly<{
     accountStorage?: StablePluginAccountStorageHost;
 }>): ResolvePluginResourceAccountStorage {
     return (input) => {
+        if (input.hostAccessRequests.length === 0) return undefined;
         const currentness = input.isOccurrenceCurrent();
         if (input.signal.aborted || currentness === false) {
             throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin occurrenceId is stale' });
@@ -91,6 +94,7 @@ export function createPluginResourceAccountStorageResolver(params: Readonly<{
             pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
             signal: input.signal,
+            requester: input.requester,
             isOccurrenceCurrent: input.isOccurrenceCurrent,
         }) ?? undefined;
         if (!accountStorage && input.hostAccessRequests.some(request => request.required)) {

@@ -83,7 +83,11 @@ import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/man
 import type { AccountPluginWriterClaim, AccountPluginWriterClaims, PendingAccountPluginWriterClaim } from './accountWriterClaims';
 import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type ExternalActionInnerDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 
-import type { StablePluginAccountStorageHost } from './storage';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { PluginAccountStorageRequester, StablePluginAccountStorageHost } from './storage';
 import {
     subscribePluginAccountCollectionWatchInvalidation,
     readPluginAccountAvailabilityChangeKey,
@@ -393,11 +397,12 @@ function resolveMaterial(credentials: Credentials): AccountScopedCryptoMaterial 
         : { type: 'dataKey', machineKey: credentials.encryption.machineKey };
 }
 
-function requestConfig(credentials: StoredCredentials, signal: AbortSignal) {
+function requestConfig(credentials: StoredCredentials, signal: AbortSignal, automation = false) {
     return {
         headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             Authorization: `Bearer ${credentials.token}`,
+            ...(automation ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}),
             'Content-Type': 'application/json',
         },
         // POST bodies have already passed the owning serializer. Axios's
@@ -786,7 +791,46 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         }
     };
 
-    const createBoundRequestContext = (lifecycle: BoundAccountDataLifecycle) => {
+    const createBoundRequestContext = (
+        lifecycle: BoundAccountDataLifecycle,
+        requester?: PluginAccountStorageRequester,
+    ) => {
+        const context = requester?.approvalContext;
+        const external = requester?.externalActionContext;
+        const authorizations = [
+            external?.externalActionExecutionAuthorization,
+            context?.externalActionExecutionAuthorization,
+            context?.callerInputAuthorization,
+        ];
+        const authorization = authorizations.find(proof => proof !== undefined);
+        const transport = authorization
+            ? readRequesterAccountActionTransportContext(authorization)
+            : requester?.sessionAccount;
+        const sessionCaller = Boolean(requester?.agentCaller || context?.sessionActionOrigin
+            || authorization?.binding.sessionActionOrigin || (context && isAgentCaller(context)));
+        const automation = sessionCaller || external?.authority === 'account_automation'
+            || context?.authority === 'account_automation' || requester?.authority === 'account_automation';
+        const expectedAccountId = requester?.accountId ?? context?.admittedSavedHealthCheck?.accountId
+            ?? authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId
+            ?? projectRpcRequesterWorkAttribution(context, context?.serverId)?.accountId ?? context?.runtimeAccountId;
+        const needsLocalAdmission = expectedAccountId !== undefined || sessionCaller
+            || carriesNonLocalRequesterAuthority(context) || external !== undefined;
+        const accountBaseUrl = () => transport?.serverHttpBaseUrl ?? resolveBaseUrl();
+        // Requester-bound transports do not own the installed Account's change stream.
+        // Leave that stream, retained rows, and declaration claims with its owner.
+        const accountScopeKey = () => transport ? null : currentAccountScopeKey();
+        const accountRequestConfig = (credentials: StoredCredentials, signal: AbortSignal) => (
+            requestConfig(credentials, signal, automation)
+        );
+        const transportAccountId = transport ? readAccountIdFromToken(transport.credentials.token) : null;
+        const permitsTransportCustody = transportAccountId !== null
+            && (!expectedAccountId || expectedAccountId === transportAccountId)
+            && !external?.externalActionCredential && !context?.externalActionCredential
+            && authorizations.every(proof => (
+                !proof || (proof.binding.accountId === transportAccountId && 'authentication' in proof.binding
+                    && (proof.binding.authentication.kind === 'account' || proof.binding.authentication.kind === 'terminal'))
+            ));
+
         const assertCurrentAccount = async (
             credentials: StoredCredentials,
             operationSignal?: AbortSignal,
@@ -794,13 +838,24 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             await assertBoundCurrent(lifecycle, operationSignal);
             let current = false;
             try {
-                current = await isCurrentAccount(credentials);
+                if (transport) {
+                    current = permitsTransportCustody && credentials === transport.credentials
+                        && await transport.isCurrent(signalFor(operationSignal));
+                } else {
+                    const accountId = needsLocalAdmission ? readAccountIdFromToken(credentials.token) : null;
+                    const localContext = context ? { ...context, signal: signalFor(operationSignal) } : undefined;
+                    current = (!needsLocalAdmission || (!external
+                        && (!sessionCaller || expectedAccountId !== undefined)
+                        && (!expectedAccountId || expectedAccountId === accountId)
+                        && await canUseLocalRuntimeAccount(localContext, accountId, context?.serverId)))
+                        && await isCurrentAccount(credentials);
+                }
             } catch {
                 current = false;
             }
             await assertBoundCurrent(lifecycle, operationSignal);
             if (!current) {
-                throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data is unavailable for the current Account');
+                throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data requires current custody for the admitted requester');
             }
         };
         const signalFor = (operationSignal?: AbortSignal): AbortSignal => (
@@ -808,7 +863,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         );
         const currentCredentials = async (operationSignal?: AbortSignal): Promise<StoredCredentials> => {
             await assertBoundCurrent(lifecycle, operationSignal);
-            const current = await readCredentials();
+            const current = transport ? transport.credentials : await readCredentials();
             await assertBoundCurrent(lifecycle, operationSignal);
             if (!current) {
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data requires current Account credentials');
@@ -831,11 +886,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // ApiMachine's authenticated holder owns the subscription.
                     // Borrow only its exact credential/Home identity; absent
                     // holders retain this operation's fresh transport and signal.
-                    const read = freshness === 'observed' && !params.resolveAccountEncryptionCurrentness
-                        ? readAccountEncryptionCurrentnessForRead({
-                            token: current.token, credentials: current, serverBaseUrl: resolveBaseUrl(), timeoutMs: 0, signal,
-                        })
-                        : resolveAccountEncryptionCurrentness(current, signal);
+                    const readInput = {
+                        token: current.token, credentials: current, serverBaseUrl: accountBaseUrl(), timeoutMs: 0, signal,
+                    };
+                    const read = freshness === 'observed' && (transport || !params.resolveAccountEncryptionCurrentness)
+                        ? readAccountEncryptionCurrentnessForRead(readInput)
+                        : transport
+                            ? fetchAccountEncryptionCurrentness(readInput)
+                            : resolveAccountEncryptionCurrentness(current, signal);
                     return await waitForObservation(read, signal);
                 });
                 await assertCurrentAccount(current, operationSignal);
@@ -918,12 +976,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     ...(input.diagnosticClaimAttemptId ? { claimAttemptId: input.diagnosticClaimAttemptId } : {}),
                 };
                 const response = await runTracedExternalActionInnerStage(`collection.http.${operation}`, async () => {
-                    const config = requestConfig(input.credentials, signal);
+                    const config = accountRequestConfig(input.credentials, signal);
                     const publisher = operation === 'claim' || operation === 'claim_batch'
                         ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path: input.path, body: input.body })
                         : null;
                     const result = await http.post(
-                        `${resolveBaseUrl()}${input.path}`,
+                        `${accountBaseUrl()}${input.path}`,
                         encodedBody,
                         publisher ? { ...config, headers: { ...config.headers,
                             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher } } : config,
@@ -973,9 +1031,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             publication?: DeclarationClaimPublication,
         ): Promise<PluginError | null> => {
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
-            const scopeKey = currentAccountScopeKey();
+            const scopeKey = accountScopeKey();
             if (!manifest || scopeKey === null) return null;
-            const key = JSON.stringify([resolveBaseUrl(), scopeKey, lifecycle.pluginId]);
+            const key = JSON.stringify([accountBaseUrl(), scopeKey, lifecycle.pluginId]);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
             const realDemand = triggerKind === 'collection-operation';
             const readClaimOutcome = (receipt: AccountPluginWriterClaim) => {
@@ -1191,6 +1249,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             });
         };
         return Object.freeze({
+            accountBaseUrl,
+            accountScopeKey,
+            accountRequestConfig,
+            automation,
+            needsLocalAdmission,
             assertCurrentAccount,
             signalFor,
             currentCredentials,
@@ -1905,6 +1968,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             };
 
             const {
+                accountBaseUrl,
+                accountScopeKey: resolveBoundScopeKey,
+                accountRequestConfig,
+                automation,
+                needsLocalAdmission,
                 assertCurrentAccount,
                 signalFor,
                 currentCredentials,
@@ -1912,7 +1980,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 ensureWriterClaim,
                 post,
                 request,
-            } = createBoundRequestContext(lifecycle);
+            } = createBoundRequestContext(lifecycle, binding.requester);
             // Binding a service performs no publication. The daemon publishes
             // declarations explicitly; real Collection demand claims here.
 
@@ -1925,7 +1993,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             }>;
 
             const accountKvUrl = (): string => (
-                `${resolveBaseUrl()}/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`
+                `${accountBaseUrl()}/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`
             );
 
             type KvHttpResponse = Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
@@ -1977,13 +2045,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 const encryption = await currentEncryption(credentials, operationSignal, 'observed');
                 const signal = signalFor(operationSignal);
                 const url = accountKvUrl();
-                const accountScopeKey = currentAccountScopeKey();
+                const accountScopeKey = resolveBoundScopeKey();
                 const transport = params.readTransportIdentity?.();
                 let snapshot: AccountKvObservedRow;
                 try {
                     signal.throwIfAborted();
                     if (!transport || accountScopeKey === null) {
-                        snapshot = openKvResponse(await http.get(url, requestConfig(credentials, signal)), encryption);
+                        snapshot = openKvResponse(await http.get(url, accountRequestConfig(credentials, signal)), encryption);
                     } else {
                         let states = kvReadStatesByTransport.get(transport);
                         if (!states) {
@@ -1991,7 +2059,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             kvReadStatesByTransport.set(transport, states);
                         }
                         const holdSnapshot = params.isAccountChangesCurrent?.() === true;
-                        const key = JSON.stringify([url, credentials.token, accountScopeKey, lifecycle.accountLifetimeToken, holdSnapshot,
+                        const key = JSON.stringify([url, credentials.token, accountScopeKey, lifecycle.accountLifetimeToken, holdSnapshot, automation,
                             encryption.mode, encryption.revision, readPluginAccountKvChangeKey(accountScopeKey, lifecycle.pluginId),
                             readPluginAccountAvailabilityChangeKey(accountScopeKey, lifecycle.pluginId)]);
                         let state = states.get(lifecycle.pluginId);
@@ -2006,7 +2074,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             if (!read) {
                                 const controller = new AbortController();
                                 // Each borrower retains its own invocation cancellation.
-                                const result = http.get(url, requestConfig(credentials, controller.signal))
+                                const result = http.get(url, accountRequestConfig(credentials, controller.signal))
                                     .then(response => openKvResponse(response, encryption));
                                 const observed = state;
                                 const created = { result, controller, borrowers: 0 };
@@ -2094,7 +2162,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     response = await http.post(
                         accountKvUrl(),
                         encodedBody,
-                        requestConfig(input.snapshot.credentials, signal),
+                        accountRequestConfig(input.snapshot.credentials, signal),
                     );
                 } catch {
                     throw accountKvOutcomeUnknown('Account KV write outcome is unknown');
@@ -2555,8 +2623,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // Transport and current Account admission still run for every
                     // read. Only the stored logical value is retained by this
                     // admitted contract, at its latest server-issued row revision.
-                    const scopeKey = currentAccountScopeKey();
-                    const prior = admitted?.reads;
+                    const scopeKey = resolveBoundScopeKey();
+                    const retainedForAccount = scopeKey ? admitted : undefined;
+                    const prior = retainedForAccount?.reads;
                     const sameMaterial = prior?.material === null ? material === null
                         : prior?.material !== undefined && material !== null
                             && prior.material.type === material.type
@@ -2564,15 +2633,15 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 prior.material.type === 'legacy' ? prior.material.secret : prior.material.machineKey,
                                 material.type === 'legacy' ? material.secret : material.machineKey,
                             );
-                    if (admitted && (!prior || prior.scopeKey !== scopeKey
+                    if (retainedForAccount && (!prior || prior.scopeKey !== scopeKey
                         || prior.accountLifetimeToken !== lifecycle.accountLifetimeToken
                         || prior.mode !== mode || !sameMaterial)) {
-                        admitted.reads = scopeKey ? {
+                        retainedForAccount.reads = scopeKey ? {
                             scopeKey, accountLifetimeToken: lifecycle.accountLifetimeToken,
                             mode, material, rows: new Map(),
                         } : undefined;
                     }
-                    const rows = admitted?.reads?.rows;
+                    const rows = retainedForAccount?.reads?.rows;
                     const retained = rows?.get(row.rowId);
                     // The wire schema already admits the envelope. Its mode is
                     // not implied by revision equality, including on a warm hit.
@@ -2805,7 +2874,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             materialize(row, encryption.mode, encryption.material, credentials)
                         )));
                         await assertCurrentAccount(credentials, options?.signal);
-                        const accountScopeKey = currentAccountScopeKey();
+                        const accountScopeKey = resolveBoundScopeKey();
                         if (accountScopeKey) {
                             recordCollectionQueryCursor(collection.contract, accountScopeKey, parsed.data.changeCursor);
                         }
@@ -2868,6 +2937,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         // content-free wakeup immediately so async admission
                         // cannot lose a notice; every author callback still
                         // waits for its canonical Account-owner check.
+                        const accountScopeKey = resolveBoundScopeKey();
+                        if (!accountScopeKey) {
+                            throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection watch requires the installed Account change stream');
+                        }
                         const initialCurrentness = checkBoundCurrent(lifecycle);
                         if (!('kind' in requestInput) && !collection.contract.indexes.some((index) => index.id === requestInput.index)) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch names an undeclared index');
@@ -2904,11 +2977,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             upstreamDispose?.();
                         };
                         lifecycle.signal.addEventListener('abort', dispose, { once: true });
-                        const accountScopeKey = currentAccountScopeKey();
-                        if (!accountScopeKey) {
-                            dispose();
-                            throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data is unavailable for the current Account');
-                        }
                         const recordedQuery = latestQueryCursorByCollectionKey.get(
                             collectionQueryCursorKey(collection.contract),
                         );
@@ -2928,7 +2996,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             }, (hint) => {
                                 if (disposed) return;
                                 const deliverHint = (): void => {
-                                    if (disposed || currentAccountScopeKey() !== accountScopeKey) {
+                                    if (disposed || resolveBoundScopeKey() !== accountScopeKey) {
                                         dispose();
                                         return;
                                     }
@@ -2946,7 +3014,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 };
                                 let currentness: void | Promise<void>;
                                 try {
-                                    currentness = checkBoundCurrent(lifecycle);
+                                    currentness = needsLocalAdmission
+                                        ? currentCredentials().then(() => undefined)
+                                        : checkBoundCurrent(lifecycle);
                                 } catch {
                                     dispose();
                                     return;
@@ -2974,7 +3044,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 dispose();
                             }
                         };
-                        start();
+                        if (needsLocalAdmission) {
+                            void currentCredentials().then(start, dispose);
+                        } else {
+                            start();
+                        }
                         if (initialCurrentness !== undefined) {
                             void initialCurrentness.catch(() => {
                                 dispose();

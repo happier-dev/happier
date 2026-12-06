@@ -9,6 +9,10 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
@@ -181,6 +185,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
     pluginId?: string;
     includeAvailability?: boolean;
     includeNestedAction?: boolean;
+    sharedRowOwner?: string;
     providerPluginId?: string;
     contributeToPluginId?: string;
 }>): Promise<void> {
@@ -233,7 +238,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
                 id: 'read-channel-state',
                 title: 'Read channel state',
                 scopes: ['global'],
-                surfaces: params.includeNestedAction ? ['cli', 'plugin'] : ['cli'],
+                surfaces: params.includeNestedAction ? ['cli', 'plugin'] : params.sharedRowOwner ? ['cli', 'agent'] : ['cli'],
                 execution: { target: 'daemon' },
                 placementBindings: ['primary'],
                 dangerLevel: 'safe',
@@ -280,10 +285,10 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
             );
         } finally { observation.dispose(); }
     }
-    async function readChannelState(context) {
+    async function readChannelState(context, _input = {}) {
         const accountStorage = context.services.storage.account;
         if (!accountStorage) return { marker: null, accountStorage: 'absent' };
-        const row = await accountStorage.collection({
+        const collection = accountStorage.collection({
             id: '${COLLECTION_ID}',
             schemaVersion: 1,
             schema: {
@@ -298,7 +303,13 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
             rowIdField: 'id',
             serverReadable: ['id', 'marker'],
             indexes: [],
-        }).get('connection-1');
+        });
+        const row = ${params.sharedRowOwner
+            ? `_input.edit
+                ? await collection.sharing.put({ ownerAccountId: ${JSON.stringify(params.sharedRowOwner)},
+                    expectedRevision: 1, value: { id: 'connection-1', marker: 'edited' } })
+                : await collection.sharing.get({ ownerAccountId: ${JSON.stringify(params.sharedRowOwner)}, rowId: 'connection-1' })`
+            : `await collection.get('connection-1')`};
         return { marker: row?.value?.marker ?? null };
     }
     export function activate(api) {
@@ -329,7 +340,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
         });` : ''}
         api.actions.register('read-channel-state', async (_input, context) => {
             ${params.includeNestedAction ? 'if (_input.nest) return (await poll(context)).result;' : ''}
-            return await readChannelState(context);
+            return await readChannelState(context, _input);
         });
     }`, 'utf8');
     await seedCurrentLocalPathPluginFixture({
@@ -802,6 +813,115 @@ describe('executable plugin Account Collections binding', () => {
                 status: 'executed',
                 value: { marker: HOST_MARKER },
             });
+        } finally {
+            await runtime?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    it.each([
+        { caller: 'person editing a shared row', surface: 'cli', hasCustody: true, edit: true, homeRefuses: false },
+        { caller: 'Session reading a shared row', surface: 'agent', hasCustody: true, edit: false, homeRefuses: false },
+        { caller: 'person without a grant', surface: 'cli', hasCustody: true, edit: false, homeRefuses: true },
+        { caller: 'cross-person without custody', surface: 'agent', hasCustody: false, edit: false, homeRefuses: false },
+    ] as const)('binds Collection sharing to the admitted $caller requester', async ({ surface, hasCustody, edit, homeRefuses }) => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-collection-requester-home-'));
+        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-collection-requester-plugin-'));
+        const credentialsFor = (accountId: string): StoredCredentials => ({
+            token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            encryption: null,
+        });
+        const installed = credentialsFor('installed');
+        const requester = credentialsFor('requester');
+        const requesterHome = 'https://requester.example.test';
+        const installedHome = 'https://data.example.test';
+        const collectionRequests: Array<{ url: string; principal: string; ceiling: string | undefined }> = [];
+        const { get: getPath, put: putPath } = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+        const requestId = 'collection-requester';
+        const machineId = 'machine';
+        const installationId = 'installation';
+        const serverIdentityId = 'home';
+        const sessionId = 'requester-session';
+        const sessionActionOrigin = surface === 'agent' ? {
+            v: 1 as const, caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn', callerPermissionMode: null, requestId,
+        } : undefined;
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
+            accountId: 'requester', custodianAccountId: 'installed', authentication: { kind: 'account', tokenEpoch: 0 },
+            serverIdentityId, machineId, installationId, accountEncryptionMode: 'plain',
+            actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+            ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: { machineId, installationId } } : {}),
+        } });
+        const currentness = {
+            mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+        } as const;
+        accountDataBoundary.get.mockResolvedValue({ status: 200, data: currentness });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        try {
+            const authorization = hasCustody ? await projectRequesterAccountActionAuthorization({
+                authorization: root, serverIdentityId, bootstrap: {
+                    credentials: requester, serverHttpBaseUrl: requesterHome,
+                    attribution: { serverId: 'requester-profile', accountId: 'requester', machineId, installationId },
+                    getBoundSessionId: () => sessionId, isCurrent: async () => true,
+                },
+            }) : root;
+            if (!authorization) throw new Error('Expected the admitted requester transport');
+            await seedAccountCollectionsActionFixture({ happyHomeDir, pluginRoot, sharedRowOwner: 'collection-owner' });
+            const installedDependencies = createFixtureAccountStorageDependencies(installed);
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                accountStorageDependencies: {
+                    ...installedDependencies,
+                    http: {
+                        get: installedDependencies.http!.get,
+                        async post(url, _body, config) {
+                            const put = url.endsWith(putPath);
+                            if (!url.endsWith(getPath) && !put) throw new Error(`Unexpected request ${url}`);
+                            const headers = config.headers as Record<string, string | undefined>;
+                            const auth = headers.Authorization;
+                            const principal = auth === `Bearer ${requester.token}`
+                                ? 'requester'
+                                : auth === `Bearer ${installed.token}` ? 'installed' : 'unknown';
+                            collectionRequests.push({ url, principal, ceiling: headers[AUTHORITY_CEILING_HEADER_V1] });
+                            if (homeRefuses && principal === 'requester') {
+                                return { status: 403, data: { error: 'collection_access_forbidden' } };
+                            }
+                            return { status: 200, data: {
+                                ownerAccountId: 'collection-owner', pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                                rowId: 'connection-1', access: edit ? 'edit' : 'view', encryptionMode: 'plain', encryptedDataKey: null,
+                                row: { rowId: 'connection-1', revision: put ? 2 : 1, content: { t: 'plain', v: {} },
+                                    projection: { id: 'connection-1',
+                                        marker: put ? 'edited' : url.startsWith(installedHome) ? 'installed-row' : 'requester-row' } },
+                            } };
+                        },
+                    },
+                },
+            });
+            await expect(runtime.activateContributionsOnDemand([{ pluginId: PLUGIN_ID, family: 'actions', localId: 'read-channel-state' }]))
+                .resolves.toEqual([expect.objectContaining({ pluginId: PLUGIN_ID, diagnostics: [] })]);
+            const result = await runtime.targetActionInvocations?.invoke({
+                pluginId: PLUGIN_ID, localId: 'read-channel-state', input: edit ? { edit } : {}, surface,
+                ...(sessionActionOrigin ? { sessionId } : {}),
+                approvalContext: { surface, externalActionExecutionAuthorization: authorization,
+                    ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
+            });
+            if (hasCustody) {
+                expect(collectionRequests).toEqual((edit ? [getPath, putPath] : [getPath]).map(path => ({
+                    url: requesterHome + path,
+                    principal: 'requester',
+                    ceiling: surface === 'agent' ? 'account_automation' : undefined,
+                })));
+                if (homeRefuses) {
+                    expect(result).toMatchObject({ status: 'failed', code: 'collection_access_forbidden' });
+                } else {
+                    expect(result).toEqual({ status: 'executed', value: { marker: edit ? 'edited' : 'requester-row' } });
+                }
+            } else {
+                expect(collectionRequests).toEqual([]);
+                expect(result).toMatchObject({ status: 'failed', code: 'plugin_account_storage_unavailable' });
+            }
         } finally {
             await runtime?.dispose();
             await rm(happyHomeDir, { recursive: true, force: true });

@@ -120,7 +120,7 @@ export type PluginDynamicResourceRuntime = Readonly<{
      * fail explicitly on a host without context-producer support.
      */
     createProducer?(options: Pick<PluginDynamicResourceInvocationOptionsV1,
-        'signal' | 'context' | 'readAction' | 'observeAction' | 'requesterAccount' | 'secrets'
+        'signal' | 'context' | 'readAction' | 'observeAction' | 'requesterAccount' | 'secrets' | 'accountStorage'
         | 'chosenMachine' | 'agentCaller' | 'authority' | 'daemonStorage' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>): PluginDynamicResourceProducer | Promise<PluginDynamicResourceProducer>;
 }>;
 

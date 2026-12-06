@@ -7562,6 +7562,18 @@ writer, or content row. The shared edit enters the ordinary Collection mutation
 owner, preserving its projection, index, relation and quota contracts. Revocation
 takes effect on the next request.
 
+In 0.3 development source, a daemon Action binds Account storage to its admitted
+requester. When the invocation carries requester Account custody, the binding
+uses that Account's credentials, encryption currentness and Home for reads and
+writes. An admitted agent Session carries the existing Account automation
+ceiling. Home evaluates Collection grants and revisions. Missing or retired
+requester custody returns `plugin_account_storage_unavailable` when the
+invocation cannot use its own installed Account. Requester-bound finite
+operations use fresh reads and cannot attach to the installed Account's
+Collection watch feed. A mounted Resource that declares `storage.account`
+can capture the same Account Storage handle in `createProducer`. It uses
+the admitted requester's retained custody and retires with the producer.
+
 Editors may change content while retaining existing relations. Changing a
 Collection or host relation field is owner-only; grantee attempts return
 `collection_relation_unavailable` for both existing and missing targets, without

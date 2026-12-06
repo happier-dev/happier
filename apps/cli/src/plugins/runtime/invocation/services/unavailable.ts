@@ -448,7 +448,15 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     ? { accountStorageCurrentness: binding.accountStorageCurrentness }
                     : {}),
                 ...(params.accountStorage
-                    ? { accountStorage: params.accountStorage }
+                    ? {
+                        accountStorage: params.accountStorage,
+                        accountStorageRequester: {
+                            approvalContext: seed.approvalContext,
+                            externalActionContext: seed.externalActionContext,
+                            sessionAccount: seed.requesterAccount,
+                            agentCaller: seed.surface === 'agent' || seed.initiatingActionCaller?.kind === 'session',
+                        },
+                    }
                     : {}),
             });
         },

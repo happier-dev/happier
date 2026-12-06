@@ -11,6 +11,7 @@ import { transform } from 'esbuild';
 import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
 import { buildQualifiedPluginContributionKey, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { UsageCoachFindingSchema } from '@happier-dev/protocol/usage/coach/coachFinding';
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -76,6 +77,19 @@ const BUNDLED_CHANNELS_PLUGIN_ID = 'happier.channels';
 const CHANNELS_PLUGIN_ID = BUNDLED_CHANNELS_PLUGIN_ID;
 const CHANNELS_PROVIDER_FIXTURE_ID = 'acme.channel.resource-test';
 const FIXTURE_HAPPIER_ENGINE = '^0.3.0';
+const REQUESTER_COLLECTION = {
+    id: 'mounted-connections',
+    schemaVersion: 1,
+    schema: {
+        type: 'object',
+        properties: { id: { type: 'string', maxLength: 256 }, title: { type: 'string', maxLength: 256 } },
+        required: ['id', 'title'],
+        additionalProperties: false,
+    },
+    rowIdField: 'id',
+    serverReadable: ['id', 'title'],
+    indexes: [],
+};
 const REQUESTER_SECRET_REF = formatSharedSavedSecretRefV1('dynamic-resource-fixture');
 const CHANNELS_PROVIDER_OPERATIONS = ConversationProvidersContributionProtocolV1.operations;
 
@@ -132,6 +146,7 @@ async function seedFixture(options: Readonly<{
     dormantAction?: boolean;
     contextProducer?: boolean;
     requesterCustody?: boolean;
+    requesterCollection?: boolean;
 }> = {}): Promise<Readonly<{ happyHomeDir: string; pluginRoot: string }>> {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-live-resources-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-live-resources-plugin-'));
@@ -159,6 +174,7 @@ async function seedFixture(options: Readonly<{
             }
             : { required: [], optional: [] },
         contributes: {
+            ...(options.requesterCollection ? { accountCollections: [REQUESTER_COLLECTION] } : {}),
             ...(options.dormantAction ? { actions: [{
                 id: 'inspect', title: 'Inspect', scopes: ['global'], surfaces: ['cli'],
                 execution: { target: 'daemon' }, placementBindings: ['commandPalette'], dangerLevel: 'safe',
@@ -256,7 +272,12 @@ async function seedFixture(options: Readonly<{
                         throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
                     }` : ''}
                     return {
-                        ${options.requesterCustody ? `async read() {
+                        ${options.requesterCollection ? `async read() {
+                            const connection = await options.accountStorage?.collection(${JSON.stringify(REQUESTER_COLLECTION)})
+                                .sharing.get({ ownerAccountId: 'connection-owner', rowId: 'connection-1' });
+                            return JSON.stringify({ accountId: options.requesterAccount.accountId,
+                                connection: connection?.value.title ?? null });
+                        },` : options.requesterCustody ? `async read() {
                             const value = await options.secrets.readSavedSecret(${JSON.stringify(REQUESTER_SECRET_REF)});
                             return JSON.stringify({ accountId: options.requesterAccount.accountId,
                                 usesRequesterMaterial: value === 'requester-fixture-material' });
@@ -380,11 +401,17 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
 
-    it('retains the admitted requester until its declared Resource watch closes', async () => {
-        const { happyHomeDir, pluginRoot } = await seedFixture({ contextProducer: true, requesterCustody: true });
+    it.each([
+        { service: 'Saved Secrets', requesterCollection: false },
+        { service: 'Collection access', requesterCollection: true },
+    ])('retains the admitted requester and $service until its declared Resource watch closes', async ({ requesterCollection }) => {
+        const { happyHomeDir, pluginRoot } = await seedFixture({
+            contextProducer: true, requesterCustody: true, accountStorage: requesterCollection, requesterCollection,
+        });
         const channel = await createRequesterCurrentnessSocketHarness();
         const ingress = new AbortController();
         const accountId = 'resource-requester';
+        const collectionRequests: Array<{ url: string; asRequester: boolean }> = [];
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const currentness = { mode: 'plain', version: 1, settingsVersion: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
@@ -427,8 +454,29 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             });
             const requester = readRequesterAccountActionContext(prepared?.authorization);
             if (!prepared || !requester) throw new Error('Missing admitted requester');
-            runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir,
-                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir) });
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir,
+                contributes: await resolveScopedDynamicResourceFixtureContributes(happyHomeDir),
+                ...(requesterCollection ? { accountStorageDependencies: {
+                    readCredentials: async () => ({ token: 'daemon-installed-account', encryption: null }),
+                    resolveAccountScopeKey: () => 'daemon-installed-account',
+                    resolveBaseUrl: () => 'https://installed-home.test',
+                    http: {
+                        async get() { throw new Error('Expected the sharing endpoint'); },
+                        async post(url, _body, config) {
+                            const authorization = (config.headers as Record<string, string>).Authorization;
+                            collectionRequests.push({ url, asRequester: authorization === `Bearer ${token}` });
+                            return { status: 200, data: {
+                                ownerAccountId: 'connection-owner', pluginId: PLUGIN_ID,
+                                collectionId: REQUESTER_COLLECTION.id, rowId: 'connection-1',
+                                access: 'view', encryptionMode: 'plain', encryptedDataKey: null,
+                                row: { rowId: 'connection-1', revision: 1, content: { t: 'plain', v: {} },
+                                    projection: { id: 'connection-1', title: 'Shared connection' } },
+                            } };
+                        },
+                    },
+                } } : {}),
+            });
             const request = { expectedCallerOccurrenceId: requirePluginOccurrenceId(runtime, PLUGIN_ID),
                 callerPluginId: PLUGIN_ID, resourceId: 'live-status', requesterAccountId: accountId,
                 context: { kind: 'surface' as const, mountInstanceKey: 'requester-custody', launchInput: null } };
@@ -449,7 +497,19 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
             expect(control().producerSignal?.aborted).toBe(false);
             // Read through the live producer after ingress cleanup, including its private SDK service.
             const value = await runtime.readUiResource!(request);
-            expect(JSON.parse(new TextDecoder().decode(value.bytes))).toEqual({ accountId, usesRequesterMaterial: true });
+            expect(JSON.parse(new TextDecoder().decode(value.bytes))).toEqual({
+                accountId,
+                ...(requesterCollection ? { connection: 'Shared connection' } : { usesRequesterMaterial: true }),
+            });
+            if (requesterCollection) {
+                expect(collectionRequests.length).toBeGreaterThan(0);
+                for (const request of collectionRequests) {
+                    expect(request).toEqual({
+                        url: 'https://resource-home.test' + PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get,
+                        asRequester: true,
+                    });
+                }
+            }
             expect(verify.mock.calls).toHaveLength(admissions);
             expect(control().factoryCreations).toBe(1);
             expect(runtime.closeUiResourceWatch!({ callerPluginId: PLUGIN_ID, requesterAccountId: accountId,
