@@ -155,6 +155,21 @@ describe('CommandPaletteProvider keyboard shortcuts', () => {
         });
     });
 
+    it('registers the arrangement switch only where the focused page follows an arrangement', async () => {
+        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const { notifyShellColumnActionOwnersChanged, registerShellColumnActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+        // A phone's page: one column, no arrangement to switch.
+        let owner = { present: true, visible: true, available: true, arrangementAvailable: false };
+        const unregister = registerShellColumnActionOwner('main', () => owner);
+        try {
+            await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
+            expect(testState.keyboardHandlers?.['panes.arrangement.toggle']).toBeUndefined();
+
+            await act(async () => { owner = { ...owner, arrangementAvailable: true }; notifyShellColumnActionOwnersChanged(); });
+            expect(testState.keyboardHandlers?.['panes.arrangement.toggle']).toBeTypeOf('function');
+        } finally { unregister(); }
+    });
+
     it('claims no Escape layer while no open is pending, so a page below it keeps its own keys', async () => {
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
         // The module registry is reset per test: read the stack the provider registered into.

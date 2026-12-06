@@ -27,7 +27,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 const source: SessionAgentContinuationSourceState = {
     currentBackendTargetKey: 'agent:happier.agent.claude/claude', storageKind: 'persisted',
-    canEditSession: true, machinePresence: 'online', hasConversationToCarry: true,
+    canEditSession: true, machinePresence: 'online', namesNoMachine: false, hasConversationToCarry: true,
 };
 let scope: ServerAccountScope;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;

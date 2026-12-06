@@ -110,6 +110,7 @@ const supportedSource: SessionAgentContinuationSourceState = {
     storageKind: 'persisted',
     canEditSession: true,
     machinePresence: 'online',
+    namesNoMachine: false,
     hasConversationToCarry: true,
 };
 

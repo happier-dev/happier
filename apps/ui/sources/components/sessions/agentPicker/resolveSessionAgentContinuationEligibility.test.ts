@@ -40,6 +40,7 @@ const eligibleSource: SessionAgentContinuationSourceState = {
     storageKind: 'persisted',
     canEditSession: true,
     machinePresence: 'online',
+    namesNoMachine: false,
     hasConversationToCarry: true,
 };
 
@@ -64,6 +65,16 @@ describe('resolveSessionAgentContinuationEligibility', () => {
             source: { ...eligibleSource, currentBackendTargetKey: currentEntry!.backendTargetKey },
             inspection: SUPPORTED,
         })).toEqual({ status: 'current' });
+    });
+
+    it('settles a Session that names no Machine as a Session fact, never as a read still in flight', () => {
+        const source = { ...eligibleSource, machinePresence: 'unknown' as const, namesNoMachine: true };
+        expect(resolveSessionAgentContinuationSessionReason(source)).toBe('no_machine');
+        expect(resolveSessionAgentContinuationEligibility({
+            entry: builtInEntry('codex'),
+            source,
+            inspection: { status: 'checking' },
+        })).toEqual({ status: 'unavailable', kind: 'local', reason: 'no_machine' });
     });
 
     it('offers another built-in Agent when the machine reports continuation support', () => {

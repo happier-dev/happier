@@ -326,6 +326,24 @@ describe('KeyboardShortcutProvider', () => {
             expect(execute('panes.focus.right')).toBe(false);
         } finally { stop(); await screen.unmount(); }
     });
+    it('offers a named focus command only while its region is on screen', async () => {
+        const { paneRegionFocus } = await import('@/components/appShell/panes/paneRegionFocus');
+        let snapshot: KeyboardShortcutContextSnapshot;
+        function Probe() { snapshot = useKeyboardShortcutContextSnapshot(); return null; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const owner = (visible: boolean) => () => ({ visible, containsFocus: false, focus: () => true });
+        try {
+            // A phone draws no rail, no session-list column and no right tabs: none of them registers.
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(false);
+            const stopHidden = paneRegionFocus.register('rail', owner(false));
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(false);
+            stopHidden();
+            const stop = paneRegionFocus.register('rail', owner(true));
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.rail')).toBe(true);
+            expect(snapshot!.registration?.isCommandAvailable('panes.focus.right')).toBe(false);
+            stop();
+        } finally { await screen.unmount(); }
+    });
     it('keeps browser hints aligned with disabled, rebound and unavailable commands', async () => {
         testState.platformOS = 'web';
         vi.stubGlobal('navigator', { platform: 'Win32' });

@@ -1613,6 +1613,9 @@ export function useSessionComposerController({
         sessionPresent: true,
         retrySignal: socketConnectionGeneration,
     });
+    // Readable metadata that names no Machine is a settled fact about this Session;
+    // unreadable metadata is still resolving and keeps the rows asking.
+    const sessionNamesNoMachine = ownerMetadata !== null && !(typeof machineId === 'string' && machineId.length > 0);
     const agentContinuationSource = React.useMemo(() => ({
         currentBackendTargetKey: providerAgentTargetKey,
         // Whether THIS Session's transcript is Happier's or its Agent's own, from
@@ -1623,13 +1626,14 @@ export function useSessionComposerController({
         canEditSession: hasWriteAccess,
         machinePresence: machineReachability === 'unknown' ? 'unknown' as const
             : machineReachability === 'reachable' ? 'online' as const : 'offline' as const,
+        namesNoMachine: sessionNamesNoMachine,
         // The Session's transcript sequence, which only a written transcript
         // record advances. Zero is therefore the one state in which a switch
         // provably carries nothing — and it is read from the Session row the
         // screen already holds rather than from a transcript page that may not
         // be loaded.
         hasConversationToCarry: session.seq > 0,
-    }), [hasWriteAccess, machineReachability, providerAgentTargetKey, session]);
+    }), [hasWriteAccess, machineReachability, providerAgentTargetKey, session, sessionNamesNoMachine]);
     // Reconnects and daemon replacement invalidate continuation answers;
     // unrelated daemon publications and presence heartbeats do not.
     const continuationDaemonGeneration = resolveSessionContinuationDaemonGeneration(sessionMachineRecord);

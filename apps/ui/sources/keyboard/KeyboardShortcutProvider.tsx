@@ -39,7 +39,7 @@ import { createFindSurfaceRegistry, type FindSurfaceRegistration, type FindSurfa
 import { registerFindActionRuntime } from './findActionRuntime';
 import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer } from './escape';
 import { isComposerTypeToFocusKey } from './composer';
-import { focusNamedPaneRegion, focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
+import { focusNamedPaneRegion, focusPaneRegion, isNamedPaneRegionVisible, type PaneKeyboardRegion } from '@/components/appShell/panes/paneRegionFocus';
 import { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
 import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
 import { attachModifierHoldHints } from './modifierHoldHints';
@@ -152,6 +152,9 @@ const NO_DISABLED_COMMAND_IDS: readonly KeyboardCommandId[] = Object.freeze([]);
 const NO_OWNED_COMMAND_IDS: readonly KeyboardCommandId[] = Object.freeze([]);
 const NO_SHORTCUT_OVERRIDES: NonNullable<Parameters<typeof buildKeyboardShortcutLabels>[2]>['overrides'] = Object.freeze({});
 
+/** Each named focus command's region, from the one metadata owner its handler is built from. */
+const PANE_FOCUS_REGION_BY_COMMAND_ID: ReadonlyMap<KeyboardCommandId, PaneKeyboardRegion> = new Map(
+    PANE_FOCUS_KEYBOARD_COMMAND_METADATA.map(({ id, region }) => [id, region]));
 const HANDLER_KEY_SIGNATURE_SEPARATOR = '\u0000';
 
 function buildHandlerKeySignature(handlers: KeyboardShortcutHandlers): string {
@@ -591,7 +594,10 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     }, [enabled]);
     const isCommandAvailable = React.useCallback((commandId: KeyboardCommandId): boolean => {
         const options = dispatcherOptionsRef.current;
+        // A named focus command exists only while its region is drawn: a phone has no rail, list column or right tabs.
+        const focusRegion = PANE_FOCUS_REGION_BY_COMMAND_ID.get(commandId);
         return enabled && options.handlers[commandId] !== undefined
+            && (focusRegion === undefined || isNamedPaneRegionVisible(focusRegion))
             && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true);
     }, [enabled]);
     const submitFindInput = React.useCallback((): boolean => {

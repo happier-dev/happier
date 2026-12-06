@@ -466,6 +466,7 @@ function resolveTargetRowUnavailableText(
         // Facts about this Session, decided before any target is considered.
         case 'read_only':
         case 'external_session':
+        case 'no_machine':
             return null;
     }
 }

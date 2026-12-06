@@ -128,6 +128,7 @@ const supportedSource: SessionAgentContinuationSourceState = {
     storageKind: 'persisted',
     canEditSession: true,
     machinePresence: 'online',
+    namesNoMachine: false,
     hasConversationToCarry: true,
 };
 
@@ -1173,6 +1174,18 @@ describe('useInSessionAgentPickerControls', () => {
         await openPicker(hook);
 
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
+    });
+
+    it('shows no Agent rail for a Session that names no Machine, instead of rows waiting on a read nobody can ask', async () => {
+        const hook = await renderControls({
+            entries: [entry('claude'), entry('codex'), entry('gemini')],
+            source: { ...supportedSource, machinePresence: 'unknown', namesNoMachine: true },
+            machine: { ...onlineMachine, machineId: null },
+        });
+        await openPicker(hook);
+
+        expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
     it('never calls an offline machine and keeps candidates visible with its reason', async () => {

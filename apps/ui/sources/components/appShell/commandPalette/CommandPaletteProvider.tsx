@@ -79,7 +79,7 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { TERMINAL_JUMP_ROUTE_PARAM } from '@/components/sessions/terminal/jump/terminalJumpTarget';
 import { NextPendingNavigationHost } from '@/components/sessions/pendingNavigation/NextPendingNavigationHost';
 import { t } from '@/text';
-import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
+import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { readActiveFileViewActionOwner, readShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, readTranscriptMessageCursorActions } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
@@ -146,6 +146,8 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const router = useRouter();
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const { toggle: togglePaneArrangement } = usePaneArrangement();
+    // Registered only where the focused page follows an arrangement, so a phone is never offered the switch.
+    const paneArrangementAvailable = usePaneArrangementAvailable();
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const openNewSession = useOpenNewSession();
     // Sessions are read when commands are built (`buildCommands`) and followed only while the palette
@@ -723,11 +725,11 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 return 'handled';
             },
             'appearance.theme.toggle': toggleTheme,
-            'panes.arrangement.toggle': () => {
+            ...(paneArrangementAvailable ? { 'panes.arrangement.toggle': () => {
                 if (!readShellColumnActionOwner('main')?.arrangementAvailable) return 'pass';
                 togglePaneArrangement();
                 return 'handled';
-            },
+            } } satisfies KeyboardShortcutHandlers : {}),
             'session.new': openNewSession,
             ...(workflowsEnabled ? { 'workflow.new': openNewWorkflow, 'workflow.createWithAgent': openWorkflowAgentAuthoring } : {}),
             'search.textInFiles': () => showCommandPalette(undefined, undefined, { source: 'fileContent' }),
@@ -743,7 +745,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 router.push('/settings' as any);
             },
         }),
-        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
+        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, destinationKeyboardHandlers, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, paneArrangementAvailable, router, showCommandPalette, toggleTheme, togglePaneArrangement],
     );
     return (
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>

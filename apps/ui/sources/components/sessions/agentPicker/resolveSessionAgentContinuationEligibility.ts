@@ -24,7 +24,12 @@ export type SessionAgentContinuationSessionReason =
      * The transcript is owned by the Agent's own store rather than by Happier, so
      * there is no Happier conversation for another Agent to continue.
      */
-    | 'external_session';
+    | 'external_session'
+    /**
+     * The Session's own record names no Machine, so there is nothing to ask and
+     * nowhere another Agent could run. This is settled, not a read in flight.
+     */
+    | 'no_machine';
 
 /**
  * Why this Session, rather than the machine, or one exact target, cannot continue
@@ -79,6 +84,12 @@ export type SessionAgentContinuationSourceState = Readonly<{
     storageKind: SessionStorageKind;
     canEditSession: boolean;
     machinePresence: SessionContinuationMachinePresenceV1;
+    /**
+     * True once the Session's record is readable and names no Machine. While the
+     * record is still resolving this stays false, so a Machine that is merely not
+     * known yet keeps `checking` and is never presented as absent.
+     */
+    namesNoMachine: boolean;
     /**
      * Whether this Session has a transcript for a switch to carry across.
      *
@@ -136,6 +147,7 @@ export function resolveSessionAgentContinuationSessionReason(
 ): SessionAgentContinuationSessionReason | null {
     if (!source.canEditSession) return 'read_only';
     if (source.storageKind === 'direct') return 'external_session';
+    if (source.namesNoMachine) return 'no_machine';
     return null;
 }
 

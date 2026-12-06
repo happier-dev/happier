@@ -17,6 +17,10 @@ export function createPaneRegionFocusModel() {
             entries.set(read, fallback);
             return () => { entries.delete(read); if (entries.size === 0) owners.delete(region); };
         },
+        /** Whether a named region is on screen now: what a "Focus …" command needs before it is offered. */
+        isRegionVisible(region: PaneKeyboardRegion): boolean {
+            return readOwner(region)?.visible === true;
+        },
         focusRegion(region: PaneKeyboardRegion, entry?: PaneRegionFocusEntry): boolean {
             const owner = readOwner(region);
             return owner?.visible === true && owner.focus(entry);
@@ -41,6 +45,7 @@ export function createPaneRegionFocusModel() {
 
 export const paneRegionFocus = createPaneRegionFocusModel();
 export function focusPaneRegion(direction: 'next' | 'previous'): boolean { return paneRegionFocus.focus(direction); }
+export function isNamedPaneRegionVisible(region: PaneKeyboardRegion): boolean { return paneRegionFocus.isRegionVisible(region); }
 export function focusNamedPaneRegion(region: PaneKeyboardRegion, entry?: PaneRegionFocusEntry): boolean {
     return paneRegionFocus.focusRegion(region, entry);
 }

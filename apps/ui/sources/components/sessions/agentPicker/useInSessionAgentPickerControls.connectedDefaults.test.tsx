@@ -152,7 +152,7 @@ describe('continuation target account discovery', () => {
                 } },
             }),
             featureDecision: { state: 'enabled' },
-            source: { currentBackendTargetKey: 'agent:happier.agent.claude/claude', storageKind: 'persisted', canEditSession: true, machinePresence: 'online', hasConversationToCarry: true },
+            source: { currentBackendTargetKey: 'agent:happier.agent.claude/claude', storageKind: 'persisted', canEditSession: true, machinePresence: 'online', namesNoMachine: false, hasConversationToCarry: true },
             machine: { machineId: 'machine-1', serverId: connection.home.id, connectionGeneration: 1, daemonGeneration: 1 },
             detail: { capabilityServerId: connection.home.id, machineId: 'machine-1', cwd: '/repo' },
         });
