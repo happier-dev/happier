@@ -19,6 +19,9 @@ import type { SessionServerStartDraftSeed } from './serverStartDraftComposer';
 import type { SessionServerStartDraftRecipe } from './useSessionServerStartDraftRecipe';
 import { SessionPlacementChips } from './placement/SessionPlacementChips';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { SESSION_COMPOSER_CHIP_FIELDS } from './sessionComposerChipFields';
+
+export { SESSION_COMPOSER_CHIP_FIELDS } from './sessionComposerChipFields';
 
 /** The recipe fields this composer edits through the Session-owned authoring controls, in reading order. */
 const AGENT_FIELDS: readonly SessionAuthoringFieldId[] = [
@@ -28,11 +31,6 @@ const TOOL_FIELDS: readonly SessionAuthoringFieldId[] = [
     'capabilitySelection', 'connectedServices', 'unlistedTools', 'allowedTools',
 ];
 
-/**
- * What an added agent shows as composer chips (lab dpRev `add`): engine, Runs through, permissions. A
- * workflow's "Who runs it" shows the same set (WF-REDESIGN-1116), so both read it here.
- */
-export const SESSION_COMPOSER_CHIP_FIELDS: readonly SessionAuthoringFieldId[] = ['agentTarget', 'connectedServices', 'permissionMode', 'approvalProfileId'];
 const CHIP_FIELDS = SESSION_COMPOSER_CHIP_FIELDS;
 
 /**

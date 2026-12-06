@@ -12,7 +12,7 @@ import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/SessionServerStartDraftComposerBody';
+import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { listWorkflowStepOverriddenFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';

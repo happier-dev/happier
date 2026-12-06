@@ -15,7 +15,7 @@ import {
   retireUnavailableSessionAuthoringRuntimeDescriptor,
   type SessionAuthoringControlFacts,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/SessionServerStartDraftComposerBody';
+import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
