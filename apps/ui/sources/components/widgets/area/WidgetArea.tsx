@@ -71,7 +71,7 @@ import { isWidgetFollowingSurfaceSlot, useWidgetInstanceBindingLabel } from '@/c
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { runAcknowledgedWidgetSetupCommand, widgetGroupSurfaceContext, widgetProvidedContext, type WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameSourcePolicy, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptionNamed, readWidgetFrameSourcePolicy, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { t } from '@/text';
 import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceCurrentUiContextEligibility, usePluginSurfaceFocusEligibility, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -826,6 +826,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // A body that names nothing here releases the source line its definition holds (fix 19).
     const [captionHeld, setCaptionHeld] = React.useState(true);
     const sourcePolicy = readWidgetFrameSourcePolicy(instance.definition, surface.owner);
+    // Before the body mounts, the line is held only for a card its definition says will name something here.
+    const captionNamed = readWidgetFrameCaptionNamed(instance.definition, instance.bindings, followsPage);
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     // An unnamed widget may take its name and mark from its body ("CPU", not the generic "Metric"); a given name wins.
     const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
@@ -1036,7 +1038,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 source={sourcePolicy === 'none' ? undefined
                     : groupNamesFollowed ? bodyCaption ?? undefined
                         : groupFollowSource ?? bodyCaption ?? bindingLabel ?? sourceName ?? undefined}
-                sourceHeld={captionHeld && sourcePolicy === 'bodyCaption'}
+                sourceHeld={captionHeld && captionNamed && sourcePolicy === 'bodyCaption'}
                 pageSection={pageSection}
                 meta={bodyMeta}
                 grouped={parent !== undefined}

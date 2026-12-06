@@ -1,11 +1,10 @@
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX, USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX } from '@happier-dev/plugin-ui/presentation';
+import { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { getPreferredLanguage, t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
@@ -35,8 +34,10 @@ import {
 } from './usageBodyKit';
 import { useUsageAgentRecordingBuckets, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody, USAGE_RHYTHM_CHART_STYLE_NAME } from './UsageChartStyleBodies';
-import { CALENDAR_STYLE_NAME, UsageCalendarArtStyleBody, isUsageCalendarArtStyle } from './UsagePlanetFamilyBodies';
+import { CALENDAR_STYLE_NAME, UsageCalendarArtStyleBody } from './UsagePlanetFamilyBodies';
 import { usageActiveDayBasis, usageChartValuesLabels } from './usageChartHost';
+import { USAGE_RHYTHM_HOURS_CHART, usageRhythmSpacing, usageRhythmStyles } from './usageBodyReadingRoom';
+import { isUsageCalendarArtStyle, isUsageRhythmOriginalStyle } from './usageRhythmStyle';
 
 /**
  * The frame's name for a Rhythm Style while its first read is in flight: the same name its body lends once it mounts,
@@ -56,6 +57,7 @@ export function UsageRhythmStyleIdentity(props: Readonly<{ style: string | undef
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRhythmWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
+  if (isUsageRhythmOriginalStyle(style)) return <UsageRhythmWidgetOriginal {...props} />;
   if (style === 'sky') return <UsageSkyStyleBody {...props} />;
   if (style === 'weekTide') return <UsageWeekTideStyleBody {...props} />;
   if (style === 'daylight') return <UsageDaylightStyleBody {...props} />;
@@ -114,11 +116,11 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   return (
     <UsageRhythmChart theme={chartTheme} width={width} testID={props.testID}
       label={t('usage.workRhythm')} values={{ ...usageChartValuesLabels(), valueColumn: t('usage.events') }}
-      spacing={{ body: theme.space.s12, blocks: theme.space.s20, block: theme.space.s8 }}
+      spacing={usageRhythmSpacing(theme)}
       headings={{
-        calendar: <Text style={styles.label}>{t('usage.board.howYouWork.activeDays')}</Text>,
-        weekdayHour: <Text style={styles.label}>{t('usage.board.howYouWork.weekdayHour')}</Text>,
-        byHour: <Text style={styles.label}>{t('usage.board.howYouWork.byHour')}</Text>,
+        calendar: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.activeDays')}</Text>,
+        weekdayHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.weekdayHour')}</Text>,
+        byHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.byHour')}</Text>,
       }}
       calendar={hasCalendar && calendar ? {
         ...calendar,
@@ -132,9 +134,7 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
       hours={hasRhythm && (width === undefined || !matrix) ? {
         label: t('usage.workRhythm'),
         series: createUsageHourRhythmSeries(view.hourRhythm, accent, theme.colors.border.default),
-        variant: 'bar', size: 'tile', viewportHeight: 52, barGap: 2, barMinHeight: 2,
-        axisTicks: [{ label: '12A', bucket: 0 }, { label: '6A', bucket: 6 }, { label: '12P', bucket: 12 }, { label: '6P', bucket: 18 }],
-        showGrid: false, showAnnotations: true, showReadout: false,
+        ...USAGE_RHYTHM_HOURS_CHART,
         renderBucket: usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: t('usage.board.howYouWork.byHour') }),
       } : undefined}
       footer={<UsageCoverageLine
@@ -145,10 +145,3 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
       />} />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  label: {
-    ...Typography.variant('body', 'semiBold'),
-    color: theme.colors.text.secondary,
-  },
-}));

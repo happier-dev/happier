@@ -284,8 +284,9 @@ export type HappierWidgetFrameProps = Readonly<{
    */
   sourcePlacement?: 'inline' | 'below' | 'fit';
   /**
-   * The widget declares that its body names its source once it reads ("Last 7 days"). Under the title, the
-   * frame holds that line from the first paint, so the header keeps its height when the name arrives.
+   * The widget declares that its body names its source once it reads ("Last 7 days"). Under the title (`below`, and
+   * `fit`, where a phone's caption wraps under it), the frame holds that line from the first paint, so the header
+   * keeps its height when the name arrives.
    */
   sourceHeld?: boolean;
   /** Freshness ("as of 10:42") or a count, only when the source knows it. */
@@ -452,7 +453,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
     if (event.nativeEvent.layout.y > 0 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
   };
-  const sourceBelowHeader = (below && !item && !row) || fitBelow;
+  const sourceWrappedBelow = (below && !item && !row) || fitBelow;
   // Stacked under the title, the source never competes for the title's width.
   let source: ReactNode;
   if (isHappierWidgetFrameSourceDescriptor(props.source)) {
@@ -470,7 +471,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
           ? props.renderSourceGlyph(bound.binding)
           : <DefaultSourceGlyph binding={bound.binding} color={environmentTheme?.colors.secondaryText ?? DISCLOSURE_FALLBACK_INK} testID={`${testID}.source.glyph`} />}
         <View style={{ flexShrink: 1, minWidth: 0 }}>
-          {renderText({ role: 'source', text, testID: `${testID}.source.text`, ...(sourceBelowHeader || fit ? { numberOfLines: 2 } : {}) })}
+          {renderText({ role: 'source', text, testID: `${testID}.source.text`, ...(sourceWrappedBelow || fit ? { numberOfLines: 2 } : {}) })}
         </View>
       </View>
     );
@@ -481,14 +482,17 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
       && props.source.trim() === props.title.trim();
     const plain: ReactNode = repeatsTitle ? null
       : below || fit ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
-    source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceBelowHeader || fit ? 2 : undefined);
+    source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceWrappedBelow || fit ? 2 : undefined);
   }
-  if (below && props.sourceHeld && isEmptySlot(source))
+  // Fitting, the held line stands where a wrapped caption lands: under the whole header.
+  const heldBelow = (below || fit) && props.sourceHeld === true && isEmptySlot(source);
+  if (heldBelow)
     source = (
       <View testID={`${testID}.source.held`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden>
         {renderText({ role: 'source', text: '\u00a0', testID: `${testID}.source.heldText` })}
       </View>
     );
+  const sourceBelowHeader = sourceWrappedBelow || (fit && heldBelow);
   const meta = below ? props.meta
     : resolveHappierWidgetFrameMeta({ widthPx, meta: props.meta, ...(props.compactMeta === undefined ? {} : { compactMeta: props.compactMeta }) });
   const hairline =

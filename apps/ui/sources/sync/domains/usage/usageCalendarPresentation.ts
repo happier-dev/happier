@@ -17,6 +17,17 @@ export type UsageCalendarRange = Readonly<{
     timeZoneOffsetMinutes: number;
 }>;
 
+/**
+ * How many days a calendar of this range draws as one strip of day cells; a range longer than a month draws the week
+ * grid instead (`undefined`). The settled calendar and the room its first read holds both ask here.
+ */
+export function resolveUsageCalendarStripDays(range: Readonly<{ startMs: number; endMs: number; timeZoneOffsetMinutes: number }>): number | undefined {
+    const days = Math.max(0, Math.round((resolveUsageBucketBounds('day', range.endMs - 1, range.timeZoneOffsetMinutes).bucketStartMs
+        - resolveUsageBucketBounds('day', range.startMs, range.timeZoneOffsetMinutes).bucketStartMs) / 86_400_000) + 1);
+    return days <= USAGE_CALENDAR_STRIP_MAX_DAYS ? days : undefined;
+}
+const USAGE_CALENDAR_STRIP_MAX_DAYS = 30;
+
 /** Current calendars carry their admitted range; older replies retain their witnessed endpoint. */
 export function resolveUsageShownCalendarRange(query: UsageQuery, coverage?: UsageAnalyticsCoverage,
     accounting?: UsageAnalyticsQueryResponse, observationRange?: UsageQueryResultSlice['accountingObservationRange']): UsageCalendarRange | null {

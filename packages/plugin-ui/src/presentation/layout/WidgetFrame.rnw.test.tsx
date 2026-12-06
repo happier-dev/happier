@@ -295,6 +295,18 @@ describe('HappierWidgetFrame', () => {
     expect(byId(mount({ sourcePlacement: 'below', source: undefined }).container, 'frame.source.held')).toBeNull();
   });
 
+  it('holds a phone caption’s line under the whole header, where a wrapped caption lands', () => {
+    // Usage at 390 (fit): the Rhythm card's caption wraps under its header once the body names it; held, the header
+    // already has that line, so the card below does not move. An undeclared card keeps a one-line header.
+    const held = mount({ sourcePlacement: 'fit', source: undefined, sourceHeld: true });
+    const line = byId(held.container, 'frame.source.held');
+    expect(line).not.toBeNull();
+    expect(byId(held.container, 'frame.titleBlock')!.contains(line)).toBe(false);
+    expect(byId(held.container, 'frame.header')!.contains(line)).toBe(true);
+    expect(byId(mount({ sourcePlacement: 'fit', source: undefined }).container, 'frame.source.held')).toBeNull();
+    expect(byId(mount({ sourcePlacement: 'fit', source: 'Last 7 days', sourceHeld: true }).container, 'frame.source.held')).toBeNull();
+  });
+
   it('draws a widget card on one identity line (mark · title · source · meta · controls) and stacks only an item card', () => {
     // A glance on Home or a Board (atmosphere lab, berthd): the mark sits on the title's line, and so do its controls.
     for (const placement of ['home', 'board'] as const) {

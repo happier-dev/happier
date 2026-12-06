@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
 import { type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { formatUsageCalendarDate, usageMissingBucketValue, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
+import { formatUsageCalendarDate, resolveUsageCalendarStripDays, usageMissingBucketValue, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { withUsageAccentAlpha } from './usageAccent';
 import { RippleCell, rippleDelayMs } from '@/components/instrument/charts/RippleGrid';
 import { useMotionPreferences } from '@/components/instrument';
@@ -27,10 +27,7 @@ export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonl
     const range = input.range;
     const firstDate = input.calendarDays[0]?.date;
     const startMs = range?.startMs ?? (range && firstDate ? resolveUsageCalendarDateStart(firstDate, range.timeZoneOffsetMinutes) : undefined);
-    const rangeDays = range && startMs !== undefined
-        ? Math.max(0, Math.round((resolveUsageBucketBounds('day', range.endMs - 1, range.timeZoneOffsetMinutes).bucketStartMs
-            - resolveUsageBucketBounds('day', startMs, range.timeZoneOffsetMinutes).bucketStartMs) / 86_400_000) + 1) : undefined;
-    const days = range ? rangeDays !== undefined && rangeDays <= 30 ? rangeDays : undefined : input.days;
+    const days = range ? startMs !== undefined ? resolveUsageCalendarStripDays({ ...range, startMs }) : undefined : input.days;
     const known = new Set(input.calendarDays.map(day => day.date));
     const dayRange = range && { ...range, granularity: 'day' as const };
     const recordedStarts = input.recordedBucketStarts;

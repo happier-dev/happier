@@ -288,6 +288,9 @@ const AXIS_TICK_REACH_PX = 40;
 const MIN_AREA_RUN_SAMPLES = 4;
 
 /** A host can supply the last exact reading, whether or not its mark is drawn. */
+/** The gap under each annotation line above the plot ("9P · Busiest"); a first read holding that line holds it too. */
+export const HAPPIER_SERIES_ANNOTATION_GAP_PX = 6;
+
 export const HappierSeriesTrailingReadingContext = createContext<readonly HappierSeries[] | null>(null);
 
 export function StackedSeriesChart(props: StackedSeriesChartProps) {
@@ -934,7 +937,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       if (visibleWidth !== null) setWidth(visibleWidth);
     // A chart still being read has no bars to size it: its plot fills its column until they land.
     }} style={props.width ? { width: props.width } : props.pending ? { alignSelf: 'stretch' } : undefined}>
-    {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: 6 }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
+    {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
       {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: props.scaleGutter ?? 0, top: peakInset, height }}>
         {(props.scaleTicks ? props.scaleTicks.map((tick) => inset + geometry.yAt(tick.value))

@@ -12,6 +12,7 @@ import {
   type UsageBodyReadingShape,
 } from './usageBodyReadingRoom';
 import { UsageCostFactsReading } from './UsageCostFactsReading';
+import { isUsageRhythmOriginalStyle } from './usageRhythmStyle';
 
 /** A sized Coach outside its full view presents findings from the compact facts. */
 export function isUsageCoachGlance(
@@ -102,6 +103,8 @@ export function UsageWidgetFirstRead(
           ? { kind: 'summary', query: props.query ?? null }
           : props.id === 'usage_recap' && style !== 'personalRecords'
             ? { kind: 'recap', flowPlotPx: flowPx }
+          : props.id === 'usage_rhythm' && isUsageRhythmOriginalStyle(style)
+            ? { kind: 'rhythm', query: props.query ?? null }
           : props.id === 'usage_capacity'
             ? { kind: 'capacity' }
             : props.id === 'usage_efficiency'

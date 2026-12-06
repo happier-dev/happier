@@ -12,6 +12,7 @@ import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidge
 import { t } from '@/text';
 import { readUsageBreakdownsInstanceTitle } from '@/components/settings/usage/usageBreakdownTitle';
 import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
+import { isUsageWidgetCaptionNamed, readUsageWidgetCaptionKind } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { localizeBuiltinInputHints, localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 
@@ -153,6 +154,22 @@ export function readWidgetFrameSourcePolicy(
     if (definition.id === 'usage_session_value' && owner.kind === 'corePage' && owner.pageId === 'usage'
         && owner.area === USAGE_SESSION_WIDGET_AREA) return 'none';
     return 'bodyCaption';
+}
+
+/**
+ * Whether a frame whose body names its source holds that line before the body mounts: only when the widget's
+ * definition declares words there for this Style (`readUsageWidgetCaptionKind`), and, for words that only name the
+ * widget's period or measure, only when it does not follow the page that already says them. A card with nothing to
+ * say keeps its header from the first paint.
+ */
+export function readWidgetFrameCaptionNamed(
+    definition: WidgetDefinitionRefV1,
+    bindings: WidgetInstanceV1['bindings'],
+    followsPage: boolean,
+): boolean {
+    if (definition.kind !== 'builtin' || !isUsageBuiltinWidgetId(definition.id)) return false;
+    const style = bindings.style?.kind === 'value' && typeof bindings.style.value === 'string' ? bindings.style.value : undefined;
+    return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), followsPage);
 }
 
 /** The one decision for a built-in withdrawn by the person's own switch. */

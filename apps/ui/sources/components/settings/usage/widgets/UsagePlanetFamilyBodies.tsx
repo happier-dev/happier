@@ -16,6 +16,7 @@ import { t } from '@/text';
 import { type UsageBodyProps, joinUsageCaption, useUsageCardCaptionFacts } from './usageBodyKit';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { usageActiveDayBasis, useUsageChartHost } from './usageChartHost';
+import type { UsageCalendarArtStyle } from './usageRhythmStyle';
 import {
   usageAtmosphereLabels,
   usageCalendarLabels,
@@ -36,30 +37,6 @@ import {
  * The app's side of the calendar and planet-family bodies: one private producer (`projectUsagePlanetFamilyModels`)
  * feeds the shared bodies with the app's Agent identities, Brand planet and wording.
  */
-
-export type UsageCalendarArtStyle =
-  | 'ninetyPlanets'
-  | 'streakThread'
-  | 'weeksSkyline'
-  | 'daysOnSurface'
-  | 'ringedStreaks'
-  | 'aroundPeriod';
-export const USAGE_CALENDAR_ART_STYLES: readonly UsageCalendarArtStyle[] = [
-  'ninetyPlanets',
-  'streakThread',
-  'weeksSkyline',
-  'daysOnSurface',
-  'ringedStreaks',
-  'aroundPeriod',
-];
-export function isUsageCalendarArtStyle(
-  style: string | undefined,
-): style is UsageCalendarArtStyle {
-  return (
-    style !== undefined &&
-    (USAGE_CALENDAR_ART_STYLES as readonly string[]).includes(style)
-  );
-}
 
 /** The Style's own name, shared with its option in the Style input. */
 export const CALENDAR_STYLE_NAME = {

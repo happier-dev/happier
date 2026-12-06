@@ -1,10 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_STATE_LINE_METRICS, HappierDataMetric, HappierProvenanceChip, HappierSkeletonBlock, UsagePeriodSummaryBody, UsageRecapBody,
-  USAGE_METER_METRICS, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_SERIES_ANNOTATION_GAP_PX, HAPPIER_STATE_LINE_METRICS, HappierDataMetric, HappierDataValuesMenuContext, HappierProvenanceChip,
+  HappierSkeletonBlock, StackedSeriesChart, UsagePeriodSummaryBody, UsageRecapBody, USAGE_METER_METRICS, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX,
+  USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX, resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, type StackedSeriesChartProps,
+  type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageQueryPeriod, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsageCalendarStripDays } from '@/sync/domains/usage/usageCalendarPresentation';
+import { buildHeatmapGrid } from '@/sync/api/account/usageCalendar';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
@@ -45,6 +49,8 @@ export function UsageBodyReadingRoom(props: Readonly<{
     | Readonly<{ kind: 'summary'; query: UsageQuery | null }>
     /** The Recap's sections at their floors; Usage flow inside it holds the flow chart's own plot. */
     | Readonly<{ kind: 'recap'; flowPlotPx: number }>
+    /** Rhythm's original form: the calendar its query's period decides beside the weekday × hour grid, at their drawn sizes. */
+    | Readonly<{ kind: 'rhythm'; query: UsageQuery | null }>
     /** A sized chart: its plot at the settled height, then the axis, legend and note room around it. */
     /** `peak`: the settled chart draws its peak figure above the plot, so the held room includes it. */
     | Readonly<{ kind: 'chart'; plotPx: number; peak?: boolean }>;
@@ -135,6 +141,8 @@ export function UsageBodyReadingRoom(props: Readonly<{
     );
   if (shape?.kind === 'summary')
     return <View testID={props.testID} {...busy}><UsagePeriodSummaryRoom query={shape.query} /></View>;
+  if (shape?.kind === 'rhythm')
+    return <View testID={props.testID} {...busy}><UsageRhythmRoom query={shape.query} bodyWidth={bodyWidth} color={color} reducedMotion={reducedMotion} /></View>;
   if (shape?.kind === 'recap') {
     // The Recap's settled sections, each at its floor: the headline's first line, one row of facts, Usage flow under its
     // heading at the flow chart's own room, and Highlights under its heading with its first row. What the facts decide
@@ -254,6 +262,88 @@ function UsagePeriodSummaryRoom(props: Readonly<{ query: UsageQuery | null }>) {
     subline={' '} sublineStyle={usagePeriodSummaryStyles.subline}
     hero={pending('total', cost ? t('usage.cost') : t('usage.tokens'), cost ? { basis: chip } : {})} />;
 }
+
+/** Rhythm's spacing and block headings, shared by its settled chart and its first read. */
+export function usageRhythmSpacing(theme: ReturnType<typeof useUnistyles>['theme']) {
+  return { body: theme.space.s12, blocks: theme.space.s20, block: theme.space.s8 } as const;
+}
+export const usageRhythmStyles = StyleSheet.create((theme) => ({
+  heading: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.secondary },
+}));
+
+/** Rhythm's by-hour bars, the form a body too narrow for the weekday × hour grid draws; its first read holds the same chart. */
+export const USAGE_RHYTHM_HOURS_CHART = Object.freeze({
+  variant: 'bar', size: 'tile', viewportHeight: 52, barGap: 2, barMinHeight: 2,
+  axisTicks: Object.freeze([{ label: '12A', bucket: 0 }, { label: '6A', bucket: 6 }, { label: '12P', bucket: 12 }, { label: '6P', bucket: 18 }]),
+  showGrid: false, showAnnotations: true, showReadout: false,
+} as const satisfies Partial<StackedSeriesChartProps>);
+
+/** The weekday × hour grid's axes: Monday-first weekdays by short name, and 24 hours. */
+const RHYTHM_PUNCH_ROWS = 7;
+const RHYTHM_PUNCH_COLUMNS = 24;
+
+/**
+ * Rhythm's original form before its facts: the same blocks, headings and breakpoints as `UsageRhythmChart`, each grid
+ * held at the height the shared grid geometry draws it at this width (the calendar the query's period decides: a month
+ * strip or the week grid), the weekday × hour grid under its busiest-hour line, or on a narrow body the by-hour bars
+ * pending. The calendar's and grid's existence and the busiest line are what a body with recorded activity draws.
+ */
+function UsageRhythmRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: number | undefined; color: string; reducedMotion: boolean }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const spacing = usageRhythmSpacing(theme);
+  const valuesInMenu = React.useContext(HappierDataValuesMenuContext) !== null;
+  const width = props.bodyWidth;
+  const matrix = width === undefined || width >= USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX;
+  const sideBySide = width !== undefined && width >= USAGE_RHYTHM_SIDE_BY_SIDE_MIN_WIDTH_PX;
+  const blockWidth = width === undefined ? 0 : sideBySide ? (width - spacing.blocks) / 2 : width;
+  const calendar = React.useMemo(() => {
+    const query = props.query;
+    const period = query ? resolveUsageQueryPeriod(query, Date.now()) : null;
+    const range = query && period?.startMs !== undefined && period.endMs !== undefined
+      ? { startMs: period.startMs, endMs: period.endMs, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes } : null;
+    const stripDays = range ? resolveUsageCalendarStripDays(range) : undefined;
+    // An open period starts at the first recorded day, which only the facts know: it holds the week grid's height.
+    const columns = stripDays ?? (range ? buildHeatmapGrid([], range.endMs, 'daily', undefined, { ...range, granularity: 'day' }).columns.length : null);
+    const rows = stripDays === undefined ? 7 : 1;
+    const geometry = resolveHappierDataGridGeometry(stripDays === undefined
+      ? { variant: 'heatmap', rows, columns: columns ?? 0, columnLabels: true }
+      : { variant: 'heatmap', layout: 'strip', rows, columns: stripDays, columnLabels: true });
+    return { geometry, rows, columns, strip: stripDays !== undefined };
+  }, [props.query]);
+  const calendarPx = resolveHappierDataGridContentHeightPx(calendar.geometry, calendar.rows, calendar.columns ?? 0, blockWidth);
+  const punch = resolveHappierDataGridGeometry({ variant: 'dots', rows: RHYTHM_PUNCH_ROWS, columns: RHYTHM_PUNCH_COLUMNS, wideRowLabels: true, columnLabels: true });
+  const punchPx = resolveHappierDataGridContentHeightPx(punch, RHYTHM_PUNCH_ROWS, RHYTHM_PUNCH_COLUMNS, blockWidth);
+  const block = [{ gap: spacing.block, minWidth: 0 }, sideBySide ? { flex: 1 } : null];
+  const skeleton = (height: number, gridWidth?: number) => <HappierSkeletonBlock color={props.color} reducedMotion={props.reducedMotion}
+    width={gridWidth !== undefined && blockWidth > 0 ? Math.min(gridWidth, blockWidth) : '100%'} height={height} radius={4} />;
+  const annotationLine = <Text style={[usageRhythmRoomStyles.annotation, readingStyles.undrawn]}>{'\u00a0'}</Text>;
+  return (
+    <View style={{ gap: spacing.body, minWidth: 0 }}>
+      <View style={[{ gap: spacing.blocks }, sideBySide ? { flexDirection: 'row', alignItems: 'flex-start' } : null]}>
+        <View style={block}>
+          <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.activeDays')}</Text>
+          {skeleton(calendarPx, calendar.strip || calendar.columns === null ? undefined : calendar.geometry.contentWidth)}
+        </View>
+        <View style={block}>
+          <Text style={usageRhythmStyles.heading}>{t(matrix ? 'usage.board.howYouWork.weekdayHour' : 'usage.board.howYouWork.byHour')}</Text>
+          {matrix ? <View>{annotationLine}{skeleton(punchPx)}</View> : <View>
+            <View style={{ marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{annotationLine}</View>
+            <StackedSeriesChart theme={pluginTheme} label={t('usage.workRhythm')} series={EMPTY_SERIES} pending decorative {...USAGE_RHYTHM_HOURS_CHART} />
+          </View>}
+        </View>
+      </View>
+      {/* The exact values' toggle: lent to the card's ⋯ it draws nothing, but its line keeps the body's gap. */}
+      {valuesInMenu ? <View /> : <View style={usageRhythmRoomStyles.toggle}>{annotationLine}</View>}
+    </View>
+  );
+}
+const EMPTY_SERIES: StackedSeriesChartProps['series'] = Object.freeze([]);
+const usageRhythmRoomStyles = StyleSheet.create(() => ({
+  // The grid's busiest-hour line and the values toggle are caption lines.
+  annotation: { ...Typography.variant('micro') },
+  toggle: { alignSelf: 'flex-end' },
+}));
 
 /** The Efficiency body's frame, shared by its settled body and its first read. */
 export const usageEfficiencyStyles = StyleSheet.create((theme) => ({

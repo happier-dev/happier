@@ -15,7 +15,9 @@ export {
 } from '../components/WorkflowWaitCard.js';
 // Host-only: the composer strip keeps a dismissible status item's floor when it sets the item's shrink priority.
 export { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from './status/ComposerStatusBadge.js';
-export { HappierSeriesTrailingReadingContext } from './data/StackedSeriesChart.js';
+export { HAPPIER_SERIES_ANNOTATION_GAP_PX, HappierSeriesTrailingReadingContext } from './data/StackedSeriesChart.js';
+// Host-only: a first read holds a grid's room from the same geometry the grid draws with.
+export { resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, type HappierDataGridGeometry } from './data/gridGeometry.js';
 export { HappierDataValuesMenuContext, HappierDataValuesToggle, type HappierDataValuesMenuEntry } from './data/ValuesToggle.js';
 // Host-only: core's type scale draws the compact title and its inline control in the same text flow.
 export { HappierPageHeaderInlineTitleContext } from './layout/PageHeader.js';
