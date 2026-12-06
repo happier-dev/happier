@@ -58,9 +58,11 @@ if (created) beginActivity();
 const finishFile = ${JSON.stringify(options.finishFile ?? null)};
 if (finishFile) {
   const fs = require('node:fs');
-  fs.watchFile(finishFile, { interval: 10, persistent: false }, stat => {
-    if (stat.size === 0) return;
-    fs.unwatchFile(finishFile);
+  // Install synchronously before answering RPC: watchFile can sample its initial
+  // state after the parent writes the signal and then never report that write.
+  const watcher = fs.watch(finishFile, { persistent: false }, () => {
+    if (fs.statSync(finishFile).size === 0) return;
+    watcher.close();
     active = false;
     out({ type: 'agent_end' });
   });
