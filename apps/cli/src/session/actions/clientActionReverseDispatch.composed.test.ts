@@ -242,14 +242,14 @@ describe('client Action reverse delivery', () => {
       hasConnectedClientRpcHandler: () => true,
       callConnectedClientRpc: async (method, _payload, options) => {
         calls.push(method);
-        if (method !== sessionUiActionClientRpcMethod('widget-session')) return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        if (method !== sessionUiActionClientRpcMethod() || options.answeringClient?.sessionId !== 'widget-session') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
         options.onIssued();
         return { ok: true, result: { v: 1, execution: { ok: true, result } } };
       },
     }));
     expect(await dispatch({ actionId: 'widgets.item.refresh', input,
       context: { surface: 'agent', authority: 'account_automation', defaultSessionId: 'background-agent' } })).toEqual({ ok: true, result });
-    expect(calls).toEqual([sessionUiActionClientRpcMethod('widget-session')]);
+    expect(calls).toEqual([sessionUiActionClientRpcMethod()]);
   });
 
   it.each([
@@ -462,14 +462,15 @@ describe('client Action reverse delivery', () => {
       ref: { kind: 'session', sessionId: 'target-session' }, transaction: { expectedRevision: 1,
         operations: [{ kind: 'text.insert', position: { offset: 0 }, text: 'needle' }] } }, sessionId: 'target-session' },
   ] as const)('addresses $actionId to the client viewing its Session without generic fallback', async ({ actionId, input, sessionId }) => {
-    const method = `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify(sessionId))}`;
+    const method = `${RPC_METHODS.UI_ACTION_EXECUTE}.session`;
     const delivered: string[] = [];
     const client: ClientActionMachineRpc = {
       hasConnectedClientRpcHandler: () => true,
-      callConnectedClientRpc: async (actual, _request, options) => {
+      callConnectedClientRpc: async (actual, request, options) => {
         delivered.push(actual);
+        expect(request).toMatchObject({ sessionId });
         expect(actual).toBe(method);
-        expect(options.answeringClient).toEqual({ requireSingle: true });
+        expect(options.answeringClient).toEqual({ requireSingle: true, sessionId });
         return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
       },
     };
@@ -489,14 +490,14 @@ describe('client Action reverse delivery', () => {
       callConnectedClientRpc: async (method, payload, options) => {
         delivered.push(method);
         expect(UiActionDispatchRequestV1Schema.parse(payload).context.defaultSessionId).toBe('invoking-session');
-        expect(options.answeringClient).toEqual({ requireSingle: true });
+        expect(options.answeringClient).toEqual({ requireSingle: true, sessionId: 'invoking-session' });
         options.onIssued();
         return { ok: true, result: { v: 1, execution: { ok: true, result } } };
       },
     }));
     expect(await dispatch({ actionId, input, context: { surface: 'agent', defaultSessionId: 'invoking-session' } }))
       .toEqual({ ok: true, result });
-    expect(delivered).toEqual([`${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('invoking-session'))}`]);
+    expect(delivered).toEqual([sessionUiActionClientRpcMethod()]);
   });
   it('lets the authenticated server select a connected client after a missed availability advertisement', async () => {
     const methods: string[] = [];
@@ -511,7 +512,7 @@ describe('client Action reverse delivery', () => {
     expect(await dispatch({ actionId: 'session.pending.next', input: {},
       context: { surface: 'agent', defaultSessionId: 'invoking-session' } }))
       .toEqual({ ok: true, result: { status: 'none' } });
-    expect(methods).toEqual([`${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('invoking-session'))}`]);
+    expect(methods).toEqual([sessionUiActionClientRpcMethod()]);
   });
   it.each([
     { actionId: 'ui.voice_global.history.search', input: { refresh: true }, result: { sessionId: null, loadedRowCount: 0, hasMore: null, rows: [] } },

@@ -855,10 +855,11 @@ export function resolveDesktopAppWindowForAction(input: AddressedWindowAction): 
         : composer.kind === 'workflowAuthoring' && typeof composer.draftId === 'string'
             ? workflowDraftClientRpcMethod({ scope: { serverId: input.serverId, accountId: input.accountId }, draftId: composer.draftId })
         : session && (!input.actionId || getActionSpec(input.actionId).clientPresenter === 'session')
-            ? sessionUiActionClientRpcMethod(session.sessionId) : null;
+            ? sessionUiActionClientRpcMethod() : null;
     if (method) {
         const candidates = getDesktopAppWindowMountedSurfaces().filter(surface => surface.homeId === input.serverId
-            && surface.accountId === input.accountId && surface.methods?.includes(method));
+            && surface.accountId === input.accountId && surface.methods?.includes(method)
+            && (method !== sessionUiActionClientRpcMethod() || surface.sessionId === session?.sessionId));
         const owner = candidates.find(surface => surface.windowId === focused?.windowId) ?? (candidates.length === 1 ? candidates[0] : null);
         if (owner) return owner.windowId === 'main' ? null : `destination_${owner.windowId}`;
     }

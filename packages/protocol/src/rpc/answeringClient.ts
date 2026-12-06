@@ -5,6 +5,7 @@ import { DeviceLabelSchema } from '../auth/deviceLabel.js';
 /** Closed answering-client routing input; socket ids expire on reconnect. */
 export const SocketRpcAnsweringClientV1Schema = lazyZodSchema(() => z.strictObject({
   clientId: z.optional(z.string().check(z.minLength(1))),
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   requireSingle: z.optional(z.literal(true)),
   includeCandidates: z.optional(z.literal(true)),
 }));
@@ -25,3 +26,10 @@ export const socketRpcAnsweringClientResultFieldsV1 = {
   answeringClientIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   answeringClients: z.optional(SocketRpcAnsweringClientCandidatesV1Schema),
 };
+
+/** Live app-socket routing hints; they confer no Session authority. */
+export const UiFocusStateV1Schema = lazyZodSchema(() => z.strictObject({
+  computer: z.boolean(), focused: z.boolean(),
+  sessionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+}));
+export type UiFocusStateV1 = z.infer<typeof UiFocusStateV1Schema>;

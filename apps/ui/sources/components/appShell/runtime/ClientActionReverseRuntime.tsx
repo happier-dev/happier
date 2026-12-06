@@ -18,6 +18,7 @@ import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projec
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { getDesktopAppWindowMountedSurfaces, subscribeDesktopAppWindowMountedSurfaces } from '@/desktop/window/appWindowSurface';
+import { readSessionUiSocketMembership } from '@/sync/domains/session/sessionUiSocketMembership';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { useMountedClientActionMethods } from './mountedClientActionAddresses';
 
@@ -53,7 +54,7 @@ function useMachineClientActionBindings({
             for (const dispose of registered.values()) dispose();
             bindings.current.delete(machineId);
         }
-        const sessionMethod = sessionId ? sessionUiActionClientRpcMethod(sessionId) : null;
+        const sessionMethod = methods.includes(RPC_METHODS.UI_ACTION_EXECUTE) ? sessionUiActionClientRpcMethod() : null;
         for (const machineId of machineIds) {
             let registered = bindings.current.get(machineId);
             if (!registered) {
@@ -68,7 +69,7 @@ function useMachineClientActionBindings({
             for (const method of next) {
                 if (registered.has(method)) continue;
                 let mounted = true;
-                const boundSessionId = method === sessionMethod ? sessionId : null;
+                const sessionScoped = method === sessionMethod;
                 const binding = { serverId, accountId, isCurrent: () => {
                     const active = getActiveServerSnapshot();
                     const state = storage.getState();
@@ -76,10 +77,9 @@ function useMachineClientActionBindings({
                     return active.serverId === serverId && active.generation === generation
                         && state.profile?.id === accountId && Boolean(machine
                             && isMachineSelectableForFleet({ serverId, accountId }, machine));
-                }, canExecute: () => mounted
-                    && (boundSessionId === null || sessionReader.current?.() === boundSessionId
-                        || getDesktopAppWindowMountedSurfaces().some(surface => surface.homeId === serverId
-                            && surface.accountId === accountId && surface.methods?.includes(method))) };
+                }, canExecute: (requestedSessionId?: string) => mounted
+                    && (!sessionScoped || Boolean(requestedSessionId && (sessionReader.current?.() === requestedSessionId
+                        || readSessionUiSocketMembership(serverId, accountId).includes(requestedSessionId)))) };
                 const handler = method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE
                     ? createCurrentUiContributedActionRpcHandler({
                         ...binding, machineId, readProjection: readCurrentAppShellPluginUiProjection,
@@ -93,7 +93,7 @@ function useMachineClientActionBindings({
                 registered.set(method, () => { mounted = false; unregister(); });
             }
         }
-    }, [serverId, generation, accountId, machineIds, methods, sessionId, contributedMachineIds]);
+    }, [serverId, generation, accountId, machineIds, methods, contributedMachineIds]);
 }
 
 /**

@@ -1,6 +1,8 @@
 import type { SessionAddress } from '../sessionAddress';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { DiscussionAddressV1Schema } from '@happier-dev/protocol/discussions/content';
+import type { UiFocusStateV1 } from '@happier-dev/protocol/rpc/answeringClient';
+import { subscribeDesktopAppWindowMountedSurfaces } from '@/desktop/window/appWindowSurface';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
     ArtifactHumanPresenceSnapshotV1Schema,
@@ -12,6 +14,7 @@ import {
     type ArtifactHumanPresenceSnapshotV1,
 } from '@happier-dev/protocol/sessions';
 import { getVisibleSessionSurfaces, subscribeSessionSurfaceVisibility } from '../sessionSurfaceVisibility';
+import { readSessionUiSocketMembership } from '../sessionUiSocketMembership';
 import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { readComputerUiFocusState, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { humanPresenceLocationKey, sessionHumanPresenceStore, type DiscussionHumanPresenceTarget, type SessionHumanPresenceTarget } from './sessionHumanPresenceStore';
@@ -28,6 +31,7 @@ type Attachment = {
     accountId: string;
     dispose(preserveObservation?: boolean): void;
     publish(): void;
+    publishFocus(): void;
     edit(target: SessionHumanPresenceTarget, nonEmpty: boolean): void;
     stop(target?: SessionHumanPresenceTarget): void;
 };
@@ -196,10 +200,15 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     let connected = false;
     let disposed = false;
     let focusSignature: string | null = null;
+    let focusPublicationPending = false;
+    const visibleSessionIds = () => [...new Set(getVisibleSessionSurfaces()
+        .filter((address) => address.serverId === serverId)
+        .map((address) => address.sessionId))].sort();
     const publishFocus = () => {
         if (disposed || !connected) return;
-        const focus = readComputerUiFocusState();
-        if (!focus.computer && focusSignature === null) return;
+        const focus = {
+            ...readComputerUiFocusState(), sessionIds: readSessionUiSocketMembership(serverId, accountId),
+        } satisfies UiFocusStateV1;
         const next = JSON.stringify(focus);
         if (next === focusSignature) return;
         focusSignature = next;
@@ -221,11 +230,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
             .map((entry) => entry.target as DiscussionHumanPresenceTarget)
             .sort((left, right) => left.discussionId.localeCompare(right.discussionId))
         : [];
-    const currentIds = () => readHostActivelyViewed()
-        ? [...new Set(getVisibleSessionSurfaces()
-            .filter((address) => address.serverId === serverId)
-            .map((address) => address.sessionId))].sort()
-        : [];
+    const currentIds = () => readHostActivelyViewed() ? visibleSessionIds() : [];
     const stop = (target?: SessionHumanPresenceTarget) => {
         if (!typing || (target && targetKey(target) !== targetKey(typing.target))) return;
         clearTimeout(typing.timer);
@@ -365,6 +370,16 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         accountId,
         dispose: (preserveObservation) => dispose(preserveObservation),
         publish,
+        publishFocus() {
+            if (focusPublicationPending) return;
+            focusPublicationPending = true;
+            // A Session switch releases the old surface and mounts the new one
+            // in the same turn; advertise the resulting set once.
+            queueMicrotask(() => {
+                focusPublicationPending = false;
+                publishFocus();
+            });
+        },
         stop,
         edit(target, nonEmpty) {
             if (!nonEmpty) { stop(target); return; }
@@ -390,7 +405,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     };
     homes.set(serverId, attachment);
     if (!detachVisibility) {
-        const notify = () => { for (const home of homes.values()) home.publish(); };
+        const notify = () => { for (const home of homes.values()) { home.publish(); home.publishFocus(); } };
         const offSurfaces = subscribeSessionSurfaceVisibility(notify);
         const offHost = subscribeToHostActivelyViewed(notify);
         detachVisibility = () => { offSurfaces(); offHost(); };
@@ -426,6 +441,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     };
     const offStatus = transport.subscribeStatus(changeStatus);
     const offFocus = subscribeToRuntimeActiveChange(publishFocus, { includeWindowFocus: true });
+    const offDesktopSurfaces = subscribeDesktopAppWindowMountedSurfaces(attachment.publishFocus);
     const offSnapshot = transport.subscribeSnapshot((raw) => {
         if (disposed || !connected || support !== 'supported') return;
         if (typeof raw === 'object' && raw !== null && 'artifactId' in raw) {
@@ -450,7 +466,9 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
     changeStatus();
     function dispose(preserveObservation = false) {
         if (disposed) return;
-        if (connected && focusSignature !== null) transport.send('ui-focus', { computer: true, focused: false });
+        if (connected && focusSignature !== null) transport.send('ui-focus', {
+            computer: readComputerUiFocusState().computer, focused: false, sessionIds: [],
+        } satisfies UiFocusStateV1);
         stop();
         if (connected && (support === 'supported' || unacknowledgedDeclarationMayBeApplied)) {
             transport.send(VISIBLE_EVENT, { v: 1, sessionIds: [] });
@@ -459,7 +477,7 @@ export function attachSessionHumanPresenceSocket(input: Readonly<{
         disposed = true;
         clearArtifactSnapshots();
         generation++;
-        offStatus(); offSnapshot(); offFocus();
+        offStatus(); offSnapshot(); offFocus(); offDesktopSurfaces();
         if (!preserveObservation) handle.dispose();
         if (homes.get(serverId) === attachment) homes.delete(serverId);
         if (homes.size === 0) { detachVisibility?.(); detachVisibility = null; }

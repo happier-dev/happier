@@ -877,7 +877,7 @@ it('the admitted daemon replay reaches the bound client and native OS without cr
     };
     const wires: unknown[] = [];
     // A Session-originated client Action is delivered to the App viewing that Session.
-    const sessionMethod = sessionUiActionClientRpcMethod('bob-session');
+    const sessionMethod = sessionUiActionClientRpcMethod();
     const dispatch = createClientActionReverseDispatcher(() => ({
         hasConnectedClientRpcHandler: method => method === sessionMethod,
         callConnectedClientRpc: async (method, payload, options) => {

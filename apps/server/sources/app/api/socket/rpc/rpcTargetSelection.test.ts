@@ -12,6 +12,18 @@ function createCandidate(id: string) {
 }
 
 describe("selectRpcTarget", () => {
+    it('narrows candidate discovery and exact selection to clients holding the requested Session', () => {
+        const holder = { ...createCandidate('holder'), data: { uiSessionIds: ['session-a'] } };
+        const other = { ...createCandidate('other'), data: { uiSessionIds: ['session-b'] } };
+        const answeringClient = { requireSingle: true as const, includeCandidates: true as const, sessionId: 'session-a' };
+        expect(selectRpcTarget({ targets: [other, holder], answeringClient })).toMatchObject({
+            type: 'target', target: holder, clientIds: ['holder'], clients: [{ id: 'holder' }],
+        });
+        expect(selectRpcTarget({ targets: [other, holder], answeringClient: { ...answeringClient, clientId: other.id } }))
+            .toEqual({ type: 'not-available' });
+        expect(selectRpcTarget({ targets: [other, holder], excludedSocketId: holder.id, answeringClient }))
+            .toEqual({ type: 'not-available' });
+    });
     it('projects candidates only for discovery or ambiguity, never ordinary successful calls', () => {
         let labelReads = 0;
         const target = { ...createCandidate('app'), data: { get rpcDeviceLabel() { labelReads += 1; return 'My phone'; } } };

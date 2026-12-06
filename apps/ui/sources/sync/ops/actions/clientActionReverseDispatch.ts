@@ -18,13 +18,13 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
     /** Existing Machine carrier for the admitted continuation. */
     machineId?: string;
     isCurrent(): boolean;
-    canExecute?(): boolean;
+    canExecute?(sessionId?: string): boolean;
 }>) {
     const failure = (errorCode: string) => ({ v: 1 as const, execution: { ok: false as const, errorCode, error: errorCode } });
     return async (raw: unknown, context?: InboundMachineRpcContext) => {
         const request = UiActionDispatchRequestV1Schema.safeParse(raw);
         if (!request.success) return failure('invalid_action_input');
-        if (!binding.isCurrent() || binding.canExecute?.() === false || !context || context.signal.aborted) return failure('target_unavailable');
+        if (!binding.isCurrent() || binding.canExecute?.(request.data.sessionId) === false || !context || context.signal.aborted) return failure('target_unavailable');
         const { actionId, input, context: admitted } = request.data;
         const spec = getActionSpec(actionId);
         const readOnly = spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none';

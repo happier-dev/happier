@@ -35,13 +35,17 @@ describe('native app-window focus projection', () => {
             for (let index = 0; index < 20; index++) native.listener?.({ ...surface, focused: index % 2 === 0 });
             expect(getDesktopAppWindowMountedSurfaces()).toBe(previous);
             expect(publications).toBe(0);
+            native.listener?.({ ...surface, sessionId: 'retargeted-session' });
+            expect(getDesktopAppWindowMountedSurfaces()[0]?.sessionId).toBe('retargeted-session');
+            expect(getDesktopAppWindowMountedSurfaces()[1]).toBe(sibling);
+            expect(publications).toBe(1);
             native.listener?.({ ...surface, methods: ['mounted-workflow', 'mounted-file-command'] });
             expect(getDesktopAppWindowMountedSurfaces()[0]?.methods).toEqual(['mounted-workflow', 'mounted-file-command']);
             expect(getDesktopAppWindowMountedSurfaces()[1]).toBe(sibling);
-            expect(publications).toBe(1);
+            expect(publications).toBe(2);
             native.listener?.({ ...surface, methods: [] });
             expect(getDesktopAppWindowMountedSurfaces()).toEqual([sibling]);
-            expect(publications).toBe(2);
+            expect(publications).toBe(3);
         } finally { unsubscribe(); stop(); }
     });
 

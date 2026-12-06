@@ -1,5 +1,16 @@
 # Compatibility and version skew
 
+## Session reverse Action routing (unreleased 0.3)
+
+The fixed Session reverse-RPC method replaces per-Session method names in place.
+Matching UI, CLI/daemon, Home and Protocol readers load together under the
+owner-approved undeployed 0.3 direct cut; there is no compatibility shim.
+The closed dispatch request and answering-client routing envelope carry an
+optional `sessionId`; the existing `ui-focus` metadata carries held `sessionIds`.
+The server filters holders before its existing focus selection, and calls
+without a Session keep their current selection behavior. These are routing
+hints, not authority. Stored formats, admission and encryption are unchanged.
+
 ## Paid Team guest resource refusal (unreleased 0.3)
 
 An effective guest of a paid Team receives `team_seat_required` (HTTP 403) when

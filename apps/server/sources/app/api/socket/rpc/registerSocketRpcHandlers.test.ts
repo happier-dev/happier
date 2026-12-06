@@ -48,6 +48,7 @@ import {
     currentUiContextCommandClientRpcMethod,
     currentUiContextReadClientRpcMethod,
     mountedWorkReadClientRpcMethod,
+    sessionUiActionClientRpcMethod,
     voiceRunActionClientRpcMethod,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getMachineSocketRoom } from '../../socketRooms';
@@ -1287,7 +1288,7 @@ describe("registerSocketRpcHandlers", () => {
         uiBrowserAutomationDispatchMethod({ browserSessionId: 'visible-session', viewId: 'visible-view' }),
         uiBrowserAutomationDispatchMethod({ browserSessionId: '\u0800'.repeat(1024), viewId: '\ud800'.repeat(1024) }),
         RPC_METHODS.UI_ACTION_EXECUTE,
-        `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('viewed-session'))}`,
+        sessionUiActionClientRpcMethod(),
         RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE,
         RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME,
         mountedWorkReadClientRpcMethod('session.work.get', 'work-lead'),

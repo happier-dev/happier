@@ -34,6 +34,7 @@ import { log } from '@/utils/logging/log';
 import { discoverRpcTargets, readMachineRpcTargetPresence, readRegisteredRpcTargetPresence } from './rpcTargetDiscovery';
 import { cancelRpcTarget } from './cancelRpcTarget';
 import { projectRpcFailureDiagnostic } from './rpcFailureDiagnostic';
+import { registerUiFocusSocketEvent } from '../registerUiFocusSocketEvent';
 
 describe('forwardRpcCall', () => {
     it('keeps arbitrary remote cause strings outside the host log projection', () => {
@@ -285,6 +286,40 @@ describe('forwardRpcCall', () => {
             expect(emitWithAck).toHaveBeenCalledOnce();
         } finally { io.sockets.sockets.clear(); vi.restoreAllMocks(); }
     });
+    it.each(['unfocused-holder', 'focused-holder', 'no-holder'] as const)(
+        'routes Session-scoped calls only to a holding window (%s)', async (scenario) => {
+            const delivered: string[] = [];
+            const makeWindow = (id: string, sessionIds: string[], focused: boolean) => {
+                let receive!: (input: unknown) => void;
+                const socket = { id, connected: true,
+                    data: { clientType: 'user-scoped', clientPurpose: 'sync' } as Record<string, unknown>,
+                    on: (_event: string, listener: typeof receive) => { receive = listener; },
+                    timeout: () => ({ emitWithAck: async () => { delivered.push(id); return id; } }) };
+                registerUiFocusSocketEvent(socket as unknown as Socket);
+                receive({ computer: true, focused, sessionIds });
+                return socket;
+            };
+            const targets = [
+                makeWindow('unfocused', scenario === 'unfocused-holder' ? ['session-a'] : ['session-b'], false),
+                makeWindow('focused', scenario === 'focused-holder' ? ['session-a'] : ['session-b'], true),
+            ];
+            // Socket.IO delivery is the network boundary; focus admission, discovery and selection stay real.
+            const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({
+                fetchSockets: async () => targets, timeout: () => ({ fetchSockets: async () => targets }),
+            }) } as unknown as Server;
+            const result = await forwardRpcCall({ io, targetUserId: 'user-1',
+                method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`, callParams: 'sealed-action',
+                answeringClient: { requireSingle: true, sessionId: 'session-a' } });
+            if (scenario === 'no-holder') {
+                expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
+                expect(delivered).toEqual([]);
+            } else {
+                const id = scenario === 'unfocused-holder' ? 'unfocused' : 'focused';
+                expect(result).toMatchObject({ ok: true, result: id, answeringClientId: id });
+                expect(delivered).toEqual([id]);
+            }
+        });
+
     it('refuses an ambiguous answering-client mutation before either app receives it', async () => {
         const emitWithAck = vi.fn(async () => 'applied');
         const targets = ['app-a', 'app-b'].map(id => ({ id, data: { clientType: 'user-scoped', rpcDeviceLabel: id === 'app-a' ? 'My phone' : null }, timeout: () => ({ emitWithAck }) }));

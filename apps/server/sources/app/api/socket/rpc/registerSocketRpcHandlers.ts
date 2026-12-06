@@ -215,7 +215,6 @@ function normalizeRpcMethodName(value: unknown): string | null {
     const separatorIndex = trimmed.indexOf(':');
     if (separatorIndex > 0 && (isWorkflowDraftClientRpcMethod(trimmed.slice(separatorIndex + 1))
         || isMountedWorkReadClientRpcMethod(trimmed.slice(separatorIndex + 1))
-        || isSessionUiActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
         || isVoiceRunActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
         || isUiBrowserAutomationDispatchMethod(trimmed.slice(separatorIndex + 1)))) {
         // Mounted addresses have no schema length ceiling. Their
@@ -226,8 +225,6 @@ function normalizeRpcMethodName(value: unknown): string | null {
             ? `${RPC_METHODS.UI_ACTION_EXECUTE}.workflow.`
             : isVoiceRunActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
                 ? `${RPC_METHODS.UI_ACTION_EXECUTE}.voice.`
-            : isSessionUiActionClientRpcMethod(trimmed.slice(separatorIndex + 1))
-                ? `${RPC_METHODS.UI_ACTION_EXECUTE}.session.`
             : isUiBrowserAutomationDispatchMethod(trimmed.slice(separatorIndex + 1))
                 ? `${RPC_METHODS.UI_BROWSER_AUTOMATION_DISPATCH}.` : `${RPC_METHODS.UI_ACTION_EXECUTE}.work.`;
         return separatorIndex + 1 + familyPrefix.length <= MAX_RPC_METHOD_NAME_LENGTH

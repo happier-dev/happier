@@ -41,7 +41,9 @@ function transport() {
         isConnected: () => socket.connected,
         subscribeStatus: (listener: () => void) => { status = listener; return () => {}; },
         subscribeSnapshot: (listener: (payload: unknown) => void) => { snapshot = listener; return () => { snapshot = undefined; }; },
-        send: (event: string, payload: unknown) => { sent.push([event, payload]); },
+        // This suite observes human-presence declarations; the managed-socket suite
+        // owns the independent ui-focus membership/focus transport contract.
+        send: (event: string, payload: unknown) => { if (event !== 'ui-focus') sent.push([event, payload]); },
         sendWithAck: async (event: string, payload: unknown) => {
             sent.push([event, payload]);
             return {

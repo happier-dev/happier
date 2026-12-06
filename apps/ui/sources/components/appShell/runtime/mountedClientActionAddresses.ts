@@ -30,7 +30,7 @@ export function useMountedClientActionMethods(serverId: string | null, accountId
                 ? [workflowDraftClientRpcMethod(address), workflowDraftClientRpcMethod({ scope: address.scope })] : []),
             ...readAddresses.flatMap(address => address.scope.serverId === serverId && address.scope.accountId === accountId
                 ? [mountedWorkReadClientRpcMethod(address.actionId, address.sessionId)] : []),
-            ...(sessionId ? [sessionUiActionClientRpcMethod(sessionId)] : []),
+            ...(sessionId ? [sessionUiActionClientRpcMethod()] : []),
             ...(snapshot ? [currentUiContextReadClientRpcMethod(), ...snapshot.commands.map(command =>
                 currentUiContextCommandClientRpcMethod(command.id))] : []),
         ])].sort();

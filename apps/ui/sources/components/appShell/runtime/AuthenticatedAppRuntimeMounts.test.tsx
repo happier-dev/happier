@@ -10,6 +10,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     currentUiContextReadClientRpcMethod,
+    sessionUiActionClientRpcMethod,
     UiActionDispatchRequestV1Schema,
     UiActionDispatchResultV1Schema,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -18,8 +19,9 @@ import { SystemTaskResultSchema, SystemTaskSpecSchema, type SystemTaskSpec } fro
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
-const host = vi.hoisted(() => ({ platform: 'web', desktop: false, electron: false, realSocket: false, windowLabel: 'main', responderWindowId: 'main' as string | null }));
+const host = vi.hoisted(() => ({ platform: 'web', desktop: false, electron: false, realSocket: false, routeSessionId: '', windowLabel: 'main', responderWindowId: 'main' as string | null }));
 const nativeListeners = vi.hoisted(() => new Map<string, Set<(event: unknown) => void>>());
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -40,7 +42,11 @@ vi.mock('@expo/vector-icons', async () =>
     (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('expo-router', async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [] }).module);
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        pathname: () => host.routeSessionId ? '/session/' + host.routeSessionId : '/',
+        segments: () => host.routeSessionId ? ['session', '[id]'] : [],
+        params: () => host.routeSessionId ? { id: host.routeSessionId } : {},
+    }).module);
 vi.mock('@react-navigation/native', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('expo-file-system', async () =>
@@ -144,6 +150,7 @@ beforeEach(async () => {
     host.desktop = false;
     host.electron = false;
     host.realSocket = false;
+    host.routeSessionId = '';
     host.windowLabel = 'main';
     host.responderWindowId = 'main';
     homeUrl = 'https://runtime.example.test';
@@ -258,6 +265,8 @@ async function mount(props: RuntimeProps, machineIds: readonly string[] = [], se
     }
     const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    // Cover the deployment-arrival query for whichever Home this mount restores.
+    homes.answer(homeId, '/v1/account/profile', { body: AccountProfileSchema.parse({ id: accountId }) });
     const machines = machineIds.map(id => createPlainMachineRowFixture({ id, accountId }));
     homes.answer(homeId, '/v1/machines', { body: machines });
     for (const path of ['/v2/sessions', '/v2/sessions/active', '/v2/sessions/metadata-upgrades']) {
@@ -455,6 +464,107 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         host.platform = 'android';
         const screen = await mount({ isAuthenticated: true, isDesktopShell: false });
         expect(screen.findAllByType(owners.ActivitySurfacesRuntime)).toHaveLength(0);
+    });
+
+    it('serves a held unfocused Session through the fixed reverse method and refuses a Session this window does not hold', async () => {
+        const machineId = 'machine-held-session';
+        const sessionId = 'held-unfocused-session';
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const probe: { reader: ReturnType<typeof useOptionalCurrentUiContextReader> } = { reader: null };
+        function SessionScopeProbe() {
+            probe.reader = useOptionalCurrentUiContextReader();
+            return null;
+        }
+        const screen = await mount({ isAuthenticated: true, isDesktopShell: false,
+            children: <SessionScopeProbe /> }, [machineId]);
+        const method = machineId + ':' + sessionUiActionClientRpcMethod();
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toContain(method));
+        expect(probe.reader?.readCurrentSessionId?.()).toBe(null);
+        const socket = sockets.find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+        const receive = socket?.listeners(SOCKET_RPC_EVENTS.REQUEST)[0];
+        if (!receive) throw new Error('The restored Account has no inbound Socket SDK listener');
+        const invoke = async () => {
+            const request = UiActionDispatchRequestV1Schema.parse({ v: 1, sessionId,
+                actionId: 'ui.current_context.read', input: {},
+                context: { surface: 'ui', authority: 'account_automation' } });
+            const callId = '1123456789abcdef0123456789abcdef';
+            const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, request, { method, callId });
+            const ack = await new Promise<unknown>(resolve => { receive({ method, params }, resolve); });
+            return UiActionDispatchResultV1Schema.parse(await socketRpcCodec.decodeResult(
+                { mode: 'plain' }, { ok: true, result: ack }, callId));
+        };
+        expect(await invoke()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+        const { markSessionSurfaceVisible, markSessionSurfaceHidden, getVisibleSessionSurfaces } =
+            await import('@/sync/domains/session/sessionSurfaceVisibility');
+        await act(async () => { markSessionSurfaceVisible(sessionId, connection!.serverId); });
+        try {
+            expect(getVisibleSessionSurfaces()).toContainEqual({ serverId: connection!.serverId, sessionId });
+            expect(probe.reader?.readCurrentSessionId?.()).toBe(null);
+            expect(await invoke()).toMatchObject({ execution: { ok: true } });
+        } finally {
+            await act(async () => { markSessionSurfaceHidden(sessionId, connection!.serverId); });
+        }
+        expect(await invoke()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+        await screen.unmount();
+    });
+
+    it('keeps a fixed reverse RPC surface across 690 Machines and Session switches', async () => {
+        // Retained Machine count from the QA Account census.
+        const machineIds = Array.from({ length: 690 }, (_, index) => 'fanout-machine-' + index);
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        let currentUiReader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function SessionScopeProbe() {
+            currentUiReader = useOptionalCurrentUiContextReader();
+            return null;
+        }
+        const tree = () => <RuntimeComposition isAuthenticated isDesktopShell={false}>
+            <SessionScopeProbe />
+        </RuntimeComposition>;
+        const screen = await mount({ isAuthenticated: true, isDesktopShell: false,
+            children: <SessionScopeProbe /> }, machineIds);
+        const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { flushHookEffects } = await import('@/dev/testkit');
+        const methods = (event: string) => emittedMethods(event).filter(method => method.startsWith('fanout-machine-'));
+        await flushHookEffects();
+        const ownedMethods = new Set([RPC_METHODS.UI_ACTION_EXECUTE,
+            currentUiContextReadClientRpcMethod(), sessionUiActionClientRpcMethod()]);
+        const mountFrames = methods(SOCKET_RPC_EVENTS.REGISTER);
+        const ownedMountRegistrations = mountFrames.filter(method => ownedMethods.has(method.slice(method.indexOf(':') + 1))).length;
+        const select = async (sessionId: string | null) => {
+            host.routeSessionId = sessionId ?? '';
+            await act(async () => { setFocusedSessionId(sessionId, homeId); });
+            await screen.update(tree());
+            await flushHookEffects();
+            expect(currentUiReader?.readCurrentSessionId?.()).toBe(sessionId);
+        };
+        await select('fanout-session-one');
+        const beforeSwitch = {
+            register: methods(SOCKET_RPC_EVENTS.REGISTER).length,
+            unregister: methods(SOCKET_RPC_EVENTS.UNREGISTER).length,
+        };
+        await select('fanout-session-two');
+        const measured = {
+            machines: machineIds.length,
+            ownedMountRegistrations,
+            firstSessionRegistrations: beforeSwitch.register - mountFrames.length,
+            switchRegistrations: methods(SOCKET_RPC_EVENTS.REGISTER).length - beforeSwitch.register,
+            switchWithdrawals: methods(SOCKET_RPC_EVENTS.UNREGISTER).length - beforeSwitch.unregister,
+        };
+        await select(null);
+        const leaveSessionFrames = {
+            registrations: methods(SOCKET_RPC_EVENTS.REGISTER).length - beforeSwitch.register - measured.switchRegistrations,
+            withdrawals: methods(SOCKET_RPC_EVENTS.UNREGISTER).length - beforeSwitch.unregister - measured.switchWithdrawals,
+        };
+        await screen.unmount();
+        expect(measured).toEqual({
+            machines: 690,
+            ownedMountRegistrations: 3 * machineIds.length,
+            firstSessionRegistrations: 0,
+            switchRegistrations: 0,
+            switchWithdrawals: 0,
+        });
+        expect(leaveSessionFrames).toEqual({ registrations: 0, withdrawals: 0 });
     });
 
     it('keeps one current UI room per Machine through a settled idle minute and a real command change', async () => {

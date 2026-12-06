@@ -60,18 +60,13 @@ export function resolveDesktopUiActionClientRpcMethod(actionId: ActionId, input:
   return undefined;
 }
 
-/** A mounted Session view, rather than any signed-in client on the Account. */
-export function sessionUiActionClientRpcMethod(sessionId: string): string {
-  return `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify(sessionId))}`;
+/** Fixed Session room per Machine socket; the request carries the Session id. */
+export function sessionUiActionClientRpcMethod(): string {
+  return `${RPC_METHODS.UI_ACTION_EXECUTE}.session`;
 }
 
 export function isSessionUiActionClientRpcMethod(method: string): boolean {
-  const prefix = `${RPC_METHODS.UI_ACTION_EXECUTE}.session.`;
-  if (!method.startsWith(prefix)) return false;
-  try {
-    const sessionId: unknown = JSON.parse(decodeURIComponent(method.slice(prefix.length)));
-    return typeof sessionId === 'string' && sessionId.trim().length > 0;
-  } catch { return false; }
+  return method === sessionUiActionClientRpcMethod();
 }
 
 /** The existing reverse Action transport, addressed to the App hosting this Voice Run. */
@@ -144,6 +139,8 @@ export function isCurrentUiContextClientRpcMethod(method: string): boolean {
 /** Private continuation of an Action admitted by the authenticated Machine host. */
 export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  // Routing only; admitted requester context remains unchanged.
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   actionId: ActionIdSchema,
   input: z.unknown(),
   context: z.strictObject({
@@ -186,6 +183,7 @@ export type UiActionDispatchRequestV1 = z.infer<typeof UiActionDispatchRequestV1
 export function buildUiActionDispatchRequestV1(request: Readonly<{
   actionId: ActionId; input: unknown; context: ActionExecutorContext;
   admittedHostReviewedChildren?: AdmittedHostReviewedChildrenV1;
+  sessionId?: string;
 }>): UiActionDispatchRequestV1 {
   const shape = UiActionDispatchRequestV1Schema.shape.context.shape;
   const { callerPermissionMode, causalPermissionAuthority, defaultSessionId, defaultSessionMachineId, ...hostContext } = request.context;
@@ -200,7 +198,8 @@ export function buildUiActionDispatchRequestV1(request: Readonly<{
       ...(causalPermissionAuthority === undefined ? {} : { causalPermissionAuthority }),
     } : {}),
     ...(request.admittedHostReviewedChildren ? { admittedHostReviewedChildren: request.admittedHostReviewedChildren } : {}) };
-  return UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: request.actionId, input: request.input, context });
+  return UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: request.actionId, input: request.input, context,
+    ...(request.sessionId ? { sessionId: request.sessionId } : {}) });
 }
 
 /**

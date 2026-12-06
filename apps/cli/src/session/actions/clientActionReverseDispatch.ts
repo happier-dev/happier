@@ -155,7 +155,7 @@ export function createClientActionReverseDispatcher(
       : currentUiContextAction || actionId === 'account.home_continuation.invoke'
         ? currentUiContextReadClientRpcMethod()
       : address?.success ? workflowDraftClientRpcMethod(address.data)
-      : !clientId && !originInput && !workflowViewAction && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod(targetSessionId)
+      : !clientId && !originInput && !workflowViewAction && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod()
       : RPC_METHODS.UI_ACTION_EXECUTE;
     if (!client) return machineTransportUnavailable();
     // Advertisements are hints, not receiver authority: reconnect/withdrawal can
@@ -164,10 +164,11 @@ export function createClientActionReverseDispatcher(
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const actionCaller = context.actionCaller ? projectApprovalExecutionOriginCaller(context.actionCaller) : undefined;
     if (context.actionCaller && !actionCaller) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    const routedSessionId = method === sessionUiActionClientRpcMethod() ? targetSessionId ?? undefined : undefined;
     let request: UiActionDispatchRequestV1 | VoiceRunActionDispatchRequestV1;
     try {
       request = voiceRun ? { v: 1, actionId, input, voiceRun }
-        : buildUiActionDispatchRequestV1({ actionId, input: listsThemeDevices && input && typeof input === 'object'
+        : buildUiActionDispatchRequestV1({ actionId, ...(routedSessionId ? { sessionId: routedSessionId } : {}), input: listsThemeDevices && input && typeof input === 'object'
           ? { ...input, includeDevices: false } : input, ...(admittedHostReviewedChildren ? { admittedHostReviewedChildren } : {}), context: {
         ...context, surface: context.surface ?? 'agent', authority: context.authority ?? 'account_automation',
         ...(actionCaller ? { actionCaller } : {}),
@@ -200,7 +201,7 @@ export function createClientActionReverseDispatcher(
     };
     try {
       const response = await client.callConnectedClientRpc(method, request, {
-        ...(answeringClient ? { answeringClient } : {}), principalAccountId,
+        answeringClient: { ...answeringClient, ...(routedSessionId ? { sessionId: routedSessionId } : {}) }, principalAccountId,
         timeoutMs: null, ...(context.signal ? { signal: context.signal } : {}), onIssued: () => {
           issued = true;
           context.onTransportIssued?.();

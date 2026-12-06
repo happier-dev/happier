@@ -361,9 +361,9 @@ async function forwardSessionAction(
           },
         clientActionExecute: createClientActionReverseDispatcher(() => ({
           hasConnectedClientRpcHandler: method => receivingClient === 'mounted'
-            && method === sessionUiActionClientRpcMethod(heldInput.sessionId),
+            && method === sessionUiActionClientRpcMethod(),
           async callConnectedClientRpc(method, request, options) {
-            if (receivingClient === 'absent' || method !== sessionUiActionClientRpcMethod(heldInput.sessionId)
+            if (receivingClient === 'absent' || method !== sessionUiActionClientRpcMethod() || options.answeringClient?.sessionId !== heldInput.sessionId
               || options.principalAccountId !== teamGuestId) {
               return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
             }

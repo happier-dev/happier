@@ -24,7 +24,7 @@ export function subscribeDesktopAppWindowMountedSurfaces(listener: () => void): 
 function acceptMountedSurfaces(next: readonly DesktopAppWindowSurface[]): void {
     const retained = next.filter(surface => surface.methods?.length).map(surface => {
         const previous = mountedSurfaces.find(candidate => candidate.windowId === surface.windowId);
-        return previous?.homeId === surface.homeId && previous.accountId === surface.accountId
+        return previous?.homeId === surface.homeId && previous.accountId === surface.accountId && previous.sessionId === surface.sessionId
             && JSON.stringify(previous.methods) === JSON.stringify(surface.methods) ? previous : surface;
     });
     if (retained.length === mountedSurfaces.length && retained.every((surface, index) => surface === mountedSurfaces[index])) return;

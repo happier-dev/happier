@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
-import { UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
+import { sessionUiActionClientRpcMethod, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -981,7 +981,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
         if (event === SOCKET_RPC_EVENTS.UNREGISTER) {
           registered.delete(payload.method);
-          if (payload.method === `${machine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify(sessionId))}`) nextReceiptOrder.push('unregistered');
+          if (payload.method === `${machine.id}:${sessionUiActionClientRpcMethod()}`) nextReceiptOrder.push('unregistered');
         }
       }
       return socket;
@@ -1009,11 +1009,11 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     let foreignEffects = 0;
     let alsoViewing = false;
     let deliveredMethod: string | null = null;
-    const foreign = { id: 'a-foreign-client', timeout: () => ({ emitWithAck: async () => {
+    const foreign = { id: 'a-foreign-client', data: { get uiSessionIds() { return alsoViewing ? [sessionId] : []; } }, timeout: () => ({ emitWithAck: async () => {
       foreignEffects++; return { v: 1, execution: { ok: true, result: { status: 'noMountedSurface' } } };
     } }) };
     const unrelated = { ...foreign, id: 'b-unrelated-generic-client' };
-    const viewed = { id: 'z-viewed-client', timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) => {
+    const viewed = { id: 'z-viewed-client', data: { get uiSessionIds() { return navigation.sessionId ? [navigation.sessionId] : []; } }, timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) => {
       if (!payload || typeof payload !== 'object' || !('method' in payload) || !('params' in payload)) throw new Error('Malformed Socket request');
       return await new Promise<unknown>(resolve => {
         for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) receive(payload, (result: unknown) => {
@@ -1051,7 +1051,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const runtime = await renderMountedCurrentUiContext(React.createElement(ClientActionReverseRuntime));
     try {
       const preview = await caller.execute('notifications.sounds.preview', {}, context);
-      expect(deliveredMethod).toBe(`${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify(sessionId))}`);
+      expect(deliveredMethod).toBe(sessionUiActionClientRpcMethod());
       expect(preview).toEqual({ ok: true, result: { notificationId: 'viewed-client-preview' } });
       expect(scheduleNotification).toHaveBeenCalledTimes(1);
       expect(foreignEffects).toBe(0);
@@ -1752,7 +1752,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
     const clientActionExecute = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
-        || method === `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('caller-session'))}`,
+        || method === sessionUiActionClientRpcMethod(),
       callConnectedClientRpc: async (_method, payload, options) => {
         expect(UiActionDispatchRequestV1Schema.parse(payload).context).toMatchObject({ surface, authority: 'account_automation' });
         options.onIssued();
@@ -2099,7 +2099,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const listen = vi.spyOn(desktop, 'listenDesktopHostEvent').mockResolvedValue(() => {});
     const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue([{
       windowId: 'rpc-window', homeId: serverId, accountId: scope.accountId, sessionId: 'window-session', focused: false,
-      methods: [sessionUiActionClientRpcMethod('window-session'), mountedWorkReadClientRpcMethod('session.work.get', 'window-session')],
+      methods: [sessionUiActionClientRpcMethod(), mountedWorkReadClientRpcMethod('session.work.get', 'window-session')],
     }]);
     let stopObserving: (() => void) | undefined;
     const machine = createMachineFixture({ id: 'window-actions-machine', activeAt: Date.now() });
@@ -2112,7 +2112,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       stopObserving = await observeDesktopAppWindowSurfaces();
       screen = await renderScreen(React.createElement(ClientActionReverseRuntime));
       const methods = registered.mock.calls.filter(([id]) => id === machine.id).map(([, method]) => method);
-      expect(methods).toContain(sessionUiActionClientRpcMethod('window-session'));
+      expect(methods).toContain(sessionUiActionClientRpcMethod());
       expect(methods).toContain(mountedWorkReadClientRpcMethod('session.work.get', 'window-session'));
       expect(methods.filter(method => method === RPC_METHODS.UI_ACTION_EXECUTE)).toHaveLength(1);
     } finally {

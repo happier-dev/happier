@@ -861,7 +861,14 @@ Supplying `clientId` for a non-client contributed Action returns
 `client_routing_not_applicable` before its handler runs.
 
 Generic client-placed Actions from a bound Session reach an eligible App viewing
-that Session through the existing Session reverse-RPC method. An absent viewer
+that Session through one fixed Session reverse-RPC method per Machine socket.
+The dispatch payload and the answering-client routing envelope carry the target
+Session id without changing the admitted requester context. Each App advertises
+its rendered Session membership through its existing `ui-focus` socket metadata;
+the server selects holders before applying the focus tie-break. An unfocused
+holder remains eligible, and switching Sessions changes one socket metadata
+message rather than registering rooms on every Machine. The App checks its
+current mounted Session at the point of effect. An absent viewer
 returns typed unavailability. Explicit mounted Work, current-context command, Workflow draft,
 Library view and plugin execution-origin addresses keep their routing contracts;
 Library view and execution-origin discovery enumerate the connected clients.

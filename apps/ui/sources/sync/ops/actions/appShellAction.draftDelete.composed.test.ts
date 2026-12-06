@@ -146,9 +146,9 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
                     foreignEffects++;
                     return { v: 1, execution: { ok: true, result: { status: 'noMountedSurface' } } };
                 } }) };
-                const viewed = { id: 'z-session-client', timeout: () => ({ emitWithAck: async () =>
+                const viewed = { id: 'z-session-client', data: { uiSessionIds: [viewedSessionId] }, timeout: () => ({ emitWithAck: async () =>
                     receive(JSON.parse(JSON.stringify(payload)), { signal: new AbortController().signal }) }) };
-                const targets = method === sessionUiActionClientRpcMethod(viewedSessionId) ? [viewed] : [foreign, viewed];
+                const targets = [foreign, viewed];
                 const selection = selectRpcTarget({ targets, answeringClient: options.answeringClient });
                 if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS' };
                 options.onIssued();
@@ -246,7 +246,7 @@ describe('CLI approved draft delete through the executing app', () => {
                 status: 'executed', execution: { ok: true, result: { status: 'results', current: 1, total: 2 } },
             } });
             expect(model.getSnapshot()).toMatchObject({ open: true, query: 'needle' });
-            expect(selectedMethods).toEqual([sessionUiActionClientRpcMethod(sessionId)]);
+            expect(selectedMethods).toEqual([sessionUiActionClientRpcMethod()]);
             expect(replayRpcRequests).toEqual([`fix73-machine:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`]);
             expect(readForeignEffects()).toBe(0);
         } finally { releaseSurface(); releaseRuntime(); }
