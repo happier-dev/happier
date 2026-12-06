@@ -67,7 +67,11 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { storage } from '@/sync/domains/state/storage';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+  createMachineFixture,
+  createMachineMetadataFixture,
+  createPlainMachineRowFixture,
+} from '@/dev/testkit/fixtures/machineFixtures';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 export type DeployFlowSceneId =
@@ -1030,16 +1034,55 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
   const previousMachines = storage.getState().machines;
   const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
   const endpointUrl = serverUrl || 'https://specimen.happier.dev';
+  const homeOrigin = new URL(endpointUrl).origin;
   const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
   const planBody = createSetupAlwaysOnPlanFixture();
 
   let currentManagedMachine = createSetupManagedMachineFixture(homeId, initialAccountId, SETUP_MACHINE_ID);
+  const buildMachineRows = (targetAccountId: string, targetHomeId: string, managedId: string) => {
+    const now = Date.now();
+    const vpsFixture = createMachineFixture({
+      id: SETUP_MACHINE_ID,
+      installationId: SETUP_INSTALLATION_ID,
+      managedMachineRef: { homeId: targetHomeId, managedId },
+      active: true,
+      activeAt: now,
+      metadata: {
+        ...createMachineMetadataFixture(),
+        host: 'vps-1',
+        displayName: 'vps-1',
+        platform: 'linux',
+      },
+    });
+    const mayaFixture = createMachineFixture({
+      id: CARETAKER_MACHINE_ID,
+      installationId: CARETAKER_INSTALLATION_ID,
+      active: true,
+      activeAt: now,
+      metadata: {
+        ...createMachineMetadataFixture(),
+        host: 'maya-mbp',
+        displayName: 'maya-mbp',
+        platform: 'darwin',
+      },
+    });
+    return {
+      vpsFixture,
+      mayaFixture,
+      rows: [
+        createPlainMachineRowFixture({ id: SETUP_MACHINE_ID, accountId: targetAccountId, machine: vpsFixture }),
+        createPlainMachineRowFixture({ id: CARETAKER_MACHINE_ID, accountId: targetAccountId, machine: mayaFixture }),
+      ],
+    };
+  };
+  let currentMachines = buildMachineRows(initialAccountId, homeId, currentManagedMachine.id);
   let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 
   const disposeFetchOverlay = pushRuntimeFetchOverlay((nextFetch) => async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : String(input);
     const url = new URL(rawUrl, endpointUrl);
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const targetsHome = url.origin === homeOrigin || url.pathname.startsWith('/v1/');
     if (url.pathname.endsWith('/v1/account/plan') && method === 'GET') {
       return new Response(JSON.stringify(planBody), {
         status: 200,
@@ -1052,9 +1095,23 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (url.pathname.endsWith('/v1/machines') && method === 'GET') {
+      return new Response(JSON.stringify(currentMachines.rows), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (setupPlanBoundary) {
       const handled = await setupPlanBoundary.handle(url, init);
       if (handled) return handled;
+    }
+    // Fail closed for any unhandled Home mutation (e.g. POST /v1/machines/*/content-key/transition):
+    // a /dev specimen must never write to the real Home (DEPLOY-R8-ACCEPT-1206 fix 1).
+    if (targetsHome && (method !== 'GET' && method !== 'HEAD')) {
+      return new Response(JSON.stringify({ error: 'specimen_boundary_blocked' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     return nextFetch(input, init);
   });
@@ -1084,6 +1141,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
     if (!active) return nextAccountId;
 
     currentManagedMachine = createSetupManagedMachineFixture(resolvedHomeId, nextAccountId, SETUP_MACHINE_ID);
+    currentMachines = buildMachineRows(nextAccountId, resolvedHomeId, currentManagedMachine.id);
     setupPlanBoundary = await createExternalActionAccountHttpBoundary({
       serverUrl: resolvedEndpointUrl,
       serverIdentityId: resolvedHomeId,
@@ -1113,39 +1171,13 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
         },
       }),
     });
+    // Ensure boundary's machine row carries vps-1 (linux) metadata, never default tester.local (darwin).
+    setupPlanBoundary.machine.metadata = currentMachines.rows[0]!.metadata;
     if (!active) return nextAccountId;
 
-    const vpsMachine = createSpecimenMachine(true, SETUP_MACHINE_ID, SETUP_INSTALLATION_ID, 'vps-1');
-    const laptopMachine = createSpecimenMachine(true, CARETAKER_MACHINE_ID, CARETAKER_INSTALLATION_ID, 'maya-mbp');
     await publishMachineInventoryForTest(
       { serverId, accountId: nextAccountId },
-      [
-        createMachineFixture({
-          id: SETUP_MACHINE_ID,
-          installationId: SETUP_INSTALLATION_ID,
-          managedMachineRef: { homeId: resolvedHomeId, managedId: currentManagedMachine.id },
-          active: true,
-          activeAt: vpsMachine.activeAt,
-          metadata: {
-            ...createMachineMetadataFixture(),
-            host: 'vps-1',
-            displayName: 'vps-1',
-            platform: 'linux',
-          },
-        }),
-        createMachineFixture({
-          id: CARETAKER_MACHINE_ID,
-          installationId: CARETAKER_INSTALLATION_ID,
-          active: true,
-          activeAt: laptopMachine.activeAt,
-          metadata: {
-            ...createMachineMetadataFixture(),
-            host: 'maya-mbp',
-            displayName: 'maya-mbp',
-            platform: 'darwin',
-          },
-        }),
-      ],
+      [currentMachines.vpsFixture, currentMachines.mayaFixture],
     );
     publishHomeAccountChange(serverId, undefined, { managedMachineInventoryAffect: true });
     invalidateAccountPlan(serverId);

@@ -98,7 +98,6 @@ export const DeploymentRetentionChoice = React.memo(
       const items: DropdownMenuItem[] = options.map((option) => ({
         id: option.id,
         title: option.label,
-        subtitle: option.description,
         checked: option.id === props.value,
       }));
       return (

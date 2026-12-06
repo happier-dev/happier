@@ -2644,11 +2644,11 @@ const styles = StyleSheet.create((theme) => ({
   resultBlock: { marginTop: theme.space.s20 },
   // Pair pitch matches deploy-flow-final f-d1 (72 px: HappierField label + 32 px control + 16 px section gap).
   setupSection: { gap: theme.space.s16 },
-  // Start/Port -> Railpack caption (4 px, caption y293) -> More build settings (+12 px, total 16 px = lab 23 px ink gap, y328).
+  // Start/Port -> Railpack caption (4 px, caption y294) -> More build settings (+14 px = lab y329, Release y366).
   railpackBuildGroup: { gap: theme.space.s4 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s12, marginBottom: theme.space.s2, paddingVertical: 0 },
+  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s14, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.

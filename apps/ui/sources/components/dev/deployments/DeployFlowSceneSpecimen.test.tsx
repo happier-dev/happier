@@ -63,10 +63,17 @@ describe('DeployFlowSceneSpecimen', () => {
       currentAccount: true,
     });
     const escapedManagedListCalls: unknown[] = [];
+    const escapedHomeWrites: string[] = [];
     homes.answer(serverId, 'POST /v1/machines/managed/actions/list', {
       select: async (body) => {
         escapedManagedListCalls.push(body);
         return { status: 200, body: { machines: [] } };
+      },
+    });
+    homes.answer(serverId, 'POST /v1/machines/machine-vps-1/content-key/transition', {
+      select: async () => {
+        escapedHomeWrites.push('POST /v1/machines/machine-vps-1/content-key/transition');
+        return { status: 200, body: { ok: true } };
       },
     });
     const setup = await renderScreen(
@@ -80,10 +87,33 @@ describe('DeployFlowSceneSpecimen', () => {
         expect(text).toContain('Restarts');
       }, { timeout: 10_000 });
     });
-    // Overlay must intercept POST /v1/machines/managed/actions/list before any child effect escapes to network (R6/R7 fix 1).
+    // Overlay must intercept POST /v1/machines/managed/actions/list and GET /v1/machines, and fail closed on Home writes (R8 fix 1).
     expect(escapedManagedListCalls).toHaveLength(0);
-    const { PluginMark } = await import('@/components/settings/plugins/PluginMark');
-    expect(setup.findAllByType(PluginMark).some((node) => node.props.pluginId === 'happier.machine.hetzner')).toBe(true);
+    const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
+    const machinesResponse = await runtimeFetch('https://deploy-specimen-d1.test/v1/machines', { method: 'GET' });
+    expect(machinesResponse.status).toBe(200);
+    const machinesPayload = (await machinesResponse.json()) as Array<{ id: string; metadata: string }>;
+    expect(machinesPayload.map((row) => row.id)).toEqual(['machine-vps-1', 'machine-maya-mbp']);
+    const vpsMetadata = Buffer.from(machinesPayload[0]!.metadata, 'base64').toString('utf8');
+    expect(vpsMetadata).toContain('"host":"vps-1"');
+    expect(vpsMetadata).toContain('"platform":"linux"');
+    expect(vpsMetadata).not.toContain('tester.local');
+    const blockedWrite = await runtimeFetch('https://deploy-specimen-d1.test/v1/machines/machine-vps-1/content-key/transition', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    expect(blockedWrite.status).toBe(403);
+    expect(escapedHomeWrites).toHaveLength(0);
+    // Machine field reserves a 16x16 provider mark box without a grey "H" fallback letter (R8 fix 3).
+    const providerMarkBox = setup.findByTestId('project-deployments.draft.machine.providerMark');
+    expect(providerMarkBox).not.toBeNull();
+    expect(providerMarkBox?.props.style).toEqual(expect.objectContaining({ width: 16, height: 16 }));
+    // Restarts dropdown omits long subtitles so DropdownMenu stays at trigger width (250 px, not 440 px) (R8 fix 4).
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const restartsMenu = setup.findAllByType(DropdownMenu).find((node) => node.props.testID === 'project-deployments.draft.retention.menu');
+    expect(restartsMenu).toBeDefined();
+    expect(restartsMenu?.props.matchTriggerWidth).toBe(true);
+    expect((restartsMenu?.props.items as Array<{ subtitle?: string }>).every((item) => item.subtitle === undefined)).toBe(true);
     // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2).
     const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
     const lookedAfterField = setup.findByType(LookedAfterByField);

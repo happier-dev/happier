@@ -23,11 +23,12 @@ import { useMachineManagedPresence } from '@/components/machines/useMachineManag
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { describeManagedCheckoutPlace } from '@/components/projects/shell/projectCheckoutPlace';
 import { Item } from '@/components/ui/lists/Item';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
@@ -546,13 +547,30 @@ export function SessionMachineField(props: Readonly<{
   });
   const managedProviderPluginId =
     managed?.machine?.launch?.provider.pluginId ?? null;
+  const managedProviderBrand = useBundledPluginBrandPresentation(
+    props.presentation === 'flow' ? managedProviderPluginId : null,
+    managedProviderPluginId ?? undefined,
+  );
   if (props.presentation === 'flow') {
     const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
     const online = presence.reachability === 'reachable';
     const leadingMark = value === null
       ? undefined
       : managedProviderPluginId
-        ? <PluginMark title={managedProviderPluginId} pluginId={managedProviderPluginId} size="glyph" />
+        ? (
+            <View
+              testID={props.testID ? `${props.testID}.providerMark` : undefined}
+              style={{ width: ICON_SIZE.sm, height: ICON_SIZE.sm, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+            >
+              {managedProviderBrand ? (
+                <HappierBrandMark
+                  brand={{ ...managedProviderBrand, opticalScale: undefined }}
+                  pixelSize={ICON_SIZE.sm}
+                  externallyLabelled
+                />
+              ) : null}
+            </View>
+          )
         : <MachineFieldMark reachability={presence.reachability} />;
     return (
       <HappierField
